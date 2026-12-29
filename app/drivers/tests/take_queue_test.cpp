@@ -956,19 +956,34 @@ void test_acp_unanswered_setting_goes_back_when_the_account_check_fails() {
 // no turn, yet with a turn open it is that turn's failure (sessions.cpp) — the unanswered setting goes back, no
 // prompt is ever written, and the driver ends on its failed check.
 void test_acp_refused_billing_during_the_wait_ends_the_driver() {
-    Rig r(Harness::Grok);
-    r.never_answer_settings = true;
-    r.refuse_billing = true;
-    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
-    r.send("one");
-    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
-    CHECK(r.snap().open_turn == 1);
-    for (int i = 0; i < 12 && r.snap().open_turn != 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.count("\"session/prompt\"") == 0);  // v1 checks billing before it sends anything
-    CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
-    CHECK(r.snap().driver_down);                  // the driver ended on its failed check
-    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
+    // A failed billing check hands the held prompt back with the error: the turn never began, so the teardown
+    // zeroes the turn the requeue needs, and the prompt is taken back before it (sessions.cpp).
+    for (const bool peer_mail : {false, true}) {
+        Rig r(Harness::Grok);
+        r.never_answer_settings = true;
+        r.refuse_billing = true;
+        CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+        if (!peer_mail) {
+            r.send("one");
+        } else {
+            // Imported mail waits the same way, in the deferred bus prompt (timer notes too).
+            CHECK(r.mgr->submit_bus_prompt("1", "mail-one", BusGive{1, 0, true, 0, false}).is_ok());
+            for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i)
+                CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        }
+        CHECK(r.snap().open_turn == 1);
+        for (int i = 0; i < 12 && r.snap().open_turn != 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.count("\"session/prompt\"") == 0);  // v1 checks billing before it sends anything
+        CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+        CHECK(r.snap().driver_down);                  // the driver ended on its failed check
+        CHECK(r.snap().shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
+        // The prompt the failed check ended sits at the FRONT of the queue, exactly once, with its owner.
+        CHECK(r.snap().queue.size() == 1);
+        const auto& back = r.snap().queue.front();
+        CHECK(back.text == (peer_mail ? "mail-one" : "one") && back.shown);
+        CHECK(back.is_peer == peer_mail && !back.is_wake);
+    }
 }
 
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches

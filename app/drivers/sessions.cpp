@@ -5676,6 +5676,26 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // Told but never answered is never confirmed: whatever fails the turn puts it back, not only the setting's
         // own 45 s limit (session_settings.cpp). Asked is cleared on the first revert, so this never reverts twice.
         if (failed_turn != 0) refuse_unanswered_acp_settings(rt, "the turn failed before the session answered");
+        // A failed billing check while the prompt still waited for a setting never began the turn: the teardown
+        // below zeroes the turn the requeue needs, so hand the unbegun turn's prompt back with the error, as
+        // end_unbegun_acp_turn does (it goes to the FRONT of the queue, exactly once). A begun turn is untouched.
+        // A copy: reset_dead_driver drops the held originals after its own requeue fails, and nothing is exchanged
+        // out, so a failed commit's undo leaves the whole state as it was.
+        std::optional<SessionSnapshot::QueuedPrompt> unbegun_retry;
+        if (failed_turn != 0 && retry_prompt == nullptr && !stopped_turn && rt.adapter->account_check_failed() &&
+            !rt.unsent_prompt.empty()) {
+            if (!rt.unsent_peer_text.empty()) {
+                unbegun_retry = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true};
+                unbegun_retry->give = rt.unsent_peer_give;
+                unbegun_retry->replay_order = rt.unsent_peer_replay_order;
+            } else if (rt.snap.deferred_bus_prompt) {
+                unbegun_retry = rt.snap.deferred_bus_prompt;
+            } else if (rt.snap.deferred_person_prompt) {
+                unbegun_retry = rt.snap.deferred_person_prompt;
+            }
+        }
+        const SessionSnapshot::QueuedPrompt* const retry_or_unbegun =
+            retry_prompt != nullptr ? retry_prompt : (unbegun_retry ? &*unbegun_retry : nullptr);
         // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165).
         if (failed_turn != 0) {
             rt.finished_since_start = true;
@@ -5749,7 +5769,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         (void)give_back_steers(rt.snap, failed_turn != 0 && rt.discard_steers_for_turn == failed_turn,
                                rt.adapter->take_untaken_steers(), std::move(rt.snap.pending_steers),
                                harness_holds_goals(rt.snap.config.harness));
-        if (retry_prompt) rt.snap.queue.push_front(*retry_prompt);
+        if (retry_or_unbegun) rt.snap.queue.push_front(*retry_or_unbegun);
         const bool model_limit = er->code == proto::ErrorCode::ModelLimit;
         if (!retry_prompt && !stopped_turn && (er->code == proto::ErrorCode::UsageLimit || (model_limit && failed_turn != 0))) {
             hold_at_limit(rt, model_limit, failed_turn);
@@ -5793,7 +5813,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // An error of the harness's is owed a recovery (v1 supervisor.cpp:1385-1390, 2148-2154): no limit, which has its
         // own path, no rate limit, which the harness has retried already, and no missing login. A turn the person
         // stopped is not told to go on.
-        const bool recovers = !retry_prompt && failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
+        const bool recovers = !retry_or_unbegun && failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
                               er->code != proto::ErrorCode::ModelLimit && er->code != proto::ErrorCode::RateLimit &&
                               er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::Unreachable &&
                               mark_go_on(rt, !stopped_turn);
@@ -5807,7 +5827,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
-        if (retry_prompt) return Status::ok();  // the refused model must not cause immediate resubmission
+        if (retry_or_unbegun) return Status::ok();  // the refused model must not cause immediate resubmission
         if (recovers) owe_recovery(rt, !stopped_turn, now_ms != 0 ? now_ms : last_now_ms_);
         if (renewing ||
             (er->code != proto::ErrorCode::NoCredential && (er->code != proto::ErrorCode::RateLimit || stopped_turn))) {
