@@ -665,6 +665,43 @@ void test_swap_over_control() {
     fs::remove_all(home);
 }
 
+// Same core, two versions of the same application. A window which takes 2.6 seconds
+// to load on a busy desktop should still be accepted. Check the fallback first, so
+// a rejected healthy build is distinguishable from a failed automatic rollback.
+void test_update_day(const std::string& scenario) {
+    const auto home = control_test_directory("nxdu-");
+    Root r(home, DAY_A);
+    const std::string config = "heartbeat_timeout_ms 30000\nprobation_ms 3000\n";
+    CHECK_OK(platform::durable_replace(r.root + "/config", config.data(), config.size()));
+    {
+        Daemon d(r);
+        if (!await_status(r, d, "phase=running last_good=" + r.app_id)) return;
+        const Ran placed = run_cli({"place-app", "--root", r.root, "--app", DAY_B, "--sign-seeds", kSeeds}, r.env);
+        const std::string b = placed.out.substr(0, placed.out.find('\n'));
+        CHECK(placed.code == 0 && !b.empty() && b != r.app_id);
+        CHECK_OK(platform::durable_replace(r.root + "/day-" + b, scenario.data(), scenario.size()));
+        const Ran swap = run_cli({"swap", r.root, b}, r.env);
+        std::printf("update %s returned %d, %s\n", scenario.c_str(), swap.code, swap.out.c_str());
+        if (scenario == "dies") {
+            if (!await_status(r, d, "phase=probation")) return;
+            CHECK_OK(platform::durable_replace(r.root + "/end-day-window", "x", 1));
+        }
+        std::string status;
+        CHECK(wait_for(20000, [&] {
+            status = r.status();
+            return field(status, "daemon").find("phase=running") != std::string::npos &&
+                   (field(status, "app.last_good") == b || status.find("shun " + b) != std::string::npos);
+        }));
+        std::printf("update %s settled\n%s\n", scenario.c_str(), status.c_str());
+        const bool back = field(status, "app.last_good") == r.app_id;
+        CHECK(d.running());
+        if (back) CHECK(status.find("shun " + b) != std::string::npos);
+        CHECK(back == (scenario == "nohello" || scenario == "silent" || scenario == "dies"));
+        CHECK(d.stop() == 0);
+    }
+    fs::remove_all(home);
+}
+
 // An unreadable record (both slots bad): the daemon shows rescue and stays up; `core reset-record` moves the record
 // aside (its bytes kept) and the daemon reads it again; the next `core place-app` is swapped in by the daemon.
 void test_reset_record() {
@@ -968,6 +1005,7 @@ int main(int argc, char** argv) {
         return std::getchar() == 'g' && std::getchar() == 'o' && std::getchar() == '\n' ? 0 : 1;
     }
 #endif
+    if (which == "normal" || which == "nohello" || which == "silent" || which == "dies" || which == "slow") test_update_day(which);
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
