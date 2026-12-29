@@ -683,6 +683,12 @@ private:
     drivers::Status close_session(const std::string& sid);
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
+    // limit_moves.cpp: what each session that a limit stopped goes on on. False: there is nothing for it.
+    void settle_limits(std::uint64_t now_ms);
+    bool go_to_account(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms);
+    bool go_to_model(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms);
+    [[nodiscard]] std::string ask_after_limit(const char* fn, const std::string& fields) const;
+    [[nodiscard]] bool signed_in_here(const drivers::SessionConfig& cfg) const;
     // At open: a close the server went in the middle of is finished, and a session whose account its AI no longer has,
     // or that nothing here can run, goes to its AI's own.
     drivers::Status settle_closed_sessions();

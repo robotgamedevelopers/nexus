@@ -36,6 +36,15 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = "waiting for the person's prompt: " + sid;
         return out;
     }
+    // At a limit: while the server chooses what the session goes on on, everything waits. With nothing to choose, another
+    // AI's new message is what may have changed (app/drivers/limit_moves.cpp); a timer of the AI's own is not.
+    using Waits = drivers::SessionSnapshot::Limit::Waits;
+    const bool left = snap->limit.waits == Waits::Left;
+    if (snap->limit.chooses() || (left && !req.peer_mail && !req.includes_unknown_peer)) {
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "held at a usage limit: " + sid;
+        return out;
+    }
     const bool replay = req.replay_order != 0;
     // Startup restores work the driver already owned. Its queue commit does not
     // start a driver or write a prompt. Credit checks still gate the later drain.
@@ -53,7 +62,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const bool held_start = !running && (snap->starts_held || drivers_.start_is_refused(sid));
     // A person who lifted a stop still goes before the replay. Starting the
     // driver for that queue leaves both in place and cannot steer past either.
-    const bool person_waits = !replay && snap->open_turn == 0 && !snap->queue.empty() &&
+    const bool person_waits = !replay && !left && snap->open_turn == 0 && !snap->queue.empty() &&
                               !snap->queue.front().is_peer && !snap->queue.front().is_wake;
     // A person's prompt can also lead an unranked peer delivery already owned by the queue.
     // Fresh mail may retry a start for that delivery without retrying an ordinary person-only queue.

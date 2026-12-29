@@ -569,6 +569,7 @@ private:
         std::optional<std::uint64_t> resets_at;
     };
     std::optional<ClaudeRejected> claude_rejected_;
+    std::optional<ClaudeRejected> claude_limit_said_;   // by the words of its error message
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;

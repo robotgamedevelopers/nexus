@@ -111,6 +111,8 @@ def _account_command(words, state, config):
         return [{"do": "command_ran", "remember": True}] + open_picker("account")
     accounts = [a for a in state["accounts"] if usable(a)]
     name = _account_named(accounts, words[1])
+    if name == None and words[1].lower() == "auto":
+        name = "!auto"      # the server's to choose again (scripts/policy/account_choice.star)
     if name == None:
         known = fill(ACCOUNTS_KNOWN, names = ", ".join([shown_as(a) for a in accounts])) if accounts else ACCOUNTS_NONE
         return [_notice(fill(NO_SUCH_ACCOUNT, name = words[1], known = known))]
@@ -601,6 +603,8 @@ def test_the_commands_that_open_a_picker():
             fail("with no picker to open, " + text + " goes to the server")
     if do("Enter", "/account B@Example.com") != [{"do": "command_ran", "remember": True}, {"do": "set_account", "name": "b"}]:
         fail("/account takes the email in any case")
+    if do("Enter", "/account auto")[1:] != [{"do": "set_account", "name": "!auto"}]:
+        fail("/account auto leaves the account to the server")
     for text, more, said in [
         ("/account nobody", {}, "No account nobody here. Accounts: Work, b@example.com, work"),
         ("/account WORK", {}, "No account WORK here. Accounts: Work, b@example.com, work"),   # two are called that

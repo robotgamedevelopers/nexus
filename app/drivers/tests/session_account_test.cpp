@@ -154,13 +154,16 @@ void test_lifts_the_limit() {
         r.say(kOut);
         r.say(kFailed);
         if (!before) {
-            CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+            CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 2);     // what it cut, and "two"
             r.choose("home");
         } else {
             r.poll();
         }
         CHECK(!r.snap().credits.out() && !r.snap().last_turn_errored && !r.snap().driver_down);
-        CHECK(r.snap().open_turn == 2 && r.snap().queue.empty() && r.snap().config.account == "home");
+        CHECK(r.snap().open_turn == 2 && r.snap().queue.size() == 1 && r.snap().config.account == "home");
+        CHECK(r.lines.back().find("Continue the unfinished request below") != std::string::npos);
+        r.say(kResult);
+        CHECK(r.snap().open_turn == 3 && r.snap().queue.empty() && r.lines.back().find("two") != std::string::npos);
     }
 }
 

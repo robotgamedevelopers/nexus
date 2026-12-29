@@ -72,4 +72,11 @@ std::optional<proto::Error> muse_account_answer(std::string_view method, const J
                                                 std::optional<std::uint64_t> turn);
 std::optional<proto::Error> grok_billing_answer(const JsonValue& reply, std::optional<std::uint64_t> turn);
 
+// Whether Claude's words for a refused turn say that the model in use is out, and not the account (v1
+// drivers/claude/src/driver.ts:2730-2739): "You've reached your Fable limit", "You're out of usage credits. Switch to
+// another model to continue."
+bool names_a_models_limit(std::string_view said);
+// Which limit Claude's words beside its error "rate_limit" name: a model's, the account's, or neither (the same lines).
+proto::ErrorCode claude_limit_named(std::string_view said);
+
 } // namespace nexus::app::drivers

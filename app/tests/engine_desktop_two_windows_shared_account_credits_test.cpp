@@ -184,15 +184,17 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
     unsigned beta_queued_sends = 0;
 
     test::PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat == "alpha") {
-            if (line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
                 ++alpha_t1_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wsc-a1"}}})",
                     test::make_text_delta(kAlphaTurn1Partial),
                 };
             }
-            if (line.find("Credits have reset") != std::string_view::npos || line.find("Automated wake: account credits restored") != std::string_view::npos) {
+            if (goes_on) {
                 ++alpha_wake_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wsc-aw"}}})",
@@ -203,7 +205,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
                         kAlphaWakeReply + R"("})",
                 };
             }
-            if (line.find(kAlphaTurn2Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kAlphaTurn2Prompt) != std::string_view::npos) {
                 ++alpha_t2_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wsc-a2"}}})",
@@ -212,14 +214,14 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
             }
         }
         if (seat == "beta") {
-            if (line.find(kBetaTurn1Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kBetaTurn1Prompt) != std::string_view::npos) {
                 ++beta_t1_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wsc-b1"}}})",
                     test::make_text_delta(kBetaTurn1Partial),
                 };
             }
-            if (line.find("Credits have reset") != std::string_view::npos || line.find("Automated wake: account credits restored") != std::string_view::npos) {
+            if (goes_on) {
                 ++beta_wake_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wsc-bw"}}})",
@@ -230,7 +232,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
                         kBetaWakeReply + R"("})",
                 };
             }
-            if (line.find(kBetaQueuedPrompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kBetaQueuedPrompt) != std::string_view::npos) {
                 ++beta_queued_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wsc-bq"}}})",
@@ -402,7 +404,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
                           const auto bb_b = win_b.banner_for(beta_id);
                           return adrv && adrv->open_turn == 0 && adrv->credits.out() && adrv->driver_down &&
                                  bdrv && bdrv->open_turn == 0 && bdrv->credits.out() && bdrv->driver_down &&
-                                 bdrv->queue.size() == 1u && bdrv->queue.front().text == kBetaQueuedPrompt &&
+                                 bdrv->queue.size() == 2u && bdrv->queue.back().text == kBetaQueuedPrompt &&
                                  sa_a && sa_a->credits_out && sa_a->driver_down && sa_a->has_terminal_error &&
                                  sa_b && sa_b->credits_out && sa_b->driver_down && sa_b->has_terminal_error &&
                                  sb_a && sb_a->credits_out && sb_a->driver_down && sb_a->has_terminal_error &&
@@ -442,7 +444,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
             const auto* adrv = server.drivers().session(alpha_sid);
             const auto* bdrv = server.drivers().session(beta_sid);
             test::require(adrv && adrv->credits.out() && bdrv && bdrv->credits.out() &&
-                              bdrv->queue.size() == 1u && bdrv->queue.front().text == kBetaQueuedPrompt &&
+                              bdrv->queue.size() == 2u && bdrv->queue.back().text == kBetaQueuedPrompt &&
                               alpha_wake_sends == 0u && beta_wake_sends == 0u && beta_queued_sends == 0u &&
                               host.spawned_specs().size() == 2u,
                           "Phase 2: both alpha and beta stayed held right up to resetsAt");

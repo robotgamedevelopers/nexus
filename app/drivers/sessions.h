@@ -170,6 +170,9 @@ struct SessionSnapshot {
             p.goes_on = true;
             return p;
         }
+        // The request of a turn that a limit ended (limit_moves.cpp): the AI goes on with it where it was cut. One of the
+        // harness's own, or nexus's word to go on, says so by itself.
+        bool unfinished = false;
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
@@ -179,6 +182,9 @@ struct SessionSnapshot {
     std::optional<QueuedPrompt> deferred_person_prompt;
     // An accepted self timer or queue-owned peer prompt without a bus attempt waits here before its first write.
     std::optional<QueuedPrompt> deferred_bus_prompt;
+    // The same words once written: what the open turn was asked, for a limit that refuses it. Never beside one that is
+    // still deferred, which becomes this at its write; meaningless with no turn open.
+    std::optional<QueuedPrompt> turn_request;
     std::uint64_t deferred_write_turn = 0;
     bool deferred_write_is_self_timer = false;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
@@ -297,6 +303,23 @@ struct SessionSnapshot {
         bool api_billed = false;
     };
     std::optional<NextAccount> next_account;
+    // The person named the session's account: a limit does not move it (v1 SessionInfo::autoAccount, the other way round).
+    bool account_pinned = false;
+    // A limit ended the turn (limit_moves.cpp): its request is first in the queue, and no turn opens meanwhile.
+    struct Limit {
+        enum class Waits : std::uint8_t {
+            No,
+            Account,    // for the server to choose another account
+            Model,      // for the server to choose another model
+            Left,       // for the person, an account, the reset or another AI's new message: there was nothing to choose
+        } waits = Waits::No;
+        bool of_model = false;              // the model's limit, not the account's
+        bool request = false;               // the queue's first is what the limit cut: none for a limit of no turn
+        bool model_switched = false;        // for this request, once
+        std::vector<std::string> tried;     // the accounts that refused this request
+        bool chooses() const { return waits == Waits::Account || waits == Waits::Model; }
+        bool idle() const { return waits == Waits::No && !model_switched && tried.empty(); }
+    } limit;
     std::string account_request;    // the request that last chose an account: one done again changes nothing
     // Closed by the person (session_account.cpp): nothing starts its driver until it is loaded.
     bool closed = false;
@@ -747,8 +770,24 @@ public:
         std::string request;    // whose choice it is: the same one again changes nothing
         bool at_open = false;   // the server is opening: nothing is sent yet
         std::size_t email_end = 0;  // where the account's email ends in the notice; 0: it names none
+        bool after_limit = false;   // the server's move from an account that is out, not the person's choice
+        std::optional<bool> pinned{};   // whether it stays there at a limit from now on; none: as before
     };
     Status set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms = 0);
+
+    // limit_moves.cpp. With a chooser, a session at a limit waits for it to say what it goes on on; without one it is left.
+    void set_limit_chooser(bool there) { limit_chooser_ = there; }
+    [[nodiscard]] std::vector<std::string> limits_to_choose() const;
+    // Whether the account's last limit, in any session, gave no reset time and is less than `for_ms` old. In memory alone,
+    // as in v1: a refused request keeps the accounts it has tried, so one tried again after a restart is tried once.
+    [[nodiscard]] bool refused_lately(const std::string& account, std::uint64_t now_ms, std::uint64_t for_ms) const;
+    // The session's model becomes `model` by the server's choice, its line in the same commit, and its request goes on.
+    Status switch_model_after_limit(const std::string& session_id, const std::string& model, const std::string& notice,
+                                    std::uint64_t now_ms);
+    // Whether a limit leaves the session on its account: the person named it.
+    Status pin_account(const std::string& session_id, bool pinned);
+    // Nothing to go on on: the request stays first in the queue, for release_limit.
+    Status leave_at_limit(const std::string& session_id);
 
     // The person's goal for the session, or none with an empty text (goal_command.cpp): a command to a harness that holds
     // goals itself, which then says that it does; for any other, the text goes now and again every `remind_ms`.
@@ -1252,6 +1291,11 @@ private:
     Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
+    void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
+    static bool release_limit(SessionSnapshot& snap);
+    bool only_fable_is_out(const Runtime& rt) const;
+    void note_refused(const Runtime& rt, const proto::Error& limit, std::uint64_t now_ms);
+    static void owe_whole_summary(SessionSnapshot& snap);     // session_account.cpp: what came after the request too
     bool requeue_deferred_person_prompt(Runtime& rt);
     bool requeue_deferred_bus_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.
@@ -1371,8 +1415,12 @@ private:
                                           const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms, std::uint64_t* uncertain_steer = nullptr);
     // Which of nexus's own words go in front of a prompt.
+    static constexpr std::string_view kUnfinished =
+        "[nexus: Continue the unfinished request below from the point where the provider stopped. Use the recorded replies "
+        "and tool activity as progress. Check the current workspace or external state before repeating any operation whose "
+        "outcome is uncertain. Do not repeat completed work.]\n\n";
     struct TurnWords {
-        bool ended_work = false, returned = false, summary = false;
+        bool ended_work = false, returned = false, summary = false, unfinished = false;
     };
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
     HarnessLaunchOptions launch_options(const SessionConfig& config, const std::string& resume, bool admin) const;
@@ -1556,6 +1604,8 @@ private:
     std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
+    bool limit_chooser_ = false;
+    std::map<std::string, std::uint64_t> refused_ms_;       // when an account was refused with no reset time given
     std::string usage_report_of(const SessionSnapshot& s, const std::string& account, Harness harness) const;
     std::uint64_t usage_cards_ = 0;  // the number of the last usage card
     UsageBook usage_book_; // usage per account, in memory and in the store (usage_book.h)
