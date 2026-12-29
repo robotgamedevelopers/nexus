@@ -4,6 +4,7 @@
 // told, or told twice.
 //
 // Unit test: no real time (the bus clock is the test's), no sockets (synthetic seat endpoints), no processes.
+#include "app/sync/prompt_outbox.h"
 #include "app/tests/claude_token_fixture.h"
 #include "app/tests/v1_tool_fields.h"
 #include "app/drivers/json.h"
@@ -12,14 +13,18 @@
 #include "app/broker/json.h"
 #include "app/drivers/startup_text.h"
 #include "app/engine/engine.h"
+#include "app/engine/secret_service.h"
 #include "core/platform/platform.h"
+#include "app/store/fs.h"
 #include "tests/check.h"
+#include "../../core/tests/cases.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -78,6 +83,7 @@ struct Rig {
     fs::path root = fs::absolute("engine-tools");
     TestClock clock;
     drivers::MockProcessHost host;
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     engine::EngineConfig cfg;
     std::uint64_t emma = 0, rowan = 0;  // each AI's conversation
 
@@ -97,6 +103,7 @@ struct Rig {
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
         cfg.driver_process_host_override = &host;
+        cfg.store_fs_override = &disk;
         cfg.async_jobs_manual_executor = true;
     }
     ~Rig() { (void)cp::remove_tree(root.string()); }
@@ -183,6 +190,12 @@ void test_tools_from_a_session() {
     const std::string health = rig.call(eng, rig.rowan, "nexus_health", {});
     CHECK(has(health, "Tools: up (this call came over them).\nBus: delivering; 2 messages waiting for this turn.\n"));  // emma's second and her sub-agent's
     CHECK(has(health, "Sub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."));
+    // A shell Claude runs in the background is a program, not a sub-agent (v1 driver.ts:887-891).
+    rig.host.enqueue_stdout_all(
+        R"({"type":"system","subtype":"task_started","task_type":"local_bash","task_id":"b1","is_backgrounded":true,"description":"make"})");
+    CHECK(eng.drivers().poll_session(std::to_string(rig.rowan), 0, rig.clock.now).is_ok());
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}),
+              "Sub-agents: none running, and 1 background program; at most 1024 at once.\nMeter: "));
     const std::string child = rig.call(eng, rig.rowan, "nexus_health", {}, true);
     CHECK(has(child, "\nBus: delivering; "));  // its AI's
     const std::string outside = text_of(eng.handle_rpc("rowan", request("nexus_health", {})));
@@ -226,6 +239,31 @@ std::size_t tells(engine::UnifiedServerEngine& eng) {
         ++n;
     }
     return n;
+}
+
+// v1 tools/secrets/mcp.go names: the AI's own secrets by name, never a value, never another AI's, and never the login or
+// the keys that lie beside them; an empty vault reads as empty.
+void test_an_ai_is_told_the_names_of_its_own_secrets() {
+    Rig rig;
+    rig.place("build-7", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const auto names = [&](std::uint64_t from) { return rig.call(eng, from, "nexus_secrets", {{"action", "names"}}); };
+    CHECK(names(rig.emma).rfind("None. The vault this session reads, AI emma's, holds no secret.", 0) == 0);
+    for (const char* name : {"FIRST_KEY", "SECOND_KEY"}) {
+        nexus::app::signin::PrivateAction set;
+        set.kind = nexus::app::signin::PrivateActionKind::VaultSet;
+        set.session = rig.emma;
+        set.ai = "emma";
+        set.account = "fixture";
+        set.name = name;
+        set.secret = nexus::app::signin::SecretValue("a-made-up-value");
+        nexus::app::signin::SecretValue reply;
+        CHECK(eng.secrets()->vault_page(set, reply).empty());
+    }
+    CHECK(names(rig.emma) == "FIRST_KEY\nSECOND_KEY");
+    CHECK(names(rig.rowan).rfind("None. The vault this session reads, AI rowan's, holds no secret.", 0) == 0);
 }
 
 void test_a_fixed_rough_edge_is_told_once() {
@@ -341,7 +379,11 @@ void test_every_field_v1_had_reaches_its_handler() {
                 continue;
             }
             // nexus_ssh's vaultJob, secret and login come with their handler (row 5.4).
-            const bool same = broker::dump_json(*tool.find("inputSchema")) == broker::dump_json(*old->find("inputSchema"));
+            // {default} stands for the tool's own bound in that file, and v1 never published it (served.py).
+            std::string shape = broker::dump_json(*old->find("inputSchema"));
+            if (const auto at = shape.find("{default}"); at != std::string::npos) shape.replace(at, 9, "10800");
+            const bool same = broker::dump_json(*tool.find("inputSchema")) == shape;
+            CHECK(!has(broker::dump_json(tool), "{default}"));
             if (!same && name != "nexus_ssh") {
                 std::fprintf(stderr, "%s has another schema than v1's; missing: %s\n", name.c_str(),
                              nexus::app::test::fields_missing(*tool.find("inputSchema"), *old->find("inputSchema")).c_str());
@@ -349,9 +391,9 @@ void test_every_field_v1_had_reaches_its_handler() {
             }
         }
     }
-    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), the secret
-    // dialog (a row of its own), and tools.json's form for a peer, which was never a tool.
-    const std::set<std::string> absent = {"project_shell", "nexus_ask_secret", "nexus_child_batch", "nexus_bus_send.peer",
+    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), and
+    // tools.json's form for a peer, which was never a tool.
+    const std::set<std::string> absent = {"project_shell", "nexus_child_batch", "nexus_bus_send.peer",
                                           "nexus_board"};
     for (const auto& tool : had.object_val) {
         if (offered.count(tool.first) + absent.count(tool.first) != 1u) {
@@ -765,9 +807,14 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
         CHECK(eng.owned_ledger().declare("emma", "a run v1 knew of", "", "", before).ok());
         const std::string said = rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "bench on another machine"},
                                                                        {"until", "+2h"}, {"how_to_stop", "kill 77"}});
-        CHECK(has(said, "Declared own-2: bench on another machine"));
+        CHECK(has(said, "Declared own-2: bench on another machine. It stays on your ledger, across restarts, until you release it "
+                        "(nexus_own release own-2); at "));
+        CHECK(has(said, " your next turn asks you about it."));
+        CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "too far"}, {"until", "+169h"}}),
+                  "Give until as +<n>m or +<n>h from now"));
         first = rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}});
-        CHECK(has(first, "own-1: a run v1 knew of") && has(first, "own-2: bench") && has(first, "[stop: kill 77]"));
+        CHECK(has(first, "own-1: a run v1 knew of") && has(first, "own-2: bench") && has(first, "To stop: kill 77. Its state now: unknown to nexus") &&
+              has(first, "[nexus: your ledger]\nWhat you left running:\n- own-1") && !has(first, "Nothing is in flight"));
         CHECK(!has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "list"}}), "own-2"));
         eng.close();
     }
@@ -775,9 +822,9 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
     CHECK(eng.open().ok());
     rig.sessions(eng);
     const std::string again = rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}});
-    CHECK(has(again, "own-1: a run v1 knew of") && has(again, "own-2: bench") && has(again, "[stop: kill 77]"));
+    CHECK(has(again, "own-1: a run v1 knew of") && has(again, "own-2: bench") && has(again, "To stop: kill 77."));
     CHECK(has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "No declaration own-2 of yours"));
-    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "Released own-2"));
+    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "Released own-2: bench on another machine."));
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "next"}}), "Declared own-3"));
     nexus::app::jobs::OwnedEntry claim;  // nexus's own claim for the AI is seen, not the AI's to take back
     CHECK(eng.owned_ledger().declare("emma", "a sprint card", "", "", claim, "sprint").ok());
@@ -793,6 +840,139 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "still room"}}), "Declared own-"));
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", claim.id}}), "a claim nexus made for you"));
     eng.close();
+}
+
+// nexus_own list names the AI's other conversations: one at work as what it left running, one idle with its state (v1
+// src/sync/hub.cpp:6120-6143, 6158-6174); an AI is never told of another's.
+void test_the_ledger_names_the_ais_other_conversations() {
+    Rig rig;
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    drivers::SessionConfig second = eng.drivers().session(std::to_string(rig.emma))->config;
+    second.session_id = "71";
+    CHECK(eng.drivers().create_or_update_session(second).is_ok());
+    const auto ledger = [&](std::uint64_t from) { return rig.call(eng, from, "nexus_own", {{"action", "list"}}); };
+    CHECK(ledger(rig.emma) == "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty.");  // it never had a turn
+    CHECK(eng.drivers().submit_prompt("71", "build it").is_ok());
+    CHECK(has(ledger(rig.emma), "\nWhat you left running:\n- your conversation 71 is working\nYour presence: on duty."));
+    CHECK(!has(ledger(rig.rowan), "conversation 71"));
+    rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"built","session_id":"v-71"})");
+    CHECK(eng.drivers().poll_session("71", 0, rig.clock.now).is_ok());
+    CHECK(eng.drivers().session("71")->open_turn == 0);
+    const std::string idle = ledger(rig.emma);
+    CHECK(has(idle, "\nYour other conversations, not working now:\n- your conversation 71"));
+    CHECK(has(idle, ": idle, no turn open. nexus started nothing there for you\nNothing is in flight."));
+    eng.close();
+}
+
+// The AI's next turn asks about what it declared once its until time has passed, once (v1 src/sync/hub.cpp:6259-6266).
+void test_a_declaration_past_its_time_is_asked_about() {
+    Rig rig;
+    std::vector<std::string> given;
+    rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        given.emplace_back(line);
+        return {};
+    });
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const std::string sid = std::to_string(rig.emma);
+    const auto answered = [&] {
+        rig.host.enqueue_stdout_all(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"done"}]}})");
+        rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"v-1"})");
+        for (int i = 0; i < 3; ++i) (void)eng.tick_bus();
+        CHECK(eng.drivers().session(sid)->open_turn == 0);
+    };
+    const auto asked = [&] {
+        std::size_t n = 0;
+        for (const auto& line : given) n += has(line, "own-1 (a run) is past its until time, ") ? 1u : 0u;
+        return n;
+    };
+    CHECK(eng.drivers().submit_prompt(sid, "hello").is_ok());
+    answered();
+    const auto send = [&](const char* subject) {
+        (void)rig.call(eng, rig.rowan, "nexus_bus_send", {{"to", "emma"}, {"subject", subject}, {"body", "b"}});
+        (void)eng.tick_bus();
+    };
+    send("early");
+    CHECK(asked() == 0u);
+    answered();
+    // The ledger's clock is the machine's: a declaration as the store has one whose time has passed.
+    nexus::app::jobs::OwnedEntry run;
+    run.id = "own-1";
+    run.owner = "emma";
+    run.what = "a run";
+    run.declared_unix = 1'600'000'000;
+    run.until_unix = 1'600'000'060;
+    CHECK(engine::A2OwnedStore(eng.store()).upsert(run).ok() && eng.owned_ledger().load().ok());
+    send("late");
+    CHECK(asked() == 1u);
+    answered();
+    send("later");
+    CHECK(asked() == 1u);
+    eng.close();
+}
+
+// The name an AI gives its session is the one the window's menu shows (sync kKindSessionName), and is there after a restart; a
+// session with none is listed by the first words of its first prompt (v1 src/sync/hub.cpp:943-955, tab_sessions.cpp:86-103).
+void test_a_sessions_name_is_kept() {
+    Rig rig;
+    const auto shown = [&](engine::UnifiedServerEngine& eng) { return rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "show sessions"}}); };
+    {
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        rig.sessions(eng);
+        CHECK(has(shown(eng), "\temma\tnew session\t"));
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "name"}, {"text", "Night Build"}}) ==
+              "This session is named \"night build\": its AI's session menu shows it.");
+        CHECK(nexus::app::sync::read_session_name(eng.store(), std::to_string(rig.emma)) == "night build");
+        CHECK(has(shown(eng), "\temma\tnight build\tnexus-emma-"));
+        eng.close();
+    }
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    CHECK(has(shown(eng), "\temma\tnight build\tnexus-emma-"));
+    eng.close();
+}
+
+// Whether a listed tool is v1.0.80's, word for word and field for field, but for what is agreed here. The comparison is
+// Stella's (app/tests/days/tool_day.py).
+bool says_and_takes_v1s(const broker::JsonValue& tool, const broker::JsonValue* v1) {
+    // What v2 does not do yet, said after v1's words.
+    static const std::map<std::string, std::string> less = {
+        {"nexus_sprint", " In v2 show and queue are not summed up yet, with full or without, and --repo takes no directory."},
+        {"nexus_reserve", " Not served in v2 yet: every call is refused."},
+        {"nexus_config", " Not served in v2 yet: use nexus_registry."},
+        {"nexus_sandbox", " In v2 only the admin AI can use it so far. Your own shell is already held by your wall; for code you do not trust, ask the admin AI."},
+        {"nexus_tools", " The catalog and manuals are v1's; in v2 nexus_reserve and nexus_config are not served yet."},
+        {"nexus_secrets", " In v2 exec is for the admin AI and its children alone."},
+        {"nexus_bus_send", " In v2 an AI outside nexus, and all of an AI's tabs at once, are not reached yet."},
+        {"nexus_bus_status", " In v2 no AI outside nexus is listed."},
+    };
+    std::string name, said, was;
+    if (v1 == nullptr || !tool.get_string("name", name) || !tool.get_string("description", said) ||
+        !v1->get_string("description", was) || tool.find("inputSchema") == nullptr) {
+        return false;
+    }
+    if (const auto more = less.find(name); more != less.end()) was += more->second;
+    if (name == "nexus_ui") {  // v2 keeps the person's layer in its store: there is no file to delete
+        const std::string end = "undo, or deleting ~/.nexus/client/ui-layer.json, restores the defaults.";
+        const auto at = was.find(end);
+        if (at == std::string::npos) return false;
+        was.replace(at, end.size(), "Use unset to restore a setting to its default, or undo to revert the last change.");
+    }
+    std::string shape = broker::dump_json(*v1->find("inputSchema"));  // v1's served.py fills {default} in
+    if (const auto at = shape.find("{default}"); at != std::string::npos) shape.replace(at, 9, "10800");
+    if (name == "nexus_child_batch") {  // v2 takes a submit of any length (v1 #2128)
+        const std::string most = "\"maxItems\":256,";
+        const auto at = shape.find(most);
+        if (at == std::string::npos) return false;
+        shape.erase(at, most.size());
+    }
+    // nexus_ssh's vaultJob and secret come with their handler (row 5.4).
+    return said == was && (name == "nexus_ssh" || broker::dump_json(*tool.find("inputSchema")) == shape);
 }
 
 // Each harness's own list against v1.0.80's (drivers/rpc/nexus_rpc/project_tools.py listed_tools, drivers/claude/src/driver.ts
@@ -827,7 +1007,7 @@ void test_each_harness_is_offered_v1s_tools() {
         const auto started = eng.drivers().start_driver(s.session_id);
         if (!started.is_ok()) std::fprintf(stderr, "%s did not start: %s\n", name.c_str(), started.message().c_str());
         CHECK(started.is_ok());
-        const std::string said = eng.seat_endpoints()->send_virtual_request("71", false, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+        const std::string said = eng.seat_endpoints()->send_virtual_request("71", false, R"({"jsonrpc":"2.0","id":9001,"method":"tools/list"})");
         broker::JsonValue list;
         CHECK(broker::parse_json(said, list, why, false, 4u << 20));
         std::set<std::string> offered;
@@ -836,7 +1016,22 @@ void test_each_harness_is_offered_v1s_tools() {
                 std::string tool_name;
                 (void)tool.get_string("name", tool_name);
                 CHECK(offered.insert(tool_name).second);
+                if (!says_and_takes_v1s(tool, had.find(tool_name))) {
+                    std::fprintf(stderr, "%s: %s differs from v1's\n", name.c_str(), tool_name.c_str());
+                    CHECK(false);
+                }
             }
+        }
+        if (harness == H::Grok) {
+            // Its batch, from the tool call to a worker and back (v1 driver.py grok_batch).
+            CHECK(has(rig.call(eng, 71, "nexus_child_batch", {{"action", "status"}}), "Tasks: none"));
+            const std::string submit = R"({"jsonrpc":"2.0","id":9002,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"submit","tasks":[{"id":"one","prompt":"work"}]}}})";
+            CHECK(has(text_of(eng.seat_endpoints()->send_virtual_request("71", false, submit)), "1 accepted, 0 refused"));
+            CHECK(rig.host.spawned_specs().size() == 2);
+            CHECK(has(rig.call(eng, 71, "nexus_health", {}), "\nGrok batch: depth 1; batch 1/1024 active"));
+            CHECK(has(rig.call(eng, 71, "nexus_board", {{"action", "board"}}), "No board action ran. Use nexus_project__nexus_bus_status"));
+            CHECK(!has(eng.seat_endpoints()->send_virtual_request("71", true, R"({"jsonrpc":"2.0","id":9003,"method":"tools/list"})"),
+                       "nexus_child_batch"));  // depth 1: a worker is not offered it
         }
         std::set<std::string> v1;
         for (const auto& tool : had.object_val) v1.insert(tool.first);
@@ -844,10 +1039,6 @@ void test_each_harness_is_offered_v1s_tools() {
         if (!drivers::uses_project_shell(harness)) v1.erase("project_shell");
         if (harness != H::Grok) v1.erase("nexus_child_batch");
         if (harness != H::Grok) v1.erase("nexus_board");  // v1's words for a Grok that misspells nexus_bus_status
-        for (const char* missing : {"nexus_ask_secret", "nexus_child_batch", "nexus_board"}) {
-            CHECK(offered.count(missing) == 0u);
-            v1.erase(missing);
-        }
         for (const std::string& t : v1) {
             if (offered.count(t) == 0u) std::fprintf(stderr, "%s is not offered %s\n", name.c_str(), t.c_str());
         }
@@ -862,17 +1053,24 @@ void test_each_harness_is_offered_v1s_tools() {
 
 }  // namespace
 
-int main() {
-    test_a_closed_tab_is_no_choice();
-    test_the_boards_files_are_the_ais_own();
-    test_what_an_ai_declared_is_there_after_a_restart();
-    test_each_harness_is_offered_v1s_tools();
-    test_every_field_v1_had_reaches_its_handler();
-    test_tools_from_a_session();
-    test_a_message_the_harness_has_not_taken();
-    test_antigravity_steer_taken_when_p0_ends();
-    test_rpc_steers_delivered_at_ack_on_codex_muse_and_grok();
-    test_a_fixed_rough_edge_is_told_once();
-    test_a_build_that_stops_an_ai_is_asked_about();
+int main(int argc, char** argv) {
+    const int asked = cases::run(argc, argv, {
+        {"a_closed_tab_is_no_choice", test_a_closed_tab_is_no_choice},
+        {"the_boards_files_are_the_ais_own", test_the_boards_files_are_the_ais_own},
+        {"what_an_ai_declared_is_there_after_a_restart", test_what_an_ai_declared_is_there_after_a_restart},
+        {"the_ledger_names_the_ais_other_conversations", test_the_ledger_names_the_ais_other_conversations},
+        {"a_sessions_name_is_kept", test_a_sessions_name_is_kept},
+        {"a_declaration_past_its_time_is_asked_about", test_a_declaration_past_its_time_is_asked_about},
+        {"each_harness_is_offered_v1s_tools", test_each_harness_is_offered_v1s_tools},
+        {"every_field_v1_had_reaches_its_handler", test_every_field_v1_had_reaches_its_handler},
+        {"tools_from_a_session", test_tools_from_a_session},
+        {"a_message_the_harness_has_not_taken", test_a_message_the_harness_has_not_taken},
+        {"antigravity_steer_taken_when_p0_ends", test_antigravity_steer_taken_when_p0_ends},
+        {"rpc_steers_delivered_at_ack_on_codex_muse_and_grok", test_rpc_steers_delivered_at_ack_on_codex_muse_and_grok},
+        {"an_ai_is_told_the_names_of_its_own_secrets", test_an_ai_is_told_the_names_of_its_own_secrets},
+        {"a_fixed_rough_edge_is_told_once", test_a_fixed_rough_edge_is_told_once},
+        {"a_build_that_stops_an_ai_is_asked_about", test_a_build_that_stops_an_ai_is_asked_about},
+    });
+    if (asked != 0) return asked;
     return check::finish("app_engine_tools_test");
 }

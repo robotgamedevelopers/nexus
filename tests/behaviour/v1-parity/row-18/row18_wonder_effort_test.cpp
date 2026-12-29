@@ -101,6 +101,15 @@ void check_child_runs(const fs::path& dir) {
     }
 }
 
+// v1's words, less the ones that send a sub-agent to nexus_reserve: v2 refuses every call of it ("not in v2 yet"), so its
+// note does not name it. They go back with the tool, and this with them.
+std::string without_reserve(std::string v1) {
+    const std::string clause = " and run work on a bench with mcp__nexus__nexus_reserve";
+    const auto at = v1.find(clause);
+    SETUP(at != std::string::npos, "v1's note names nexus_reserve");
+    return v1.erase(at, clause.size());
+}
+
 void check_room(const fs::path& dir) {
 #if defined(_WIN32)
     report(true, "room (skipped on Windows: write_muse_room is POSIX-only)");
@@ -122,6 +131,7 @@ void check_room(const fs::path& dir) {
             report(false, "room/" + name + ".md", "not written");
             continue;
         }
+        want = without_reserve(want);
         report(got == want, "room/" + name + ".md", "differs from v1:\n--- v1\n" + want + "--- v2\n" + got);
     }
     std::error_code ec;
@@ -146,6 +156,7 @@ void check_role_table(const fs::path& dir) {
 void check_instructions(const fs::path& dir) {
     std::string want;
     SETUP(read_file(dir / "subagent_instructions.txt", want), "instructions: fixture missing");
+    want = without_reserve(want);
     const std::string got = muse_subagent_instructions();
     report(got == want, "instructions/exact", "differs from v1:\n--- v1\n" + want + "\n--- v2\n" + got);
     report(got.find("wonder: muse-wonder-1.0, medium") != std::string::npos, "instructions/wonder-medium");

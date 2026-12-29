@@ -5,6 +5,7 @@
 
 #include <string>
 
+#include "app/broker/ledger_view.h"
 #include "app/broker/json.h"
 #include "app/broker/ssh_github.h"
 #include "app/broker/traits.h"
@@ -53,7 +54,8 @@ public:
     virtual ~PeerBusHost() = default;
     virtual DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
                                  const std::string& subject, const std::string& body, const std::string& reply_to) = 0;
-    virtual DutyAnswer peer_ledger(const CallerContext& caller) = 0;
+    // What the bus and the session manager know is in flight for the caller, for nexus_own list. Not ok: the refusal.
+    virtual DutyAnswer peer_ledger(const CallerContext& caller, LedgerView& out) = 0;
     // delivery, who, pending, show agents, show codex-agents, show codex-wake, status, notify.
     virtual DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) = 0;
 };

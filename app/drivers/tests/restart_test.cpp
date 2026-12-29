@@ -1,5 +1,6 @@
 // /restart of one AI on the server (app/drivers/restart.cpp): the stop path, then a fresh driver on the same
-// vendor session; never refused; a sign-in hold is lifted; only that AI. There is no admin restart verb yet.
+// vendor session; never refused; a sign-in hold is lifted; only that AI. And another AI's restart of it
+// (app/drivers/admin_mend.cpp), whose hold for a sign-in stays.
 // Mock processes only: no real time, sockets or network. Linked against nexus_app_drivers as shipped.
 #include "sessions.h"
 #include "muse_answers.h"
@@ -337,7 +338,7 @@ void test_restart_keeps_the_conversation() {
     std::printf("  PASS test_restart_keeps_the_conversation\n");
 }
 
-// A restart lifts a sign-in hold and starts a driver. There is no admin verb that keeps the hold.
+// A restart lifts a sign-in hold and starts a driver. An admin AI's keeps the hold.
 void sign_in_held(Rig& r, const char* id) {
     r.add(id, id);
     CHECK(r.mgr->start_driver(id).is_ok());
@@ -1168,6 +1169,52 @@ void test_one_commit_for_many_sessions() {
     std::printf("  PASS test_one_commit_for_many_sessions\n");
 }
 
+// An AI with fleet admin restarts one whose harness takes in nothing (v1 notes_test.cpp stalledTurnShownAndRestarted): the
+// message written into the wedged turn and never taken in is given to the fresh driver, behind the word of who restarted it.
+void test_an_admins_restart_gives_untaken_mail_again() {
+    Rig r;
+    r.add("cl", "cl", Harness::Claude);
+    CHECK(r.mgr->start_driver("cl").is_ok());
+    r.host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"vend-1"})");
+    CHECK(r.mgr->poll_session("cl", 0, 1000).is_ok());
+    CHECK(r.mgr->submit_prompt("cl", "long work").is_ok());
+    CHECK(r.mgr->steer_open_turn("cl", "never-taken-in", false, nullptr, 1100).is_ok());
+    CHECK(r.mgr->steer_open_turn("cl", "the-persons-own", true, nullptr, 1200).is_ok());
+    const auto written = [&](const char* words, std::size_t spawned) {
+        return std::count_if(r.written.begin(), r.written.end(), [&](const Written& w) {
+            return w.spawned_then == spawned && w.line.find(words) != std::string::npos;
+        });
+    };
+    CHECK(written("never-taken-in", 1) == 1 && r.mgr->session("cl")->in_flight_steers.size() == 2);
+    CHECK(r.mgr->admin_restart_ends("cl").find("turn 1 stopped; its driver (pid ") == 0);
+    CHECK(r.mgr->restart_by_admin("cl", "ada restarted you.", false, 2000).is_ok());
+    const SessionSnapshot& cl = *r.mgr->session("cl");
+    CHECK(!cl.stopped_by_person && !cl.await_person && cl.queue.size() == 1 && cl.queue.front().text == "never-taken-in");
+    for (std::uint64_t now = 2100; now < 12000; now += 1000) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+    CHECK(r.host.spawned_specs().size() == 2 && cl.vendor_session_id == "vend-1");
+    CHECK(written("never-taken-in", 2) == 1 && written("ada restarted you.", 2) == 1 && written("the-persons-own", 2) == 0);
+    std::printf("  PASS test_an_admins_restart_gives_untaken_mail_again\n");
+}
+
+// With nothing that waits no driver is started; and a hold for a sign-in is the person's alone to end.
+void test_an_admin_never_passes_a_sign_in() {
+    Rig r;
+    r.add("ada", "ada");
+    CHECK(r.mgr->start_driver("ada").is_ok());
+    CHECK(r.mgr->restart_by_admin("ada", "bo restarted you.", false, 1000).is_ok());
+    for (std::uint64_t now = 1100; now < 9000; now += 1000) CHECK(r.mgr->poll_session("ada", 0, now).is_ok());
+    CHECK(r.host.spawned_specs().size() == 1 && r.mgr->down_why("ada").empty());
+    sign_in_held(r, "si");
+    const auto spawned = r.host.spawned_specs().size();
+    bool starts = true;
+    CHECK(r.mgr->admin_start_says("si", starts).find("needs a sign-in, which only the person can give") != std::string::npos);
+    CHECK(!starts && r.mgr->start_by_admin("si", "bo", 10000).is_ok());
+    CHECK(r.mgr->restart_by_admin("si", "bo restarted you.", false, 10000).is_ok());
+    for (std::uint64_t now = 10100; now < 19000; now += 1000) CHECK(r.mgr->poll_session("si", 0, now).is_ok());
+    CHECK(r.mgr->session("si")->sign_in_held && r.host.spawned_specs().size() == spawned);
+    std::printf("  PASS test_an_admin_never_passes_a_sign_in\n");
+}
+
 } // namespace
 
 // The server stops: its drivers get v1's time, all at once, by a clock the test holds (driver_ending.h).
@@ -1467,6 +1514,8 @@ void test_a_persons_stop_survives_ordered_server_stop() {
 }
 
 int main() {
+    test_an_admins_restart_gives_untaken_mail_again();
+    test_an_admin_never_passes_a_sign_in();
     test_the_servers_stop_gives_each_driver_its_time();
     test_server_stop_records_accepted_force_stop();
     test_refused_force_preserves_live_driver_on_both_shutdown_paths();

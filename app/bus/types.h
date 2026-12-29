@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -429,6 +430,9 @@ struct DriverSessionState {
     bool restarted_since_last_turn = false;
     bool is_human_turn = false;
     bool not_ready = false;  // the driver is starting or ending: what waits is not taken until it takes a prompt
+    // Whether the AI has answered in the conversation as it is now: one new, or cleared by the person, is no return (v1
+    // hub.cpp returnSummary). Not given: as the session's record has it (SessionEndpoint::has_replied).
+    std::optional<bool> replied{};
 };
 
 enum class BusFault : std::uint8_t {
@@ -478,9 +482,10 @@ std::uint64_t next_due(std::uint64_t start_ms, std::uint64_t every_ms, std::uint
 bool wake_key_valid(std::string_view key);
 std::string bus_subject_line(std::string_view subject);
 bool bus_subject_one_line(std::string_view subject);
+// The mark that fences the message comes from `draw`, or from the system's random source when there is none.
 std::string format_bus_prompt(std::string_view head, std::string_view sender, std::string_view reply_to,
                               std::string_view subject, std::string_view text, std::string_view note = {},
-                              std::uint64_t seed = 0);
+                              const std::function<std::uint64_t()>& draw = {});
 // Generated header, outside the author envelope. Survives queue persistence in
 // existing NXBUS 2 rows even after the one-shot schedule itself is consumed.
 inline constexpr std::string_view kOneShotHeader = "One-shot: ";

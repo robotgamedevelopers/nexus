@@ -33,6 +33,33 @@ struct DayMock {
         return {};
     }
 
+#ifdef TOOL_DAY
+    // Native start events from child_agents_test and own_turn_test. No completion
+    // is sent. The process that owned this work is gone on the next launch.
+    std::vector<std::string> delegate() const {
+        using O = nexus::app::drivers::JsonValue::Object;
+        if (seat == "codex")
+            return {codex_event("item/completed", {{"threadId",codex_thread_id()}, {"turnId",codex_turn_id_},
+                       {"item",O{{"type","subAgentActivity"},{"kind","started"},
+                                 {"agentThreadId","helper"},{"agentPath","/root/helper"}}}})};
+        if (seat == "muse")
+            return {muse_event("item/started", {{"item",O{{"itemId","helper"},{"kind","subagent"},
+                          {"status","inProgress"},{"controlStatus","running"},
+                          {"agentPath","main/helper/1"},{"turnId",muse_turn}}}})};
+        if (seat == "grok")
+            return {codex_event("_x.ai/session_notification", {{"sessionId",grok_session_id},
+                       {"update",O{{"sessionUpdate","subagent_spawned"},{"subagent_id","helper"},
+                                   {"description","Check notes"},{"model","grok-4.7"}}}})};
+        auto update = [&](O u) {
+            return codex_event("session/update", {{"sessionId",antigravity_session},{"update",u}});
+        };
+        return {update({{"sessionUpdate","tool_call"},{"toolCallId","c1"},{"name","invoke_subagent"},
+                        {"rawInput",O{{"Role","Reviewer"},{"TypeName","nexus-worker"}}},{"status","in_progress"}}),
+                update({{"sessionUpdate","tool_call_update"},{"toolCallId","c1"},{"status","completed"},
+                        {"rawOutput",R"({"conversationId":"helper"})"}})};
+    }
+
+#endif
     std::vector<std::string> finish() {
         if (seat == "claude")
             return claude_finish();
@@ -48,7 +75,11 @@ struct DayMock {
     }
 
   private:
+#ifdef TOOL_DAY
+    std::string reply_marker() const { return "REPLY_" + seat + "_" + std::to_string(turns) + " " + day_words() + " "; }
+#else
     std::string reply_marker() const { return "REPLY_" + seat + "_" + std::to_string(turns) + " is in progress "; }
+#endif
 
     static std::string reply(const nexus::app::drivers::JsonValue &id, std::string_view payload = "{}") {
         return R"({"jsonrpc":"2.0","id":)" + id.dump() + R"(,"result":)" + std::string(payload) + '}';
@@ -237,6 +268,15 @@ struct DayMock {
             return {codex_reply({{"goal", nullptr}})};
         if (param("threadId") != thread)
             return refuse("unexpected fixture thread");
+#ifdef TOOL_DAY
+        if (method == "thread/goal/set") {
+            using Object = nexus::app::drivers::JsonValue::Object;
+            return {codex_reply({{"goal", Object{{"threadId", thread}, {"objective", param("objective")},
+                                                 {"status", "active"}}}})};
+        }
+        if (method == "thread/goal/clear")
+            return {codex_reply({{"goal", nullptr}})};
+#endif
 
         if (method == "turn/start") {
             if (!codex_turn_id_.empty())
@@ -452,9 +492,26 @@ struct DayMock {
         ++turns;
         grok_prompt_id = id;
         const auto first = grok_delta(reply_marker());
-        if (hold)
+#ifdef TOOL_DAY
+        // A stop clears a native goal before the next prompt. Only the
+        // person's parent turn is held open for the planned server restart.
+        const auto request = json.dump();
+        const bool pause = hold && request.find("/goal clear") == std::string::npos;
+#else
+        const bool pause = hold;
+#endif
+        if (pause)
             return {first};
         auto lines = grok_finish();
+#ifdef TOOL_DAY
+        if (request.find("/goal DAY_GOAL") != std::string::npos || request.find("/goal clear") != std::string::npos) {
+            using Object = nexus::app::drivers::JsonValue::Object;
+            const bool clear = request.find("/goal clear") != std::string::npos;
+            lines.insert(lines.begin(), codex_event("_x.ai/session_notification",
+                {{"sessionId", grok_session_id}, {"update", Object{{"sessionUpdate", "goal_updated"},
+                  {"goal_id", "g"}, {"objective", "DAY_GOAL"}, {"status", clear ? "cleared" : "active"}}}}));
+        }
+#endif
         lines.insert(lines.begin(), first);
         return lines;
     }

@@ -5,8 +5,8 @@
 //   1. The launcher (policy/nexus_policy.py, ai-driver): the AI's committed startup definition (prefix, home line,
 //      registry row, home files at HEAD^{commit}; ai_identity.resolve, which v2's read_committed_instructions ports),
 //      with the project's AGENTS.md block after it (project_agents, :956), given on --startup-context-fd.
-//      v1 then adds its table of nova-* commands and the tools that replace them (policy/nova_steer.py), whose words
-//      rest on the stand-ins it puts on the AI's PATH. v2 has neither yet, so the text here has no such table.
+//      v1 then adds its table of nova-* commands and the tools that replace them (policy/nova_steer.py): tool_table.
+//      Its stand-ins on the AI's PATH are not in v2, and so neither is its sentence on them.
 //   2. The rpc driver (Codex, Grok, Antigravity, Muse) adds the AI's memory and its index, MEMORY.md
 //      (drivers/rpc/nexus_rpc/ai_dirs.py memory_text; driver.py:1649-1652). Claude reads its index itself, from the
 //      auto-memory directory it is given (drivers/claude/src/memory.ts withMemory), so Claude's text has none.
@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <string>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -55,6 +56,10 @@ std::string project_agents_block(const std::string& project, std::size_t room);
 // block after it, its room what the committed text leaves of kMaxStartupContext less kStartupMargin. With no committed
 // text, the block's leading blank lines are dropped.
 std::string launcher_startup_text(std::string_view committed, const std::string& project_dir);
+
+// v1's table of the nova-* commands and the nexus tool that does the work of each (policy/nova_steer.py STEER and
+// instructions), with a row only for a tool in `served`; "" with none.
+std::string tool_table(const std::set<std::string>& served);
 
 // v1's words for every conversation, whatever the harness, byte for byte (drivers/rpc/nexus_rpc/ai-setup.txt and
 // file-access-rule.txt, stripped; driver.py:2747-2751, driver.ts:1322-1330).

@@ -141,7 +141,7 @@ std::string format_health_report(const HealthSnapshot& snap) {
     const std::string capacity = !snap.capacity.empty()
         ? snap.capacity
         : running_readout(snap.harness, snap.subagent_labels, snap.background_programs, snap.subagent_limit);
-    return tools + "\n" + format_bus_line(snap) + "\n" + capacity + "\n" + format_meter_line(snap.meter);
+    return tools + "\n" + format_bus_line(snap) + "\n" + capacity + (snap.batch.empty() ? "" : "\n" + snap.batch) + "\n" + format_meter_line(snap.meter);
 }
 
 std::string format_version_report(const VersionSnapshot& v) {

@@ -252,6 +252,7 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
 SecretService::~SecretService() {
     while (!links_.empty()) detach(links_.begin()->first);
     waiting_.clear();   // the engine is closing: its AIs' calls end with it
+    tool_asks_.clear();
     hub_->drop();
 }
 
@@ -300,6 +301,14 @@ void SecretService::detach(std::uint64_t window) {
     if (it == links_.end()) return;
     const std::unique_ptr<signin::PrivateServer> going = std::move(it->second);
     links_.erase(it);
+}
+
+bool SecretService::own_names(const std::string& ai, const std::string& account, std::vector<std::string>& names) const {
+    names.clear();
+    if (!keeper_) return false;
+    vault::PqIdentity own;
+    if (env_.vault->load_local_identity(ai, own).code == vault::ErrorCode::unknown_seat) return true;
+    return keeper_->entries(ai, account, names);
 }
 
 // v1.0.80's `vault-window` and `vault-scope` (src/server/server.cpp:1511, :3885): only for a session that is, now, that
@@ -414,6 +423,7 @@ void SecretService::follow_holds() {
 
 void SecretService::tick() {
     if (std::exchange(stored_, false)) hub_->withdraw_stale_offers();
+    settle_tool_asks();
     follow_holds();
     // One window's vault request a pass, in turn: each opens the vault's file on this loop (private_link.h beat).
     if (!links_.empty()) {
@@ -452,6 +462,63 @@ std::string SecretService::ask_vault(std::uint64_t session, const std::string& n
         asker_of_.erase(n);
     }
     return refused;
+}
+
+// The turn in which `session`'s AI may ask: its open one, until the person stops it (v1's Asker.closed); 0 for none. The
+// manager's word for the stop ends with the person's next prompt, while the stopped turn may still be closing: the turn's
+// number is what stays stopped.
+std::uint64_t SecretService::tool_turn(const std::string& session) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session) : nullptr;
+    if (s == nullptr || s->open_turn == 0) {
+        stopped_turns_.erase(session);
+        return 0;
+    }
+    if (s->stopped_by_person) stopped_turns_[session] = s->open_turn;
+    const auto stopped = stopped_turns_.find(session);
+    if (stopped != stopped_turns_.end() && stopped->second == s->open_turn) return 0;
+    if (stopped != stopped_turns_.end()) stopped_turns_.erase(stopped);
+    return s->open_turn;
+}
+
+void SecretService::stopped(const std::string& session) {
+    (void)tool_turn(session);
+    settle_tool_asks();
+}
+
+// A turn that ended, was stopped or was followed by another ends its tool's wait.
+void SecretService::settle_tool_asks() {
+    tool_asks_.settle([this](const std::string& session) { return tool_turn(session); }, "refused: cancelled");
+}
+
+void SecretService::ask_for_tool(const std::string& session, const std::string& account, const std::string& what,
+                                 const std::string& why, ToolAsks::Done done) {
+    tool_ask(session, std::move(done),
+             [&](std::uint64_t id, Answered answer) { return ask(id, account, what, why, std::move(answer)); });
+}
+
+void SecretService::ask_vault_for_tool(const std::string& session, const std::string& name, bool by_child,
+                                       ToolAsks::Done done) {
+    // v1 says "cancelled" alone for this one (drivers/claude/src/driver.ts askVaultSecret).
+    tool_ask(session,
+             [done = std::move(done)](const std::string& said) { done(said == "refused: cancelled" ? "cancelled" : said); },
+             [&](std::uint64_t id, Answered answer) { return ask_vault(id, name, std::move(answer), by_child); });
+}
+
+void SecretService::tool_ask(const std::string& session, ToolAsks::Done done,
+                             const std::function<std::string(std::uint64_t, Answered)>& asks) {
+    const std::uint64_t turn = tool_turn(session);
+    const auto id = number_of(session);
+    if (!id || turn == 0) return done("refused: cancelled");
+    if (tool_asks_.open(session)) return done("refused: busy");
+    const std::uint64_t n = next_ask_ + 1;      // the number it is given: its answer may come before the ask returns
+    if (!tool_asks_.add(n, session, turn, std::move(done))) return;
+    const std::string refused = asks(*id, [this, n](const signin::SecretReply& reply) {
+        tool_asks_.answered(n, reply.stored ? std::string("stored") : "refused: " + reply.reason);
+    });
+    // Refused before a request was made: to v1's server such an ask was malformed (docs/secrets.md).
+    if (refused.empty()) return;
+    const bool nobody = refused == signin::refusal::kNoStore || refused == signin::refusal::kNoId;
+    tool_asks_.answered(n, std::string("refused: ") + (nobody ? signin::reason::kNoClient : signin::reason::kMalformed));
 }
 
 void SecretService::forget_asker(std::uint64_t session) {

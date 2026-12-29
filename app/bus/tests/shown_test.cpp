@@ -90,6 +90,41 @@ void test_outside_sender_goes_by_its_bare_name() {
     check(w.give().empty(), "its own broadcast has no entry");
 }
 
+// The mark that fences a message, as v1's tests/sync/bus_envelope_test.cpp has it: from the source it is given, drawn again
+// while the message holds it.
+void test_the_mark_is_drawn() {
+    std::uint64_t next = 0;
+    const auto counting = [&next] { return ++next; };
+    const std::string first = "--- 00000000000000010000000000000002 ---", second = "--- 00000000000000030000000000000004 ---";
+    const auto times = [](const std::string& text, const std::string& part) {
+        int n = 0;
+        for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+        return n;
+    };
+    const std::string plain = format_bus_prompt("head", "emma", {}, "subject", "text", {}, counting);
+    check(times(plain, first) == 3, "the mark is the source's");
+    next = 0;
+    const std::string held = format_bus_prompt("head", "emma", {}, "subject", "text\n" + first, {}, counting);
+    check(times(held, second) == 3 && times(held, first) == 1, "a mark the message holds is drawn again");
+}
+
+// The system's own source: two servers' first messages, alike in all but their ids, have different marks; and a stored
+// message keeps the one it has.
+void test_the_mark_is_not_of_the_message() {
+    const auto mark = [](World& w) {
+        check(w.bus.send(SendRequest{w.emma, {}, "rowan", "subject", "text", {}, {}}).status.ok, "sent");
+        const std::string stored = w.bus.messages_for_session(w.rowan).front().prompt;
+        (void)w.give();
+        const std::string given = w.sink.delivered.empty() ? std::string() : w.sink.delivered[0].prompt;
+        check(!stored.empty() && given.find(stored) != std::string::npos, "given as it was stored");
+        const auto at = given.find("--- ");
+        return at == std::string::npos ? std::string() : given.substr(at, 40);
+    };
+    World one, two;
+    const std::string first = mark(one), second = mark(two);
+    check(first.size() == 40 && second.size() == 40 && first != second, "marks that differ");
+}
+
 void test_timed_messages() {
     World w;
     ScheduleRequest note;
@@ -131,6 +166,8 @@ void test_timed_messages() {
 int main() {
     test_messages_of_one_delivery_each_have_an_entry();
     test_outside_sender_goes_by_its_bare_name();
+    test_the_mark_is_drawn();
+    test_the_mark_is_not_of_the_message();
     test_timed_messages();
     std::printf("shown: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

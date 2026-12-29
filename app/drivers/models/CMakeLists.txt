@@ -180,18 +180,19 @@ app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_forgetcut CodexBootTrace
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1 FAULTY forgetcut)
 
-# The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
+# The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (v1.0.80).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
 app_drivers_tlc(app_drivers_tlc_grok_batch_restart_wipes GrokChildBatch witnesses/WGrokBatchRestartWipes.cfg invariant PROPERTY NoSilentLoss)
 app_drivers_tlc(app_drivers_tlc_grok_batch_malformed_session GrokChildBatch witnesses/WGrokBatchMalformedSession.cfg invariant PROPERTY WorkersCanRun)
 app_drivers_tlc(app_drivers_tlc_grok_batch_no_sweep GrokChildBatch witnesses/WGrokBatchNoSweep.cfg invariant PROPERTY NoOrphanChild)
 app_drivers_tlc(app_drivers_tlc_grok_batch_cleared_reason GrokChildBatch witnesses/WGrokBatchClearedReason.cfg invariant PROPERTY ReasonIsCause)
+app_drivers_tlc(app_drivers_tlc_grok_batch_finish_any_stop GrokChildBatch witnesses/WGrokBatchFinishAnyStop.cfg invariant PROPERTY FinishedOnlyOnEndTurn)
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_grok_batch_trace_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED ${seed} STEPS 300)
 endforeach()
 # Faulty C++ walks: the un-faulted model must reject each (TraceMatches, or a step the spec cannot take).
-foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
+foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted finish-any-stop)
     app_drivers_tlc(app_drivers_tlc_grok_batch_trace_faulty_${fault} GrokChildBatchTrace GrokChildBatchTrace.cfg
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
@@ -686,3 +687,22 @@ foreach(pair missingintent:1 lostprompt:2 nowarning:3)
                     invariant PROPERTY DeferredMatches
                     WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1 FAULTY ${fault})
 endforeach()
+
+# Prompts and steers that wait for their pictures (app/drivers/prompt_images.cpp).
+app_drivers_tlc(app_drivers_tlc_prompt_images PromptImages PromptImages.cfg pass NODEADLOCK)
+foreach(w Unread:NeverUnread Overtakes:NoneOvertakes AnyAnswer:NeverUnread Forgets:NothingLost)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_prompt_images_${lower} PromptImages witnesses/WPromptImages${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_prompt_images_trace_${seed} PromptImagesTrace PromptImagesTrace.cfg pass
+                    WALK app_drivers_prompt_images_walk DATA PromptImagesTraceData SEED ${seed} STEPS 150)
+endforeach()
+# Faulty walk: the pictures are never waited for (no fitter is set), so a prompt goes at once.
+app_drivers_tlc(app_drivers_tlc_prompt_images_trace_faulty_unread PromptImagesTrace PromptImagesTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_prompt_images_walk DATA PromptImagesTraceData SEED 1 STEPS 150 FAULTY unread)

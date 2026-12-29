@@ -5,12 +5,14 @@
 // parse, a table that does not read, Starlark that cannot answer.
 #include "app/engine/admin_guard_jobs.h"
 #include "app/starlark/starlark.h"
+#include "app/guards/roots.h"
 #include "app/guards/tests/v1_cases.h"
 
 #include <cstdio>
 #include <fstream>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <sys/stat.h>
@@ -132,6 +134,43 @@ void test_judged_off_the_loop_with_words() {
     CHECK(!r.ask(Rig::call("ssh root@h", "Write")).has_value());  // only a shell's command is read
 }
 
+// v1 rootHooks' first two: work no stop could clear, and what acts on a root, by a command or by a file tool's path.
+void test_later_work_and_the_root_rule() {
+    Rig r;
+    auto cron = Rig::call("", "CronCreate");
+    CHECK(!r.ask(cron).has_value());        // a session's own cron ends with it
+    cron = Rig::call("", "CronCreate");
+    cron.call.durable = true;
+    const auto durable = r.ask(cron);
+    CHECK(durable && durable->rfind("nexus refuses durable crons: the person's stop must clear every task and timer", 0) == 0);
+    const auto trigger = r.ask(Rig::call("", "RemoteTrigger"));
+    CHECK(trigger && trigger->rfind("nexus refuses remote triggers: they run outside this machine", 0) == 0);
+
+    const auto walk = r.ask(Rig::call("find / -name x"));
+    CHECK(walk && walk->rfind(std::string(nexus::guards::kRootRule), 0) == 0);
+    for (const auto& [tool, field, value, refused] : std::vector<std::tuple<std::string, std::string, std::string, bool>>{
+             {"Grep", "path", "/Volumes", true}, {"Glob", "pattern", "/**", true}, {"Read", "file_path", "/Users", true},
+             {"Glob", "pattern", "**/*.cpp", false}, {"Grep", "pattern", "/", false}, {"Read", "file_path", std::string(guards_cases::kCwd) + "/a.txt", false}}) {
+        auto g = Rig::call("", tool);
+        g.call.paths = {{field, value}};
+        const auto said = r.ask(g);
+        CHECK(said.has_value() == refused);
+        if (said.has_value() != refused) std::fprintf(stderr, "%s %s %s: %s\n", tool.c_str(), field.c_str(), value.c_str(), said ? said->c_str() : "let through");
+    }
+
+    // A walled seat's: those two alone, answered on the spot, with nothing read and no job.
+    const auto seat = [&](const std::string& tool, bool lasting) {
+        auto g = Rig::call("find /", tool);
+        g.later_work_only = true;
+        g.call.durable = lasting;
+        const std::size_t before = r.answers.size();
+        r.judge(g);
+        CHECK(r.answers.size() == before + 1 && !r.jobs->run_next_manual_work());
+        return r.answers.back().deny;
+    };
+    CHECK(seat("RemoteTrigger", false) && seat("CronCreate", true) && !seat("CronCreate", false));
+}
+
 void test_what_cannot_be_judged_is_refused() {
     Rig r;
     r.allow_text = std::string("{\"allow\": [\"../id_rsa\"]}");
@@ -241,6 +280,7 @@ void test_real_reads() {
 
 int main() {
     test_judged_off_the_loop_with_words();
+    test_later_work_and_the_root_rule();
     test_what_cannot_be_judged_is_refused();
     test_reserved_room();
     test_real_reads();

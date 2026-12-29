@@ -4,10 +4,15 @@
 
 namespace nexus::app::drivers {
 
-JsonValue claude_guard_hooks() {
+JsonValue claude_guard_hooks(GuardHooks which) {
     // The Agent SDK's initialize request (v1.0.80's @anthropic-ai/claude-agent-sdk): {event: [{matcher,
     // hookCallbackIds, timeout}]}, matcher and timeout left out as v1 left them.
     JsonValue::Object matcher;
+    if (which == GuardHooks::LaterWork) {
+        std::string tools;
+        for (const std::string_view tool : kLaterWorkTools) tools += (tools.empty() ? "" : "|") + std::string(tool);
+        matcher["matcher"] = tools;
+    }
     matcher["hookCallbackIds"] = JsonValue(JsonValue::Array{JsonValue(std::string(kGuardHookCallbackId))});
     // Fail closed: with no answer (nexus stalled, the line lost, the driver handed over) the call is refused, never
     // run.
@@ -38,6 +43,10 @@ bool take_claude_hook_callback(const JsonValue& doc, HookCall& out) {
         call.cwd = input->get_str("cwd").value_or("");
         if (const JsonValue* tool_input = input->get("tool_input"); tool_input != nullptr && tool_input->is_object()) {
             call.command = tool_input->get_str("command");
+            call.durable = tool_input->get_bool("durable").value_or(false);
+            for (const char* field : kHookPathFields) {
+                if (auto text = tool_input->get_str(field)) call.paths.emplace_back(field, std::move(*text));
+            }
         }
     }
     out = std::move(call);

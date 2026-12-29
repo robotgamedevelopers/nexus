@@ -298,14 +298,21 @@ inline std::string bus_shown_setting(const std::string& value) {
     return value.empty() ? std::string("default") : bus_cell(value);
 }
 
-// name and show sessions. An empty start or restart callback says those actions are not served yet.
+// name, show sessions, start and restart. An empty start or restart callback says who else can do it.
 class BusSessionTools final : public SessionToolsHost {
 public:
     using ModelFn = std::function<std::optional<std::pair<std::string, std::string>>(std::uint64_t)>;
     using AnswerFn = std::function<DutyAnswer(const CallerContext&, const std::string&)>;
 
-    BusSessionTools(bus::BusEngine& bus, ModelFn model, AnswerFn start, AnswerFn restart)
-        : bus_(bus), model_(std::move(model)), start_(std::move(start)), restart_(std::move(restart)) {}
+    // The sessions' names as the window's menu has them: `keep` takes the one an AI gives, and gives why it was not kept;
+    // `shown` is a session's own name, else the first words of its first prompt, else nothing.
+    struct Names {
+        std::function<std::string(std::uint64_t session, const std::string& name)> keep;
+        std::function<std::string(std::uint64_t session)> shown;
+    };
+
+    BusSessionTools(bus::BusEngine& bus, ModelFn model, Names names, AnswerFn start, AnswerFn restart)
+        : bus_(bus), model_(std::move(model)), names_(std::move(names)), start_(std::move(start)), restart_(std::move(restart)) {}
 
     DutyAnswer name_session(const CallerContext& caller, const std::string& text) override {
         const std::string name = bus::ascii_lower(bus_short_name(text));
@@ -317,10 +324,10 @@ public:
         bus::BusState st;
         if (const auto loaded = bus_.snapshot_checked(st); !loaded.ok) return {false, loaded.message};
         if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
-        const auto kept = bus_.set_menu_name(session, name);
-        if (!kept.ok) return {false, kept.message};
-        return {true, "This session is named \"" + name +
-                          "\". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts."};
+        // v1 src/sync/hub.cpp:943-955.
+        const std::string failed = names_.keep ? names_.keep(session, name) : std::string("this server keeps no names");
+        if (!failed.empty()) return {true, "The name was not kept: " + failed};
+        return {true, "This session is named \"" + name + "\": its AI's session menu shows it."};
     }
 
     DutyAnswer show_sessions(const CallerContext&, const std::string& name, const std::string& after) override {
@@ -347,8 +354,7 @@ public:
             if (++count > 32) {
                 return {true, out + "\nMore sessions: repeat with after=" + std::to_string(last)};
             }
-            std::string title = bus_.menu_name(session->id);
-            if (title.empty()) title = session->slug;
+            std::string title = names_.shown ? names_.shown(session->id) : std::string();
             if (title.empty()) title = "new session";
             title = bus_cell(std::move(title));
             std::string model = "not recorded";
@@ -396,6 +402,7 @@ public:
 private:
     bus::BusEngine& bus_;
     ModelFn model_;
+    Names names_;
     AnswerFn start_;
     AnswerFn restart_;
 };

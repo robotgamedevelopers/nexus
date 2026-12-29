@@ -16,6 +16,7 @@ v1_parity_answer_keys
 v1_parity_asked
 v1_parity_board
 v1_parity_boot_gate
+v1_parity_child_batch
 v1_parity_duty_test
 v1_parity_health_test
 v1_parity_peer_start_test
