@@ -275,6 +275,8 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
                 tool.description += " Not served in v2 yet: every call is refused.";
             } else if (tool.name == "nexus_config") {
                 tool.description += " Not served in v2 yet: use nexus_registry.";
+            } else if (tool.name == "nexus_sandbox") {
+                tool.description += " In v2 only the admin AI can use it so far. Your own shell is already held by your wall; for code you do not trust, ask the admin AI.";
             }
         }
     }
