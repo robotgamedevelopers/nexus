@@ -7587,8 +7587,8 @@ void test_vendor_reader_edges() {
     }
     {
         // feed_raw_chunk takes the rule as poll_session does: an unreadable line in a turn that already ended in the
-        // same read is only logged, and the lines after it are still applied. Turn 1's result closes it and opens
-        // queued turn 2; the bad line, written before turn 2's prompt, is only logged; turn 2's result closes turn 2.
+        // same read is only logged. Turn 1's result opens queued turn 2. Neither the bad line nor
+        // the second result in this batch can answer a prompt that was written after the read.
         const std::string result = R"({"type":"result","subtype":"success","is_error":false,"result":"done"})";
         for (const bool raw : {false, true}) {
             st::MemFs mem;
@@ -7619,6 +7619,14 @@ void test_vendor_reader_edges() {
             CHECK(log.size() == 1);
             if (log.size() == 1) CHECK(log[0].find("turn 1, open when it was read, has already ended") !=
                                        std::string::npos);
+            CHECK(mgr->session("c-paths")->open_turn == 2);
+            if (raw) {
+                proto::LineReader reader(proto::kMaxVendorLineBytes);
+                CHECK(mgr->feed_raw_chunk("c-paths", reader, result + "\n", 1100).is_ok());
+            } else {
+                host.enqueue_stdout_bytes_all(result + "\n");
+                CHECK(mgr->poll_session("c-paths", 0, 1100).is_ok());
+            }
             const auto* snap = mgr->session("c-paths");
             CHECK(snap->open_turn == 0);
             CHECK(snap->driver_alive);
@@ -9419,9 +9427,11 @@ void test_midturn_restart() {
     CHECK(sends.front().prompt.find("The session was interrupted. Please continue") != std::string::npos);
     CHECK(sends.front().prompt.find(prompt) == std::string::npos);
     const auto& transcript = manager->session(id)->transcript;
-    CHECK(transcript.size() == 1);
+    CHECK(transcript.size() == 2);
     CHECK(transcript.front().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
     CHECK(transcript.front().text == prompt);
+    CHECK(transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(transcript.back().turn == 1 && transcript.back().text.find("could not confirm delivery") != std::string::npos);
 }
 
 void test_swap_recovers_lost_or_refused_driver() {
