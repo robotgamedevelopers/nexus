@@ -206,7 +206,8 @@ private:
             ok(mgr_->blank_slate(kSid), "stop");
             return record("stop");
         default:
-            if (below(2) != 0) return;
+            // A turn cut while its account is known to be out waits for the reset: AppOwedWork.tla's.
+            if (below(2) != 0 || (open_turn && held)) return;
             mem_.clean_reboot();
             open();
             record("crash");
