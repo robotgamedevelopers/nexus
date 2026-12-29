@@ -53,6 +53,11 @@ STEPS = ["before", "backup", "import", "receipt", "counts", "release", "guard", 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 APP_ID = "com.robotgamedevelopers.nexus"
 # A notice of the import with one of these in it stops the switch, unless its name is given to --accept.
+# How a notice begins that names an item that came over with a part missing, or stayed in v1 (app/migration/importer.h). It stops
+# nothing, and is listed at the end. The counter's line that then differs, by the import's kind:
+CAME = "came over with something missing: "
+COUNTED = {"secrets": ("secrets",), "memory": ("memories",), "window": ("window", "quiet"), "cairns": ("files",), "credential_names": ("files",),
+           "fleet_config": ("files",), "services": ("files",), "registry": ("files",), "tool_grants": ("files",)}
 STOPS = {"no-definition": "NO DEFINITION", "no-server-config": "NO SERVER CONFIG", "no-mas-bandwidth": "NO mas-bandwidth",
          "v1-running": "v1 is running", "not-stopped": "cannot be confirmed stopped", "no-home": "without --home",
          "no-client": "without --client", "renewal": "did not finish", "not-opened": "does not open",
@@ -581,6 +586,11 @@ class Run:
         why = self.guard_fault()
         if why:
             found["push-guard"] = why
+        if os.environ.get("NEXUS_VAULT_WRAP_DIR") or os.environ.get("NEXUS_VAULT_WRAP"):
+            found["vault-wrap"] = "NEXUS_VAULT_WRAP_DIR or NEXUS_VAULT_WRAP is set here: the vault's key would lie where this does not look. Unset it"
+        beside_v1 = os.path.dirname(self.v1)
+        if os.path.basename(beside_v1) == ".nexus" and not self.work.startswith(beside_v1 + "/"):
+            found["work"] = "%s is not in %s: v1's AIs could read the backup and what the way back puts there" % (self.work, beside_v1)
         config = os.path.join(self.v1, "nexus-config")
         try:
             ais = json.load(open(os.path.join(config, "ais.json")))
@@ -702,14 +712,20 @@ class Run:
         for l in kinds:
             say("  " + re.sub(r" sha256=\S+", "", l))
         bad, untold = {}, {}
+        self.s["came"] = []
         for n in notices:
             name = next((k for k, words in STOPS.items() if words in n), None)
             if name and name not in self.accept:
                 bad.setdefault(name, n)
+            if CAME in n:
+                self.s.setdefault("came", []).append(n.replace(CAME, "", 1))
+                continue
             if not name and self.quiet:
                 untold[n.split(":")[0]] = untold.get(n.split(":")[0], 0) + 1
                 continue
             say("  %s %s" % ("notice" if not name else "accepted [%s]" % name if name in self.accept else "STOPS [%s]" % name, n))
+        for n in self.s["came"]:
+            say("  " + CAME + n)
         if untold:
             say("  notices, not shown (--notices): " + ", ".join("%s %d" % kv for kv in untold.items()))
         said = [n for n in notices if "has two values" in n]
@@ -723,11 +739,19 @@ class Run:
             if not self.rehearsal:
                 raise Stop("notices of the import stop the switch: " + ", ".join(sorted(bad)))
 
+    def as_said(self, x, y):
+        """The counter's lines of v1 and v2 without those that differ where the import said what is missing."""
+        known = {line for n in self.s.get("came", []) for line in COUNTED.get(n.split(":")[0], ())}
+        other = {l.split(" ")[0] for l in set(x) ^ set(y)} & known
+        for l in sorted(other):
+            say("  %s: not equal, as the import said" % l)
+        return [l for l in x if l.split(" ")[0] not in other], [l for l in y if l.split(" ")[0] not in other]
+
     def counts(self):
         a, b = self.count_v1(), self.tool("app_engine_import_accept", "counts", self.to, "--quick")
         open(self.path("v1.counts"), "w").write(a)
         open(self.path("v2.counts"), "w").write(b)
-        x, y = a.splitlines(), b.splitlines()
+        x, y = self.as_said(a.splitlines(), b.splitlines())
         if x != y:
             for l in [l for l in x if l not in y][:10]:
                 say("  v1: " + l)
@@ -808,26 +832,36 @@ class Run:
         gone from the conversation until it is delivered: each session has as many entries less as it had held."""
         def table(text):
             return {l.split(" ", 1)[0] if not l.startswith("session ") else " ".join(l.split()[:2]): l for l in text.splitlines()}
+        if not os.path.isfile(self.path("v1.counts")):
+            raise Stop("v1 was not counted, so v2 cannot be compared with it")
         a, b = table(open(self.path("v1.counts")).read()), table(self.tool("app_engine_import_accept", "counts", self.to, "--quick", out="after.counts"))
         wrong = []
-        # An AI with no open conversation is given one by v2's first open, as it is shown with one: that, and no other difference.
-        first = int(re.search(r"\bnext (\d+)", a.get("sessions", "next 0"))[1])
-        def places(t):
-            """[(how many open conversations, the main one)] of each AI, of the counter's line `tabs <n>... main <id>...`."""
-            words = re.sub(r" names \S+", "", t["tabs"]).split()[1:]
-            cut = words.index("main")
-            return list(zip(words[:cut], words[cut + 1:]))
-        rows = [x + y for x, y in zip(places(a), places(b))]
-        given = [r for r in rows if r[0] == "0" and r[2] == "1" and int(r[3]) >= first]
-        if given and all(r in given or (r[0], r[1]) == (r[2], r[3]) for r in rows) and \
-                b["sessions"] == re.sub(r"next \d+", "next %d" % (first + len(given)), a["sessions"]):
+        # An AI with no open conversation is given one by v2's first open, as it is shown with one, and an empty record of it when
+        # there is a program for it. That, and no other difference.
+        def places(line):
+            """[(how many open conversations, the main one)] of each AI, and the names' digest, of `tabs <n>... main <id>... names <digest>`."""
+            words = line.split()[1:]
+            if "main" not in words:
+                return [], line
+            cut, end = words.index("main"), words.index("names") if "names" in words else len(words)
+            return list(zip(words[:cut], words[cut + 1:end])), " ".join(words[end:])
+        def counted(line):
+            return [int(n) for n in re.findall(r"\d+", line)] if line else [0, 0]
+        (had, named), (has, names) = places(a["tabs"]), places(b["tabs"])
+        first = counted(a["sessions"])[1]
+        given = [y[1] for x, y in zip(had, has) if x[0] == "0" and y[0] == "1" and int(y[1]) >= first]
+        made = [k for k in b if k.startswith("session ") and k not in a]
+        if (given and named == names and len(had) == len(has) and all(x == y or y[1] in given for x, y in zip(had, has))
+                and all(k.split()[1] in given and re.search(r" entries 0 ", b[k]) for k in made)
+                and counted(b["sessions"]) == [counted(a["sessions"])[0] + len(made), first + len(given)]):
             say("  %d AIs had no open conversation, and have a new, empty one" % len(given))
             b["sessions"], b["tabs"] = a["sessions"], a["tabs"]
+        said = {line for n in self.s.get("came", []) for line in COUNTED.get(n.split(":")[0], ())}
         for key in ("sessions", "tabs", "notes", "wakes", "roster", "stopped", "duty", "own_work", "credits", "secrets", "memories",
                     "conversations", "identities", "left_behind"):
             if key in ("memories",) and a.get(key) != b.get(key):
                 continue  # moved into the AIs' homes: counted there below
-            if a.get(key) != b.get(key):
+            if a.get(key) != b.get(key) and key not in said:
                 wrong.append("%s: v1 [%s] v2 [%s]" % (key, a.get(key), b.get(key)))
         number = lambda l, w: int(re.search(r"\b%s (\d+)" % w, l)[1])
         if number(a["messages"], "messages") != number(b["messages"], "messages"):
@@ -1138,6 +1172,8 @@ class Run:
         stages = [(n, sec) for n, sec in self.s["seconds"].items() if n != "homes"]
         say("V1 STOPPED, stage by stage: " + ", ".join("%s %.1f" % x for x in stages) + ": %.1f s; then, v2 up and held, homes %.1f s" % (
             sum(sec for _n, sec in stages), self.s["seconds"].get("homes", 0)))
+        for n in self.s.get("came", []):
+            say(CAME + n)
         say("SWITCHED%s" % (" (rehearsal)" if self.rehearsal else ""))
         if self.s.get("v2_ran") and not self.s.get("lifted"):
             say("Let the AIs go: %s lift%s" % (
@@ -1613,27 +1649,36 @@ def rehearse_inside(a):
     if os.path.isdir(a.work + "/guard"):
         run.push_guard = a.work + "/guard"
     run.profile = open(a.work + "/choice").read() if os.path.exists(a.work + "/choice") else None
+    stops = {}
+
+    def go():
+        try:
+            run.go()
+        finally:
+            for n, w in run.s.get("would_stop", {}).items():
+                stops.setdefault(n, w)
     say("=== the switch")
-    run.go()
+    go()
     if a.work_root:
+        faults = [n for n in stops if n.startswith("FAULT")]
+        if faults:
+            raise Stop("not ready for a drive: " + "; ".join("%s: %s" % (n, stops[n]) for n in faults))
         say("READY FOR A DRIVE: v2's state is %s, every AI held until the file ais-may-start is in it. Its logins are made up: "
             "sign in on v2 with an account v1 is not using" % run.to)
         return
     first = dict(run.s["seconds"])
-    stops = dict(run.s["would_stop"])
     say("=== v2's server, held")
     try:
         run.serve(a.serve)
     except Stop as e:
-        run.s["would_stop"]["FAULT in the held server"] = str(e)
+        stops["FAULT in the held server"] = str(e)
         say("  FAULT: %s" % e)
-    stops.update({n: w for n, w in run.s["would_stop"].items() if n.startswith("FAULT")})
     say("=== the switch, run a second time")
-    run.go()
+    go()
     say("=== the way back")
     run.back()
     say("=== the switch again, after the way back")
-    run.go()
+    go()
     run.back()
     if differ(before, manifest(dirs["v1"])):
         raise Stop("v1's copy is not as it was: " + ", ".join(differ(before, manifest(dirs["v1"]))[:5]))
