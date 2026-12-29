@@ -306,7 +306,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         d.caret = static_cast<std::size_t>(r.u64());
         d.selection_anchor = static_cast<std::size_t>(r.u64());
         const std::uint32_t qcnt = r.u32();
-        if (!r.ok() || qcnt > 128) return Status::refused("window handover invalid quote count");
+        if (!r.ok() || qcnt > kHandoverImages) return Status::refused("window handover invalid quote count");
         for (std::uint32_t q = 0; q < qcnt; ++q) {
             QuotedImageRef img;
             (void)read_quoted_image(r, img);
@@ -868,6 +868,7 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double /*now_sec*/) {
         if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end())
             draft->second.caret = draft->second.selection_anchor = draft->second.text.size();
     }
+    if (previous != tab_id) chosen_since_frame_ = true;
     if (previous != tab_id && renderer_.prompt_widget_id() != kInvalidNode) {
         renderer_.set_focused_widget_id(kInvalidNode);
     }
@@ -990,15 +991,25 @@ Status WindowShell::commit_session_selection(std::uint64_t tab_id, double now_se
     return select_session(tab_id, pending, now_sec);
 }
 
-void WindowShell::keep_problem_lines() {
-    problem_lines_.keep([this](std::uint64_t session) {
-        const auto& tabs = tabs_.tabs();
-        return std::any_of(tabs.begin(), tabs.end(), [&](const TabState& tab) {
-            const auto* others = tab_sessions(tab.tab_id);
-            return tab.session_id == session ||
-                (others != nullptr && std::find(others->begin(), others->end(), session) != others->end());
-        });
+bool WindowShell::in_a_tab(std::uint64_t session) const {
+    const auto& tabs = tabs_.tabs();
+    return std::any_of(tabs.begin(), tabs.end(), [&](const TabState& tab) {
+        const auto* others = tab_sessions(tab.tab_id);
+        return tab.session_id == session ||
+            (others != nullptr && std::find(others->begin(), others->end(), session) != others->end());
     });
+}
+
+void WindowShell::keep_problem_lines() {
+    problem_lines_.keep([this](std::uint64_t session) { return in_a_tab(session); });
+}
+
+void WindowShell::drop_files_of_no_tab() {
+    for (auto& [session, draft] : drafts_) {
+        if (draft.quoted_images.empty() || in_a_tab(session)) continue;
+        (void)composer::take_images(draft, [](const QuotedImageRef&) { return true; });
+        ++composer_revision_;
+    }
 }
 
 Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
@@ -1472,6 +1483,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
     rendered_tab_id_ = tabs_.active_tab_id();
+    chosen_since_frame_ = false;
     sync_active_draft_to_tree(active_tree);
     const TabState* tab = tabs_.active_tab();
     if (!tab || transcript_find_tab_ != tab->tab_id || transcript_find_session_ != tab->session_id) {
@@ -2167,7 +2179,18 @@ store::Bytes WindowShell::save_handover() const {
     st.active_tab_id = tabs_.active_tab_id();
     st.tabs = tabs_.tabs();
     st.closed_tabs = tabs_.undo_tabs();
+    // The window that comes next has the files too, as v1's drawing code had when it was replaced in a window that went on
+    // (src/client_reload.h); where they are more than a handover takes, the words alone go: an update waits for that not to be
+    // (UnifiedWindowEngine::holds_an_update), and the person's own /restart does not.
     st.session_drafts = drafts_;
+    std::size_t image_bytes = 0;
+    bool fits = true;
+    for (const auto& [session, draft] : drafts_) {
+        fits = fits && draft.quoted_images.size() <= kHandoverImages;
+        for (const auto& image : draft.quoted_images) image_bytes += quoted_bytes(image).size();
+    }
+    fits = fits && image_bytes <= kHandoverImageBytes;
+    for (auto& [session, draft] : st.session_drafts) leave_out_files(draft, fits);
     st.session_selections = selections_;
     st.find_query = find_query_;
     st.phone_in_tab = phone_in_tab_;
@@ -2211,6 +2234,8 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         if (it->second == TabMenuKind::SessionMenu) it = tab_menus_.erase(it);
         else ++it;
     }
+    for (auto& [session, draft] : st.session_drafts)
+        for (auto& image : draft.quoted_images) take_as_file(image);
     restore_composer_drafts(std::move(st.session_drafts));
     selections_ = std::move(st.session_selections);
     find_query_ = std::move(st.find_query);

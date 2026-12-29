@@ -64,12 +64,18 @@ inline std::string body(const DraftState& draft) {
     return out + draft.text;
 }
 
+// Whether an image or a file goes with the next message. One that is loading or failed does not (v1 src/attachments.cpp
+// readyIn).
+inline bool has_ready_image(const DraftState& draft) noexcept {
+    return std::any_of(draft.quoted_images.begin(), draft.quoted_images.end(), ready_image);
+}
+
 // Whether something is held above the prompt: text, or an image that goes with the next message.
-inline bool holds(const DraftState& draft) noexcept { return !draft.held_text.empty() || !draft.quoted_images.empty(); }
+inline bool holds(const DraftState& draft) noexcept { return !draft.held_text.empty() || has_ready_image(draft); }
 
 // Whether the prompt has anything of the person's that was not sent.
 inline bool unsent(const DraftState& draft) noexcept {
-    return !draft.text.empty() || !draft.quoted_text_blocks.empty() || holds(draft);
+    return !draft.text.empty() || !draft.quoted_text_blocks.empty() || !draft.held_text.empty() || !draft.quoted_images.empty();
 }
 
 inline void clear_text(DraftState& draft) {
@@ -158,12 +164,28 @@ inline void remove_newest_image(DraftState& draft) {
     forget_sent(draft);
 }
 
-// The images a send takes with it.
-inline std::vector<QuotedImageRef> take_images(DraftState& draft) {
-    for (auto& message : draft.returned) message.images = 0;
+// The images `which` picks, out of the draft; the rest stay, in order, each still its message's.
+template <class Which>
+std::vector<QuotedImageRef> take_images(DraftState& draft, Which which) {
+    std::vector<QuotedImageRef> taken, kept;
+    std::size_t at = 0;
+    const auto sift = [&](std::uint64_t count) {
+        const auto before = kept.size();
+        for (; count != 0 && at < draft.quoted_images.size(); --count, ++at) {
+            auto& image = draft.quoted_images[at];
+            (which(image) ? taken : kept).push_back(std::move(image));
+        }
+        return static_cast<std::uint64_t>(kept.size() - before);
+    };
+    for (auto& message : draft.returned) message.images = sift(message.images);
+    (void)sift(draft.quoted_images.size());
+    draft.quoted_images = std::move(kept);
     forget_sent(draft);
-    return std::exchange(draft.quoted_images, {});
+    return taken;
 }
+
+// The images a send takes with it: the ready ones. What is loading or failed waits (v1 src/attachments.cpp take).
+inline std::vector<QuotedImageRef> take_images(DraftState& draft) { return take_images(draft, ready_image); }
 
 // Everything the person has not sent. False when there was nothing to clear.
 inline bool clear(DraftState& draft) {

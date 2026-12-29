@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -118,13 +119,27 @@ private:
     std::uint64_t versions_ = 0;
 };
 
+enum class QuotedFileState : std::uint8_t { Ready = 0, Loading = 1, Failed = 2 };
+
 struct QuotedImageRef {
     std::string path;
     std::string blob_id;
     std::string alt;
     std::vector<std::uint8_t> original_bytes;
     ImageHeader header;
+    // A pasted or dropped file. The defaults are a ready image.
+    QuotedFileState file_state = QuotedFileState::Ready;
+    std::string file_error{};
+    std::uint64_t file_load = 0;
+    // A pasted or dropped file's bytes, shared with its upload. A quoted image has none and keeps original_bytes.
+    std::shared_ptr<const std::vector<std::uint8_t>> file_bytes{};
 };
+
+inline const std::vector<std::uint8_t>& quoted_bytes(const QuotedImageRef& image) {
+    return image.file_bytes ? *image.file_bytes : image.original_bytes;
+}
+
+inline bool ready_image(const QuotedImageRef& image) noexcept { return image.file_state == QuotedFileState::Ready; }
 
 // A message that was sent and came back to the prompt: how much of what is held there is its.
 struct ReturnedMessage {

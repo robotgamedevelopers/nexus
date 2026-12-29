@@ -1,4 +1,5 @@
 #include "app/engine/window_transcript_actions.h"
+#include "app/engine/engine.h"
 
 #include "app/engine/attachment_receive.h"
 #include "app/engine/window_facts_reader.h"
@@ -141,11 +142,16 @@ bool attach_text(const WindowActionContext& c, const JsonValue& action, std::str
         why = "a file holds 1 byte to 32 MiB";
         return false;
     }
+    const auto session = c.shell.transcript_control().session();
+    if (c.engine != nullptr) {
+        c.engine->attach_pasted_text(session, clip->text);
+        return true;
+    }
     window::QuotedImageRef file;
     file.path = window::kPastedName;
     file.original_bytes.assign(clip->text.begin(), clip->text.end());
     c.shell.end_prompt_history();
-    c.shell.draft_for_session(c.shell.transcript_control().session()).quoted_images.push_back(std::move(file));
+    c.shell.draft_for_session(session).quoted_images.push_back(std::move(file));
     return true;
 }
 

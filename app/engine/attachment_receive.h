@@ -27,6 +27,8 @@ namespace nexus::app::engine {
 
 // v1.0.80's bound on one attachment (tools/nexus-receive MAX_BYTES, src/frame_host.h kMaxAttachmentBytes).
 inline constexpr std::size_t kMaxAttachmentBytes = 32u * 1024u * 1024u;
+// v1.0.80 src/frame_host.h kMaxAttachmentsHeld: four files, the most staged at once.
+inline constexpr std::size_t kMaxStagedAttachmentBytes = 4u * kMaxAttachmentBytes;
 inline constexpr std::size_t kMaxAttachmentNameBytes = 255u;
 
 struct AttachmentPlacement {

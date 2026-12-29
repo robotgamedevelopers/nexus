@@ -1,11 +1,13 @@
 #include "app/drivers/rooms.h"
 #include "app/engine/engine.h"
+#include "app/engine/prompt_file.h"
 #include "app/engine/server_guid.h"
 #include "app/engine/import_hold.h"
 #include "app/engine/imported_memory.h"
 #include "app/engine/claude_renewer.h"
 #include "core/boot/login_save_notice.h"
 #include "app/engine/opening_notice.h"
+#include "app/window/draft_edit.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
@@ -7522,6 +7524,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() {
+    if (prompt_file_pool_) prompt_file_pool_->shutdown();
     if (!terminals_handed_over_) save_terminals();      // else it is the next engine's, which may have written it since
 }
 
@@ -7984,6 +7987,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         }
     }
     if (tab_order_) tab_order_->seen(shell_.tab_strip());
+    roster_came_ = true;
     roster_visible_tab_count_ = shell_.tab_strip().tabs().size();
     for (const auto& tab : tabs) {
         if (shell_.tab_strip().find_tab(tab.tab_id) == nullptr) continue;
@@ -8001,6 +8005,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         show_loaded_session(tab.tab_id);
     }
     shell_.keep_problem_lines();
+    shell_.drop_files_of_no_tab();
     if (roster_selection_) {
         if (restore_roster_selection_) {
             shell_.sounds().set_held(true);     // the selection the window kept, not a press
@@ -8052,6 +8057,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     float frame_scale,
     core::window::TextCaret* text_caret,
     bool follow_active_tab) {
+    apply_prompt_file_inbox();
     const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
     const float width_points = static_cast<float>(width_px) / scale;
     const float height_points = static_cast<float>(height_px) / scale;
@@ -8082,6 +8088,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         }
         shell_.sync_from_engine(*win_sync_, link_now_.phase, link_now_.heard_ms_ago, animation.delta_sec, anim);
         settle_sent_prompts();
+        settle_early(now_sec);
     }
 
     checkpoint_composers();
@@ -8228,6 +8235,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
                            std::max(1u, place(asked.caret_y + asked.caret_h, height_px) - y)};
         }
     }
+    secret_drawn_ = open_secret();
     return Status{};
 }
 
@@ -8267,6 +8275,12 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     return true;
 }
 
+namespace {
+// The most of the sent messages' images the checkpoint has, half its file (the other half is the drafts'): past it a
+// message is kept as the server was sent it, its files' places in its text.
+constexpr std::size_t kSentImageBytes = ComposerCheckpoint::kMaxBytes / 2;
+}
+
 void UnifiedWindowEngine::checkpoint_composers() {
     if (!composer_checkpoint_ || awaiting_window_handover_) return;
     const auto commands = win_sync_ ? win_sync_->command_checkpoint_range() : sync::CommandCheckpointRange{};
@@ -8278,7 +8292,7 @@ void UnifiedWindowEngine::checkpoint_composers() {
     ComposerCheckpoint::Snapshot snapshot{kept_drafts(), {}, commands};
     // Commands that were let go unkept are in no file: a window that starts from it finds none, and takes a lineage of its own.
     if (commands.last_sequence != 0 && !commands_unkept_) {
-        if (const auto status = save_command_recovery(*win_sync_, snapshot.command_recovery); !status.ok()) {
+        if (const auto status = save_command_recovery(*win_sync_, kSentImageBytes, snapshot.command_recovery); !status.ok()) {
             std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
             return;
         }
@@ -8433,6 +8447,106 @@ void UnifiedWindowEngine::follow_link(double now_sec) {
     if (shell_.disconnected_holds()) shell_.end_held_tab_input();
 }
 
+// The person types at once: into a window that has just come, before the server's tabs are in it, into a tab just chosen,
+// before its first frame, and on while a secret card opens that he has not seen yet. It is for the prompt, which cannot take it.
+bool UnifiedWindowEngine::prompt_is_coming() const {
+    if (!win_sync_ || !shell_.client_lock().draws_content()) return false;
+    if (shell_.secret_dialog_covers()) return secret_drawn_ != open_secret();
+    if (shell_.is_prompt_suppressed()) return false;
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab != nullptr && tab->group != window::TabGroup::Ai) return false;     // it is typed into a terminal, say
+    if (!roster_came_) return true;
+    return tab != nullptr && tab->group == window::TabGroup::Ai && tab->session_id != 0 && !shell_.active_tab_drawn();
+}
+
+std::string UnifiedWindowEngine::open_secret() const {
+    if (!shell_.secret_dialog_covers()) return {};
+    const auto& card = shell_.secret_dialog().card();
+    return card.request_id + '\n' + card.account + '\n' + card.pill.key_name + '\n' + std::to_string(card.tab_id);
+}
+
+// The session it is for, 0 when that is not known.
+std::uint64_t UnifiedWindowEngine::early_target() const {
+    if (awaiting_window_handover_) return 0;        // the drafts are the other window's still
+    // A terminal is coming to the front, on a channel of its own, maybe after the tabs: what is typed is no AI's.
+    if (terminal_tabs_ && terminal_tabs_->brings_selected()) return 0;
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab != nullptr && tab->group == window::TabGroup::Ai && tab->session_id != 0) return tab->session_id;
+    return !roster_came_ && roster_selection_ ? roster_selection_->session() : 0;
+}
+
+// With no tab known (a new state, or a last window that was on no AI's tab) the words wait in memory, never on the disk, for
+// the first roster, and a few seconds at most. With a card up, or the lock, they are gone.
+void UnifiedWindowEngine::settle_early(double now_sec) {
+    if (early_.text.empty() && early_line_ != kNoTabYet) return;
+    const bool over = now_sec >= early_until_ || !shell_.client_lock().draws_content() || shell_.secret_dialog_covers() ||
+                      (secrets_ && secrets_->ask());
+    if (!over && !roster_came_) return;
+    const auto session = over ? 0 : early_target();
+    if (early_line_ == kNoTabYet) early_line_ = session;
+    if (session != 0 && !early_.text.empty()) {
+        auto& draft = shell_.draft_for_session(session);
+        window::draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, early_.text);
+        checkpoint_composers();
+    }
+    early_ = {};
+}
+
+// The words are in the draft at once, and so on the disk, whatever becomes of this window, or wait for the first tab
+// (settle_early). Enter is not pressed for him: it would send, or accept, what he has not seen.
+bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double now_sec) {
+    using core::interface::InputKind;
+    namespace mod = core::interface::mod;
+    constexpr std::uint32_t kBackspace = 8, kEnter = 13;
+    constexpr std::size_t kPasteFileBytes = 4096;       // window_prompt.star PASTE_FILE_BYTES
+    const auto sym = input.key_sym;
+    // A key that writes comes with its text, and is nothing by itself. The two ranges are the keys that write none, X11's
+    // and AppKit's (arrows, function keys): those, and a chord, do what they do.
+    const bool writes = sym >= 32 && sym != 127 && (sym < 0xf700 || sym > 0xffff);
+    const bool chord = (input.modifiers & (mod::super | mod::control | mod::alt)) != 0;
+    const bool key = input.kind == InputKind::key_down && !chord && (sym == kEnter || sym == kBackspace || writes);
+    // A paste of files or an image, or one that could not be read, is not words, and goes its own way.
+    const bool words = !input.read_failed && input.files.empty() && input.image_bytes == 0;
+    const bool text = !input.composing && (input.kind == InputKind::text || (input.kind == InputKind::paste && words));
+    if (!(key || text)) return false;
+    // The rest of a secret, typed on as its card went: until he has stopped for a moment, and so seen that it is gone.
+    constexpr double kUnseen = 1;
+    if (secret_went_ && now_sec - *secret_went_ < kUnseen && !shell_.secret_dialog_covers()) {
+        secret_went_ = now_sec;
+        return true;
+    }
+    secret_went_.reset();
+    if (!prompt_is_coming() || !shell_.record_user_input(now_sec)) return false;     // the lock may be due
+    const auto known = early_target();
+    if (known == 0 && (roster_came_ || awaiting_window_handover_ || shell_.secret_dialog_covers() ||
+                       (terminal_tabs_ && terminal_tabs_->brings_selected()))) return true;
+    if (key && writes) return true;
+    const auto session = known != 0 ? known : kNoTabYet;
+    if (known == 0) {
+        constexpr double kWaits = 5;
+        settle_early(now_sec);
+        if (early_.text.empty()) early_until_ = now_sec + kWaits;
+    }
+    if (key && sym == kEnter) {
+        early_line_ = session;
+        return true;
+    }
+    auto& draft = known != 0 ? shell_.draft_for_session(known) : early_;
+    const auto put = [&draft](std::string_view words) {
+        window::draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, words);
+    };
+    if (known != 0 && input.kind == InputKind::paste && input.text.size() >= kPasteFileBytes) {
+        attach_pasted_text(known, input.text);
+        checkpoint_composers();
+        return true;
+    }
+    if (std::exchange(early_line_, 0) == session && text && !draft.text.empty()) put("\n");
+    if (text) put(input.text);
+    else window::draft_edit::erase(draft.text, draft.caret, draft.selection_anchor, false);
+    if (known != 0) checkpoint_composers();
+    return true;
+}
+
 namespace {
 // Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them: X11's names, and on
 // Windows its own key codes.
@@ -8448,12 +8562,24 @@ bool modifier_key(std::uint32_t key_sym) {
 }  // namespace
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
+    const double now_sec = input_now();
+    if (take_early(input, now_sec)) return;
+    // The key's own release, or a Shift, is not what he did next.
+    if (input.kind == core::interface::InputKind::pointer_down ||
+        (input.kind == core::interface::InputKind::key_down && !modifier_key(input.key_sym))) early_line_ = 0;
+    route_now(input, now_sec);
+}
+
+// The clock frames are drawn on: the test's held time where one is injected (frame_time_override), so a desktop test holds
+// one time for paint and input alike.
+double UnifiedWindowEngine::input_now() const {
+    const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
+    return std::chrono::duration<double>(at.time_since_epoch()).count();
+}
+
+void UnifiedWindowEngine::route_now(const core::interface::Input& input, double now_sec) {
     using core::interface::InputKind;
-    // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
-    // (frame_time_override), so a desktop test holds one time for paint and input alike.
-    const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
-                                                   : AnimationClock::Clock::now();
-    const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    apply_prompt_file_inbox();
     shell_.archive_lit_session(0);
     // The window's own sentence goes at the person's next key in its conversation, a modifier alone being none.
     if ((input.kind == InputKind::key_down && !modifier_alone(input)) || input.kind == InputKind::paste ||
@@ -8472,6 +8598,19 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
         checkpoint_composers();
         return;
+    }
+    // Files or a picture, before the painter, which would insert the text that comes with them. A paste belongs to what has
+    // the keyboard, and its text goes there where that is not the prompt; a drop is the prompt's or nobody's.
+    if (input.kind == InputKind::paste || input.kind == InputKind::drop) {
+        const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0, !input.text.empty());
+        const bool takes = prompt_accepts_attachments(input);
+        if (takes && input.kind == InputKind::drop && step == PromptFileStep::Text) return drop_text(input);
+        if (takes && step != PromptFileStep::Text && step != PromptFileStep::Nothing) {
+            take_clipboard(input, core::platform::Handle{});
+            checkpoint_roster_selection();
+            return;
+        }
+        if (input.kind == InputKind::drop) return;
     }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_composers();
@@ -8539,7 +8678,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         shell_.cancel_transcript_drag();
         break;
     case InputKind::key_up:
-    case InputKind::drop:   // the composer takes a drop (row 4.4)
+    case InputKind::drop:
         break;
     }
     checkpoint_roster_selection();
@@ -8551,13 +8690,12 @@ constexpr std::uint32_t kWindowEngineHandover = 0x3145574eu;  // NWE1
 constexpr std::uint32_t kWindowHandoverOfHost = 0x3152574eu;  // NWR1: a server's host, and one of the above for it
 constexpr std::uint32_t kPositionsByCommand = 0xffffffffu;
 constexpr std::uint32_t kSentWithFiles = 0xfffffffeu;
-// The most of the images' bytes that record holds, half the checkpoint's file (the other half is the drafts'): past it a
-// message is kept as the server was sent it, its files' places in its text.
-constexpr std::size_t kSentImageBytes = ComposerCheckpoint::kMaxBytes / 2;
+// The most of the sent messages' images in a handover, a quarter of its one message: the prompts' own have half (window_shell.cpp).
+constexpr std::size_t kHandedSentImageBytes = core::interface::kMaxFrameBytes / 4;
 }
 
 Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer,
-                                                  store::Bytes& out) const {
+                                                  std::size_t most_image_bytes, store::Bytes& out) const {
     const auto unanswered = sent_prompts_.unanswered();
     if (unanswered.size() > 4096) return {Code::too_long, 0, "too many pending draft submissions"};
     store::Bytes sync_bytes;
@@ -8571,8 +8709,8 @@ Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer
     w.u32(static_cast<std::uint32_t>(unanswered.size()));
     for (const auto& sent : unanswered) {
         std::size_t bytes = 0;
-        for (const auto& image : sent.images) bytes += image.original_bytes.size();
-        const bool fits = bytes <= kSentImageBytes - image_bytes;
+        for (const auto& image : sent.images) bytes += window::quoted_bytes(image).size();
+        const bool fits = bytes <= most_image_bytes - image_bytes;
         w.u64(sent.session);
         w.u64(sent.id);
         w.str(sent.with_files() && !fits ? sent.placed : sent.text);
@@ -8655,6 +8793,7 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
                 window::QuotedImageRef image;
                 (void)window::read_quoted_image(r, image);
                 if (!r.ok()) return invalid;
+                window::take_as_file(image);
                 it->images.push_back(std::move(image));
             }
         }
@@ -8702,7 +8841,7 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
         return {};
     }
     store::Bytes command_recovery;
-    if (const auto status = save_command_recovery(*win_sync_, command_recovery); !status.ok()) return status;
+    if (const auto status = save_command_recovery(*win_sync_, kHandedSentImageBytes, command_recovery); !status.ok()) return status;
     store::Writer w;
     w.u32(kWindowEngineHandover);
     w.bytes(shell_bytes);
@@ -9275,6 +9414,20 @@ public:
         return say_overlay();
     }
 
+    Status on_clipboard(const core::interface::Input& input, Handle image) override {
+        // The same refusal as other input while locked (WindowHost::locked_input). Nothing is attached.
+        if (!win_.shell().client_lock().draws_content()) return say_overlay();
+        const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
+                                           !input.text.empty());
+        // Text stays on the input path, so the painter can still quote it or file a long paste.
+        // Files and a picture do too, unless the prompt has the keyboard (a drop: unless a card covers it).
+        if (step == PromptFileStep::Text || step == PromptFileStep::Nothing ||
+            !win_.prompt_accepts_attachments(input))
+            return on_input(input);
+        win_.take_clipboard(input, std::move(image));
+        return say_overlay();
+    }
+
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         // Before the answer, so that core has the overlay's settings when it hears the first one.
         win_.refresh_overlay(/*reload=*/true);
@@ -9452,6 +9605,8 @@ public:
             frame.handover.generation = last_gen_ + 1;
             auto& ho = frame.handover.payload;
             if (!ch.payload.empty()) ho = ch.payload;
+            // Core holds what is typed from here on for the next window, whose prompt would have it: it has no card yet.
+            else if (win_.card_takes_keys()) return refuse("a card is open that takes what is typed");
             else if (Status st = win_.save_handover(ho); !st.ok()) return refuse(st.what);
             std::vector<std::uint8_t> encoded;
             if (Status st = core::interface::encode_message(frame, host_.config().limits.max_frame_bytes, encoded);
@@ -9506,6 +9661,9 @@ private:
         }
         for (const auto request : win_.take_client_requests()) {
             if (Status st = host_.send_channel(conn_, client_channel::encode(request)); !st.ok()) return st;
+        }
+        if (const auto hold = win_.take_update_hold()) {
+            if (Status st = host_.send_channel(conn_, *hold); !st.ok()) return st;
         }
         return Status{};
     }

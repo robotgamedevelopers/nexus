@@ -179,6 +179,7 @@ void run(const std::string& repo_root) {
 
     // The vault's own pages, typed as commands.
     const auto say = [&](const std::string& command) {
+        g_now += 1.5;     // what is typed as a secret's card goes by itself is dropped for a second
         shell.draft_for_session(alpha.session_id).text.clear();
         type(command);
         key(kEnter);
