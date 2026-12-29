@@ -214,7 +214,7 @@ struct Waiting {
 
 void a_prompt_waits_for_its_pictures_and_keeps_its_place() {
     Room room;
-    Rig r(Harness::Antigravity, room.path.string());
+    Rig r(Harness::Antigravity, {}, room.path.string());
     Waiting w;
     w.on(r);
     const std::string with = room.put("a.png", picture("image/png", 9000, 3000)) + "FIRST";
@@ -237,7 +237,7 @@ void a_prompt_waits_for_its_pictures_and_keeps_its_place() {
 
 void a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere() {
     Room room;
-    Rig r(Harness::Claude, room.path.string());
+    Rig r(Harness::Claude, {}, room.path.string());
     CHECK(r.ok && r.submit("work"));
     Waiting w;
     w.on(r);
@@ -260,7 +260,7 @@ void a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere() {
 void the_queue_is_taken_once_its_pictures_are_read() {
     Room room;
     for (const bool ends : {false, true}) {
-        Rig r(Harness::Claude, room.path.string());
+        Rig r(Harness::Claude, {}, room.path.string());
         Waiting w;
         w.on(r);
         CHECK(r.ok && r.submit("work"));
@@ -276,7 +276,7 @@ void the_queue_is_taken_once_its_pictures_are_read() {
         CHECK(r.wrote("interrupt") == 0 && r.snap().queue.empty() && r.snap().open_turn != 0);
     }
     // A message with a picture of its own meanwhile: both go, and nothing is stopped.
-    Rig r(Harness::Claude, room.path.string());
+    Rig r(Harness::Claude, {}, room.path.string());
     Waiting w;
     w.on(r);
     CHECK(r.ok && r.submit("work"));
@@ -292,7 +292,7 @@ void the_queue_is_taken_once_its_pictures_are_read() {
     // Another AI's message is on its way into the turn first, its picture still being read: the queue goes in behind it,
     // with a picture of its own or with none, and nothing is stopped.
     for (const bool pictured : {false, true}) {
-        Rig b(Harness::Claude, room.path.string());
+        Rig b(Harness::Claude, {}, room.path.string());
         Waiting wb;
         wb.on(b);
         CHECK(b.ok && b.submit("work"));
@@ -323,7 +323,7 @@ void a_goal_goes_after_the_picture_before_it() {
     };
     const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
     for (const bool ends : {false, true}) {
-        Rig r(Harness::Claude, room.path.string());
+        Rig r(Harness::Claude, {}, room.path.string());
         Waiting w;
         w.on(r);
         CHECK(r.ok && r.submit("work") && r.submit(with) && r.mgr->take_queue("s", "\n\n", r.now += 10).is_ok());
@@ -337,7 +337,7 @@ void a_goal_goes_after_the_picture_before_it() {
         CHECK(r.answer(kEnd) && r.wrote(goal) == 1 && r.wrote("AFTER") == 1 && at(r, goal) < at(r, "AFTER"));
     }
     // Another AI's message whose picture is being read stands before it the same way.
-    Rig r(Harness::Claude, room.path.string());
+    Rig r(Harness::Claude, {}, room.path.string());
     Waiting w;
     w.on(r);
     CHECK(r.ok && r.submit("work") && r.mgr->steer_open_turn("s", with, false).is_ok());
@@ -346,7 +346,7 @@ void a_goal_goes_after_the_picture_before_it() {
     CHECK(r.poll() && r.wrote("ONE") == 1 && r.wrote(goal) == 1 && at(r, "ONE") < at(r, goal) && r.snap().queue.empty());
     CHECK(r.answer(kEnd) && r.wrote(goal) == 1);
     // And what the person then sends and asks to be taken stands behind both.
-    Rig b(Harness::Claude, room.path.string());
+    Rig b(Harness::Claude, {}, room.path.string());
     Waiting wb;
     wb.on(b);
     CHECK(b.ok && b.submit("work") && b.mgr->steer_open_turn("s", with, false).is_ok());
@@ -361,7 +361,7 @@ void a_goal_goes_after_the_picture_before_it() {
 // A request a usage limit cut goes on first with the next prompt (limit_moves.cpp), and with its picture again.
 void a_request_a_limit_cut_has_its_picture_again() {
     Room room;
-    Rig r(Harness::Claude, room.path.string());
+    Rig r(Harness::Claude, {}, room.path.string());
     Waiting w;
     w.on(r);
     const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
@@ -384,7 +384,7 @@ void a_request_a_limit_cut_has_its_picture_again() {
 
 void a_steer_that_waits_outlives_the_server() {
     Room room;
-    Rig r(Harness::Claude, room.path.string());
+    Rig r(Harness::Claude, {}, room.path.string());
     CHECK(r.ok && r.submit("work"));
     Waiting w;
     w.on(r);
@@ -395,7 +395,7 @@ void a_steer_that_waits_outlives_the_server() {
     CHECK(r.snap().queue.size() == 3 && r.snap().queue[0].is_wake && r.snap().queue[1].text == with && !r.snap().queue[1].is_peer);
     CHECK(r.snap().queue[2].text == "TWO" && r.snap().queue[2].is_peer && r.wrote("ONE") == 0);
     // One that was written is not in the record any more: it is sent once.
-    Rig sent(Harness::Claude, room.path.string());
+    Rig sent(Harness::Claude, {}, room.path.string());
     CHECK(sent.ok && sent.submit("work"));
     Waiting s;
     s.on(sent);

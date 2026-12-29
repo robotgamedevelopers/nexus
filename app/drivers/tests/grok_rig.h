@@ -1,4 +1,4 @@
-// A stand-in for Grok behind the real session manager: it runs one prompt at a time and says what the recorded
+// A stand-in for Grok, or Antigravity, behind the real session manager: it runs one prompt at a time and says what the recorded
 // grok 1.0.88 says around it (drivers/rpc/fixtures/grok-1.0.88-subagent-after-turn.json). No process, socket or time.
 #pragma once
 
@@ -54,12 +54,13 @@ struct Rig {
     std::unique_ptr<DriverSessionManager> mgr;
     std::vector<std::string> written;
     std::deque<std::string> prompts;  // the ids of the session/prompt requests Grok was given and has not answered
+    std::string billing;              // the result `_x.ai/billing` is answered with; "" answers nothing
     std::uint64_t now = 1000;
     bool ok = false;
     std::vector<std::unique_ptr<DriverSessionManager>> graveyard;
 
     // room: the AI's working directory. Claude's stand-in takes each message in as it comes.
-    explicit Rig(Harness harness = Harness::Grok, std::string room = {}) {
+    explicit Rig(Harness harness = Harness::Grok, std::string billed = {}, std::string room = {}) : billing(std::move(billed)) {
         host.set_reply_handler([this, harness](std::string_view line) {
             written.emplace_back(line);
             JsonValue v;
@@ -80,6 +81,20 @@ struct Rig {
             else if (method == "session/new")
                 out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":")" + kSid + R"("}})");
             else if (method == "session/load") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
+            else if (method == "_x.ai/billing") {
+                // The refusal flow asks with a `nexus-billing-N` id; the account check the base driver keeps
+                // with a numeric one. The check is answered signed in when no billing body is given, so a turn
+                // opens even then; a refusal question is only answered with the billing body.
+                if (id.find("nexus-billing-") != std::string::npos) {
+                    if (!billing.empty())
+                        out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + billing + "}");
+                } else if (!billing.empty()) {
+                    out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + billing + "}");
+                } else {
+                    out.push_back(R"({"jsonrpc":"2.0","id":)" + id +
+                                  R"(,"result":{"subscription_tier":"SuperGrok"}})");
+                }
+            }
             else if (method == "initialize") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"agentCapabilities":{"promptCapabilities":{"image":true}}}})");
             return out;
         });
@@ -90,6 +105,7 @@ struct Rig {
         cfg.session_id = "s";
         cfg.ai_name = "ada";
         cfg.harness = harness;
+        cfg.account = "acct";
         cfg.binary = "/bin/driver";
         const auto home = std::filesystem::current_path() / "grok-rig-home";  // its start writes there
         std::filesystem::create_directories(home);
@@ -110,14 +126,10 @@ struct Rig {
     void allow() {
         mgr->set_admin_authority([](const std::string&) { return true; });
         mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
-                                 std::vector<int>&) {  // the stand-in host starts nothing: that it would be walled is enough
+                                 std::vector<int>&) {
             argv.insert(argv.begin(), {"/test/wall-exec", "--"});
             return Status::ok();
         });
-    }
-    std::size_t wrote(std::string_view words) const {
-        return static_cast<std::size_t>(std::count_if(written.begin(), written.end(),
-                                                      [&](const std::string& w) { return w.find(words) != std::string::npos; }));
     }
     const SessionSnapshot& snap() const { return *mgr->session("s"); }
     bool poll() { return mgr->poll_session("s", 0, now += 10).is_ok(); }
@@ -130,6 +142,16 @@ struct Rig {
         prompts.pop_front();
         if (id == "claude") return say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
         return say(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + std::string(result) + "}");
+    }
+    bool refuse(std::string_view error) {
+        const std::string id = prompts.front();
+        prompts.pop_front();
+        return say(R"({"jsonrpc":"2.0","id":)" + id + R"(,"error":)" + std::string(error) + "}");
+    }
+    std::size_t wrote(std::string_view needle) const {
+        std::size_t n = 0;
+        for (const auto& w : written) n += w.find(needle) != std::string::npos ? 1 : 0;
+        return n;
     }
     bool submit(std::string words) {
         const bool sent = mgr->submit_prompt("s", std::move(words), nullptr, false, now += 10).is_ok();

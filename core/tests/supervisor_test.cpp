@@ -663,6 +663,105 @@ void test_promotion_and_handover() {
     CHECK(done.last_good == b_good && done.probation.empty());
 }
 
+// A direct swap has an immediate answer. The daemon exercises its separate
+// on-disk queue in test_queued_swap_survives_restart.
+void test_two_updates_across_a_terminal_drain() {
+    using supervisor::Phase;
+    enum class Outcome { promoted, cannot_start, dies_after_switch };
+    for (auto outcome : {Outcome::promoted, Outcome::cannot_start, Outcome::dies_after_switch}) {
+        Env e("t_two_updates");
+        e.peer.terminal = true;
+        e.peer.next_handover = {'A'};
+        e.peer.next_window_handover = {'a'};
+        std::string first, second;
+        CHECK_OK(e.sup.place(make_pkg("day1"), first));
+        auto busy = [&](Phase phase) {
+            const auto before = e.sup.snapshot();
+            CHECK(before.phase == phase);
+            const auto answer = e.sup.swap(second);
+            CHECK_REFUSED(answer, Code::busy);
+            CHECK(answer.what.find(second) != std::string::npos);
+            CHECK(answer.what.find("not idle") != std::string::npos);
+            const auto after = e.sup.snapshot();
+            CHECK(after.phase == phase && after.candidate_pair == before.candidate_pair);
+            CHECK(after.last_good_pair == before.last_good_pair && after.active_pair == before.active_pair);
+            CHECK(e.peer.drain_requests == 1 && !e.sup.is_shunned(second));
+        };
+        auto promote = [&](supervisor::PairId pair, const std::string& build) {
+            CHECK(e.sup.snapshot().phase == Phase::probation);
+            for (int t = 0; t < e.opts.probation_ms; t += 2000) {
+                e.clock.now += 2000;
+                e.peer.send_heartbeats(pair);
+                CHECK_OK(e.sup.step());
+                e.sup.on_frame_tick();
+            }
+            CHECK(e.sup.snapshot().phase == Phase::running && e.sup.snapshot().last_good == build);
+            CHECK(e.peer.presented_pair == pair && e.held.active == pair && e.held.drops == 0);
+        };
+        if (outcome == Outcome::cannot_start) {
+            e.peer.fail_next_start = true;
+            const auto failure = e.sup.swap(first);
+            CHECK_REFUSED(failure, Code::os);
+            CHECK_OK(e.sup.place(make_pkg("day2"), second));
+            CHECK(failure.what.find("injected start failure") != std::string::npos);
+        } else {
+            CHECK_OK(e.sup.swap(first));
+            const auto pair = e.sup.snapshot().candidate_pair;
+            CHECK_OK(e.sup.place(make_pkg("day2"), second));
+            busy(Phase::checking);
+            e.peer.pass_check(pair, 200);
+            CHECK_OK(e.sup.step());
+            busy(Phase::ready_to_switch);
+            e.sup.on_frame_tick();
+            busy(Phase::probation);
+            if (outcome == Outcome::promoted) {
+                promote(pair, first);
+            } else {
+                e.peer.push(pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::exited);
+                CHECK_OK(e.sup.step());
+                busy(Phase::rollback_pending);
+                e.sup.on_frame_tick();
+            }
+        }
+        if (outcome != Outcome::promoted) {
+            busy(Phase::restarting_last_good);
+            const auto restored = e.sup.snapshot().last_good_pair;
+            CHECK(e.peer.live.at(restored).build_id == e.base_id);
+            CHECK(e.peer.live.at(restored).handover == e.peer.next_handover);
+            CHECK(e.peer.live.at(restored).window_handover == e.peer.next_window_handover);
+            e.peer.pass_check(restored, 300);
+            CHECK_OK(e.sup.step());
+            e.sup.on_frame_tick();
+            CHECK(e.sup.snapshot().phase == Phase::running && e.held.active == restored);
+            supervisor::SupervisorRecord disk;
+            CHECK_OK(e.store.load(disk));
+            CHECK(disk.last_good == e.base_id && disk.probation.empty());
+            CHECK(disk.shun.size() == 1 && disk.shun.front().id == first);
+            const auto why = outcome == Outcome::cannot_start ? "failed to start" : "exited during probation";
+            CHECK(!disk.shun.empty() && disk.shun.front().reason.find(why) != std::string::npos);
+            // The diagnostic in the record is distinct from an on-screen notice.
+            std::printf("rollback after %s, rescue text [%s]\n", why, e.sup.snapshot().rescue_reason.c_str());
+        }
+        // The person typed more after the first swap settled. Retry the second
+        // update and require a fresh transfer of both halves.
+        e.peer.next_handover = {'B'};
+        e.peer.next_window_handover = {'a', 'b'};
+        CHECK_OK(e.sup.swap(second));
+        const auto pair = e.sup.snapshot().candidate_pair;
+        CHECK(e.peer.drain_requests == 2 && e.peer.live.size() == 1);
+        CHECK(e.peer.live.at(pair).handover == e.peer.next_handover);
+        CHECK(e.peer.live.at(pair).window_handover == e.peer.next_window_handover);
+        e.peer.pass_check(pair, 400);
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+        promote(pair, second);
+        supervisor::SupervisorRecord disk;
+        CHECK_OK(e.store.load(disk));
+        CHECK(disk.last_good == second && disk.probation.empty() && disk.held_ids == e.held.ids);
+        CHECK(disk.handover == e.peer.next_handover);
+    }
+}
+
 void test_power_loss_and_rescue() {
     std::printf("-- mid-swap power-loss recovery, last_good restart, crash-loop -> Rescue & recovery\n");
     Env e("t_rescue");
@@ -1351,6 +1450,7 @@ int main() {
     test_acceptance_failure_modes();
     test_failed_drain_blocks_swap();
     test_promotion_and_handover();
+    test_two_updates_across_a_terminal_drain();
     test_power_loss_and_rescue();
     test_persistent_store_fault_steps_back_then_rescues();
     test_refused_open_never_shuns();
