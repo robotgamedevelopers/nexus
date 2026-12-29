@@ -2,6 +2,7 @@
 
 #include "app/sync/attention_record.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -9,12 +10,12 @@ namespace {
 
 using sync::AttentionReason;
 
-// The AI's last text since the last prompt: empty when it said nothing after it (v1 Hub::lastReply).
+// The AI's last text since the last prompt, the person's or the bus's: empty when it said nothing after it (v1 Hub::lastReply).
 std::string last_reply(const drivers::SessionSnapshot& snap) {
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
         if (it->kind == Kind::AiText) return it->text;
-        if (it->kind == Kind::UserPrompt) return {};
+        if (it->kind == Kind::UserPrompt || it->kind == Kind::Bus) return {};
     }
     return {};
 }
@@ -45,6 +46,13 @@ void AttentionFacts::session_polled(const drivers::SessionSnapshot& snap, std::u
     Seen& now = it->second;
     now.activity = activity;
     now.next_turn = snap.next_turn;
+    now.entries = snap.transcript.size();
+    // An error told in plain words, with its technical text under it (v1 Hub::commit).
+    for (std::size_t i = made ? now.entries : std::min(was.entries, now.entries); i < now.entries; ++i) {
+        const auto& entry = snap.transcript[i];
+        if (entry.kind == drivers::SessionSnapshot::TranscriptItem::Kind::Notice && entry.detail_start != 0)
+            told(sid, entry.text.substr(0, entry.detail_start));
+    }
     const bool running = is_running(activity);
     if (made) {
         // What the session came with is from before: it tells the person nothing new.
@@ -70,6 +78,10 @@ void AttentionFacts::failed(std::uint64_t sid, const std::string& code) {
     mark(sid, AttentionReason::Failed, {}, code);
 }
 
+void AttentionFacts::told(std::uint64_t sid, const std::string& sentence) {
+    mark(sid, AttentionReason::Failed, sentence, {});
+}
+
 void AttentionFacts::mark(std::uint64_t sid, AttentionReason reason, const std::string& text, const std::string& code) {
     if (!desk_.event(sid, reason, text)) return;
     codes_[sid] = code;
@@ -92,6 +104,13 @@ void AttentionFacts::gone(const std::string& client) {
     if (viewers_.erase(client) == 0) return;
     desk_.gone(client);
     views_owed_.insert(client);
+}
+
+void AttentionFacts::closed(std::uint64_t sid) {
+    desk_.forget(sid);
+    codes_.erase(sid);
+    seen_.erase(sid);
+    marks_owed_.insert(sid);
 }
 
 void AttentionFacts::link_ended() {

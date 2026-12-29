@@ -237,6 +237,7 @@ void out_of_fable() {
         CHECK(s.snap().config.account == "a" && s.snap().config.model == "opus" && s.snap().open_turn != 0);
         CHECK(s.host->sent(kUnfinished) == 1);
         CHECK_MSG(s.notices() == "Switched to Opus. Out of Fable credits|", s.notices());
+        CHECK(s.eng->attention().desk().mark(std::stoull(s.tab)).text == "Bo switched to Opus. Out of Fable credits");
         s.limit("seven_day_fable");
         CHECK(s.snap().config.model == "opus" && s.snap().open_turn == 0 && s.snap().limit.waits == Waits::Left);
         CHECK(s.notices() == "Switched to Opus. Out of Fable credits|");

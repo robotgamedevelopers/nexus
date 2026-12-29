@@ -104,7 +104,8 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
 
     bool sec_open = true;
     int self_wake_target = 0;  // 0=none, 1=primary(0), 2=secondary(2)
-    bool wake_retry = false;
+    bool self_retry = false;
+    bool peer_retry = false;
     int own_target = 0;        // 0=none, 1=primary(0), 2=secondary(2)
     int ssh_stage = 0;         // 0=none, 1=running, 2=uncollected
     bool link_drop = false;
@@ -112,12 +113,14 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
     std::vector<std::string> records;
     auto emit_cursor = [&](const std::string& op, bool force_fault_grey = false) -> bool {
         if (!link_drop && !pump()) return false;
+        const bool wake_retry = peer_retry || (self_wake_target != 0 && self_retry);
         const bool broken = s1.held || s1.broken_config || s1.crashed || s1.turn_errored || s1.model_limit_pending;
         const bool live_work = s1.open_turn || s1.harness_busy || s1.child_agents > 0;
         const bool trying = live_work || (!broken && (s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
                              s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus));
         const bool pending = trying || s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
                              s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus ||
+                             s1.waiting ||
                              (self_wake_target == 1 || (self_wake_target == 2 && !sec_open)) || wake_retry ||
                              (own_target == 1 || (own_target == 2 && !sec_open)) || ssh_stage != 0 ||
                              !s1.goal.empty();
@@ -151,9 +154,9 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             if (!emit_cursor("wake", true)) return 1;
             break;
         }
-        unsigned act = rng.below(13);
+        unsigned act = rng.below(14);
         if (act < 3) {
-            unsigned field = rng.below(9);
+            unsigned field = rng.below(10);
             if (field == 0) s1.open_turn = !s1.open_turn;
             else if (field == 1) s1.driver_starting = !s1.driver_starting;
             else if (field == 2) s1.recovery_owed = !s1.recovery_owed;
@@ -162,26 +165,45 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             else if (field == 5) s1.queued_prompts = !s1.queued_prompts;
             else if (field == 6) s1.queued_continuations = !s1.queued_continuations;
             else if (field == 7) s1.queued_wakeable_bus = !s1.queued_wakeable_bus;
+            else if (field == 8) s1.waiting = !s1.waiting;
             else s1.goal = s1.goal.empty() ? "benchmark-run" : "";
             if (!engine->set_session_state(s1).is_ok()) return 1;
             if (!emit_cursor("state")) return 1;
+        } else if (act == 13) {
+            if (link_drop) {
+                link_drop = false;
+                channels.set_outage(false);
+            }
+            const bool was_credits = s1.credits_out;
+            s1 = sync_ns::SessionActivityInputs{};
+            s1.session_id = 1;
+            s1.ai = "stella";
+            s1.credits_out = was_credits;
+            s1.waiting = true;
+            if (!engine->set_session_state(s1).is_ok()) return 1;
+            if (!engine->blank_slate("stella").is_ok() || !engine->prompted_by_person("stella").is_ok()) return 1;
+            s1.waiting = false;
+            self_wake_target = 0;
+            self_retry = false;
+            own_target = 0;
+            if (!emit_cursor("blank_slate")) return 1;
         } else if (act == 3) {
             self_wake_target = (self_wake_target + 1) % 3;
             if (self_wake_target == 0) {
                 if (!engine->mark_wake_delivered("wk-1").is_ok()) return 1;
-                wake_retry = false;
+                self_retry = false;
             } else {
                 std::uint64_t ts = (self_wake_target == 1) ? 0u : 2u;
-                if (!engine->schedule_wake({"wk-1", "stella", "stella", ts, 0, wake_retry, false}).is_ok()) return 1;
+                if (!engine->schedule_wake({"wk-1", "stella", "stella", ts, 0, self_retry, false}).is_ok()) return 1;
             }
             if (!emit_cursor("wake")) return 1;
         } else if (act == 4) {
             if (self_wake_target == 0) {
-                if (!engine->schedule_wake({"wk-retry", "emma", "stella", 0, 1000, !wake_retry, wake_retry}).is_ok()) return 1;
-                wake_retry = !wake_retry;
+                peer_retry = !peer_retry;
+                if (!engine->schedule_wake({"wk-retry", "emma", "stella", 0, 1000, peer_retry, !peer_retry}).is_ok()) return 1;
             } else {
-                wake_retry = !wake_retry;
-                if (!engine->set_wake_retry("wk-1", wake_retry).is_ok()) return 1;
+                self_retry = !self_retry;
+                if (!engine->set_wake_retry("wk-1", self_retry).is_ok()) return 1;
             }
             if (!emit_cursor("retry")) return 1;
         } else if (act == 5) {

@@ -210,10 +210,12 @@ private:
         for (const auto& r : window_->list("roster")) {
             if (r.key.rfind("session:", 0) == 0) shown.insert(std::strtoull(r.key.c_str() + 8, nullptr, 10));
         }
-        // The cursor keeps a session's facts while it is open, and none after.
+        // The cursor keeps a session's facts while it is open, and none after; and it agrees with the bus on a stop.
         for (const auto k : shown) {
             require(server_->store().get(sync::kKindSessionInfo, sid(k)).has_value() || faulty_, "an open session has its facts");
         }
+        require(server_->cursor_engine().stopped("ada") == server_->bus().stopped("ada") || faulty_,
+                "the cursor and the bus agree on whether the AI is stopped");
         for (const auto& r : server_->store().list(sync::kKindSessionInfo)) shown.insert(std::strtoull(r.key.c_str(), nullptr, 10));
         records_.push_back("[op |-> \"" + op + "\", id |-> " + std::to_string(id) + ", cut |-> " + walk::boolean(cut) +
                            ", open |-> " + set_of(open) + ", arch |-> " + set_of(archived) + ", listed |-> " + set_of(shown) +

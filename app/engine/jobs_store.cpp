@@ -353,6 +353,7 @@ Status A2OwnedStore::load(std::uint64_t& next_id, std::vector<jobs::OwnedEntry>&
         e.ssh_job = get_str(o, "ssh_job");
         e.past_until = get_bool(o, "past_until");
         e.origin = get_str(o, "origin");
+        e.session = static_cast<std::uint64_t>(get_i64(o, "session", 0));
         entries.push_back(std::move(e));
     }
     return Status{};
@@ -375,6 +376,7 @@ Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
     o["past_until"] = jl::JsonValue(e.past_until);
     // Written only when set, so the AI's own entries keep the record they always had.
     if (!e.origin.empty()) o["origin"] = jl::JsonValue(e.origin);
+    if (e.session != 0) o["session"] = jl::JsonValue(static_cast<std::int64_t>(e.session));
     return store_put(store_, kKindOwned, "e/" + e.owner + "/" + e.id, jl::json_dump(jl::JsonValue(std::move(o))));
 }
 
@@ -475,7 +477,12 @@ std::string utc_of(std::int64_t unix_seconds) {
 }  // namespace
 
 bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                              const std::string& how_to_stop, std::string& out_id, std::string& why) {
+                              const std::string& how_to_stop, std::string& out_id, std::string& why,
+                              std::uint64_t session) {
+    if (stopped_ && stopped_(ai_name)) {
+        why = "Declare from a live nexus session, after its last turn and not while it is being stopped.";
+        return false;
+    }
     const std::int64_t now = clock_.now_seconds();
     constexpr std::int64_t kMostAhead = 7 * 24 * 3600;  // for a time from now, as v1 src/sync/ledger.cpp:157-165
     std::int64_t until_unix = 0;
@@ -486,7 +493,7 @@ bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& wha
     }
     jobs::OwnedEntry made;
     // `made` is filled once the store has it: what fails after that is the audit's line, not the declaration.
-    if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made); !st.ok() && made.id.empty()) {
+    if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made, {}, session); !st.ok() && made.id.empty()) {
         why = "It was not kept: " + st.what;
         return false;
     }
@@ -495,11 +502,17 @@ bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& wha
 }
 
 bool StoredOwnedWork::declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
-                                      const std::string& host, const std::string& job, std::string& out_id, std::string& why) {
+                                      const std::string& host, const std::string& job, std::string& out_id, std::string& why,
+                                      std::uint64_t session) {
     (void)how_to_stop;  // the ledger's own words for a job are the same
+    if (stopped_ && stopped_(ai_name)) {
+        why = "Declare from a live nexus session, after its last turn and not while it is being stopped.";
+        return false;
+    }
     const std::string bare = "nexus_ssh job " + job + " on " + host + ": ";
     jobs::OwnedEntry made;
-    const Status st = ledger_.note_ssh_job_started(ai_name, host, job, what.size() > bare.size() ? what.substr(bare.size()) : std::string(), made);
+    const Status st = ledger_.note_ssh_job_started(
+        ai_name, host, job, what.size() > bare.size() ? what.substr(bare.size()) : std::string(), made, session);
     if (!st.ok() && made.id.empty()) {
         why = "It was not kept: " + st.what;
         return false;

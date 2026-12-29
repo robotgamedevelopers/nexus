@@ -4050,6 +4050,21 @@ void test_stop_grey_pip() {
     CHECK(engine->activity_for(1) == Activity::Working);
     CHECK(engine->mark_wake_delivered("wk-b").is_ok());
     CHECK(engine->activity_for(1) == Activity::Idle);
+
+    // SessionActivityInputs::waiting (UnifiedServerEngine::project_driver) goes with blank_slate too, across a restart and
+    // before that tab is polled again when the person prompts another tab of the AI.
+    sync_ns::SessionActivityInputs waiting_tab;
+    waiting_tab.session_id = 1;
+    waiting_tab.ai = "alpha";
+    waiting_tab.waiting = true;
+    CHECK(engine->set_session_state(waiting_tab).is_ok());
+    CHECK(engine->activity_for(1) == Activity::Working);
+    CHECK(engine->blank_slate("alpha").is_ok());
+    CHECK(engine->activity_for(1) == Activity::Idle);
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->prompted_by_person("alpha").is_ok());
+    CHECK(engine->activity_for(1) == Activity::Idle);
     engine.reset();
     store.reset();
     std::filesystem::remove_all(dir);

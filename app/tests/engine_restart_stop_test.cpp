@@ -624,12 +624,24 @@ void test_a_cut_turns_mail_is_given_again() {
     CHECK(box.eng->drivers().session(a)->open_turn == 0);
     const std::string opened = send("MAIL-THAT-OPENED");
     const std::string steered = send("MAIL-STEERED-IN");
+    const std::string last = send("MAIL-STEERED-LAST");
     CHECK(box.eng->drivers().session(a)->open_turn != 0);
+    // What the person sees of each, once however often it is given.
+    const auto shown_once = [&] {
+        for (const std::string body : {"MAIL-OF-AN-ENDED-TURN", "MAIL-THAT-OPENED", "MAIL-STEERED-IN", "MAIL-STEERED-LAST"}) {
+            const auto& rows = box.eng->drivers().session(a)->transcript;
+            if (std::count_if(rows.begin(), rows.end(), [&](const auto& row) {
+                    return row.text.find(body) != std::string::npos;
+                }) != 1) return false;
+        }
+        return true;
+    };
+    CHECK(shown_once());
     CHECK(box.count_from(0, "MAIL-THAT-OPENED") == 1 && box.count_from(0, "MAIL-STEERED-IN") == 1);
     CHECK(status(opened).find("DELIVERED") != std::string::npos);
 
     if (!box.restart_server()) { CHECK(false); return; }
-    for (const auto& id : {opened, steered}) {
+    for (const auto& id : {opened, steered, last}) {
         CHECK(status(id).find("QUEUED") != std::string::npos && status(id).find("nexus gives it again") != std::string::npos);
     }
     CHECK(status(ended).find("DELIVERED") != std::string::npos);
@@ -639,6 +651,8 @@ void test_a_cut_turns_mail_is_given_again() {
     CHECK(box.count_from(from, "MAIL-THAT-OPENED") == 1 && box.count_from(from, "MAIL-STEERED-IN") == 1);
     CHECK(saw_marked_replay(box, from, "MAIL-THAT-OPENED"));
     CHECK(saw_marked_replay(box, from, "MAIL-STEERED-IN"));
+    CHECK(box.count_from(from, "MAIL-STEERED-LAST") == 1 && saw_marked_replay(box, from, "MAIL-STEERED-LAST"));
+    CHECK(shown_once());
     CHECK(box.count_from(from, "MAIL-OF-AN-ENDED-TURN") == 0);
     CHECK(status(opened).find("DELIVERED") != std::string::npos);
 
@@ -650,6 +664,7 @@ void test_a_cut_turns_mail_is_given_again() {
     CHECK(box.count_from(second, "MAIL-STEERED-IN") == 1);
     CHECK(saw_marked_replay(box, second, "MAIL-THAT-OPENED"));
     CHECK(saw_marked_replay(box, second, "MAIL-STEERED-IN"));
+    CHECK(shown_once());
     for (int i = 0; i < 4 && box.eng->drivers().session(a)->open_turn != 0; ++i) {
         box.done(box.eng->drivers().session(a)->open_turn);
         box.settle();

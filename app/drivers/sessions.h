@@ -120,6 +120,9 @@ struct SessionSnapshot {
     std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    // The nexus_own declarations with a lower number were made before the person cleared this conversation: they hold its
+    // cursor blue no more (v1 Hub::conversationStart). 0: never cleared.
+    std::uint64_t declared_before = 0;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
     bool await_person = false;
@@ -758,6 +761,10 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
                           SteerFailure* failure = nullptr);
+    // Takes out of `shown` the entries at `before` (of mail a cut turn was given before, in rising order) that the
+    // transcript has: each is shown once (v1 Hub::replayPrompt adds none). One that never got its entry stays.
+    void leave_out_shown(const std::string& session_id, const std::vector<std::size_t>& before,
+                         std::vector<std::string>& shown) const;
     // What the person sends next to this session is the outbox's `request`; empty ends it. person_gave: the session's stored
     // record holds that one, so it is never handed over again (bus_given.h).
     void person_gives(const std::string& session_id, const std::string& request);
@@ -780,7 +787,8 @@ public:
 
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
-    Status clear_session_context(const std::string& session_id);
+    // `declared_before`: see SessionSnapshot.
+    Status clear_session_context(const std::string& session_id, std::uint64_t declared_before = 0);
 
     // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);

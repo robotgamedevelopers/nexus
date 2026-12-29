@@ -146,6 +146,10 @@ bool UnifiedServerEngine::go_to_model(const std::string& sid, const drivers::Ses
     if (!went.is_ok()) std::fprintf(stderr, "nexus engine: session %s after its model's limit: %s\n", sid.c_str(), went.message().c_str());
     const auto* now = drivers_->session(sid);
     if (now == nullptr || now->config.model != model) return false;
+    if (attention_) {
+        attention_->told(std::stoull(sid), ask_after_limit("switched_model_notice", was + ",\"ai\":" + jl::json_escape(cfg.ai_name) +
+                                                                                        ",\"model\":" + jl::json_escape(model)));
+    }
     std::fprintf(stderr, "nexus engine: session %s: a model's limit; it goes on on %s\n", sid.c_str(), model.c_str());
     return true;
 }

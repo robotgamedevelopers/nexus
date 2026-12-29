@@ -118,6 +118,11 @@ drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
         // Closing an AI's last session is its blank slate: the AI is stopped, as by /stop, and has a fresh session.
         const auto stopped = bus_->stop_by_person(bus::ascii_lower(ai));
         if (!stopped.ok) return drivers::Status::failed(stopped.message);
+        if (cursor_) {
+            if (const auto cleared = cursor_->blank_slate(ai); !cleared.is_ok()) {
+                return drivers::Status::failed(cleared.message);
+            }
+        }
         drop_declarations(ai);
         if (const auto made = make_session_like(ai, sid); !made.is_ok()) return drivers::Status::failed(made.message());
     }
@@ -138,10 +143,25 @@ drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
     return listed.is_ok() ? drivers::Status::ok() : drivers::Status::failed(listed.message());
 }
 
+bool UnifiedServerEngine::waits_on_own_work(const drivers::SessionSnapshot& snap, std::uint64_t sid) const {
+    if (snap.closed || !cursor_->is_open(sid)) return false;
+    const std::string ai = bus::ascii_lower(snap.config.ai_name);
+    const auto here = [&](std::uint64_t set_in) {
+        return set_in == sid || ((set_in == 0 || !cursor_->is_open(set_in)) && cursor_->primary_of(snap.config.ai_name) == sid);
+    };
+    for (const jobs::OwnedEntry& own : owned_ledger_->entries()) {
+        // A claim nexus made for the AI (origin) is no declaration of its own. Numbers are own-<n>, given in order.
+        if (!own.origin.empty() || bus::ascii_lower(own.owner) != ai || !here(own.session)) continue;
+        if (snap.declared_before == 0 || own.number() >= snap.declared_before) return true;
+    }
+    return bus_->waits_on_own_wake(ai, here);
+}
+
 drivers::Status UnifiedServerEngine::finish_close(const std::string& sid, std::uint64_t id) {
     const auto archived = bus_->archive_session(id);
     if (!archived.ok) return drivers::Status::failed(archived.message);
     published_activity_.erase(id);
+    if (attention_) attention_->closed(id);
     if (!cursor_->is_open(id)) return drivers::Status::ok();
     const auto gone = cursor_->close_session(id);
     return gone.is_ok() ? drivers::Status::ok() : drivers::Status::failed("session " + sid + ": " + gone.message);
