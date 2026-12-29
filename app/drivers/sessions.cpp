@@ -3972,6 +3972,12 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // still have the prompt, so that neither a refused start nor a server that dies here can lose it. The prompt also
         // stays at the front while a start waits for what it needs (start_gate.cpp).
         replace_host_without_tools(rt);
+        // One put back to the harness's default needs a fresh driver, and a turn of the harness's own is in its way: that
+        // turn is shown first, as the wake's it is, and what waits goes on the fresh driver after it.
+        if (own_turn_before_new_driver(rt)) {
+            if (rt.adapter->held_own_turn_lines().empty()) return Status::ok();
+            return adopt_own_turn(rt, rt.snap.held_wake.empty() ? std::string(kInterruptedPrompt) : rt.snap.held_wake, effective_now);
+        }
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
         if (boots_before_prompt(rt.snap.config.harness) || !rt.snap.driver_alive || rt.proc == nullptr ||
             launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt)) {
@@ -4138,7 +4144,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
 
     if (give && give->must_write_now && (give->replay_order != 0 || rt.snap.stopped_by_person ||
                                         rt.snap.await_person || rt.closing_since_ms ||
-                                        rt.snap.open_turn != 0 || !rt.snap.queue.empty())) {
+                                        rt.snap.open_turn != 0 || !rt.snap.queue.empty() || own_turn_before_new_driver(rt))) {
         return Status::refused(std::string(kSplitBeforeQueue));
     }
     if (is_peer && give && give->replay_order != 0 && !rt.snap.stopped_by_person && !rt.snap.await_person) {
@@ -4258,7 +4264,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     }
     // A goal their stop ended is cleared in the harness right before this prompt: the queue's drain sees to that.
     const bool clears_first = !is_peer && rt.snap.goal_clear_owed;
-    if (clears_first || (!rt.snap.queue.empty() && (!person_first || starts_before_prompt(session_id)))) {
+    if (clears_first || own_turn_before_new_driver(rt) || (!rt.snap.queue.empty() && (!person_first || starts_before_prompt(session_id)))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);

@@ -1162,6 +1162,52 @@ void test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn() {
     }
 }
 
+// A model typed alone takes the effort with it, back to the new model's default (setting_commands.star), which only a fresh
+// driver starts on. Typed while Grok runs its own turn inside the open one: what waits stays queued, Grok's own turn is shown
+// as a turn of its own, and then the driver is ended and the prompt goes to the next, on what the session shows. Grok's
+// turn may have ended before the open one, or not. With a child agent still at work no driver is ended: the model is told.
+void test_acp_model_that_clears_the_effort_waits_out_groks_own_turn() {
+    for (const bool ended_first : {false, true}) {
+        for (const bool child : {false, true}) {
+            Rig r(Harness::Grok);
+            CHECK(r.mgr->set_model_and_effort("1", "grok-4.7-build-fast", "medium").is_ok());
+            open_acp_turn(r, "one");
+            CHECK(r.acp_model == "grok-4.7-build-fast" && r.acp_effort == "medium" && r.host.spawned_specs().size() == 1);
+            if (child) r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"subagent_spawned","subagent_id":"w1","description":"Shard","model":"grok-4.7"}}})");
+            r.say(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"s-1"}})");
+            r.say(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OWN."}}}})");
+            const std::string own_end = R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})";
+            CHECK(r.mgr->set_model_and_effort("1", "grok-4.7", "").is_ok());
+            r.send("two");
+            std::uint64_t one_pid = 0;
+            for (const auto& l : r.lines) {
+                JsonValue d;
+                if (parse_json(l, d).is_ok() && d.get_str("method").value_or("") == "session/prompt")
+                    one_pid = d.get_u64("id").value_or(0);
+            }
+            CHECK(one_pid != 0 && r.count("\"session/prompt\"") == 1);
+            if (ended_first) r.say(own_end);
+            r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(one_pid) + R"(,"result":{"stopReason":"end_turn"}})");
+            CHECK(r.shown().find("OWN.") != std::string::npos || r.snap().growing_text.find("OWN.") != std::string::npos);
+            if (!ended_first) {
+                for (int i = 0; i < 5; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+                CHECK(r.count("\"session/prompt\"") == 1 && r.host.spawned_specs().size() == 1);
+                if (!child) CHECK(r.snap().open_turn_is_wake && r.snap().queue.size() == 1);
+                r.say(own_end);
+            }
+            // The fresh one's session is the harness's default until it is told.
+            if (!child) r.acp_effort = "high";
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 1; ++i)
+                CHECK(r.mgr->poll_session("1", 0, r.now += 1000).is_ok());
+            CHECK(r.count("\"session/prompt\"") == 2 && r.snap().open_turn != 0 && r.snap().queue.empty());
+            CHECK(r.acp_model == "grok-4.7" && r.snap().config.model == "grok-4.7" && r.snap().config.effort.empty());
+            CHECK(r.host.spawned_specs().size() == (child ? 1u : 2u));
+            CHECK(r.acp_effort == (child ? "medium" : "high"));
+            CHECK(r.shown().find("did not take") == std::string::npos);
+        }
+    }
+}
+
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
 // nothing, and the choice stays back; the next turn still opens and runs.
 void test_acp_late_answer_after_give_up_is_ignored() {
@@ -1661,6 +1707,7 @@ int main(int argc, char** argv) {
     test_acp_setting_waits_out_groks_own_turn();
     test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn();
     test_acp_setting_told_for_a_split_batch_gives_up();
+    test_acp_model_that_clears_the_effort_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();
