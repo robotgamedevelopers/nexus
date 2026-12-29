@@ -4874,7 +4874,7 @@ ProcessWriteResult DriverSessionManager::stop_open_turn(Runtime& rt) {
         rt.adapter->quell_own_turn();
         if (!own_turn) return {Status::ok()};  // nothing runs in Muse yet
     }
-    if (acp_settings_wait(rt)) return Status::ok();  // or for the ACP setting (session_settings.cpp)
+    if (acp_settings_wait(rt)) return {Status::ok()};  // or for the ACP setting (session_settings.cpp)
     arm_stop_deadline(rt);
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line_with_evidence(line);
