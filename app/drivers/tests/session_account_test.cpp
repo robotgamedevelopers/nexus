@@ -154,13 +154,16 @@ void test_lifts_the_limit() {
         r.say(kOut);
         r.say(kFailed);
         if (!before) {
-            CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+            CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 2);     // what it cut, and "two"
             r.choose("home");
         } else {
             r.poll();
         }
         CHECK(!r.snap().credits.out() && !r.snap().last_turn_errored && !r.snap().driver_down);
-        CHECK(r.snap().open_turn == 2 && r.snap().queue.empty() && r.snap().config.account == "home");
+        CHECK(r.snap().open_turn == 2 && r.snap().queue.size() == 1 && r.snap().config.account == "home");
+        CHECK(r.lines.back().find("Continue the unfinished request below") != std::string::npos);
+        r.say(kResult);
+        CHECK(r.snap().open_turn == 3 && r.snap().queue.empty() && r.lines.back().find("two") != std::string::npos);
     }
 }
 
@@ -366,6 +369,41 @@ void test_mail_at_the_turns_end_asks_the_new_account() {
     CHECK(r.snap().open_turn != 0 && r.snap().queue.empty() && r.lines.back().find("mine") != std::string::npos);
 }
 
+// A choice the server had stored and takes as it opens, of an account that is out until a time ahead: what the person had
+// waiting stays, and goes at that time.
+void test_a_stored_choice_that_is_out_waits() {
+    Rig r;
+    r.choose("home");
+    r.send("one");
+    r.say(kOut);
+    r.say(kFailed);
+    CHECK(r.snap().credits.out());
+    r.choose("work");
+    CHECK(r.snap().open_turn != 0);
+    r.send("waits");
+    r.choose("home");
+    CHECK(r.snap().next_account && r.snap().config.account == "work");
+    r.mgr->shutdown();
+    r.open();
+    const auto waits = [&] {
+        return std::count_if(r.snap().queue.begin(), r.snap().queue.end(), [](const auto& q) { return q.text == "waits"; });
+    };
+    CHECK(r.snap().next_account && waits() == 1);
+    const auto written = r.lines.size();
+    CHECK(r.mgr->take_chosen_account("1").is_ok());
+    CHECK(r.snap().config.account == "home" && r.snap().driver_down);
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(waits() == 1 && r.lines.size() == written && r.host->spawned_specs().empty());
+    r.now = 1'900'000'000'000ULL + 1;
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("1", r.now, woke).is_ok());
+    for (int i = 0; i < 6 && waits() == 1; ++i) {
+        r.poll();
+        if (r.snap().open_turn != 0 && waits() == 1) r.say(kResult);
+    }
+    CHECK(waits() == 0);
+}
+
 // The limit and the billing are the account's: they come with it, over a server's end too, before its first driver starts.
 void test_the_limit_goes_with_the_account() {
     Rig r;
@@ -497,6 +535,7 @@ void test_a_restarted_ai_is_not_told_to_go_on() {
 }
 
 int main() {
+    test_a_stored_choice_that_is_out_waits();
     test_mail_at_the_turns_end_asks_the_new_account();
     test_the_limit_goes_with_the_account();
     test_a_summary_owed_is_true_or_false();

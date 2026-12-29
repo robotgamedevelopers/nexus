@@ -5,14 +5,17 @@
 // client: the uploads below are crafted as a hostile one would craft them, and none writes outside its session's
 // incoming/. Before this, such a draft was refused ("Send requires a plain-text draft on this connection.").
 #include "desktop_test_harness.h"
+#include "app/sync/session_info.h"
 #include "reply_image_id.h"
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,6 +58,19 @@ void press_enter(Desktop& desktop) {
     nexus::app::test::send_with_enter(desktop.window(), enter);
 }
 
+void command_backspace(Desktop& desktop) {
+    namespace ci = nexus::core::interface;
+    ci::Input key;
+    key.kind = ci::InputKind::key_down;
+    key.key_sym = 8;
+#if defined(__APPLE__)
+    key.modifiers = ci::mod::super;
+#else
+    key.modifiers = ci::mod::alt;   // the key beside the space bar (app/engine/window_keys.h)
+#endif
+    desktop.window().route_input(key);
+}
+
 // What the window says itself under the conversation, as the game is given it.
 bool notice_says(Desktop& desktop, std::uint64_t sid, const std::string& words) {
     return desktop.shell().problem_lines().of(sid).find(words) != std::string::npos;
@@ -87,7 +103,7 @@ sync::WindowSync::UploadAnswer upload(Desktop& desktop, engine::UnifiedServerEng
 }
 
 void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine::EngineConfig& config, const fs::path& state_path,
-            const std::vector<std::string>& alpha_lines) {
+            const std::vector<std::string>& alpha_lines, PerSessionMockHost& host) {
     const auto alpha_tab = desktop.tab("alpha");
     const std::uint64_t alpha = alpha_tab.session_id;
     const std::uint64_t bravo = desktop.tab("bravo").session_id;
@@ -264,10 +280,11 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         desktop.window().route_input(input);
     };
     const auto draft = [&]() -> window::DraftState& { return desktop.shell().draft_for_session(alpha); };
-    const auto with_image = [&](const std::string& text) {
+    const auto with_image = [&](const std::string& text, bool dropped = false) {
         window::QuotedImageRef image;
-        image.path = "/somewhere/shot.png";
-        image.original_bytes = one_pixel_png();
+        image.path = dropped ? "shot.png" : "/somewhere/shot.png";
+        if (dropped) image.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(one_pixel_png());
+        else image.original_bytes = one_pixel_png();
         draft().quoted_images.push_back(image);
         type(text);
         press_enter(desktop);
@@ -279,6 +296,82 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
             if (alpha_lines[i].find(words) != std::string::npos) return static_cast<int>(i);
         return -1;
     };
+    // Command-Backspace stops a goal at once. A message whose files are already going up stays on its way,
+    // and so does a command waiting behind those files. What is still above the prompt leaves.
+    {
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
+        require(desktop.pump_until([&] { return snap()->open_turn == 0; }), "the turn ends");
+        host.enqueue_stdout(
+            "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal set: ship the window"})");
+        require(desktop.pump_until([&] {
+                    const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+                    return held && held->goal == "ship the window";
+                }),
+                "the goal is shown");
+        with_image("keep this message");
+        type("/model haiku");
+        press_enter(desktop);
+        require(draft().text.empty() && snap()->config.model != "haiku", "the setting waits for the files");
+        window::QuotedImageRef above;
+        above.path = "/somewhere/above.png";
+        above.original_bytes = one_pixel_png();
+        draft().quoted_images.push_back(above);
+        type("scratch");
+        command_backspace(desktop);
+        require(desktop.window().flush_composer_checkpoint_for_test().ok(), "the clear is kept");
+        require(draft().text.empty() && draft().quoted_images.empty() && draft().held_text.empty(),
+                "what is above the prompt leaves");
+        require(desktop.window().draft_upload_pending(alpha), "the message already on its way stays");
+        const auto pending_after_flush = desktop.window_sync()->pending_command_count();
+        const bool stopped = desktop.pump_until([&] {
+            return given("/goal clear") >= 0 && desktop.window().draft_upload_pending(alpha);
+        });
+        if (!stopped) {
+            std::string why = "the goal is stopped without waiting for the files";
+            why += " pending_at_flush=" + std::to_string(pending_after_flush);
+            why += " pending_now=" + std::to_string(desktop.window_sync()->pending_command_count());
+            why += desktop.window().draft_upload_pending(alpha) ? " upload=yes" : " upload=no";
+            why += " goal_line=" + std::to_string(given("/goal clear"));
+            if (const auto* s = snap()) {
+                why += " snap_goal="" + s->goal + """;
+                why += " open=" + std::to_string(s->open_turn);
+                why += " harness=" + std::string(nexus::app::drivers::harness_name(s->config.harness));
+                why += " queue=" + std::to_string(s->queue.size());
+            }
+            const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+            why += held ? " window_goal="" + held->goal + """ : " window_goal=none";
+            const auto problem = desktop.shell().problem_lines().of(alpha);
+            if (!problem.empty()) why += " problem=" + problem;
+            why += " lines=" + std::to_string(alpha_lines.size());
+            if (!alpha_lines.empty()) {
+                auto line = alpha_lines.back();
+                if (line.size() > 160) line.resize(160);
+                why += " last=" + line;
+            }
+            throw std::runtime_error(why);
+        }
+        require(given("keep this message") < 0 && snap()->config.model != "haiku",
+                "the message and the setting are still waiting");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
+        require(desktop.pump_until([&] { return snap()->open_turn == 0; }), "the clear's turn ends");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] {
+                    return !desktop.window().draft_upload_pending(alpha) && given("keep this message") >= 0 &&
+                           snap()->config.model == "haiku";
+                }),
+                "the message goes, and then the setting");
+        require(given("/goal clear") < given("keep this message"), "the goal was stopped first");
+        host.enqueue_stdout(
+            "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal cleared"})");
+        require(desktop.pump_until([&] {
+                    const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+                    return !held || held->goal.empty();
+                }),
+                "the goal is gone");
+        require(draft().text.empty() && draft().quoted_images.empty() && !desktop.window().draft_upload_pending(alpha),
+                "the prompt is clear");
+    }
+
     {
         require(snap()->open_turn != 0, "alpha works");
         with_image("with a picture");
@@ -297,6 +390,54 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 "the message goes, and wakes the AI; then the setting");
         require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "and the goal");
         require(given("win the match") < 0 || given("win the match") > given("with a picture"), "in the order pressed");
+    }
+
+    // Files in every state above the prompt: the ready ones go, an empty one among them, once each; the one that loads and
+    // the one that failed stay for the next message, in order (v1.0.80 src/attachments.cpp take).
+    {
+        const auto chip = [&](const char* name, window::QuotedFileState state, const char* bytes) {
+            window::QuotedImageRef file;
+            file.path = name;
+            file.file_state = state;
+            if (state == window::QuotedFileState::Ready)
+                file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(bytes, bytes + std::strlen(bytes));
+            else if (state == window::QuotedFileState::Loading) file.file_load = 77;
+            else file.file_error = "gone";
+            draft().quoted_images.push_back(std::move(file));
+        };
+        using State = window::QuotedFileState;
+        chip("loads.txt", State::Loading, "");
+        chip("notes.txt", State::Ready, "notes");
+        chip("failed.txt", State::Failed, "");
+        chip("empty.txt", State::Ready, "");
+        const auto stay = [&] {
+            const auto& left = draft().quoted_images;
+            return left.size() == 2 && left[0].path == "loads.txt" && left[1].path == "failed.txt";
+        };
+        type("read both");
+        press_enter(desktop);
+        require(desktop.window().draft_upload_pending(alpha) && stay(), "the ready ones are on their way");
+        desktop.window().take_queue();      // the AI works: it is woken to read it
+        run_placement(desktop, server);
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return given("read both") >= 0; }), "the message goes");
+        const std::string line = alpha_lines[static_cast<std::size_t>(given("read both"))];
+        require(line.find("/notes.txt\\n") != std::string::npos && line.find("/empty.txt\\nread both") != std::string::npos &&
+                    line.find("loads.txt") == std::string::npos && line.find("failed.txt") == std::string::npos,
+                line.c_str());
+        require(stay(), "and the others still wait");
+
+        // They hold nothing back: words alone go as words, and a goal is a goal.
+        type("words alone");
+        press_enter(desktop);
+        desktop.window().take_queue();
+        require(desktop.pump_until([&] { return given("words alone") >= 0; }) && stay(), "words go by themselves");
+        type("/goal finish it");
+        press_enter(desktop);
+        require(!desktop.window().draft_upload_pending(alpha), "a goal has no file to wait for");
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }) && draft().text.empty() && stay(),
+                "and goes");
+        draft() = window::DraftState{};
     }
 
     // One message's files at a time: what is sent in another conversation meanwhile waits in its prompt, and the window
@@ -396,10 +537,36 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         draft() = window::DraftState{};
     }
 
+    // A message on its way whose files are more than a handover takes is handed over as the server was sent it, the file's
+    // place in its text: the window is handed over all the same.
+    {
+        window::QuotedImageRef large;
+        large.path = "large.bin";
+        large.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(std::size_t(5) << 20, std::uint8_t{'x'});
+        draft().quoted_images.push_back(large);
+        type("read the large one");
+        press_enter(desktop);
+        desktop.link().hold_window_to_server(sync::kChannelCmd, true);
+        require(desktop.pump_until([&] { return server.running_async_job_count() == 1; }, 400), "it is all with the server");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }), "and has its place");
+        std::vector<std::uint8_t> handover;
+        require(desktop.window().save_handover(handover).ok() && handover.size() < (std::size_t(1) << 20), "the handover is small");
+        sync::MemoryChannelPair other;
+        engine::UnifiedWindowEngine next(config);
+        require(next.open(&other.window_side(), true).ok() && next.restore_handover(handover).ok(), "the next window");
+        const auto kept = next.sent_prompts().unanswered();
+        require(kept.size() == 1 && !kept[0].with_files() && kept[0].text.rfind("incoming/", 0) == 0 &&
+                    kept[0].text.find("/large.bin\nread the large one") != std::string::npos, "has the message with the file's place");
+        desktop.link().hold_window_to_server(sync::kChannelCmd, false);
+        desktop.window().take_queue();
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "and it goes");
+    }
+
     // 6. A message whose files landed and that the server then refuses, and one sent after it: both are the person's
     // again, in the order he sent them, the first as he wrote it, with its image.
     {
-        with_image("refused with a picture");
+        with_image("refused with a picture", /*dropped=*/true);
         const std::string marker = marker_of(alpha);
         desktop.link().hold_window_to_server(sync::kChannelCmd, true);
         run_placement(desktop, server);
@@ -421,7 +588,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(next.open(&other.window_side(), true).ok() && next.restore_handover(handover).ok(), "the next window");
         const auto kept = next.sent_prompts().unanswered();
         require(kept.size() == 2 && kept[0].typed == "refused with a picture" && kept[0].images.size() == 1 &&
-                    kept[0].images[0].original_bytes == one_pixel_png() && !kept[1].with_files(),
+                    window::quoted_bytes(kept[0].images[0]) == one_pixel_png() && !kept[1].with_files(),
                 "the words and the image are with the message");
 
         server.server_sync()->set_command_handler(
@@ -436,11 +603,12 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "refused");
         require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, marker) == nullptr; }), "and not after it");
         require(draft().held_text == "refused with a picture\n\nrefused after it\n\nheld since", draft().held_text.c_str());
-        require(draft().quoted_images.size() == 1 && draft().quoted_images[0].original_bytes == one_pixel_png(),
+        require(draft().quoted_images.size() == 1 && window::quoted_bytes(draft().quoted_images[0]) == one_pixel_png(),
                 "and its image waits");
         require(notice_says(desktop, alpha, "Could not send prompt: the conversation is closed"), "and why");
     }
 #else
+    (void)host;
     // v1's receiver never ran on a Windows server: an upload is refused there, and said so.
     {
         const auto a = upload(desktop, server, std::to_string(alpha), "f.txt", true);
@@ -485,7 +653,7 @@ void run(const char* repo_root) {
     Desktop desktop(server, config);
     // A failed check leaves no job behind: the engine's close waits for every job to end.
     try {
-        checks(desktop, server, config, state.path, alpha_lines);
+        checks(desktop, server, config, state.path, alpha_lines, host);
     } catch (const std::exception& e) {
         std::cerr << "app_engine_desktop_attachment_test: " << e.what() << "\n";
         while (server.async_jobs().run_next_manual_work()) {

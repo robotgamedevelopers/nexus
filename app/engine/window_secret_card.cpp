@@ -162,6 +162,7 @@ void UnifiedWindowEngine::show_secret_ask() {
         secrets_->set_on_card({});
         shown_secret_.clear();
         (void)shell_.cancel_secret_dialog(false);
+        secret_went_ = input_now();
         return;
     }
     if (wanted.empty() || dialog.is_open()) return;

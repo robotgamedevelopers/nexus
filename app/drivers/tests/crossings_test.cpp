@@ -413,6 +413,25 @@ void an_unwritten_person_steer_survives_shutdown(bool power_cut) {
     std::printf("  PASS an_unwritten_person_steer_survives_%s\n", power_cut ? "two_power_cuts" : "immediate_shutdown");
 }
 
+// An orderly end keeps an unwritten /goal the command it was, not shown yet; what was written as words stays words.
+void an_unwritten_goal_survives_shutdown_as_a_command() {
+    Rig r(Harness::Claude);
+    (void)submit_prompt_behind_claudes_own_turn(r);
+    CHECK(r.mgr->steer_open_turn("s", "/goal win", true, nullptr, 1520).is_ok());
+    CHECK(r.mgr->steer_open_turn("s", "as words", true, nullptr, 1530).is_ok());
+    CHECK(r.snap().pending_steers.size() == 2 && r.count("/goal win") == 0);
+    r.mgr->shutdown();
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    const auto& queue = r.snap().queue;
+    const auto find = [&](std::string_view text) {
+        const auto at = std::find_if(queue.begin(), queue.end(), [&](const auto& q) { return q.text == text; });
+        CHECK(at != queue.end());
+        return *at;
+    };
+    CHECK(find("/goal win").command && !find("/goal win").shown && !find("as words").command);
+    std::printf("  PASS an_unwritten_goal_survives_shutdown_as_a_command\n");
+}
+
 void an_unwritten_person_prompt_survives_driver_exit() {
     Rig r(Harness::Claude);
     const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
@@ -833,7 +852,7 @@ void a_stop_forgets_a_finished_own_turn() {
 constexpr const char* kRequesting = R"({"type":"system","subtype":"status","status":"requesting"})";
 
 // v1 supervisor.cpp:1860-1876: the driver an upgrade ends takes the wake it held with it, but the "go on" the limit owes
-// for the turn it cut stays owed, and goes at the reset.
+// for the turn it cut stays owed, and goes at the reset: since 28 December 2026 it is that turn's request.
 void an_upgrade_keeps_the_limits_go_on() {
     Rig r(Harness::Claude);
     CHECK(r.mgr->submit_prompt("s", "start a background agent", nullptr, false, 1000).is_ok());
@@ -841,7 +860,7 @@ void an_upgrade_keeps_the_limits_go_on() {
     r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})",
           1200);
     r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your limit"})", 1210);
-    CHECK(r.snap().open_turn == 0 && r.snap().credits.out() && r.snap().wake_pending);
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.out() && r.snap().queue.size() == 1);
     r.out(kBgEnd, 1300);
     r.out(says("own", "OWN"), 1400);
     r.out(kResult, 1410);
@@ -851,11 +870,29 @@ void an_upgrade_keeps_the_limits_go_on() {
     r.host.exit_all(0);
     (void)r.mgr->poll_session("s", 0, 1501);
     (void)r.mgr->poll_session("s", 0, 1900);
-    CHECK(!r.snap().driver_alive && r.snap().held_wake.empty() && r.snap().wake_pending);
+    CHECK(!r.snap().driver_alive && r.snap().queue.size() == 1 && r.snap().held_wake.empty());
     bool woke = false;
     CHECK(r.mgr->check_session_credit_reset("s", 4000 * 1000ULL, woke).is_ok());
-    CHECK(woke && r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    CHECK(woke && r.snap().open_turn != 0 && !r.snap().open_turn_is_wake && r.count("Continue the unfinished request below") == 1);
     std::printf("  PASS an_upgrade_keeps_the_limits_go_on\n");
+}
+
+// A limit that ends a turn Claude began by itself, with the person's words written into it and not taken: they are theirs
+// to send again, once, and the AI is told to go on.
+void a_limit_in_an_own_turn_gives_words_back_once() {
+    Rig r(Harness::Claude);
+    claude_at_rest_with_a_result(r);
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "OWN"), 1500);
+    CHECK(r.snap().open_turn != 0);
+    CHECK(r.mgr->submit_prompt("s", "TYPED-MEANWHILE", nullptr, false, 1510).is_ok() && r.snap().queue.size() == 1);
+    CHECK(r.mgr->take_queue("s", "\n\n", 1520).is_ok() && r.snap().queue.empty());
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})", 1530);
+    r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your limit"})", 1540);
+    const auto& queue = r.snap().queue;
+    CHECK(r.snap().open_turn == 0 && !queue.empty() && queue.front().unfinished && queue.front().is_wake);
+    CHECK(std::count_if(queue.begin(), queue.end(), [](const auto& p) { return p.text == "TYPED-MEANWHILE"; }) == 1);
+    std::printf("  PASS a_limit_in_an_own_turn_gives_words_back_once\n");
 }
 
 // Another AI's message opened behind a turn of Claude's own is not lost while its line waits: a stop and the
@@ -1350,6 +1387,7 @@ int main() {
     an_unwritten_person_prompt_survives_ordered_shutdown();
     an_unwritten_person_steer_survives_shutdown(false);
     an_unwritten_person_steer_survives_shutdown(true);
+    an_unwritten_goal_survives_shutdown_as_a_command();
     an_unwritten_person_prompt_survives_driver_exit();
     a_refused_bus_display_checkpoint_has_one_owner_after_a_cut();
     a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer();
@@ -1361,6 +1399,7 @@ int main() {
     two_held_own_turns_end_no_other_turn();
     a_stop_forgets_a_finished_own_turn();
     an_upgrade_keeps_the_limits_go_on();
+    a_limit_in_an_own_turn_gives_words_back_once();
     another_ais_unsent_prompt_goes_back();
     a_buffered_claude_result_does_not_end_a_deferred_peer_opener();
     a_rejected_deferred_peer_frame_keeps_its_attempt();

@@ -239,6 +239,8 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
             accounts += std::string(accounts.empty() ? "" : ",") + "{\"name\":" + jl::json_escape(name) +
                         ",\"label\":" + jl::json_escape(known->label) + ",\"email\":" + jl::json_escape(known->email) +
                         ",\"harness\":" + jl::json_escape(known->provider) +
+                        ",\"subscription\":" +
+                        (std::find(launch_roster_.subscriptions.begin(), launch_roster_.subscriptions.end(), name) != launch_roster_.subscriptions.end() ? "true" : "false") +
                         ",\"runs\":" + (account_launch(ai, name) ? "true" : "false") + "}";
         }
     }
@@ -259,7 +261,9 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
     };
     if (const auto refused = text("refused"); !refused.empty()) return drivers_->append_answer(sid, refused);
     const auto account = text("account");
-    if (account.empty()) return drivers::Status::ok();       // the one it has
+    const auto by_itself = value.as_object()->find("auto");
+    const bool pinned = by_itself == value.as_object()->end() || !(by_itself->second == jl::JsonValue(true));
+    if (account.empty()) return drivers_->pin_account(sid, pinned);     // the one it has
     const auto launch = account_linked(ai, account) ? account_launch(ai, account) : std::nullopt;
     if (!launch) return drivers::Status::refused("account_choice.star chose an account that is not one of " + ai + "'s");
     const auto notice = text("notice");
@@ -273,7 +277,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         const auto at = notice.rfind(!email.empty() ? email : known->label.empty() ? known->name : known->label);
         if (at != std::string::npos) email_end = at + email.size();
     }
-    const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
+    const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end, false, pinned}, now_ms);
     if (chosen.is_ok()) account_chosen(sid);    // the person's own switch asks what is left of it
     return chosen;
 }
@@ -567,7 +571,14 @@ void UnifiedWindowEngine::wire_session_archive() {
             // opens with, shown nowhere, and the AI's answer to it are none. It is read from what the server sent, for the
             // session may be one lit in the menu that no tab shows; one that is not all here, by its history or because
             // hide mode keeps other AIs' messages back, is asked about.
-            bool dirty = !sending_bubbles(id).empty();
+            const std::string opening = opening_prompt();
+            bool first_own = true;
+            const auto own_words = [&](const std::string& text) {
+                const bool was = first_own;
+                first_own = false;
+                return !(was && !opening.empty() && text == opening);
+            };
+            bool dirty = false;
             if (const auto held = win_sync_->get(sync::kKindSessionTranscript, std::to_string(id))) {
                 using Kind = sync::SyncedTranscriptKind;
                 std::uint64_t turn = 0;
@@ -577,17 +588,43 @@ void UnifiedWindowEngine::wire_session_archive() {
                                   sync::decode_transcript_head(store::ByteSpan(held->value.data(), held->value.size()), head);
                 const auto sealed = static_cast<std::uint64_t>(std::count_if(
                     entries.begin(), entries.end(), [&](const auto& e) { return e.entry_seq <= head.sealed_count; }));
-                dirty = dirty || !read || sealed < head.sealed_count || win_sync_->history_first(id) > 1 ||
-                        std::any_of(entries.begin(), entries.end(), [](const auto& e) {
-                            return e.kind == Kind::Person || e.kind == Kind::Bus || e.peer;
-                        });
+                dirty = dirty || !read || sealed < head.sealed_count || win_sync_->history_first(id) > 1;
+                for (const auto& e : entries) {
+                    if (e.kind == Kind::CommandNotice || e.kind == Kind::Ai || e.kind == Kind::Tool) continue;
+                    if (e.kind == Kind::Person && !e.peer) {
+                        if (own_words(e.text)) dirty = true;
+                        continue;
+                    }
+                    dirty = true;
+                }
             }
+            for (const auto& text : sending_bubbles(id))
+                if (own_words(text)) dirty = true;
             std::vector<std::string> prompts;
             if (const auto held = win_sync_->get(sync::kKindSessionPromptQueue, std::to_string(id));
-                held && sync::decode_session_prompt_queue(held->value, prompts)) dirty = dirty || !prompts.empty();
-            return window::SessionArchiveTarget{id, sync::read_replicated_session_name(*win_sync_, id), dirty};
+                held && sync::decode_session_prompt_queue(held->value, prompts))
+                for (const auto& text : prompts)
+                    if (own_words(text)) dirty = true;
+            if (starlark_) {
+                const auto flags = starlark_->call("scripts/views/window_config.star", "client_config",
+                                                    "[" + window_layer() + "]");
+                jl::JsonValue value;
+                std::string error;
+                const auto* obj = flags.ok && jl::parse_json(flags.result_json, value, error) ? value.as_object() : nullptr;
+                const auto* ui = obj && obj->count("ui_flags") ? obj->at("ui_flags").as_object() : nullptr;
+                const bool ask = !ui || !ui->count("archive_clean_session_without_asking") ||
+                                 ui->at("archive_clean_session_without_asking") == jl::JsonValue(true);
+                if (!ask) dirty = true;
+            }
+            const bool only = open->size() < 2;
+            return window::SessionArchiveTarget{id, sync::read_replicated_session_name(*win_sync_, id), dirty, only};
         },
-        [this](std::uint64_t, std::uint64_t session_id) {
+        [this](std::uint64_t tab_id, std::uint64_t session_id) {
+            const auto* listed = shell_.tab_sessions(tab_id);
+            if (listed == nullptr || listed->size() < 2) {
+                enter_command("/clear", 0.0);
+                return true;
+            }
             const auto sent = send_session_action(sync::kCmdSessionClose, session_id);
             if (!sent.is_ok()) std::fprintf(stderr, "nexus window: could not archive the session: %s\n", sent.message.c_str());
             return sent.is_ok();

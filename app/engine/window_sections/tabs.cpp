@@ -24,8 +24,8 @@ const char* kind_name(window::TabGroup group) {
 }
 
 // The account the selected tab's session is on, by the name the person gave it (v1.0.80: src/frame_host.cpp
-// accountCaption); empty where the server names none for the AI. "auto" waits for a session that picks its account by
-// itself: v2 has none yet.
+// accountCaption); empty where the server names none for the AI. "auto": at a limit it goes on on the AI's next
+// account by itself (v1 offersAuto and autoAccount).
 std::string account(const WindowStateInput& in, const window::TabState& tab) {
     if (in.sync == nullptr || tab.group != window::TabGroup::Ai) return {};
     const auto info = sync::read_replicated_session_info(*in.sync, tab.session_id);
@@ -36,7 +36,8 @@ std::string account(const WindowStateInput& in, const window::TabState& tab) {
     for (const auto& linked : ai.accounts) {
         if (linked.name == info->account && !linked.label.empty()) label = linked.label;
     }
-    return ",\"account\":{\"label\":" + nexus::starlark::detail::json_escape(label) + ",\"auto\":false}";
+    return ",\"account\":{\"label\":" + nexus::starlark::detail::json_escape(label) + ",\"auto\":" +
+           (ai.can_auto_account && !info->pinned ? "true}" : "false}");
 }
 
 }  // namespace

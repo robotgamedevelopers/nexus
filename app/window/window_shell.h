@@ -68,7 +68,13 @@ struct SessionArchiveTarget {
     std::uint64_t session_id = 0;
     std::string label;
     bool dirty = false;
+    bool clear = false;   // the tab's only session: clear it, do not archive it
 };
+
+// The most of images and files a handover has: half of its one message (core/interface/interface.h kMaxFrameBytes, 16 MB).
+inline constexpr std::size_t kHandoverImageBytes = std::size_t(8) << 20;
+// The most images one prompt has in it: a handover with more is refused whole.
+inline constexpr std::uint32_t kHandoverImages = 128u;
 
 struct WindowHandoverState {
     bool lock_enabled = true;
@@ -225,8 +231,14 @@ public:
     void cancel_transcript_drag() noexcept;
     bool transfer_transcript_selection(double now_sec, bool (*write_text)(std::string_view));
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
+    // Whether the last frame was the selected tab's: until then no composer of its own takes a key.
+    bool active_tab_drawn() const noexcept {
+        return rendered_tab_id_ != 0 && rendered_tab_id_ == tabs_.active_tab_id() && !chosen_since_frame_;
+    }
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
+    // The prompt that shows has the keyboard, as after a dialog.
+    void focus_composer() { if (!secrets_.is_open()) restore_composer_focus(); }
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -245,12 +257,13 @@ public:
     std::vector<std::string> prompt_history(std::uint64_t session_id) const;
     // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
     void observe_prompt();
-    std::size_t prompt_history_position(std::uint64_t session_id) const;
+    std::uint64_t prompt_history_position(std::uint64_t session_id) const;
     // How many of the prompts the window has now stand before it.
-    std::size_t prompts_before(std::uint64_t session_id, std::size_t position) const;
-    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo = {});
+    std::size_t prompts_before(std::uint64_t session_id, std::uint64_t position) const;
+    void remember_slash_submission(std::uint64_t session_id, std::uint64_t position, std::string text, std::string echo = {});
 
     // Core L7 Engine swap handover:
+    // With the files above the prompts while they are no more than kHandoverImageBytes and kHandoverImages; else without any.
     [[nodiscard]] store::Bytes save_handover() const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
     void restore_handover_state(WindowHandoverState st);
@@ -322,6 +335,10 @@ public:
     const ProblemLines& problem_lines() const noexcept { return problem_lines_; }
     // The tabs, or their sessions, changed.
     void keep_problem_lines();
+    // The files above a prompt that no tab has go: nobody sees them, and they would count, and hold an update, for ever
+    // (v1.0.80 src/frame_host.cpp dropTabsNotIn). The words stay. Once the server's tabs are in the strip.
+    void drop_files_of_no_tab();
+    bool in_a_tab(std::uint64_t session) const;
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
     SoundEvents& sounds() noexcept { return sounds_; }
@@ -431,6 +448,7 @@ private:
     std::uint64_t sync_pass_ = 1;
     WidgetRenderer renderer_;
     std::uint64_t rendered_tab_id_ = 0;
+    bool chosen_since_frame_ = false;   // a tab was: chosen away from and back, too, it has its focus with the next frame
     std::uint64_t prompt_drag_tab_ = 0;
     std::uint64_t prompt_drag_session_ = 0;
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
@@ -501,6 +519,7 @@ private:
         std::uint64_t session_id = 0;
         std::string title;
         std::string label;      // the session's own name, empty for one with none
+        bool clear = false;    // the question said clear, rather than archive
     };
 
     ArchiveTargetFn archive_target_;
@@ -519,7 +538,7 @@ private:
         std::vector<std::string> prompts;
     };
     struct SlashSubmission {
-        std::size_t position;
+        std::uint64_t position;
         std::string text;
         std::string echo;       // what the conversation shows for it, in its place
     };

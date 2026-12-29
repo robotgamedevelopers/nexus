@@ -240,8 +240,9 @@ private:
                 auto what = DriverSessionManager::Compacted::Done;
                 const std::size_t launches = host_->spawned_specs().size();
                 const std::size_t queued = s.queue.size();
+                const bool only_the_request = s.limit.waits == SessionSnapshot::Limit::Waits::Left && queued == 1;
                 ok(mgr_->compact_session(kSid, ++now_, what), "compact");
-                if (open || queued != 0) {
+                if (open || (queued != 0 && !only_the_request)) {
                     if (what != DriverSessionManager::Compacted::AtWork || (snap().open_turn != 0) != open ||
                         snap().queue.size() != queued || host_->spawned_specs().size() != launches) {
                         fail("a /compact at work was not refused whole");

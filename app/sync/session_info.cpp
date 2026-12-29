@@ -5,8 +5,9 @@
 namespace nexus::app::sync {
 
 store::Bytes encode_session_info_record(const SessionInfoRecord& rec) {
+    // Format 2 is a session on an account the person named; its fields are format 1's.
     store::Writer w;
-    w.u8(1u);
+    w.u8(rec.pinned ? 2u : 1u);
     w.u64(rec.session_id);
     w.str(rec.ai);
     w.str(rec.harness);
@@ -18,8 +19,10 @@ store::Bytes encode_session_info_record(const SessionInfoRecord& rec) {
 
 bool decode_session_info_record(store::ByteSpan data, SessionInfoRecord& out) {
     store::Reader r(data);
-    if (r.u8() != 1u) return false;
+    const std::uint8_t format = r.u8();
+    if (format != 1u && format != 2u) return false;
     SessionInfoRecord rec;
+    rec.pinned = format == 2u;
     rec.session_id = r.u64();
     rec.ai = r.str();
     rec.harness = r.str();

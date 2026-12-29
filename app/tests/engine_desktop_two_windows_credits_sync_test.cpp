@@ -175,22 +175,24 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
     unsigned winb_sends = 0;
 
     test::PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat != "alpha") return {};
-        if (line.find(kTurn1Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn1Prompt) != std::string_view::npos) {
             ++turn1_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wc-t1"}}})",
                 test::make_text_delta(kTurn1Partial),
             };
         }
-        if (line.find(kTurn2Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn2Prompt) != std::string_view::npos) {
             ++turn2_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wc-t2"}}})",
                 test::make_text_delta(kTurn2Partial),
             };
         }
-        if (line.find("Credits have reset") != std::string_view::npos) {
+        if (goes_on) {
             ++wake_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wc-wake"}}})",
@@ -201,7 +203,7 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
                     kWakeReply + R"("})",
             };
         }
-        if (line.find(kWinBPrompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kWinBPrompt) != std::string_view::npos) {
             ++winb_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wc-wb"}}})",
@@ -350,7 +352,7 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
                           const auto ba = win_a.banner_for(alpha_id);
                           const auto bb = win_b.banner_for(alpha_id);
                           return drv && drv->open_turn == 0 && drv->credits.out() && drv->driver_down &&
-                                 drv->queue.size() == 1u &&
+                                 drv->queue.size() == 2u &&
                                  sa && sa->credits_out && sa->driver_down && sa->has_terminal_error &&
                                  sb && sb->credits_out && sb->driver_down && sb->has_terminal_error &&
                                  ba.has_value() && ba->active && !ba->summary.empty() &&
@@ -371,7 +373,7 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
         const auto* held_a = win_a.session_status(alpha_id);
         const auto* held_b = win_b.session_status(alpha_id);
         test::require(wake_sends == 0u && winb_sends == 0u && held && held->credits.out() &&
-                          held->queue.size() == 1u && held->queue.front().text == kWinBPrompt &&
+                          held->queue.size() == 2u && held->queue.back().text == kWinBPrompt &&
                           held_a && held_a->credits_out && held_b && held_b->credits_out,
                       "both windows remained held with Window B's prompt queued until the deadline");
         win_a.verify_render_clean();

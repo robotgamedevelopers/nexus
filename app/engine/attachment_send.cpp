@@ -74,15 +74,17 @@ std::string UnifiedWindowEngine::view_words(const char* module, const char* fn, 
 
 // The bytes of a quoted image, empty while the window does not hold them.
 std::vector<std::uint8_t> UnifiedWindowEngine::image_bytes(const window::QuotedImageRef& image) const {
-    if (!image.original_bytes.empty() || image.blob_id.empty() || !win_sync_) return image.original_bytes;
+    if (const auto& bytes = window::quoted_bytes(image); !bytes.empty() || image.blob_id.empty() || !win_sync_) return bytes;
     const auto held = win_sync_->get_blob(image.blob_id);
     return held ? std::vector<std::uint8_t>(held->begin(), held->end()) : std::vector<std::uint8_t>{};
 }
 
-// The name of the first of the draft's images that cannot go yet, or empty.
+// The name of the first of the draft's images that cannot go yet, or empty: one that the server's state has not brought
+// here. A file that is loading or failed is not of the message, and an empty file goes, as in v1.
 std::string UnifiedWindowEngine::image_not_loaded(const window::DraftState& draft) const {
     for (const auto& image : draft.quoted_images)
-        if (const auto bytes = image_bytes(image); bytes.empty()) return image_file_name(image, bytes);
+        if (window::ready_image(image) && !image.blob_id.empty() && window::quoted_bytes(image).empty() && image_bytes(image).empty())
+            return image_file_name(image, {});
     return {};
 }
 
@@ -94,7 +96,12 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
 bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
     if (auto* page = new_page(sid)) {   // its session is on its way: this waits for it (session_life.cpp)
         NewSession::Entered one;
-        one.files = std::exchange(shell_.draft_for_session(sid), {});
+        auto& draft = shell_.draft_for_session(sid);
+        auto ready = window::composer::take_images(draft);
+        one.files = std::exchange(draft, {});
+        draft.quoted_images = std::exchange(one.files->quoted_images, std::move(ready));    // what still loads stays
+        for (auto& message : one.files->returned) message.images = 0;
+        window::composer::forget_sent(*one.files);
         one.interrupt = interrupt;
         page->entered.push_back(std::move(one));
         return true;
@@ -109,24 +116,25 @@ bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool i
     return start_upload(sid, std::move(*upload));
 }
 
-// The message with images, out of the prompt, its files read. Nothing, and why said, for one that is not loaded.
+// The message with its ready images, out of the prompt, their bytes read. Nothing, and why said, for one that is not loaded.
 std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_with_images(std::uint64_t sid) {
     if (!win_sync_) return std::nullopt;
     auto& draft = shell_.draft_for_session(sid);
+    if (const auto name = image_not_loaded(draft); !name.empty()) {
+        shell_.problem_lines().say(sid, attachment_words("attachment_not_loaded_text", "[" + jl::json_escape(name) + "]"));
+        return std::nullopt;
+    }
 
     DraftUpload upload;
     std::string markers;
     for (const auto& image : draft.quoted_images) {
-        auto bytes = image_bytes(image);
-        const std::string name = image_file_name(image, bytes);
-        if (bytes.empty()) {
-            shell_.problem_lines().say(
-                sid, attachment_words("attachment_not_loaded_text", "[" + jl::json_escape(name) + "]"));
-            return std::nullopt;
-        }
+        if (!window::ready_image(image)) continue;
+        // A pasted file's bytes are the chip's own; an image's are a copy.
+        auto bytes = image.file_bytes ? image.file_bytes : std::make_shared<const std::vector<std::uint8_t>>(image_bytes(image));
+        const std::string name = image_file_name(image, *bytes);
         DraftUploadFile file;
         file.name = name;
-        file.marker = "[" + (name == window::kPastedName ? std::string("Pasted") : name) + " (" + std::to_string(bytes.size()) + " bytes) #" +
+        file.marker = "[" + (name == window::kPastedName ? std::string("Pasted") : name) + " (" + std::to_string(bytes->size()) + " bytes) #" +
                       std::to_string(++next_attachment_number_) + "]";
         file.bytes = std::move(bytes);
         markers += file.marker + "\n";
@@ -152,7 +160,7 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
 bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
     upload.order = pressed_now();   // one that waited for another message comes after it
     const auto& first = upload.files.front();
-    if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
+    if (!win_sync_->send_upload(std::to_string(sid), first.name, *first.bytes, &upload.upload_id).is_ok()) {
         const std::string name = first.name;
         take_back_upload(sid, std::move(upload));
         shell_.problem_lines().say(
@@ -163,8 +171,8 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
     // Its bubble shows each image from its first frame, by its marker, so the message does not change shape when the
     // server's own entry takes its place (v1 keepSentPicture).
     for (auto& file : upload.files) {
-        const auto extent = window::inspect_image_header(file.bytes);
-        file.shown = std::make_shared<const std::string>(file.bytes.begin(), file.bytes.end());
+        const auto extent = window::inspect_image_header(*file.bytes);
+        file.shown = std::make_shared<const std::string>(file.bytes->begin(), file.bytes->end());
         file.width_px = extent.width_px;
         file.height_px = extent.height_px;
         shell_.sent_pictures().keep(sid, file.marker, file.shown, file.width_px, file.height_px, true);
@@ -250,7 +258,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         shell_.sent_pictures().keep(sid, answer->text, file.shown, file.width_px, file.height_px);
         if (++up.next < up.files.size()) {
             const auto& next = up.files[up.next];
-            if (!win_sync_->send_upload(std::to_string(sid), next.name, next.bytes, &up.upload_id).is_ok()) {
+            if (!win_sync_->send_upload(std::to_string(sid), next.name, *next.bytes, &up.upload_id).is_ok()) {
                 shell_.problem_lines().say(
                     sid, attachment_words("attachment_upload_failed_text",
                                           "[" + jl::json_escape(next.name) + "," +

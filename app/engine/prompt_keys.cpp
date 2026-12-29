@@ -14,6 +14,7 @@
 #include "app/engine/window_state.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
+#include "app/window/quoted_image_codec.h"
 #include "app/sync/session_info.h"
 
 #include <cstdio>
@@ -96,7 +97,7 @@ bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
     if (name == "remove_image") {
         auto& draft = shell_.draft_for_session(sid);
         if (draft.quoted_images.empty() || draft.caret != 0 || draft.selection_anchor != 0) return false;
-        if (!input.repeated) composer::remove_newest_image(draft);
+        if (!input.repeated) dismiss_newest_prompt_file(sid);
         return true;
     }
     if (input.repeated && prompt_repeats_.count(name) == 0) return shell_.browsing_prompts();
@@ -184,6 +185,36 @@ void UnifiedWindowEngine::clear_draft() {
     composer::clear_text(draft);
 }
 
+// Command-Backspace and Command-Delete (v1.0.80 src/view.cpp ClearComposer). The draft, what is held above it, and the
+// files still above the prompt all leave. A message already sent, whose files are still going up, stays on its way, and so
+// does a command waiting behind those files. A goal the AI is working at is stopped: /goal clear goes straight to the
+// server while it is there, and a line saying so when it is not.
+void UnifiedWindowEngine::clear_composer(double /*now_sec*/) {
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    shell_.end_prompt_history();
+    auto& draft = shell_.draft_for_session(sid);
+    const bool had = composer::unsent(draft);
+    if (win_sync_) {
+        if (const auto goal = sync::read_replicated_session_goal(*win_sync_, sid); goal && !goal->goal.empty()) {
+            if (win_sync_->ready()) {
+                // Nobody typed it, so Up does not bring it back. It does not wait for a file that is already on its way.
+                entering_for_him_ = true;
+                (void)send_prompt(sid, "/goal clear", shell_.prompt_history_position(sid));
+                entering_for_him_ = false;
+            } else {
+                shell_.problem_lines().say(sid, "Reconnect to the server to stop this goal. It may still be running.");
+            }
+        }
+    }
+    composer::clear(shell_.draft_for_session(sid));
+    if (had) {
+        std::string why;
+        (void)sounds().play("discard", why);
+    }
+    checkpoint_composers();
+}
+
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
     if (const auto sid = shown_session(); sid != 0) shell_.problem_lines().say_too(sid, text);
 }
@@ -245,7 +276,7 @@ void UnifiedWindowEngine::submit_active_draft(bool interrupt) {
     const auto sid = shown_session();
     if (sid == 0) return;
     auto& draft = shell_.draft_for_session(sid);
-    if (!draft.quoted_images.empty()) {
+    if (composer::has_ready_image(draft)) {
         if (begin_draft_send_with_images(sid, interrupt)) checkpoint_composers();
         return;
     }
@@ -279,7 +310,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         checkpoint_composers();
         return;
     }
-    const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
+    const bool with_images = composer::has_ready_image(draft) && !goal_set_text(text).empty();   // a goal takes its images with it
     if (after_files && !draft_uploads_.empty()) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt, entering_for_him_};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
@@ -303,7 +334,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
 
 // One prompt on its way, its bubble shown from here on. Refused here (no server): its words are held again, or, for a
 // command, stay typed; and the window says why.
-bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::optional<std::size_t> slash_position) {
+bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::optional<std::uint64_t> slash_position) {
     if (auto* page = new_page(sid)) {   // its session is on its way: this waits for it (session_life.cpp)
         NewSession::Entered one;
         one.text = std::move(text);
@@ -406,7 +437,7 @@ void UnifiedWindowEngine::cancel_uploads() {
     if (dropped) prompt_notice(view_words(kPromptModule, "cancelled_text", "[" + jl::json_escape(tab->title) + "]"));
 }
 
-// What is kept of each session's prompt, on disk and in a handover: a message whose files are still going is not sent,
+// What is kept of each session's prompt on disk: a message whose files are still going is not sent,
 // so it is kept as it was before its press, held.
 std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() const {
     auto drafts = shell_.composer_drafts();
@@ -422,6 +453,7 @@ std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() c
         if (made.on_page && made.asked_from != 0)
             give_back_page(made, drafts[made.asked_from], page.empty() ? window::DraftState{} : std::move(page.mapped()));
     }
+    for (auto& [sid, draft] : drafts) window::leave_out_files(draft, false);
     return drafts;
 }
 

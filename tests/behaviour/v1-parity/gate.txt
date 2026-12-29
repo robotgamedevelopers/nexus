@@ -2,6 +2,9 @@
 # ctest -N -L '^v1-parity$' -LE '^(v1-parity-expected-fail|v1-parity-not-run)$'.
 # Every gate test is a card (common/v1_check.h) and must print one V1-CARD line and one PARITY line, both with
 # failed=0 (inverse_step.py --gate), unless a second, tab-separated field says why it is not a card.
+# Kept differences inside gate cards, each with its reason beside the case: v2 keeps the request that a usage limit
+# refused and gives it first, where v1 lets it go (v1_parity_wakes usage-limit-wake-one-turn-at-reset,
+# v1_parity_peer_start_test credits-no-reset-starts).
 behaviour_v1_parity_usage
 v1_parity_after_commit_bus
 v1_parity_after_commit_drivers

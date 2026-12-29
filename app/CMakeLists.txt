@@ -426,9 +426,12 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/picker_facts.cpp
         engine/session_actions.cpp
         engine/prompt_keys.cpp
+        engine/prompt_file.cpp
+        engine/prompt_shot.cpp
         engine/secret_service.h
         engine/secret_service.cpp
         engine/session_life.cpp
+        engine/limit_moves.cpp
         engine/session_goal_person.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
@@ -1183,6 +1186,13 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_window_transcript_actions_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_window_transcript_actions_test COMMAND app_engine_window_transcript_actions_test)
         set_tests_properties(app_engine_window_transcript_actions_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+        # A paste or a drop, in v1's order: files, then an image, then text (prompt_file.h).
+        add_executable(app_engine_prompt_file_test engine/prompt_file_test.cpp)
+        target_link_libraries(app_engine_prompt_file_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_prompt_file_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_prompt_file_test COMMAND app_engine_prompt_file_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_prompt_file_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
         add_executable(app_engine_window_kept_key_walk engine/window_kept_key_walk.cpp)
         target_include_directories(app_engine_window_kept_key_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -3148,6 +3158,23 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_account_settle_test COMMAND app_engine_account_settle_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_settle_test)
         set_tests_properties(app_engine_account_settle_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # A session at a usage limit or a model's limit goes on on what the server chooses (engine/limit_moves.cpp).
+        add_executable(app_engine_limit_moves_test tests/engine_limit_moves_test.cpp)
+        target_link_libraries(app_engine_limit_moves_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_limit_moves_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_test)
+        add_test(NAME app_engine_limit_moves_test COMMAND app_engine_limit_moves_test ${CMAKE_CURRENT_SOURCE_DIR}/..
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_test)
+        set_tests_properties(app_engine_limit_moves_test PROPERTIES LABELS unit TIMEOUT 60)
+        # With another provider, or on a second account of the same one.
+        add_executable(app_engine_limit_moves_provider_test tests/engine_limit_moves_provider_test.cpp)
+        target_link_libraries(app_engine_limit_moves_provider_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_limit_moves_provider_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_provider_test)
+        add_test(NAME app_engine_limit_moves_provider_test COMMAND app_engine_limit_moves_provider_test ${CMAKE_CURRENT_SOURCE_DIR}/..
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_provider_test)
+        set_tests_properties(app_engine_limit_moves_provider_test PROPERTIES LABELS unit TIMEOUT 60)
 
         # A session goes to another of its AI's accounts, each in a home of its own.
         add_executable(app_engine_account_switch_test tests/engine_account_switch_test.cpp)

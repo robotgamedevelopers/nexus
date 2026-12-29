@@ -55,8 +55,10 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
     std::vector<std::string> dispatch_order;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat != "alpha") return {};
-        if (line.find(kTurn1Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn1Prompt) != std::string_view::npos) {
             ++turn1_sends;
             dispatch_order.emplace_back("turn1");
             return {
@@ -64,7 +66,7 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                 make_text_delta(kTurn1Partial),
             };
         }
-        if (line.find(kTurn2Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn2Prompt) != std::string_view::npos) {
             ++turn2_sends;
             dispatch_order.emplace_back("turn2");
             return {
@@ -72,7 +74,7 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                 make_text_delta(kTurn2Partial),
             };
         }
-        if (line.find("Credits have reset") != std::string_view::npos) {
+        if (goes_on) {
             ++wake_sends;
             dispatch_order.emplace_back("wake");
             return {

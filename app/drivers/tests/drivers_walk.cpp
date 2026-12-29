@@ -227,9 +227,15 @@ int main(int argc, char** argv) {
     bool person_woke_down = false;
 
     std::uint64_t lines_at_last_record = 0;
+    std::uint64_t from_queue_turn = 0;
+    bool refused_waited = false;        // at the last record, first in the queue
+    std::uint64_t turns_at_last_record = 0;
     auto emit_state = [&](std::string op, bool val = false, bool ver = false, bool can = false) -> TraceStep {
         const SessionSnapshot* snap = mgr->session("s1");
         TraceStep ts;
+        if (snap->next_turn - 1 != turns_at_last_record && refused_waited) from_queue_turn = snap->next_turn - 1;
+        turns_at_last_record = snap->next_turn - 1;
+        refused_waited = !snap->queue.empty() && snap->queue.front().unfinished;
         ts.store_ok = !store->failed();
         if (const auto rec = store->get(DriverSessionManager::kSessionKind, "s1")) {
             JsonValue doc;
@@ -268,8 +274,9 @@ int main(int argc, char** argv) {
         ts.in_flight_steers = static_cast<std::uint64_t>(snap->in_flight_steers.size());
         ts.sign_in_held = snap->sign_in_held;
         ts.stopped = snap->stopped_by_person;
-        for (const auto& q : snap->queue) ts.wakes_queued += q.is_wake ? 1 : 0;
-        ts.open_wake = snap->open_turn_is_wake;
+        for (const auto& q : snap->queue) ts.wakes_queued += q.is_wake && !q.unfinished ? 1 : 0;
+        // One that a limit refused and the queue gave again is no wake that opened by itself.
+        ts.open_wake = snap->open_turn_is_wake && snap->next_turn - 1 != from_queue_turn;
         ts.queue_len = snap->queue.size();
         ts.turn_seq = snap->next_turn - 1;
         ts.unwritten_steers = snap->pending_steers.size();
@@ -297,7 +304,9 @@ int main(int argc, char** argv) {
         if (ts.op == "complete_ok" || ts.op == "quota_limit" || ts.op == "crash" || ts.op == "sign_out" ||
             ts.op == "admin_start") {
             const std::uint64_t opened = ts.turn_seq - before.turn_seq;
-            const std::uint64_t least = before.queue_len + before.unwritten_steers;
+            // The model's own step has the refused request join the queue.
+            const std::uint64_t cut = ts.op == "quota_limit" ? 1 : 0;
+            const std::uint64_t least = before.queue_len + before.unwritten_steers + cut;
             const std::uint64_t now = ts.queue_len + opened;
             if (now < least || now > least + before.in_flight_steers) {
                 std::fprintf(stderr, "app_drivers_walk: %s at record %zu: %llu waited and %llu unwritten and %llu "
@@ -308,7 +317,7 @@ int main(int argc, char** argv) {
                              static_cast<unsigned long long>(now));
                 std::exit(1);
             }
-            for (std::uint64_t back = before.queue_len; back < ts.queue_len + opened; ++back) {
+            for (std::uint64_t back = before.queue_len; back + cut < ts.queue_len + opened; ++back) {
                 TraceStep queued = before;
                 queued.op = "queue";
                 queued.observed = false;
@@ -326,7 +335,7 @@ int main(int argc, char** argv) {
 
     auto drain_and_switch = [&](bool want_fallback, Harness want_harness) -> bool {
         if (cfg.harness == want_harness && has_fallback == want_fallback) return false;
-        if (mgr->session("s1")->sign_in_held && mgr->session("s1")->queue.empty()) {
+        if (mgr->session("s1")->sign_in_held) {
             if (!mgr->resume_after_sign_in("s1", clock * 1000ULL).is_ok()) return 1;
             record(emit_state("sign_in"));
             return true;
@@ -398,7 +407,7 @@ int main(int argc, char** argv) {
                                                             record(emit_state("quota_limit"));
                     continue;
                 }
-                if (is_held && snap->wake_pending && snap->open_turn == 0) {
+                if (is_held && snap->open_turn == 0) {
                     if (mgr->send_automated_wake("s1", "illegal-early-wake", clock * 1000ULL).is_ok()) {
                         if (!settle()) return 1;
                                                 fault_fired = true;
@@ -473,6 +482,8 @@ int main(int argc, char** argv) {
                     record(emit_state("complete_ok"));
                     continue;
                 }
+                // Its child agents end first, or no update may start.
+                if (children_shadow > 0 && drain_and_switch(!has_fallback, cfg.harness)) continue;
                 const UpdateBook* ub = mgr->updater().book("mock");
                 if (ub != nullptr && ub->installed_version == "1.0.0" && snap->open_turn == 0 && snap->child_count == 0) {
                     // Drive the real CLI updater with a tampered/unverified candidate and verify real refusal.
@@ -654,7 +665,8 @@ int main(int argc, char** argv) {
                 const std::string kind = kinds[(seed0 + k) % 6];
                 const std::uint64_t now = clock * 1000ULL;
                 Status st = Status::ok();
-                if (kind == "open" && snap->open_turn == 0 && snap->queue.empty() && !snap->sign_in_held) {
+                if (kind == "open" && snap->open_turn == 0 && !snap->sign_in_held &&
+                    (snap->queue.empty() || snap->limit.waits == SessionSnapshot::Limit::Waits::Left)) {
                     fs.fail_next_write(4);
                     st = mgr->submit_prompt("s1", "work-at-fault", nullptr, false, now);
                 } else if (kind == "done" && snap->open_turn != 0) {
@@ -668,7 +680,7 @@ int main(int argc, char** argv) {
                 } else if (kind == "steer" && snap->open_turn != 0 && !snap->mcp_wait_active && !is_held) {
                     fs.fail_next_write(4);
                     st = mgr->steer_open_turn("s1", "steer-at-fault", false, nullptr, now);
-                } else if (kind == "wake" && snap->wake_pending && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
+                } else if (kind == "wake" && snap->wake_pending && snap->queue.empty() && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
                            !snap->sign_in_held) {
                     fs.fail_next_write(4);
                     st = mgr->send_automated_wake("s1", "wake-at-fault", now);
@@ -717,15 +729,15 @@ int main(int argc, char** argv) {
                 make_usage_limit_json(cfg.harness, snap->open_turn, untimed ? 0 : clock + 1, "usage limit"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             record(emit_state("quota_limit", untimed));
-        } else if (c < 58 && is_held && snap->wake_pending && snap->open_turn == 0 && snap->driver_alive &&
+        } else if (c < 58 && is_held && snap->open_turn == 0 && snap->driver_alive && !snap->sign_in_held &&
                    cfg.harness == Harness::Mock) {
             // A wake the harness sends while held is kept (v1 heldWake_): it goes first at the reset, through the
             // engine's reset path below.
             host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"kept-wake"}));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             record(emit_state("driver_wake"));
-        } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
-                   !snap->sign_in_held) {
+        } else if (c < 58 && ((snap->wake_pending && snap->queue.empty()) || (!snap->queue.empty() && snap->credits.out() && snap->driver_alive)) &&
+                   snap->open_turn == 0 && !is_held && !snap->stopped_by_person && !snap->sign_in_held) {
             // Out of credits, the reset is the engine's own path (engine.cpp's tick: check_session_credit_reset), which
             // puts a kept wake first, else opens the limit's go-on. Any other owed wake, or one the reset no longer
             // sends (its reset time woke once already), goes as an automated wake.
@@ -744,7 +756,8 @@ int main(int argc, char** argv) {
             }
             if (!woke && mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
                 if (!settle()) return 1;
-                record(emit_state("wake"));
+                // While a request that a limit refused waits, it is kept, as one of the harness's is.
+                record(emit_state(mgr->session("s1")->open_turn != 0 ? "wake" : "driver_wake"));
             }
         } else if (c < 66 && snap->driver_down && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
@@ -854,7 +867,7 @@ int main(int argc, char** argv) {
                            record(emit_state("sign_out"));
                            return true;
                        }
-                       if (d == 3 && snap->sign_in_held && snap->queue.empty()) {
+                       if (d == 3 && snap->sign_in_held) {
                            if (!mgr->resume_after_sign_in("s1", clock * 1000ULL).is_ok()) return false;
                            record(emit_state("sign_in"));
                            return true;

@@ -228,6 +228,11 @@ void DriverSessionManager::end_refused_driver(Runtime& rt, bool adopt) {
 // The same refusal, or, where the harness wrote the network's cause to its stderr, what that says (reach.py cut).
 proto::Error DriverSessionManager::refusal_as_read(const Runtime& rt, const proto::Error& said) const {
     proto::Error out = said;
+    if (said.code == proto::ErrorCode::UsageLimit && said.ambiguous && only_fable_is_out(rt)) {
+        out.code = proto::ErrorCode::ModelLimit;
+        out.resets_at.reset();
+        return out;
+    }
     // Once only: after a cut, the host's own answer decides, or a line about something else would hide a lost login.
     if (said.code != proto::ErrorCode::NoCredential || !said.ambiguous || !rt.stderr_tail || rt.reach.tries > 0) return out;
     for (const std::string& line : rt.stderr_tail->lines()) {
@@ -419,15 +424,21 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
         }
         if (waits_to_start(rt) || rt.codex_boot != Runtime::CodexBoot::Ready) return ss;
     }
-    Status os = open_go_on(rt, kSignInGoOn, now_ms);
+    Status os = open_go_on(rt, std::string(kSignInGoOn), now_ms);
     if (!os.is_ok()) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
     return os;
 }
 
-Status DriverSessionManager::open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms) {
-    if (!rt.snap.goal_clear_owed) return open_turn_internal(rt, std::string(words), true, now_ms, nullptr);
-    // Behind the clear of the goal the person stopped (drain_queue_internal).
-    rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::string(words), false, true});
+Status DriverSessionManager::open_go_on(Runtime& rt, std::string words, std::uint64_t now_ms, std::uint64_t* turn_out) {
+    if (!rt.snap.goal_clear_owed) return open_turn_internal(rt, std::move(words), true, now_ms, turn_out);
+    // Before what waits, as with no clear owed, and behind the clear of the goal the person stopped (drain_queue_internal).
+    // One that waits there already is the same one, asked for again.
+    if (turn_out) *turn_out = 0;
+    words = scrub_text(words);
+    auto& queue = rt.snap.queue;
+    if (std::none_of(queue.begin(), queue.end(), [&](const auto& q) { return q.goes_on && q.text == words; })) {
+        queue.push_front(SessionSnapshot::QueuedPrompt::go_on(std::move(words)));
+    }
     return drain_queue_internal(rt, now_ms);
 }
 
