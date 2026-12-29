@@ -1285,20 +1285,22 @@ void test_plain_words_stay_and_secrets_go() {
     scfg.harness = drv::Harness::Mock;
     scfg.binary = "/bin/mock";
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
-    const auto reply = [&](std::uint64_t turn, const std::string& text) {
+    std::uint64_t now = 1000;
+    const auto reply = [&](const std::string& text) {
+        std::uint64_t turn = 0;
         const std::size_t before = eng.drivers().session("s-plain")->transcript.size();
-        CHECK(eng.drivers().submit_prompt("s-plain", "go", nullptr, false).is_ok());
+        CHECK(eng.drivers().submit_prompt("s-plain", "go", &turn, false).is_ok() && turn != 0);
         for (std::size_t at = 0; at < text.size(); at += 7) {
             drv::proto::Text tx;
             tx.turn = turn;
             tx.delta = text.substr(at, 7);
             mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(tx));
-            CHECK(eng.drivers().poll_session("s-plain", 0, 1000ULL * turn).is_ok());
+            CHECK(eng.drivers().poll_session("s-plain", 0, ++now).is_ok());
         }
         drv::proto::Done done;
         done.turn = turn;
         mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(done));
-        CHECK(eng.drivers().poll_session("s-plain", 0, 1000ULL * turn + 1).is_ok());
+        CHECK(eng.drivers().poll_session("s-plain", 0, ++now).is_ok());
         std::string shown;
         std::size_t n = 0;
         for (const auto& item : eng.drivers().session("s-plain")->transcript) {
@@ -1306,10 +1308,10 @@ void test_plain_words_stay_and_secrets_go() {
         }
         return shown;
     };
-    CHECK(same(reply(1, page + "end"), page + "end", "a reply"));
-    std::uint64_t turn = 1;
+    CHECK(same(reply(page + "end"), page + "end", "a reply"));
     for (const auto& form : nexus::app::testing::secret_forms()) {
-        const bool gone = reply(++turn, "before " + form.text + " after").find(form.secret) == std::string::npos;
+        const std::string shown = reply("before " + form.text + " after");
+        const bool gone = shown.find(form.secret) == std::string::npos && shown.find("before ") == 0;
         if (!gone) std::fprintf(stderr, "in a reply: %s\n", form.text.c_str());
         CHECK(gone);
     }
