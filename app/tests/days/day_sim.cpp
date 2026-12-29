@@ -54,9 +54,12 @@ static void emit(const Lines &lines) {
         std::cout << l << '\n';
     std::cout.flush();
 }
+#include "acp_mock.h"
 static int driver(const S &seat) {
     DayMock mock;
     mock.seat = seat;
+    const bool settings = fs::exists(flag(seat, "settings"));
+    AcpMock acp(seat == "antigravity");
     mock.turns = fs::exists(flag(seat, "io")) ? static_cast<unsigned>(getpid()) : 0U;
     S carry;
     std::ofstream log(flag(seat, "io"), std::ios::app);
@@ -103,6 +106,8 @@ static int driver(const S &seat) {
             mock.hold = fs::exists(flag(seat, "hold"));
             mock.login_needed = fs::exists(flag(seat, "signin"));
             auto replies = mock.write(line);
+            if (settings)
+                acp.observe(line, replies, log);
             if (seat == "claude" && mock.turns && line.find("FIRST_LIMIT") != S::npos &&
                 fs::remove(flag(seat, "immediate"))) {
                 (void)mock.finish();
@@ -289,6 +294,9 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
 #ifdef TOOL_DAY
 #include "tool_day.inc"
 #endif
+    if (limit_trial && (seed == 401 || seed == 402)) {
+#include "acp_day.inc"
+    }
     if (limit_trial) {
 #include "limits.inc"
     }
