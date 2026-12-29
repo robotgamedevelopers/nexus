@@ -246,7 +246,7 @@ public:
     // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
     void observe_prompt();
     std::size_t prompt_history_position(std::uint64_t session_id) const;
-    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
+    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo = {});
 
     // Core L7 Engine swap handover:
     [[nodiscard]] store::Bytes save_handover() const;
@@ -518,6 +518,7 @@ private:
     struct SlashSubmission {
         std::size_t position;
         std::string text;
+        std::string echo;       // what the conversation shows for it, in its place
     };
     std::map<std::uint64_t, PromptQueue> prompt_queues_;
     std::map<std::uint64_t, std::vector<SlashSubmission>> slash_submissions_;

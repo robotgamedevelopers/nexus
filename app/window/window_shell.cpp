@@ -1772,8 +1772,8 @@ std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const
     return count;
 }
 
-void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text) {
-    slash_submissions_[session_id].push_back({position, std::move(text)});
+void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo) {
+    slash_submissions_[session_id].push_back({position, std::move(text), std::move(echo)});
 }
 
 std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) const {
@@ -1793,12 +1793,15 @@ std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) c
     const auto slash = slash_submissions_.find(session_id);
     if (slash != slash_submissions_.end()) {
         for (const auto& command : slash->second) {
-            commands.emplace(std::min(command.position, prompts.size()), command.text);
+            const auto at = std::min(command.position, prompts.size());
+            commands.emplace(at, command.text);
+            // A goal shows as its words alone: what is brought back is what was typed (v1 src/prompt_history.h).
+            if (!command.echo.empty() && at < prompts.size() && prompts[at] == command.echo) prompts[at] = {};
         }
     }
     std::vector<std::string> newest_first;
     const auto add = [&](std::string_view text) {
-        if (newest_first.empty() || newest_first.back() != text) newest_first.emplace_back(text);
+        if (!text.empty() && (newest_first.empty() || newest_first.back() != text)) newest_first.emplace_back(text);
     };
     auto command = commands.rbegin();
     for (std::size_t i = prompts.size();; --i) {

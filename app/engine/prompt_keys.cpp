@@ -350,7 +350,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         }
         if (!sent.slash_position) continue;
         if (entered_for_him_.erase(sent.id) == 0)
-            shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
+            shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text, goal_set_text(sent.text));
     }
 }
 
