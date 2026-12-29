@@ -260,6 +260,28 @@ void an_unwritten_steer_outlives_antigravitys_error() {
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
 }
 
+// Grok refuses the turn's prompt and says nothing more: neither what became of a message on its way into the turn, nor its
+// billing. The turn fails without them, the message is the next turn's prompt, once, and that turn ends as it is done; an
+// answer that comes late is that message's, and fails nothing.
+void a_failed_turn_gives_back_what_grok_never_answered() {
+    Rig r(Harness::Grok);
+    const std::uint64_t first = r.person("work");
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+    r.poll();
+    CHECK(r.count("MAIL-FROM-BO") == 1);
+    const std::string call = r.last("_x.ai/interject").get("id")->dump();
+    r.refuse("session/prompt", R"({"code":-32603,"message":"Internal error"})");
+    CHECK(r.snap().open_turn == first);     // its billing is asked first
+    r.now += 6000;
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.snap().opening_give == 42);
+    CHECK(r.count("MAIL-FROM-BO") == 2 && r.snap().queue.empty());
+    r.out(R"({"jsonrpc":"2.0","id":)" + call + R"(,"result":{}})");
+    CHECK(r.snap().open_turn == first + 1);
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 2);
+}
+
 // The previous turn's notification cannot name a pending steer for the new turn.
 void codex_waits_for_the_steered_turn() {
     Rig r(Harness::Codex);
@@ -1036,6 +1058,7 @@ int main(int argc, char** argv) {
     RUN(a_steer_antigravity_refuses_goes_back(false));
     RUN(a_steer_antigravity_refuses_goes_back(true));
     RUN(a_steer_antigravity_refuses_goes_back(true, "The driver failed the turn: late"));
+    RUN(a_failed_turn_gives_back_what_grok_never_answered());
     RUN(antigravity_ignores_an_old_steer_success());
     RUN(antigravity_ignores_an_old_prompt_end());
     RUN(a_message_claude_never_took_stays_another_ais());

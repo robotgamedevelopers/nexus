@@ -795,6 +795,7 @@ struct HarnessAdapter::TurnContextSnapshot {
     bool codex_joining = false;
     CodexAgents codex_agents;
     std::vector<std::pair<std::string, std::string>> muse_results;
+    std::map<std::uint64_t, UntakenSteer> steer_texts;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

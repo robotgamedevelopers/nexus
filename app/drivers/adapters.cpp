@@ -1773,6 +1773,7 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         claude_quelled_ends_turn_, claude_own_result_held_, claude_own_results_held_, claude_own_ends_,
         claude_prompt_waits_, claude_hand_over_ms_, refused_untaken_,
         own_turn_id_, own_turn_ids_, codex_turn_id_, codex_joining_, codex_agents_, muse_results_,
+        steer_texts_,
     };
 }
 
@@ -1831,6 +1832,11 @@ void HarnessAdapter::undo_turn_end(const TurnContextSnapshot& snap) {
     has_pending_steers_ = snap.has_pending_steers;
     claude_untaken_steers_ = snap.claude_untaken_steers;
     refused_untaken_ = snap.refused_untaken;
+    claude_steers_ = snap.claude_steers;
+    claude_awaiting_steer_ack_ = snap.claude_awaiting_steer_ack;
+    claude_boundary_result_ms_ = snap.claude_boundary_result_ms;
+    steer_texts_ = snap.steer_texts;
+    codex_joining_ = snap.codex_joining;
     claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
     claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
     claude_own_ends_ = snap.claude_own_ends;
@@ -2033,6 +2039,20 @@ void HarnessAdapter::withdraw_untaken_steers() {
     claude_steers_.clear();
     claude_awaiting_steer_ack_ = false;
     claude_boundary_result_ms_ = 0;
+    if (harness_ == Harness::Antigravity) {
+        // The process ends with what it was given and has not begun: those messages go back to the queue. The first of
+        // them runs once the prompt before it is answered (v1 driver.py running(), 1065-1076): the AI has that one.
+        std::vector<std::uint64_t> unread(in_flight_steers_.begin(), in_flight_steers_.end());
+        if (!ahead_ && !unread.empty()) unread.erase(unread.begin());
+        for (const std::uint64_t id : unread) give_back_refused(id);
+        steer_texts_.clear();
+        if (!unread.empty()) host_spent_ = true;
+        return;
+    }
+    // Codex, Muse, Grok: what was not answered. Its call stays known (steer_calls_), so an answer that comes late is that
+    // steer's and no stranger's.
+    while (!steer_texts_.empty()) give_back_refused(steer_texts_.begin()->first);
+    codex_joining_ = false;
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64_t open_turn) {
@@ -2527,9 +2547,10 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
 
 std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                                          std::string_view vendor_sid, std::string_view text) {
-    if (harness_ != Harness::Antigravity) steer_calls_[req_id] = steer_id;  // Antigravity's steer ids are strings
+    // Antigravity's steer ids are strings, and the stand-in answers none.
+    if (harness_ != Harness::Antigravity && harness_ != Harness::Mock) steer_calls_[req_id] = steer_id;
     // Claude's own list (claude_steers_) keeps what it has not taken.
-    if (harness_ != Harness::Claude) steer_texts_[steer_id] = UntakenSteer{std::string(text), true, steer_id};
+    if (harness_ != Harness::Claude && harness_ != Harness::Mock) steer_texts_[steer_id] = UntakenSteer{std::string(text), true, steer_id};
     switch (harness_) {
         case Harness::Codex:
         case Harness::Muse: {
@@ -2828,11 +2849,7 @@ bool HarnessAdapter::take_agy_said(AgyReply::Said said, std::uint64_t active_tur
     }
     clear_antigravity_turn_children(&events_out);
     active_mcp_calls_.clear();
-    // The process ends with what it was given and has not begun: those messages go back to the queue. The first of
-    // them runs once the prompt before it is answered (v1 driver.py running(), 1065-1076): the AI has that one.
-    std::vector<std::uint64_t> unread(in_flight_steers_.begin(), in_flight_steers_.end());
-    if (!ahead_ && !unread.empty()) unread.erase(unread.begin());
-    for (const std::uint64_t id : unread) give_back_refused(id);
+    withdraw_untaken_steers();
     host_spent_ = true;
     events_out.push_back(std::move(*said.error));
     return true;

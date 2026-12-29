@@ -6052,6 +6052,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             }
         }
         seal_growing_internal(rt, false);
+        rt.adapter->withdraw_untaken_steers();      // while the adapter still knows which are on their way
         rt.adapter->set_turn_active(false);
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
@@ -6063,7 +6064,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.turn_answered = false;
         rt.snap.growing_continuing = false;
         // Row 2.10: what the failed turn held and the harness never took in goes back (give_back.h), not lost.
-        rt.adapter->withdraw_untaken_steers();
         (void)give_back_steers(rt.snap, failed_turn != 0 && rt.discard_steers_for_turn == failed_turn,
                                rt.adapter->take_untaken_steers(), std::move(rt.snap.pending_steers),
                                harness_holds_goals(rt.snap.config.harness));
