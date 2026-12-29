@@ -4454,49 +4454,79 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
     std::printf("  PASS test_v1_0_38_to_42_ports_and_slice2_inline_fixes\n");
 }
 
-void test_muse_room_stages_per_model_definitions_at_medium_effort() {
-    // v1 muse_account.subagent_agents with worker_types: a definition per model the catalog offers, each at medium
-    // effort (the medium-only rule; v1's plain per-model type runs at DEFAULT_EFFORT, "medium over its default max").
-    // No -effort variants are staged, so an effort ask names no definition: the model stays free, effort stays medium.
+void test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium() {
+    // v1 muse_account.subagent_agents with worker_types (drivers/rpc/nexus_rpc/worker_types.py, as measured by
+    // drivers/rpc/test_child_model_effort.py): a plain definition per model at its default effort (medium where the
+    // model offers it, over the catalog default) and one per effort it offers (<slug>-<effort>).
     TempDir mtmp("muse-room-models");
-    const std::vector<MuseChildModel> models = {{"muse-wonder-1.0", true},
-                                                {"muse-ember-1.1", true},
-                                                {"muse-spark-1.3", false},
-                                                {"muse-spark-1.3", true},   // second write loses: first wins, as v1
-                                                {"spark", true},            // a role's name: taken, as v1
-                                                {"../evil", true},          // unsafe: never written, as v1
-                                                {"", true}};
+    const std::vector<std::string> all = {"minimal", "low", "medium", "high", "xhigh", "max"};
+    const std::vector<MuseChildModel> models = {
+        {"muse-wonder-1.0", all, "max"},
+        {"muse-wonder-full-1.0", all, ""},
+        {"muse-ember-1.1", all, ""},
+        {"muse-ember-1.0", all, ""},
+        {"muse-spark-1.3", all, ""},
+        {"muse-spark-1.2", {"minimal", "low", "medium", "high", "xhigh"}, "xhigh"},
+        {"muse-solo-1.0", {}, ""},     // no levels: a plain definition with no effort line, as v1
+        {"muse-spark-1.3", all, ""},   // second write loses: first wins, as v1
+        {"spark", all, ""},            // a role's name: taken, as v1
+        {"../evil", all, ""},          // unsafe: never written, as v1
+        {"", all, ""}};
     CHECK(write_muse_room(mtmp.path.string(), true, models).is_ok());
     const fs::path agents = mtmp.path / "room" / ".agents" / "agents";
-    // A non-medium ask runs medium: wonder's catalog default is max, yet its definition pins medium.
-    const std::string wonder = read_text_file(agents / "muse-wonder-1-0.md");
-    CHECK(wonder.find("model: muse-wonder-1.0") != std::string::npos);
-    CHECK(wonder.find("effort: medium") != std::string::npos);
-    CHECK(wonder.find("at medium effort") != std::string::npos);
-    // The model choice is unaffected: the definition names the catalog model, never rewritten to a role's.
-    const std::string ember = read_text_file(agents / "muse-ember-1-1.md");
-    CHECK(ember.find("model: muse-ember-1.1") != std::string::npos);
-    CHECK(ember.find("effort: medium") != std::string::npos);
-    // A model with no effort levels gets no effort line (v1 omits it); Muse then runs its default.
-    const std::string spark = read_text_file(agents / "muse-spark-1-3.md");
-    CHECK(spark.find("model: muse-spark-1.3") != std::string::npos);
-    CHECK(spark.find("effort:") == std::string::npos);
-    // Roles keep their pinned medium definitions beside the per-model ones (a model named like a role loses:
-    // the role's file stands, at the role's model and medium effort).
+    // Every model with every effort v1 stages, and each plain definition at medium (over its catalog default: max
+    // for wonder-1.0, xhigh for spark-1.2).
+    const std::vector<std::pair<std::string, std::vector<std::string>>> rows = {
+        {"muse-wonder-1.0", all},      {"muse-wonder-full-1.0", all}, {"muse-ember-1.1", all},
+        {"muse-ember-1.0", all},       {"muse-spark-1.3", all},
+        {"muse-spark-1.2", {"minimal", "low", "medium", "high", "xhigh"}},
+    };
+    size_t typed = 0;
+    for (const auto& [id, efforts] : rows) {
+        std::string base;
+        for (char c : id) base += (c == '.' ? '-' : c);
+        const std::string plain = read_text_file(agents / (base + ".md"));
+        CHECK(plain.find("model: " + id) != std::string::npos);
+        CHECK(plain.find("effort: medium") != std::string::npos);
+        ++typed;
+        for (const auto& e : efforts) {
+            const std::string text = read_text_file(agents / (base + "-" + e + ".md"));
+            CHECK(text.find("model: " + id) != std::string::npos);
+            CHECK(text.find("effort: " + e) != std::string::npos);
+            ++typed;
+        }
+    }
+    CHECK(typed == 41u);
+    CHECK(!fs::exists(agents / "muse-spark-1-2-max.md"));   // spark-1.2 offers no max, as v1
+    // A model with no effort levels names none (v1 omits it); Muse then runs its default.
+    const std::string solo = read_text_file(agents / "muse-solo-1-0.md");
+    CHECK(solo.find("model: muse-solo-1.0") != std::string::npos);
+    CHECK(solo.find("effort:") == std::string::npos);
+    // Roles keep their pinned medium definitions beside the per-model ones (a model named like a role loses: the
+    // role's file stands, at the role's model and medium effort).
     CHECK(read_text_file(agents / "general-purpose.md").find("effort: medium") != std::string::npos);
     CHECK(read_text_file(agents / "spark.md").find("model: muse-spark-1.3") != std::string::npos);
     CHECK(!fs::exists(agents / "evil.md"));
     CHECK(!fs::exists(agents / ".md"));
-    // With the catalog read, a definition of a model no longer offered is removed, as v1 does.
+    // The room holds the three roles and 42 typed definitions (41 from the catalog matrix, one no-level plain).
+    size_t md = 0;
+    for (const auto& entry : fs::directory_iterator(agents)) {
+        if (entry.path().extension() == ".md") ++md;
+    }
+    CHECK(md == 45u);
+    // With the catalog read, a definition of a model or effort no longer offered is removed, as v1 does.
     write_text_file(agents / "muse-retired-9-9.md", "stale");
     write_text_file(agents / "someone-else.txt", "kept: no agent file suffix");
-    CHECK(write_muse_room(mtmp.path.string(), true, std::vector<MuseChildModel>{{"muse-ember-1.1", true}}).is_ok());
+    const std::vector<MuseChildModel> one = {{"muse-ember-1.1", {"medium"}, ""}};
+    CHECK(write_muse_room(mtmp.path.string(), true, one).is_ok());
     CHECK(!fs::exists(agents / "muse-retired-9-9.md"));
     CHECK(!fs::exists(agents / "muse-wonder-1-0.md"));
+    CHECK(!fs::exists(agents / "muse-ember-1-1-low.md"));   // an effort no longer offered is removed too
+    CHECK((read_text_file(agents / "muse-ember-1-1.md").find("effort: medium") != std::string::npos));
     CHECK(fs::exists(agents / "someone-else.txt"));
     CHECK(fs::exists(agents / "general-purpose.md"));
-    // Chat-only mode removes the staged per-model definitions too.
-    CHECK(write_muse_room(mtmp.path.string(), false, std::vector<MuseChildModel>{{"muse-ember-1.1", true}}).is_ok());
+    // Chat-only mode removes the staged per-model and per-effort definitions too.
+    CHECK(write_muse_room(mtmp.path.string(), false, one).is_ok());
     CHECK(!fs::exists(agents / "muse-ember-1-1.md"));
     CHECK(!fs::exists(agents / "general-purpose.md"));
     // With no catalog read yet, only the roles are written and what is there is kept, as v1 does.
@@ -4504,7 +4534,7 @@ void test_muse_room_stages_per_model_definitions_at_medium_effort() {
     CHECK(write_muse_room(mtmp.path.string(), true).is_ok());
     CHECK(fs::exists(agents / "muse-kept-1-0.md"));
     CHECK(fs::exists(agents / "general-purpose.md"));
-    std::printf("  PASS test_muse_room_stages_per_model_definitions_at_medium_effort\n");
+    std::printf("  PASS test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium\n");
 }
 
 void test_empty_user_submit_never_opens_or_queues_a_turn() {
@@ -10693,7 +10723,7 @@ int main(int argc, char** argv) {
         test_empty_user_submit_never_opens_or_queues_a_turn();
         test_empty_user_queue_entry_is_removed_on_recovery();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
-        test_muse_room_stages_per_model_definitions_at_medium_effort();
+        test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
         test_terminal_notice_order_and_no_prompt_replay();
