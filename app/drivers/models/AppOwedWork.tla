@@ -179,7 +179,11 @@ StartOwed(t, starts) ==
     ELSE LET pass == IF Fault = "dropspass" THEN FALSE ELSE t.pass
              due == t.queue # <<>> /\ ~t.held /\ ~t.stopped /\ (~t.out \/ pass) IN
          IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held)
-         THEN IF t.held /\ t.queue # <<>> /\ ~t.stopped /\ (~t.out \/ pass) THEN [t EXCEPT !.pass = pass]
+         \* Held-only waits for the next prompt and out-without-pass for a new one (restart.cpp:161-178):
+         \* both stay owed; held together with out-without-pass clears, as starts_held does.
+         THEN IF (t.held /\ t.queue # <<>> /\ ~t.stopped /\ (~t.out \/ pass))
+                  \/ (~t.held /\ t.queue # <<>> /\ ~t.stopped /\ (t.out /\ ~pass))
+              THEN [t EXCEPT !.pass = pass]
               ELSE [t EXCEPT !.owed = FALSE, !.pass = pass]
          ELSE IF Fault = "neverstarts" THEN t
          ELSE LET d == Drain([t EXCEPT !.down = FALSE, !.pass = pass], starts) IN
