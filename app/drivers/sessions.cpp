@@ -1909,7 +1909,8 @@ Status DriverSessionManager::recover_from_store(
                 });
             const bool cut = cut_prompt || cut_children ||
                              ((s.go_on_owed || login_cut) && !faults_.forget_go_on);
-            const bool told = !s.queue.empty() && s.queue.front().is_wake;
+            // The request a limit cut is itself what goes on.
+            const bool told = !s.queue.empty() && (s.queue.front().is_wake || s.queue.front().unfinished);
             if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
                 s.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true});
                 mutated = true;
@@ -1968,7 +1969,8 @@ Status DriverSessionManager::recover_from_store(
             mutated = mutated || s.driver_down != down;
             s.driver_down = down;
             // Nor is what the last server saw fail shown as failed now (v1 keeps crashed_ and turnErrored_ in memory).
-            if (!s.sign_in_held && !s.credits.held_out(now_ms) && (s.last_turn_errored || s.last_exit_status)) {
+            if (!s.sign_in_held && !s.credits.held_out(now_ms) && s.limit.waits != SessionSnapshot::Limit::Waits::Left &&
+                (s.last_turn_errored || s.last_exit_status)) {
                 s.last_turn_errored = false;
                 s.last_error_code.clear();
                 s.last_error_message.clear();
@@ -2294,10 +2296,13 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
             log_line("nexus drivers[" + cfg.session_id + "]: another account's conversation is not resumed: a fresh one starts");
             it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
         }
+        const bool request = it->second.snap.limit.request;
         it->second.snap.disown_conversation();
+        if (request) owe_whole_summary(it->second.snap);
     }
     it->second.snap.config = cfg;
     if (other_account) {
+        if (std::exchange(it->second.snap.limit, {}).request) start_what_waits(it->second);     // it goes on there
         // Whether an account may run past its limit is the account's, and the new one has said nothing yet. What the
         // credits book knows of it holds at once.
         it->second.snap.config.account_has_fallback = false;
@@ -3731,6 +3736,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             if (was.waits == SessionSnapshot::Limit::Waits::Left && rt.snap.open_turn == 0 && rt.snap.queue.size() == queued) rt.snap.limit = was;
         }
     } at_limit{rt, rt.snap.limit, rt.snap.queue.size()};
+    const bool left = rt.snap.limit.waits == SessionSnapshot::Limit::Waits::Left;
+    if (left && [&] { const auto g = unspent_give(session_id).bus; return g && !g->contains_mail; }()) return Status::refused("held at a usage limit: a timer waits");
     if (!is_peer || (!rt.snap.stopped_by_person && !rt.snap.await_person && !(ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) &&
                      !held_for_sign_in(rt) &&
                      rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness, rt.snap.config.account_has_fallback))) {
@@ -4990,7 +4997,7 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
     for (const Held& h : held) {
         h.rt->snap.credits.answered();
         if (!h.rt->snap.sign_in_held) h.rt->snap.driver_down = false;
-        if (!h.rt->snap.limit.of_model && release_limit(h.rt->snap)) start_what_waits(*h.rt);
+        if (!h.rt->snap.limit.of_model) (void)release_limit(h.rt->snap);
     }
     std::vector<const SessionSnapshot*> changed;
     for (const Held& h : held) changed.push_back(&h.rt->snap);
@@ -5011,6 +5018,17 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
         const SessionSnapshot& s = h.rt->snap;
         if (s.wake_pending && s.open_turn == 0 && !s.driver_down && !s.sign_in_held) {
             wake_ids.push_back(s.config.session_id);
+        }
+    }
+    // What a limit cut goes on: the request itself.
+    for (const Held& h : held) {
+        if (h.limit.waits != SessionSnapshot::Limit::Waits::Left || h.rt->snap.limit.waits == h.limit.waits) continue;
+        start_what_waits(*h.rt);    // tried again by the polls when it cannot go now
+        const Status ds = drain_queue_internal(*h.rt, now_ms);
+        if (h.rt->snap.open_turn != 0) woke.push_back(h.rt->snap.config.session_id);
+        if (!ds.is_ok() && store_.failed()) {
+            if (status_out) *status_out = ds;
+            return woke;
         }
     }
     for (const auto& sid : wake_ids) {

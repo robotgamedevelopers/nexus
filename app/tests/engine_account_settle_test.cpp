@@ -197,13 +197,16 @@ void what_waited_for_the_old_account_goes_on() {
     CHECK(s.snap(id).credits.out() && s.snap(id).driver_down && s.host.sent("second-words") == 0);
     CHECK(s.snap(id).last_error_code == "usage-limit");
     const auto conversation = s.snap(id).queue.size();
-    CHECK(conversation == 1);
+    CHECK(conversation == 2);      // what the limit cut, then second-words
 
     s.start(R"(["b"])");
     CHECK(s.snap(id).config.account == "b" && !s.snap(id).credits.out());
     CHECK(!s.snap(id).driver_down && !s.snap(id).last_turn_errored);
     s.poll_opened(id);
-    CHECK(s.host.sent("second-words") == 1 && s.snap(id).queue.empty());
+    CHECK(s.host.sent("Continue the unfinished request below") == 1 && s.snap(id).queue.size() == 1);
+    s.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"x","session_id":"w"})");
+    CHECK(s.eng->drivers().poll_session(id, 0, now()).is_ok());
+    CHECK(s.snap(id).open_turn != 0 && s.snap(id).queue.empty());
 
     // The new account is out too, and the server knows: nothing is sent to it.
     Server t("credits-both");
@@ -224,7 +227,7 @@ void what_waited_for_the_old_account_goes_on() {
     CHECK(t.snap(one).config.account == "b" && t.snap(one).credits.out());
     t.poll_opened(one);
     CHECK(t.host.lines.size() == lines && t.host.sent("waiting-words") == 0);
-    CHECK(t.snap(one).queue.size() == 1 && t.snap(one).driver_down);
+    CHECK(t.snap(one).queue.size() == 2 && t.snap(one).driver_down);
 }
 
 // Another account of the same harness: the conversation stays with the account that held it, and a fresh one starts. A server

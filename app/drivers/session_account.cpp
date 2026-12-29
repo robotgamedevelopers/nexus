@@ -116,6 +116,8 @@ void account_is_now(SessionSnapshot& snap, const SessionSnapshot::NextAccount& n
 
 } // namespace
 
+void DriverSessionManager::owe_whole_summary(SessionSnapshot& snap) { owe_summary(snap); }
+
 Status DriverSessionManager::set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);

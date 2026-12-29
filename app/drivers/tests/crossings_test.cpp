@@ -833,7 +833,7 @@ void a_stop_forgets_a_finished_own_turn() {
 constexpr const char* kRequesting = R"({"type":"system","subtype":"status","status":"requesting"})";
 
 // v1 supervisor.cpp:1860-1876: the driver an upgrade ends takes the wake it held with it, but the "go on" the limit owes
-// for the turn it cut stays owed, and goes at the reset.
+// for the turn it cut stays owed, and goes at the reset: since 28 December 2026 it is that turn's request.
 void an_upgrade_keeps_the_limits_go_on() {
     Rig r(Harness::Claude);
     CHECK(r.mgr->submit_prompt("s", "start a background agent", nullptr, false, 1000).is_ok());
@@ -841,20 +841,19 @@ void an_upgrade_keeps_the_limits_go_on() {
     r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})",
           1200);
     r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your limit"})", 1210);
-    CHECK(r.snap().open_turn == 0 && r.snap().credits.out() && r.snap().wake_pending);
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.out() && r.snap().queue.size() == 1);
     r.out(kBgEnd, 1300);
     r.out(says("own", "OWN"), 1400);
     r.out(kResult, 1410);
-    CHECK(!r.snap().held_wake.empty());
     CHECK(r.mgr->upgrade_work("s").empty());
     CHECK(r.mgr->stop_idle_for_upgrade("s", 1500).is_ok());
     r.host.exit_all(0);
     (void)r.mgr->poll_session("s", 0, 1501);
     (void)r.mgr->poll_session("s", 0, 1900);
-    CHECK(!r.snap().driver_alive && r.snap().held_wake.empty() && r.snap().wake_pending);
+    CHECK(!r.snap().driver_alive && r.snap().queue.size() == 1);
     bool woke = false;
     CHECK(r.mgr->check_session_credit_reset("s", 4000 * 1000ULL, woke).is_ok());
-    CHECK(woke && r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    CHECK(woke && r.snap().open_turn != 0 && !r.snap().open_turn_is_wake && r.count("Continue the unfinished request below") == 1);
     std::printf("  PASS an_upgrade_keeps_the_limits_go_on\n");
 }
 

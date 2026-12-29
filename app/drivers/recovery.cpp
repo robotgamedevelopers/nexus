@@ -78,7 +78,7 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
     // and a fresh one resumes the harness's session.
     const bool at_work = rt.proc && (s.child_count != 0 || rt.adapter->harness_busy(now_ms));
     const bool fresh = work && rt.proc && !at_work;
-    const bool told = !s.queue.empty() && s.queue.front().is_wake;
+    const bool told = !s.queue.empty() && (s.queue.front().is_wake || s.queue.front().unfinished);
 
     const auto before = std::make_tuple(s.driver_down, s.last_turn_errored, s.last_error_code, s.last_error_message,
                                         s.last_exit_status, s.go_on_owed, s.durable_live, s.return_owed,

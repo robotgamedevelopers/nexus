@@ -4372,7 +4372,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         { proto::Error le; le.turn = t_sib2; le.code = proto::ErrorCode::UsageLimit; le.resets_at = 9999; host.enqueue_stdout_all(proto::encode_driver_message(le)); }
         CHECK(mgr->poll_session("sib2", 0, 1000).is_ok());
         CHECK(mgr->session("sib2")->credits.out() && mgr->session("sib2")->driver_down &&
-              mgr->session("sib2")->wake_pending);
+              mgr->session("sib2")->queue.size() == 1);
 
         // Now sib1 on the SAME account answers cleanly -> clears sib2's OutOfCredits + driver_down + wakes sib2!
         std::uint64_t t_sib1 = 0;
@@ -4381,7 +4381,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->poll_session("sib1", 0, 2000).is_ok());
         CHECK(!mgr->session("sib2")->credits.out());
         CHECK(!mgr->session("sib2")->driver_down);
-        CHECK(mgr->session("sib2")->open_turn != 0); // held wake delivered immediately!
+        for (std::uint64_t at = 2001; at < 2004; ++at) CHECK(mgr->poll_session("sib2", 0, at).is_ok());
+        CHECK(mgr->session("sib2")->open_turn != 0);   // what the limit cut goes on at its next poll
 
         // Muse re-f1cfac82: settle crashed recoveryPending subagent before session/resume!
         TempDir mhome("muse-settle");

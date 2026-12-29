@@ -276,8 +276,7 @@ void test_take_queue_survives_power_loss_without_resuming_old_turn(bool late_chi
 }
 
 // A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
-// ahead it waits for that; a limit that names none holds nothing (v1 supervisor.cpp:527-554), so it is the next turn's
-// prompt at once, sent once more and never twice.
+// ahead or without.
 void test_a_failed_turn_gives_it_back() {
     for (const bool reset_ahead : {true, false}) {
         Rig r;
@@ -291,12 +290,10 @@ void test_a_failed_turn_gives_it_back() {
         r.say(kFailed);     // a turn that failed takes nothing in: its first result ends it (v1 driver.ts:2477)
         if (reset_ahead) {
             CHECK(r.snap().open_turn == 0);
-            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
-            CHECK(r.count(R"(two\n\nthree)") == 1);
-        } else {
-            CHECK(r.snap().open_turn == 2 && r.snap().queue.empty());
-            CHECK(r.count(R"(two\n\nthree)") == 2);
         }
+        // Behind the request the limit cut, and with it: neither goes by itself (28 December 2026).
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 2 && r.snap().queue.front().unfinished);
+        CHECK(r.snap().queue.back().text == "two\n\nthree" && r.count(R"(two\n\nthree)") == 1);
         CHECK(r.shown() == "P:one|P:two\n\nthree|");
     }
 }

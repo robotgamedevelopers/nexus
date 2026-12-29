@@ -209,7 +209,9 @@ void a_credits_hold_is_waited_out() {
     bool woke = false;
     CHECK(r.mgr->check_session_credit_reset("s", 4'000'000, woke).is_ok());
     for (std::uint64_t t = 4'000'000; t < 4'000'005; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
-    CHECK(r.snap().open_turn_is_wake && r.count(kGoOn) == 1);
+    // The request the limit cut is what goes on, and no "go on" beside it (28 December 2026).
+    CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake && r.count(kGoOn) == 0);
+    CHECK(r.count("Continue the unfinished request below") == 1);
     CHECK(r.say(done(r.snap().open_turn), 4'000'010));
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count("Credits have reset") == 0);
 }
@@ -227,15 +229,15 @@ void a_credits_hold_keeps_the_persons_queue() {
     e.code = proto::ErrorCode::UsageLimit;
     e.resets_at = 4000;
     CHECK(r.say(e, 2002));
-    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 2);    // what the limit cut, then this
     CHECK(r.start_server(3000));
     const int tries = r.refusing.tries;
     for (std::uint64_t t = 3000; t < 3010; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
-    CHECK(r.refusing.tries == tries && r.count("the waiting one") == 0 && r.snap().queue.size() == 1);
+    CHECK(r.refusing.tries == tries && r.count("the waiting one") == 0 && r.snap().queue.size() == 2);
     bool woke = false;
     CHECK(r.mgr->check_session_credit_reset("s", 4'000'000, woke).is_ok());
     for (std::uint64_t t = 4'000'000; t < 4'000'005; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
-    if (r.snap().open_turn_is_wake) CHECK(r.say(done(r.snap().open_turn), 4'000'010));
+    CHECK(r.say(done(r.snap().open_turn), 4'000'010));
     CHECK(r.count("the waiting one") == 1 && r.snap().queue.empty());
 }
 
