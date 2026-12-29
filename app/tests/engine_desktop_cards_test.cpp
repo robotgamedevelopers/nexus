@@ -250,6 +250,21 @@ void run(const std::string& repo_root) {
         require(engine::ui_layer_store::save(server.store(), R"({"settings":{}})", "[]", error), error.c_str());
         desktop.pump();
     }
+    // A value of only spaces is sent for a name that is not a key, and not for a key (v1 LinkSecrets::submit).
+    say("/secrets set OTHER");
+    paste("   ");
+    key(kEnter);
+    require(page() == Page::Saving, "spaces on a name that is not a key are sent");
+    desktop.pump();
+    require(page() == Page::Write && secrets.vault().why == "vault_save_failed", "the vault keeps one line");
+    key(kEscape);
+    desktop.pump();
+    say("/secrets set EXAMPLE_API_KEY");
+    paste(" 	 ");
+    key(kEnter);
+    require(page() == Page::Write && secrets.vault().why == "vault_enter_value", "a key of only spaces is not sent");
+    key(kEscape);
+    desktop.pump();
     // Locked, or its link lost, with a value shown: each wipes it.
     say("/secrets EXAMPLE_API_KEY");
     require(page() == Page::Read, "shown");
