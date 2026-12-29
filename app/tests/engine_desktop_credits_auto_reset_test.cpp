@@ -162,8 +162,11 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         desktop.verify_render_clean();
 
         clock.advance(1);
-        (void)server.tick_bus();
-        require(wake_sends == 1u, "engine dispatched one wake at the reset deadline");
+        // Its driver starts with the account's renewed login, which is looked at first.
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    return wake_sends != 0u;
+                }) && wake_sends == 1u, "engine dispatched one wake at the reset deadline");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* v = desktop.transcript(alpha_id);
