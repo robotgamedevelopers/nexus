@@ -1175,6 +1175,7 @@ private:
                 bool model = false;     // else the effort
                 std::string before;
                 std::string chosen;
+                std::string of = {};    // an effort's: the model it was asked of
             };
             std::string model;
             std::string effort;

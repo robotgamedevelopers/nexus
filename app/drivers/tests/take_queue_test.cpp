@@ -1266,6 +1266,44 @@ void test_acp_a_turn_runs_on_what_was_chosen_as_it_opened() {
     }
 }
 
+// Claude is told both without a wait, and a refusal may come late: after the person has chosen another model with the same
+// effort, and even after a turn has opened on it. That choice stands, and is told. Beside a model that is refused too, the
+// effort goes back as it does alone.
+void test_a_late_refusal_of_claudes_takes_back_no_later_choice() {
+    enum class Late { No, SameTurn, NextTurn, BothRefused };
+    for (const Late late : {Late::No, Late::SameTurn, Late::NextTurn, Late::BothRefused}) {
+        Rig r;
+        const auto answer = [&](const std::string& id, bool refused) {
+            r.say(R"({"type":"control_response","response":{"subtype":")" + std::string(refused ? "error" : "success") +
+                  R"(","error":"refused","request_id":")" + id + R"("}})");
+        };
+        CHECK(r.mgr->set_model_and_effort("1", "sonnet", "low").is_ok());
+        r.send("one");
+        r.say(kResult);
+        CHECK(r.mgr->set_model_and_effort("1", "opus", "high").is_ok());
+        const auto at = r.lines.size();
+        r.send("two");
+        CHECK(r.lines.size() == at + 3);
+        const std::string model = request_id(r.lines[at]), effort = request_id(r.lines[at + 1]);
+        const bool again = late == Late::SameTurn || late == Late::NextTurn;
+        if (again) CHECK(r.mgr->set_model_and_effort("1", "sonnet", "high").is_ok());
+        answer(model, late == Late::BothRefused);
+        if (late == Late::NextTurn) {
+            r.say(kResult);
+            r.send("three");
+        }
+        answer(effort, true);
+        CHECK(r.snap().config.model == (late == Late::No ? "opus" : "sonnet"));
+        CHECK(r.snap().config.effort == (again ? "high" : "low"));
+        r.say(kResult);
+        const auto next = r.lines.size();
+        r.send("four");
+        bool told = false;
+        for (auto i = next; i < r.lines.size(); ++i) told = told || r.lines[i].find("\"effortLevel\":\"high\"") != std::string::npos;
+        CHECK(told == again);
+    }
+}
+
 // The effort is refused of the model the turn opened on, by the list of that model or by the harness's own word. Chosen
 // again meanwhile with another model, it stands and is the next turn's; with the same model it goes back; and a model
 // that is refused goes back whatever effort was chosen since.
@@ -1804,6 +1842,7 @@ int main(int argc, char** argv) {
     test_acp_setting_told_for_a_split_batch_gives_up();
     test_acp_a_turn_runs_on_what_was_chosen_as_it_opened();
     test_acp_a_refusal_takes_back_no_later_choice();
+    test_a_late_refusal_of_claudes_takes_back_no_later_choice();
     test_acp_model_that_clears_the_effort_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
