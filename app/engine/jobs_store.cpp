@@ -2,7 +2,9 @@
 
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -425,6 +427,76 @@ Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>&
     }
     o["leases"] = jl::JsonValue(std::move(arr));
     return store_put(store_, kKindReserve, "state", jl::json_dump(jl::JsonValue(std::move(o))));
+}
+
+// ---- StoredOwnedWork ----
+
+namespace {
+
+std::string utc_of(std::int64_t unix_seconds) {
+    // Days to a date in the proleptic Gregorian calendar (the inverse of jobs/ledger.cpp's days_from_civil).
+    const std::int64_t days = unix_seconds / 86400, rest = unix_seconds % 86400;  // never negative: until is after now
+    const std::int64_t z = days + 719468, era = z / 146097, doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    const std::int64_t month = mp < 10 ? mp + 3 : mp - 9, year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+    char text[96];
+    std::snprintf(text, sizeof text, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", static_cast<long long>(year),
+                  static_cast<long long>(month), static_cast<long long>(doy - (153 * mp + 2) / 5 + 1),
+                  static_cast<long long>(rest / 3600), static_cast<long long>(rest / 60 % 60), static_cast<long long>(rest % 60));
+    return text;
+}
+
+}  // namespace
+
+bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                              const std::string& how_to_stop, std::string& out_id, std::string& why) {
+    const std::int64_t now = clock_.now_seconds();
+    std::int64_t until_unix = 0;
+    if (!until.empty() && (!jobs::parse_until_spec(until, now, until_unix).ok() || until_unix <= now)) {
+        why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+        return false;
+    }
+    jobs::OwnedEntry made;
+    // `made` is filled once the store has it: what fails after that is the audit's line, not the declaration.
+    if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made); !st.ok() && made.id.empty()) {
+        why = "It was not kept: " + st.what;
+        return false;
+    }
+    out_id = made.id;
+    return true;
+}
+
+bool StoredOwnedWork::release(const std::string& ai_name, const std::string& id, std::string& why) {
+    for (const jobs::OwnedEntry& e : ledger_.list(ai_name)) {
+        if (e.id != id) continue;
+        if (!e.origin.empty()) {
+            why = id + " is a claim nexus made for you; it goes when that work ends.";
+            return false;
+        }
+        const Status st = ledger_.release(ai_name, id);
+        const auto left = ledger_.list(ai_name);
+        const bool gone = std::none_of(left.begin(), left.end(), [&id](const jobs::OwnedEntry& o) { return o.id == id; });
+        if (!gone) why = "It was not released: " + st.what;
+        return gone;
+    }
+    why = "No declaration " + id + " of yours. nexus_own list shows what you hold.";
+    return false;
+}
+
+std::vector<broker::OwnedWorkItem> StoredOwnedWork::list(const std::string& ai_name) {
+    std::vector<broker::OwnedWorkItem> out;
+    std::vector<jobs::OwnedEntry> entries = ledger_.list(ai_name);
+    // Oldest first, as v1: the store gives its rows by the text of their keys, own-10 before own-2.
+    std::stable_sort(entries.begin(), entries.end(), [](const jobs::OwnedEntry& a, const jobs::OwnedEntry& b) {
+        return a.id.size() != b.id.size() ? a.id.size() < b.id.size() : a.id < b.id;
+    });
+    for (const jobs::OwnedEntry& e : entries) {
+        std::string until = e.until_unix > 0 ? utc_of(e.until_unix) : std::string();
+        if (e.past_until) until += ", past";
+        out.push_back(broker::OwnedWorkItem{e.id, e.owner, e.what, std::move(until), e.how_to_stop});
+    }
+    return out;
 }
 
 }  // namespace nexus::app::engine

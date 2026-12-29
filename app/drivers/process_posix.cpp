@@ -11,6 +11,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -227,12 +228,16 @@ public:
     }
 
     Status write_line(std::string_view line) override {
-        if (Status sig_st = ignore_sigpipe_once(); !sig_st.is_ok()) return sig_st;
-        if (in_fd_ < 0 || stdin_closing_) return Status::failed("driver stdin closed");
-        if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
+        return write_line_with_evidence(line).status;
+    }
+
+    ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+        if (Status sig_st = ignore_sigpipe_once(); !sig_st.is_ok()) return {std::move(sig_st), true};
+        if (in_fd_ < 0 || stdin_closing_) return {Status::failed("driver stdin closed"), true};
+        if (line.size() > proto::kMaxWriteLineBytes) return {Status::refused("line exceeds kMaxWriteLineBytes"), true};
         const std::size_t pending = pending_input_.size() - input_offset_;
         constexpr std::size_t max_pending = 2 * (proto::kMaxWriteLineBytes + 1);
-        if (line.size() + 1 > max_pending - pending) return Status::refused("driver stdin queue full");
+        if (line.size() + 1 > max_pending - pending) return {Status::refused("driver stdin queue full"), true};
         // What has been written is dropped once it is at least as long as what waits: each byte is then moved at most once
         // for each one written, however little the harness reads at a time. The buffer is under twice max_pending.
         if (input_offset_ != 0 && input_offset_ >= pending) {
@@ -241,7 +246,11 @@ public:
         }
         pending_input_.append(line);
         pending_input_.push_back('\n');
-        return flush_stdin();
+        // This flush makes a single write. An error transferred none of the just-appended frame, even if
+        // the buffer began with older frames. An accepted frame can still be buffered after success.
+        Status flushed = flush_stdin();
+        const bool definitely_unwritten = !flushed.is_ok();
+        return {std::move(flushed), definitely_unwritten};
     }
 
     Status close_stdin() override {

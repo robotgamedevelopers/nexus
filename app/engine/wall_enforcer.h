@@ -193,7 +193,8 @@ private:
                                                         std::vector<int>* driver_preserve_fds,
                                                         std::vector<std::string>* out_env = nullptr,
                                                         const std::string& own_account = {},
-                                                        const BrokerWallRequest* broker = nullptr) const;
+                                                        const BrokerWallRequest* broker = nullptr,
+                                                        std::string* wall_line = nullptr) const;
     [[nodiscard]] std::vector<std::string> written_dirs(std::string_view seat_name) const;
     void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
     static void keep_out_listed_siblings(const std::vector<std::string>& raw_listed, std::vector<std::string>& out);

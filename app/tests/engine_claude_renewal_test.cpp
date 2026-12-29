@@ -734,6 +734,46 @@ void a_stop_tells_the_parent_only_after_commit() {
     }
 }
 
+// What nexus cannot get past alone is said in the account's open tabs, and in no closed one.
+void a_closed_tab_is_told_nothing() {
+    for (const bool open : {true, false}) {
+        Rig r(true, record_of(1, kStart));
+        r.put("bin/claude", "#!/bin/sh\nexit 0\n");
+        CHECK(r.person("prompt-one").is_ok());
+        r.refuse();
+        r.eng->drivers().set_live_session([open](const std::string&) { return open; });
+        (void)r.look();
+        std::size_t told = 0;
+        for (const auto& item : r.snap().transcript) told += item.text.find("nexus cannot renew") != std::string::npos ? 1 : 0;
+        CHECK(told == (open ? 1u : 0u));
+    }
+}
+
+// A start waits for a renewal the provider puts off. The pace slows after ten in a row; and once the tab that waited is
+// closed, nobody waits and nothing more is sent.
+void a_renewal_nobody_waits_for_is_not_tried_again() {
+    Rig r(true, record_of(1, kStart));
+    r.clock.now += 9 * kHour;
+    r.wire->provider.mood = Mood::busy;
+    CHECK(r.person("first").is_ok());
+    CHECK(r.look() == 1);
+    for (int i = 1; i < 10; ++i) CHECK(r.look(60000) == 1);
+    CHECK(r.look(60000) == 1 && r.wire->provider.requests == 11);
+    for (int i = 0; i < 4; ++i) CHECK(r.look(60000) == 0);
+    CHECK(r.look(60000) == 1 && r.wire->provider.requests == 12);
+    bool open = true;
+    r.eng->drivers().set_live_session([&](const std::string&) { return open; });
+    open = false;
+    for (int i = 0; i < 20; ++i) CHECK(r.look(60000) == 0);
+    CHECK(r.wire->provider.requests == 12 && r.grant() == 1);
+    // Opened again and prompted, it asks again, and goes.
+    open = true;
+    r.wire->provider.mood = Mood::grant;
+    CHECK(r.person("again").is_ok());
+    for (int i = 0; i < 6 && r.grant() == 1; ++i) (void)r.look(60000);
+    CHECK(r.grant() == 2 && r.host.sent("first") == 1);
+}
+
 // The answer as v1's helper read it (tests/server/test_verified_claude.py): percentages rounded up, the limits list over
 // the windows, and the latest reset of the account's own windows that are used up.
 void the_usage_answer_is_read_as_v1_did() {
@@ -811,6 +851,8 @@ int main() {
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
     a_look_never_holds_back_a_refusal();
+    a_renewal_nobody_waits_for_is_not_tried_again();
+    a_closed_tab_is_told_nothing();
     a_refusal_during_a_queued_check_is_not_lost();
     a_stop_starts_nothing_and_saves_what_left();
     a_stop_tells_the_parent_only_after_commit();

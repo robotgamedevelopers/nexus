@@ -8,6 +8,7 @@
 #include "app/outbound/tests/walk.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <memory>
@@ -142,7 +143,14 @@ std::string shown(const World& w, const std::string& id) {
     const SessionSnapshot& s = w.snap(id);
     const char* open = s.open_turn == 0 ? "none" : s.open_turn_is_wake ? "g" : s.open_turn_is_peer ? "m" : "p";
     std::string q;
-    for (const auto& p : s.queue) q += (q.empty() ? "" : ", ") + std::string(p.is_peer ? "\"m\"" : "\"p\"");
+    // The person's older prompt is "p", any later one "q": told apart by the number each was given.
+    int oldest = 0;
+    const auto number = [](const std::string& text) { return std::atoi(text.c_str() + std::string("prompt ").size()); };
+    for (const auto& p : s.queue) {
+        if (!p.is_peer && (oldest == 0 || number(p.text) < oldest)) oldest = number(p.text);
+    }
+    for (const auto& p : s.queue)
+        q += (q.empty() ? "" : ", ") + std::string(p.is_peer ? "\"m\"" : number(p.text) == oldest ? "\"p\"" : "\"q\"");
     return std::string("[open |-> \"") + open + "\", q |-> <<" + q + ">>, alive |-> " + walk::boolean(s.driver_alive) + ", stopped |-> " +
            walk::boolean(s.stopped_by_person || s.await_person) + ", waits |-> " + walk::boolean(w.mgr->start_waits(id)) + "]";
 }
@@ -154,6 +162,7 @@ int main(int argc, char** argv) {
     if (!walk::parse(argc, argv, args)) return 2;
     walk::Random random(args.seed);
     std::vector<std::string> records;
+    int prompts = 0;
     try {
         auto w = std::make_unique<World>();
         const auto emit = [&](const std::string& op, const std::string& more = {}) {
@@ -178,7 +187,7 @@ int main(int argc, char** argv) {
                 case 2: {
                     if (snap.queue.size() >= 3) break;
                     const bool peer = random.below(2) == 0;
-                    const Status ps = w->mgr->submit_prompt(s, peer ? "mail" : "prompt", nullptr, peer, w->now);
+                    const Status ps = w->mgr->submit_prompt(s, peer ? "mail" : "prompt " + std::to_string(++prompts), nullptr, peer, w->now);
                     if (!ps.is_ok()) throw std::runtime_error("a prompt was refused: " + ps.message());
                     emit(peer ? "mail" : "person", on);
                     break;

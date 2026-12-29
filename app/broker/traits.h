@@ -80,6 +80,8 @@ struct CallerContext {
     // The connection the request came over, when the transport has one: a client numbers its requests per connection,
     // so an id is a replay only on its own.
     std::string connection{};
+    // The harness of the session the call came from ("claude", ...); empty when it came from none.
+    std::string harness{};
 
     bool is_valid() const;
     const std::string& bound_account() const { return !account.empty() ? account : owner; }
@@ -233,7 +235,8 @@ public:
     virtual CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) = 0;
 };
 
-struct VaultPromptRequest { std::string ai, account, session_id, key_name, vault_path; };
+// by_child: a sub-agent of the AI asks. The card must say so: the person answers for the AI's own vault.
+struct VaultPromptRequest { std::string ai, account, session_id, key_name, vault_path; bool by_child = false; };
 enum class VaultPromptOutcome { Stored, Cancelled, Refused };
 struct [[nodiscard]] VaultPromptAnswer { VaultPromptOutcome outcome = VaultPromptOutcome::Refused; std::string secret_value, reason; };
 

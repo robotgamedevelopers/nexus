@@ -417,6 +417,11 @@ void claude_verified(const std::string& root, const std::string& who) {
     second.binary = (r.base / "bin/claude").string();
     second.project_dir.clear();
     require(r.server->drivers().create_or_update_session(second).is_ok(), "a second tab");
+    // And one that was closed: it stays as it was.
+    std::uint64_t gone = 0;
+    require(r.server->bus().open_session("alpha", gone, {}, "local", false).ok, "a third tab");
+    second.session_id = std::to_string(gone);
+    require(r.server->drivers().create_or_update_session(second).is_ok() && r.server->bus().archive_session(gone).ok, "it is closed");
     r.refuse();
     r.queue_one();
     r.press();
@@ -427,9 +432,11 @@ void claude_verified(const std::string& root, const std::string& who) {
         require(r.vault("server", "acct-one", "oauth-token") == "(none)", "an account with an email has no other login");
     } else if (who == "ada@example.com") {
         r.until([&] { return record("acct-two") != "(none)"; }, "the login of the account it belongs to");
+        // The login is on the disk before the server's loop hears of it, and the tab moves then.
+        r.until([&] { return r.server->drivers().session("900")->config.account == "acct-two"; }, "the tab that may move goes to it");
         for (int i = 0; i < 20; ++i) r.desktop->pump(1);
         require(record("acct-one") == "(none)", "never under the other");
-        require(r.server->drivers().session("900")->config.account == "acct-two", "the tab that may move goes to it");
+        require(r.server->drivers().session(std::to_string(gone))->config.account == "acct-one", "the closed one does not");
         require(r.session("alpha").config.account == "acct-one" && r.session("alpha").sign_in_held, "the primary chat stays, held");
         const auto flow = r.server->secrets()->hub().sign_ins().flowOf("acct-one");
         require(flow && flow->second == signin::SignInState::Needed, "its sign-in is over, and a new one is offered");
@@ -789,6 +796,65 @@ void held_import(const std::string& root) {
     require(read(r.state / "harness/codex/alpha/.codex/auth.json") == kCodex, "the login");
 }
 
+// A tab on the account, closed since, that kept a home of its own: the login does not go there, but to the home a start of the
+// AI on that account reads. An open tab's own home is where it goes.
+void a_closed_tabs_home_gets_no_login(const std::string& root) {
+    for (const bool closed : {true, false}) {
+        Rig r("engine-sign-in-whose", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root, {}, false, true);
+        std::uint64_t id = 0;
+        require(r.server->bus().open_session("alpha", id, {}, "local", false).ok, "a second tab");
+        drivers::SessionConfig tab = r.session("alpha").config;
+        tab.session_id = std::to_string(id);
+        tab.harness = drivers::Harness::Codex;
+        tab.binary = (r.base / "bin/codex").string();
+        tab.account = "acct-two";
+        const fs::path own = r.state / "harness/codex/beta";
+        tab.account_home = own.string();
+        require(r.server->drivers().create_or_update_session(tab).is_ok(), "on the other account, in a home of its own");
+        if (closed) require(r.server->bus().archive_session(id).ok, "it is closed");
+        auto& hub = r.server->secrets()->hub();
+        hub.report_signed_in("acct-two", false);
+        r.until([&] { return hub.sign_ins().live("acct-two") && r.offered(); }, "the offer");
+        const auto shown = r.desktop->tab("alpha");
+        r.desktop->select(shown);
+        r.desktop->window().secrets()->sign_in(shown.session_id, "acct-two", "codex");
+        const auto in = [](const fs::path& home) { return fs::exists(home / ".codex/auth.json"); };
+        const fs::path shared = r.state / "harness/codex/alpha";
+        r.until([&] {
+            if (!r.pages.empty()) (void)fetch(r.pages.back());
+            r.pages.clear();
+            return in(own) || in(shared);
+        }, "the login");
+        require(in(own) == !closed && in(shared) == closed, closed ? "not in the closed tab's home" : "in the open tab's home");
+    }
+}
+
+// The login of a tab that was closed in the middle of its turn is refused: nobody is asked to sign its account in while no open
+// tab is on it. With one, which is held for the same login, the person is asked; as they are for an open tab's own refusal.
+void a_closed_tab_asks_for_nobody(const std::string& root) {
+    for (const bool closed : {true, false}) {
+        for (const bool another : {true, false}) {
+            Rig r("engine-sign-in-closed", "codex", "exit 1", root);
+            const std::string sid = r.session("alpha").config.session_id;
+            std::uint64_t turn = 0;
+            require(r.server->drivers().submit_prompt(sid, "first", &turn, false, r.clock.now_ms()).is_ok() && turn != 0, "a turn");
+            if (closed) require(r.server->bus().archive_session(std::stoull(sid)).ok, "it is closed");
+            // beta's tab is on the same account.
+            if (!another) require(r.server->bus().archive_session(std::stoull(r.session("beta").config.session_id)).ok, "beta's too");
+            drivers::proto::Error e;
+            e.turn = turn;
+            e.code = drivers::proto::ErrorCode::NoCredential;
+            e.cause = "sign in required";
+            r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(e));
+            (void)r.server->drivers().poll_session(sid, 0, r.clock.now_ms());
+            r.until([&] { return r.session("alpha").sign_in_held; }, "the hold");
+            for (int i = 0; i < 40; ++i) r.desktop->pump(1);
+            const bool asked = r.server->secrets()->hub().sign_ins().live("acct-one");
+            require(asked == (!closed || another), asked ? "nobody is there to be asked" : "the person is asked");
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -823,5 +889,7 @@ int main(int argc, char** argv) {
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("an import that is held", [&] { held_import(root); });
     run("restart", [&] { restart(root); });
+    run("a closed tab's home", [&] { a_closed_tabs_home_gets_no_login(root); });
+    run("a closed tab", [&] { a_closed_tab_asks_for_nobody(root); });
     return failed == 0 ? 0 : 1;
 }

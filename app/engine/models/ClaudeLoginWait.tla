@@ -21,6 +21,8 @@
 (*   hold-all        an answer owed to one session holds the others        *)
 (*   no-answer       a run's end lets no start go on                       *)
 (*   forget-start    a restart during a run starts no driver, ever         *)
+(*   newest-first    a cut turn's "go on" is owed though the person's prompt *)
+(*                   waits, and one typed then goes ahead of that prompt   *)
 (*   in-order        the person's prompt waits for a refused token's       *)
 (*                   answer                                                *)
 (***************************************************************************)
@@ -29,7 +31,7 @@ EXTENDS Integers, Sequences
 CONSTANTS MaxQueue, Fault
 
 Sessions == {"s1", "s2"}
-Turns == {"none", "p", "m", "g"}
+Turns == {"none", "p", "q", "m", "g"}
 
 VARIABLES
     st,     \* the sessions and the book's words, one record: every step is a function of it
@@ -59,10 +61,16 @@ Begin(z, s) ==
 Ready(z, s) == IF z[s].drv # "fresh" \/ z[s].ref \/ Out(z) THEN Begin(z, s) ELSE z
 
 Open(z, s, k, q) == [z EXCEPT ![s].open = k, ![s].q = q, ![s].go = FALSE]
+\* Two prompts of the person's are told apart: "p" is the older of those that wait, "q" any later one. As the older one goes
+\* the next is the older.
+Older(q) == LET ps == {i \in 1 .. Len(q) : q[i] = "p"}
+                qs == {i \in 1 .. Len(q) : q[i] = "q"}
+            IN IF ps # {} \/ qs = {} THEN q
+               ELSE [q EXCEPT ![CHOOSE i \in qs : \A j \in qs : i <= j] = "p"]
 \* The queue's oldest goes, if a driver may (drain_queue_internal).
 Drain(z, s) ==
     IF z[s].open # "none" \/ z[s].q = <<>> \/ z[s].sp THEN z
-    ELSE LET z1 == Ready(z, s) IN IF z1[s].wait THEN z1 ELSE Open(z1, s, Head(z1[s].q), Tail(z1[s].q))
+    ELSE LET z1 == Ready(z, s) IN IF z1[s].wait THEN z1 ELSE Open(z1, s, Head(z1[s].q), Older(Tail(z1[s].q)))
 \* What a start waited for may be there (login_answered, start_arrived).
 Arrive(z, s) ==
     IF ~z[s].wait THEN z ELSE LET z1 == Begin(z, s) IN IF z1[s].wait THEN z1 ELSE Drain(z1, s)
@@ -73,22 +81,23 @@ Set(z1, out) ==
     /\ up' = up \cup {s \in Sessions : z1[s].drv # "none"}
     /\ bad' = (bad \/ (out /\ \E s \in Sessions : st[s].open = "none" /\ z1[s].open # "none"))
 
+Persons(q) == {i \in 1 .. Len(q) : q[i] \in {"p", "q"}}
 \* The person's prompt, or another AI's (submit_prompt). The person's ends their stop, and what a refused token owed the
 \* session, and goes first after either.
 Submit(s, k) ==
     /\ Len(st[s].q) < MaxQueue
     /\ LET person == k = "p"
+           word == IF person /\ Persons(st[s].q) # {} THEN "q" ELSE k
            ends == person /\ st[s].go /\ Fault # "in-order"
            x == [st EXCEPT ![s].sp = @ /\ ~person, ![s].go = @ /\ ~ends,
-                           ![s].q = IF person /\ (st[s].sp \/ ends) THEN <<k>> \o @ ELSE Append(@, k)]
+                           ![s].q = IF person /\ (st[s].sp \/ ends) THEN <<word>> \o @ ELSE Append(@, word)]
        IN Set(Drain(x, s), st.w)
 
-Persons(q) == {i \in 1 .. Len(q) : q[i] = "p"}
 \* The provider refuses the token of the session's driver, and a renewal answers it (hold_for_renewal). A driver
 \* older than the last renewal was refused on a token replaced since: nothing is asked.
 Refused(s) ==
     /\ st[s].open # "none"
-    /\ LET cut == [st EXCEPT ![s].open = "none", ![s].ref = TRUE, ![s].go = (Persons(st[s].q) = {})]
+    /\ LET cut == [st EXCEPT ![s].open = "none", ![s].ref = TRUE, ![s].go = (Persons(st[s].q) = {} \/ Fault = "newest-first")]
            z == IF st[s].drv = "stale" THEN cut ELSE [cut EXCEPT !.w = TRUE, !.o = TRUE]
        IN Set(Drain(z, s), z.w)
 
@@ -140,6 +149,8 @@ TypeOK ==
                            /\ st[s].wait => st[s].drv = "none" /\ st[s].open = "none"
     /\ {st.w, st.o, st.b, bad} \subseteq BOOLEAN /\ st.tok \in {"live", "ended"} /\ up \subseteq Sessions
 NeverWhileOut == ~bad
+\* The person's prompts go in the order they were typed.
+TheirOrder == \A s \in Sessions : \A i, j \in 1 .. Len(st[s].q) : i < j => ~(st[s].q[i] = "q" /\ st[s].q[j] = "p")
 \* Once nothing is owed and the token has life left, nothing waits, and an AI that had a driver has one: another AI's
 \* message finds it.
 Quiet == ~st.w /\ ~st.o /\ ~st.b /\ st.tok = "live"

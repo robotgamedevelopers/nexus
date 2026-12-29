@@ -67,6 +67,11 @@ public:
 };
 
 // Pre-flight wall floor for directory grants (`src/policy/host.cpp` `wallFloor` semantics).
+// Whether `path` is, or is in, a push guard's folder of `nexus_dir` (~/.nexus): <nexus_dir>/push-guard or
+// <nexus_dir>/<a folder>/push-guard, where a link to one may lead; not in a folder of the AIs' own or of secrets. Every
+// walled git reads it (app/engine/git_grant.h) and none writes it. Without case.
+[[nodiscard]] bool push_guard_place(const std::string& path, const std::string& nexus_dir);
+
 [[nodiscard]] std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
                                     const std::string& login_home, const std::vector<std::string>& extra_protected = {},
                                     std::vector<std::string>* dropped = nullptr);
@@ -140,9 +145,12 @@ struct WallPolicySpec {
     std::vector<std::uint16_t> net_egress_tcp;
     // A listener of the program's own, with net_egress_tcp: the TCP ports it may bind, listen and accept on; 0 is a
     // port the system gives it (v1's --net-tcp ephemeral), and it may then connect to such a port too: on macOS on the
-    // loopback, on Linux on any host, as Landlock filters by port alone. macOS holds the listener to the loopback;
-    // Landlock cannot see the address either, so on Linux the program is trusted to bind the loopback, as in v1.
+    // loopback, on Linux on any host, as Landlock filters by port alone. Landlock cannot see the listener's address
+    // either: there the program is trusted to bind the loopback, as in v1.
     std::vector<std::uint16_t> net_listen_tcp;
+    // The listener is wanted though the outbound ports are not named, for the network is open (Antigravity's own server).
+    // With net_deny and no outbound port it opens nothing: a program that may reach no port may not listen either.
+    bool listen_without_egress = false;
     // The terminal the program runs under (/dev/ttysN), which it may read, write and set. macOS alone needs it: there
     // the wall judges the program's inherited descriptors too, and a CLI that asks for a code reads it from one.
     std::string terminal;

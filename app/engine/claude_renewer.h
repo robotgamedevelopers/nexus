@@ -165,8 +165,8 @@ inline constexpr std::uint64_t kRenewalStopMs = 1000;
 void renewal_pause();
 // The pauses of a finished sign-in's save. Cancelled by the person or by the server's stop meanwhile (`stopped`), it still
 // waits for a renewal that holds the account's lock, as long as one can last, and no longer: the login is there, and is
-// never asked for again. `wait`: renewal_pause.
-std::function<void()> sign_in_save_pause(std::function<bool()> stopped, std::function<void()> wait);
+// never asked for again. `pause`: renewal_pause.
+std::function<void()> sign_in_save_pause(std::function<bool()> stopped, std::function<void()> pause);
 
 // v1's comparison of an account's configured email with a login's: case of ASCII letters aside, the same bytes.
 bool same_email(std::string_view a, std::string_view b);

@@ -70,8 +70,8 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     const auto& cfg = rt.snap.config;
     auto& used = rt.settings;
     if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
-    // Idle, and Claude in no turn of its own: nothing is cut, and none is owed a notice (start_gate.cpp asks the same).
-    if (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) {
+    // Retire only when Claude has finished handing over its output (start_gate.cpp asks the same).
+    if (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->settings_restart_waits(last_now_ms_)) {
         stop_for_wall_change(rt);
         return Status::ok();
     }

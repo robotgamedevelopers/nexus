@@ -126,8 +126,12 @@ Status open_v2_store(ImportSink& v2, std::string_view kind, std::shared_ptr<stor
     opts.create_if_missing = std::find(names.begin(), names.end(), "store") == names.end();
     opts.auto_compact_bytes = 0;  // run_import ends with one snapshot; one for every few MiB would write the store anew each time
     std::unique_ptr<store::Store> made;
-    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, made); !os.is_ok()) {
+    store::RecoveryReport found;
+    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, made, &found); !os.is_ok()) {
         return Status::IoError("import: " + std::string(kind) + ": the v2 store did not open: " + os.message());
+    }
+    if (!found.notice.empty()) {
+        return Status::IoError("import: " + std::string(kind) + ": the v2 store lost saved changes (" + found.notice + ")");
     }
     out = std::move(made);
     v2.keep_store(out);

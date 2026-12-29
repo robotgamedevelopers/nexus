@@ -160,6 +160,10 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
             // A lookup's request is on the token too, but it never holds back the answer to a refusal.
             uses.push_back({use.account, use.busy || (desk.asks.in_flight(use.account) && !desk.book.owes_refusal(use.account))});
     }
+    for (const auto& [account, email] : roster_account_emails_) {
+        if ((desk.book.owes_start(account) || desk.book.owes_refusal(account)) && !drivers_->login_waited_for(account))
+            desk.book.nobody_waits(account);
+    }
     for (const ClaudeRenewals::Run& run : desk.book.due(uses, now_ms)) {
         const ClaudeAccountRoster roster = claude_account_roster(run.account);
         const auto use = std::find_if(accounts.begin(), accounts.end(),

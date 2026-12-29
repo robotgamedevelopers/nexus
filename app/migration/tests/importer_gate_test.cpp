@@ -760,6 +760,65 @@ void refused_stale() {
           "an import of v1 as it stopped is released, with only the wake v1 still owed: " + st.message);
 }
 
+// A store that lost saved changes on an earlier writable open after the import's snapshot (StoreAside kept the
+// damaged log aside, set restart_seq past wrote.seq, and left an untold aside-note-*): release refuses even though
+// truncated_tail_bytes == 0 and st->seq() >= wrote.seq.
+void damaged_log_aside() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_for_gate(v1);
+    check(import(v1, to).ok(), "the import succeeds");
+    const auto before = records_of(to);
+    const std::string log_path = to + "/store/log";
+    std::uintmax_t first_end = 0;
+    {
+        const auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> st;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        check(store::Store::open(*os, to + "/store", opts, st).is_ok(), "the v2 store opens to write");
+        if (st != nullptr) {
+            check(st->transact([](store::Transaction& tx) {
+                      return tx.put("test.aside", "post-import-1", store::Bytes{'1'});
+                  }).is_ok(),
+                  "first post-snapshot batch is written");
+            first_end = fs::file_size(log_path);
+            check(st->transact([](store::Transaction& tx) {
+                      return tx.put("test.aside", "post-import-2", store::Bytes{'2'});
+                  }).is_ok(),
+                  "second post-snapshot batch is written");
+            check(st->close().is_ok(), "the v2 store closes cleanly");
+        }
+    }
+    std::string raw = slurp(log_path);
+    check(first_end > 33 && raw.size() > first_end, "post-snapshot log has two batches");
+    if (first_end > 33 && raw.size() > first_end) {
+        // Flip a payload byte in batch 1 (after the 32-byte TXB2 header) while leaving batch 2 and log.floor intact.
+        raw[33] = static_cast<char>(static_cast<unsigned char>(raw[33]) ^ 0xFFu);
+        fixture_put(log_path, raw);
+    }
+    // An earlier writable open (e.g., server start before --release-v1) quarantines aside-log-0 and bumps restart_seq >= wrote.seq + 3,
+    // leaving a clean log and an untold aside-note-0 on disk.
+    {
+        const auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> st;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        store::RecoveryReport rep;
+        check(store::Store::open(*os, to + "/store", opts, st, &rep).is_ok() && !rep.notice.empty(),
+              "StoreAside keeps the damaged log aside with a recovery notice");
+        if (st != nullptr) check(st->close().is_ok(), "the recovered store closes cleanly");
+    }
+    check(fs::exists(to + "/store/aside-log-0"), "the damaged log was set aside");
+    GateReport rep;
+    const Status st = release(v1, to, rep);
+    check(st.code == StatusCode::Refused && st.message.find("lost saved changes") != std::string::npos &&
+              rep.sessions == 0,
+          "a store with an untold StoreAside notice refuses release: " + st.message);
+    check(records_of(to) == before, "and nothing gated was released");
+    check(lock_is_free(v1), "v1's lock is let go");
+}
+
 }  // namespace
 
 int main() {
@@ -773,6 +832,7 @@ int main() {
     made_since();
     wrong_directory();
     uncertain_release();
+    damaged_log_aside();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_gate_test: %d check(s) failed\n", failures);
         return 1;

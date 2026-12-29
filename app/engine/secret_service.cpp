@@ -81,7 +81,7 @@ bool VaultSecretKeeper::takes(const std::string& account, const std::string& wha
             const std::vector<std::string> files = signin::secretFiles(a.facts.provider);
             return std::any_of(files.begin(), files.end(), [&](const std::string& f) { return fold(f) == name; });
         };
-        return name.rfind("ACCT_", 0) != 0 && name.rfind("ID_", 0) != 0 &&
+        return !vault::reserved_secret_name(what) &&
                std::none_of(accounts_.begin(), accounts_.end(), is_login);
     }
     // The vault's name folds case, '.', '-' and '_': two accounts that meet there would take each other's login.
@@ -309,8 +309,12 @@ void SecretService::follow_holds() {
         const drivers::SessionSnapshot* s = env_.drivers->session(sid);
         if (s == nullptr || s->config.account.empty()) continue;
         const std::string& account = s->config.account;
-        // A closed tab's hold asks nobody to sign in.
-        if (s->sign_in_held && held.count(account) == 0 && env_.drivers->tab_is_open(sid)) held.insert(account);
+        // An open tab of an account that is signed out asks for its sign-in, whichever tab the login was refused in; a closed
+        // tab's hold asks nobody.
+        if ((s->sign_in_held || env_.drivers->account_signed_out(account)) && held.count(account) == 0 &&
+            env_.drivers->tab_is_open(sid)) {
+            held.insert(account);
+        }
         // A /restart, or a prompt, lifts the hold of a session whose last turn was answered, on an account that is signed
         // out all the same: no answer came of it, and the offer stands.
         const Seen seen{account, s->turn_answered && !s->sign_in_held && !env_.drivers->account_signed_out(account)};
@@ -376,11 +380,11 @@ std::string SecretService::ask(std::uint64_t session, const std::string& account
     return refused;
 }
 
-std::string SecretService::ask_vault(std::uint64_t session, const std::string& name, Answered done) {
+std::string SecretService::ask_vault(std::uint64_t session, const std::string& name, Answered done, bool by_child) {
     const std::uint64_t n = ++next_ask_;
     waiting_[n] = std::move(done);
     asker_of_[n] = session;
-    std::string refused = hub_->ask_vault_secret(signin::SecretAsker{session, n, {}}, name);
+    std::string refused = hub_->ask_vault_secret(signin::SecretAsker{session, n, {}}, name, by_child);
     if (!refused.empty()) {
         waiting_.erase(n);
         asker_of_.erase(n);

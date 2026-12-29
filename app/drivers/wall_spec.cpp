@@ -551,6 +551,18 @@ void add_no_keychain_git_env(std::map<std::string, std::string>& env) {
     env["GIT_CONFIG_COUNT"] = std::to_string(count + 1);
 }
 
+void add_git_settings_env(std::map<std::string, std::string>& env, const GitSettings& git) {
+    std::size_t count = 0;
+    if (const auto it = env.find("GIT_CONFIG_COUNT"); it != env.end()) count = static_cast<std::size_t>(std::stoul(it->second));
+    for (const auto& [key, value] : git.config) {
+        env["GIT_CONFIG_KEY_" + std::to_string(count)] = key;
+        env["GIT_CONFIG_VALUE_" + std::to_string(count)] = value;
+        ++count;
+    }
+    if (count > 0) env["GIT_CONFIG_COUNT"] = std::to_string(count);
+    for (const auto& [name, value] : git.environment) env[name] = value;
+}
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin, std::optional<int> claude_token_fd,
@@ -1160,9 +1172,10 @@ std::vector<std::string> claude_effort_args(std::string_view effort) {
     return {"--effort=" + std::string(effort)};
 }
 
-std::string codex_shell_no_keychain_setting(std::string_view path) {
+std::string codex_shell_git_setting(const GitSettings& git, std::string_view path) {
     std::map<std::string, std::string> env;
     add_no_keychain_git_env(env);
+    add_git_settings_env(env, git);
     if (!path.empty()) env.emplace("PATH", path);
     std::string out = "shell_environment_policy.set={";
     bool first = true;
@@ -1193,9 +1206,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
     out.push_back("sandbox_mode=\"danger-full-access\"");
     out.push_back("-c");
     out.push_back("approval_policy=\"never\"");
-    // Give the shell the same PATH as the harness in the existing environment override.
+    // Walled and admin alike, as v1: git's settings again for Codex's shell, with the harness's own PATH.
     out.push_back("-c");
-    out.push_back(codex_shell_no_keychain_setting(path));
+    out.push_back(codex_shell_git_setting(wall.git, path));
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
@@ -1591,8 +1604,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 #if !defined(_WIN32)
     auto open_owned_sub = [](int parent_fd, const char* name) -> int {
         const int fd = (parent_fd < 0)
-                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) return -1;
         struct stat st{};
         if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
@@ -1613,7 +1626,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     auto list_matching = [&](int dfd, std::size_t digits) -> std::vector<std::string> {
         std::vector<std::string> out;
-        const int dup_fd = ::dup(dfd);
+        const int dup_fd = ::fcntl(dfd, F_DUPFD_CLOEXEC, 0);
         if (dup_fd < 0) return out;
         DIR* dp = ::fdopendir(dup_fd);
         if (!dp) { ::close(dup_fd); return out; }
@@ -1654,7 +1667,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     if (session_fd < 0) return closed_ids;
     if (stop()) { ::close(session_fd); return closed_ids; }
 
-    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
     struct stat lkst{};
     if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
@@ -1662,7 +1675,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
 
-    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
+    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (log_fd < 0) {
         (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
@@ -1837,6 +1850,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
     out.cwd = opts.wall.cwd.empty() ? opts.account_home : opts.wall.cwd;
     out.env = build_process_env(opts.harness, opts.account_home, opts.base_env, opts.wall.admin,
                                 opts.claude_token_fd, opts.wall.tmp_dir);
+    if (opts.harness != Harness::Mock) add_git_settings_env(out.env, opts.wall.git);
 
     std::vector<std::string> inner;
     switch (opts.harness) {

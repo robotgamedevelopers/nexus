@@ -344,7 +344,19 @@ public:
             return os_error("fdopendir", dir);
         }
         dirfd.release();
-        while (struct dirent* e = ::readdir(d)) {
+        for (;;) {
+            errno = 0;
+            const struct dirent* e = ::readdir(d);
+            if (e == nullptr) {
+                // A list cut short by an error would show a store without its snapshot.
+                if (errno != 0) {
+                    const Status cut = os_error("readdir", dir);
+                    ::closedir(d);
+                    names.clear();
+                    return cut;
+                }
+                break;
+            }
             if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) {
                 continue;
             }

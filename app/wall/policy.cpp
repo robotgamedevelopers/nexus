@@ -1402,6 +1402,20 @@ bool EnvArgvGuard::check(const std::vector<std::string>& argv, const std::vector
     return out_findings.empty();
 }
 
+bool push_guard_place(const std::string& path, const std::string& nexus_dir) {
+    if (nexus_dir.empty() || !under_path_casefolded(path, nexus_dir) || path.size() <= nexus_dir.size() + 1) return false;
+    const std::string rel = path.substr(nexus_dir.size() + 1);
+    const std::size_t end = std::min(rel.find('/'), rel.size());
+    const std::string first = rel.substr(0, end);
+    if (eq_casefolded(first, "push-guard")) return true;
+    for (const char* own : {"work", "tmp", "ais", "mcp", "harness", "accounts", "vault", "broker", "nexus-config", "profile"}) {
+        if (eq_casefolded(first, own)) return false;
+    }
+    if (end == rel.size()) return false;
+    const std::string rest = rel.substr(end + 1);
+    return eq_casefolded(rest.substr(0, std::min(rest.find('/'), rest.size())), "push-guard");
+}
+
 std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
                                     const std::string& login_home, const std::vector<std::string>& extra_protected,
                                     std::vector<std::string>* dropped) {
@@ -1487,6 +1501,7 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                            under_releases_drivers(base_root + "/releases");
                 };
                 const bool allowed_nx =
+                    push_guard_place(cand, nexus_dir) ||
                     under_ro_bin_tree(nexus_dir + "/server") ||
                     under_ro_bin_tree(nexus_dir) ||
                     under_harness_account ||
@@ -1780,7 +1795,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.net_egress_ports.push_back(port);
         }
     }
-    if (!spec.net_listen_tcp.empty() && spec.net_egress_tcp.empty()) {
+    if (!spec.net_listen_tcp.empty() && spec.net_egress_tcp.empty() && !spec.listen_without_egress) {
         plan.refusals.push_back({"bad_net", "net_listen_tcp requires net_egress_tcp"});
     }
     for (std::uint16_t port : spec.net_listen_tcp) {
@@ -2222,6 +2237,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     under_os_path(cand, srv + "/harness-binaries") ||
                     strict_child_os(srv + "/current/drivers") ||
                     strict_child_os(srv + "/drivers") ||
+                    push_guard_place(cand, lh + "/.nexus") ||
                     under_rel_drivers_os(srv + "/releases")) {
                     return true;
                 }
@@ -2349,7 +2365,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     if (lh.empty()) continue;
                     const std::string nx = lh + "/.nexus";
                     for (const char* ro_sub : {"/builds", "/harness-binaries", "/current", "/drivers", "/releases"}) {
-                        if (match_os_under(norm_clean, nx + ro_sub) || match_os_under(norm_real, nx + ro_sub)) {
+                        if (match_os_under(norm_clean, nx + ro_sub) || match_os_under(norm_real, nx + ro_sub) ||
+                            push_guard_place(norm_clean, nx) || push_guard_place(norm_real, nx)) {
                             plan.refusals.push_back({"grant_inside_deny",
                                                      "write grant " + real + " targets read-only binary/build root"});
                             return;

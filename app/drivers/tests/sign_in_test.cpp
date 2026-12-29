@@ -1902,6 +1902,29 @@ void what_the_network_cut_owes_no_recovery() {
     }
 }
 
+// Two prompts of the person's around a turn that is cut (by the network, or by a login refused until the provider was asked):
+// they go in the order they were typed.
+void prompts_around_a_cut_turn_keep_their_order() {
+    for (const char* said : {"getaddrinfo ENOTFOUND console.anthropic.com", "Not logged in"}) {
+        Rig r;
+        r.add("c1", "ada", "acct-a", Harness::Claude);
+        REQUIRE(r.person("c1", "q-one", 1000) == 1);
+        CHECK(r.mgr->submit_prompt("c1", "q-two", nullptr, false, 1010).is_ok());
+        r.mgr->set_login_gate([](const SessionConfig&, std::string&) { return DriverSessionManager::StartAnswer::Waits; });
+        r.host.say(r.pid("c1"), claude_assistant_error("authentication_failed", said));
+        r.host.say(r.pid("c1"), claude_result_error(said));
+        r.poll("c1", 1100);
+        CHECK(r.host.wrote("q-two") == 0);
+        CHECK(r.mgr->submit_prompt("c1", "q-three", nullptr, false, 1200).is_ok());
+        r.mgr->set_login_gate({});
+        (void)r.mgr->clear_account_sign_in_hold("acct-a", 1300);
+        (void)r.mgr->login_answered("acct-a", 1300);
+        for (std::uint64_t t = 1301; t < 20'000 && r.host.wrote("q-two") + r.host.wrote("q-three") == 0; t += 100) r.poll("c1", t);
+        CHECK(r.host.wrote("q-two") == 1 && r.host.wrote("q-three") == 0);
+        CHECK(r.s("c1").queue.size() == 1 && r.s("c1").queue.front().text == "q-three");
+    }
+}
+
 struct Case {
     const char* name;
     void (*run)();
@@ -1909,6 +1932,7 @@ struct Case {
 
 const Case kCases[] = {
     {"hold_on_no_credential", hold_on_no_credential},
+    {"prompts_around_a_cut_turn_keep_their_order", prompts_around_a_cut_turn_keep_their_order},
     {"what_the_network_cut_owes_no_recovery", what_the_network_cut_owes_no_recovery},
     {"a_restart_whose_account_check_is_cut_waits", a_restart_whose_account_check_is_cut_waits},
     {"held_driver_is_ended", held_driver_is_ended},

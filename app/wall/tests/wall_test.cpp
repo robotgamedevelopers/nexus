@@ -495,6 +495,15 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
     CHECK(dropped.size() == 14);
 
+    // The push guard's hooks, which every walled git reads (app/engine/git_grant.h).
+    for (const char* in : {"/.nexus/push-guard", "/.nexus/server/push-guard/git-hooks", "/.nexus/studio-recovery/push-guard"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).size() == 1);
+    }
+    for (const char* in : {"/.nexus/push-guard2", "/.nexus/studio-recovery", "/.nexus/studio-recovery/profile", "/.nexus/a/b/push-guard",
+                           "/.nexus/vault/push-guard", "/.nexus/mcp/push-guard", "/.nexus/accounts/push-guard", "/.nexus/ais/push-guard"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).empty());
+    }
+
     // The seats' MCP endpoints, ~/.nexus/mcp/<seat>/ep-*: the floor has no seat to narrow by, so an exception for the
     // directory would open every seat's endpoints to any grant. No place in it passes, this seat's own included, nor
     // the server's copy of it, in any case.
@@ -990,6 +999,16 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         const std::string profile = build_plan(s, mac).darwin.profile_text;
         CHECK(profile.find("(local tcp \"localhost:1455\")") != std::string::npos &&
               profile.find("localhost:*") == std::string::npos);
+        // No outbound port named: refused, unless the network is open and the listener is wanted all the same.
+        WallPolicySpec open = s;
+        open.net_egress_tcp.clear();
+        open.net_listen_tcp = {0};
+        CHECK(contains_code(build_plan(open, mac).refusals, "bad_net"));
+        open.net_deny = false;
+        open.listen_without_egress = true;
+        CHECK(build_plan(open, mac).ok() && build_plan(open, ranged).ok());
+        CHECK(build_plan(open, mac).darwin.profile_text.find(
+                  "(allow network-bind network-inbound (local tcp \"localhost:*\"))") != std::string::npos);
         s.net_listen_tcp.clear();
         CHECK(has_desc(build_plan(s, ranged), "listen, accept, accept4"));
         CHECK(build_plan(s, mac).darwin.profile_text.find("network-bind") == std::string::npos);
