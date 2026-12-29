@@ -730,7 +730,7 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
         // Some store callers stage changes in memory before asking us to commit.
         // Stop serving so they cannot act on a change that never reached the journal.
         failed_ = true;
-        const auto why = room.message() + " Reopen the store before accepting more writes.";
+        const auto why = room.message() + " You must reopen the store before accepting more writes.";
         std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
         return Status::failed(why);
     }
