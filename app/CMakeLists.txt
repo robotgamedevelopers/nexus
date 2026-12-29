@@ -1960,6 +1960,38 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_shell_files_test COMMAND app_engine_shell_files_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_files_test)
         set_tests_properties(app_engine_shell_files_test PROPERTIES LABELS functional TIMEOUT 120)
+        add_executable(app_engine_shell_large_test tests/engine_shell_large_test.cpp)
+        target_link_libraries(app_engine_shell_large_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_shell_large_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_shell_large_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
+        add_test(NAME app_engine_shell_large_test COMMAND app_engine_shell_large_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
+        set_tests_properties(app_engine_shell_large_test PROPERTIES LABELS functional TIMEOUT 120)
+        add_executable(app_engine_shell_wide_test tests/engine_shell_wide_test.cpp)
+        target_link_libraries(app_engine_shell_wide_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_shell_wide_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_shell_wide_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_wide_test)
+        add_test(NAME app_engine_shell_wide_test COMMAND app_engine_shell_wide_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_wide_test)
+        set_tests_properties(app_engine_shell_wide_test PROPERTIES LABELS functional TIMEOUT 120)
+
+        # The PATH of a server no shell started.
+        add_executable(app_engine_login_shell_test tests/engine_login_shell_test.cpp)
+        target_link_libraries(app_engine_login_shell_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_login_shell_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_login_shell_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_shell_test)
+        add_test(NAME app_engine_login_shell_test COMMAND app_engine_login_shell_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_shell_test)
+        set_tests_properties(app_engine_login_shell_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # project_shell for Muse, Grok and Antigravity: a stand-in harness in the real wall, over its own endpoint.
         add_executable(app_engine_project_shell_functional_test tests/engine_project_shell_functional_test.cpp)
