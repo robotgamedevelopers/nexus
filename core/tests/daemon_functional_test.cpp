@@ -696,6 +696,11 @@ void test_update_day(const std::string& scenario) {
         const bool back = field(status, "app.last_good") == r.app_id;
         CHECK(d.running());
         if (back) CHECK(status.find("shun " + b) != std::string::npos);
+        const std::string dest = r.root + (back ? "/day_a-" : "/day_b-");
+        std::string cursor, words;
+        CHECK_OK(platform::read_file(dest + "server", 64, cursor));
+        CHECK_OK(platform::read_file(dest + "window", 64, words));
+        CHECK(cursor == "cursor" && words == "half-written");
         CHECK(back == (scenario == "nohello" || scenario == "dies"));
         CHECK(d.stop() == 0);
     }

@@ -381,6 +381,73 @@ void test_press_over_handover(const char* repo_root) {
     server.stop_sync_channel();
 }
 
+// In probation the candidate is already on screen. On an exit Core starts
+// last_good with the same window transfer it gave the candidate. The durable
+// composer file, however, now contains words typed since the switch.
+void test_probation_draft(const char* root) {
+    Scratch state("nexus-probation-draft");
+    write_roster_fixtures(state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+    bus::ManualClock clock;
+    clock.set(1'700'000'000'000ULL);
+    engine::EngineConfig cfg;
+    cfg.state_dir = state.path.string();
+    cfg.composer_checkpoint_path = (state.path / "composers.bin").string();
+    cfg.game_dir = root;
+    cfg.clock_override = &clock;
+    cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b709";
+    cfg.local_roster_window = true;
+    cfg.day1_bridge_nova_clis = false;
+    PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    cfg.driver_process_host_override = &host;
+    std::vector<std::uint8_t> server_blob, window_blob;
+    std::uint64_t id = 0;
+    auto type = [](Desktop& d, const std::string& words) {
+        d.select(d.tab("alpha"));
+        ci::Input k;
+        k.kind = ci::InputKind::text;
+        k.text = words;
+        d.window().route_input(k);
+        d.pump();
+    };
+    {
+        engine::UnifiedServerEngine server(cfg);
+        require(server.open().ok(), "old build starts");
+        Desktop d(server, cfg);
+        id = d.tab("alpha").session_id;
+        type(d, "Please review");
+        require(server.drain_for_upgrade(server_blob).ok() && d.window().save_handover(window_blob).ok(),
+                "old build gives its draft");
+    }
+    auto start = [&](engine::UnifiedServerEngine& s) {
+        require(s.open(true).ok() && s.restore_handover(server_blob).ok(), "restore server");
+    };
+    const std::string wanted = "Please review chapter seven";
+    {
+        engine::UnifiedServerEngine server(cfg);
+        start(server);
+        Desktop d(server, cfg, &window_blob);
+        require(d.tab("alpha").session_id == id && d.shell().draft_for_session(id).text == "Please review",
+                "candidate takes the draft");
+        type(d, " chapter seven");
+        require(d.shell().draft_for_session(id).text == wanted &&
+                d.window().flush_composer_checkpoint_for_test().ok(), "candidate saved the longer draft");
+    }
+    engine::UnifiedServerEngine back(cfg);
+    start(back);
+    {
+        auto cold = cfg;
+        cold.composer_checkpoint_path += ".control";
+        std::filesystem::copy_file(cfg.composer_checkpoint_path, cold.composer_checkpoint_path);
+        Desktop d(back, cold);
+        require(d.shell().draft_for_session(id).text == wanted, "ordinary reopen of the same checkpoint has all words");
+    }
+    Desktop d(back, cfg, &window_blob);
+    const auto text = d.shell().draft_for_session(id).text;
+    std::cerr << "draft after probation rollback [" << text << "]\\n";
+    require(text == wanted, "returning to last good lost the words typed during probation");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -388,6 +455,7 @@ int main(int argc, char** argv) {
         require(argc == 2, "expected the Nexus source root");
         test_desktop_window_handover(argv[1]);
         test_press_over_handover(argv[1]);
+        test_probation_draft(argv[1]);
         std::cout << "desktop live window handover, mid-turn swap, turn 3, and reopen passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

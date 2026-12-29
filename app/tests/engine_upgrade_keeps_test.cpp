@@ -774,7 +774,13 @@ void case_limit(const char* repo_root) {
             const auto& s = snap(server, sid);
             return !s.open_turn && s.credits.out() && s.credits.reset_at() == reset && s.queue.size() == 1;
         }), "second prompt still waits at the limit");
-        require(drain_at_quiet_point(desk, server, clock, server_blob).ok(), "upgrade while held");
+        const auto drained = drain_at_quiet_point(desk, server, clock, server_blob);
+        const auto& held = snap(server, sid);
+        std::cerr << "after quiet stop: " << drained.what << " credits=" << held.credits.out()
+                  << " queued=" << held.queue.size() << " down=" << held.driver_down << " open=" << held.open_turn
+                  << " starts=" << spawns_for(host, "alpha") << " second writes=" << wire.sends(second) << "\n";
+        require(!wire.sends(second), "upgrade released the waiting prompt before reset");
+        require(drained.ok(), "upgrade while held");
         require(desk.window().save_handover(window_blob).ok(), "window gives its state");
     }
     PerSessionMockHost next_host(wire.fn());
