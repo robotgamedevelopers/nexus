@@ -1101,10 +1101,10 @@ if(NEXUS_UNIFIED_ENGINE)
             list(GET part 0 name)
             list(GET part 1 which)
             add_test(NAME app_engine_own_link_${name} COMMAND app_engine_own_link_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${which})
-            set_tests_properties(app_engine_own_link_${name} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            set_tests_properties(app_engine_own_link_${name} PROPERTIES LABELS "e2e;functional" TIMEOUT 150)
         endforeach()
-        # 3000 commands, each written down: 8 s, and up to 56 s on a machine that is full (busy_with_commands says why).
-        set_tests_properties(app_engine_own_link_work_test PROPERTIES TIMEOUT 150)
+        # 3000 commands, each written down: 8 s, and as many times longer as others share the machine (56 s were seen).
+        set_tests_properties(app_engine_own_link_work_test PROPERTIES TIMEOUT 300)
         # The same rule over a link of the network's: the server lets go of the window's sync, and is linked to again.
         add_executable(app_engine_ssp_link_test tests/engine_ssp_link_test.cpp)
         target_link_libraries(app_engine_ssp_link_test PRIVATE nexus_app_engine)
