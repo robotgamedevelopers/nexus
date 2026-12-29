@@ -3408,7 +3408,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
                    queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command, {}};
     // The person's prompt, and nexus's own word to go on, has the return summary; a wake of the harness's own keeps it for the
     // next (v1 src/server/supervisor.cpp:2403), and a message's turn has it from the bus.
-    const bool summed = !is_peer && (!is_wake || (queued != nullptr && queued->goes_on)) && !alone && !give &&
+    const bool harness_wake = is_wake && (queued == nullptr || !queued->goes_on || prompt == rt.snap.held_wake);  // one kept is still its own
+    const bool summed = !is_peer && !harness_wake && !alone && !give &&
                         !(queued != nullptr && queued->bus_shown) && !prompt.empty();
     if (summed && return_summary_) with.away = scrub_text(return_summary_(rt.snap.config.session_id));
     const bool none_away = with.away.empty();
