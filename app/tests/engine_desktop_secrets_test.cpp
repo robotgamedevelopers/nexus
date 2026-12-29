@@ -208,6 +208,22 @@ int run(const std::string& repo_root) {
             other.kind = signin::PrivateActionKind::VaultSet;
             other.secret = signin::SecretValue("fake-other-value");
             require(!server.secrets()->vault_page(other, reply).empty() && vault_value(server, "server", entry) == kValue, "nor over one");
+            // An account chosen while a turn runs is the tab's from then on, here as in the window.
+            require(server.drivers().submit_prompt(std::to_string(beta_id), "a turn", nullptr, false, clock.now_ms()).is_ok() &&
+                        server.drivers().session(std::to_string(beta_id))->open_turn != 0, "a turn runs");
+            const auto was = server.drivers().session(std::to_string(beta_id))->config;
+            const auto choose = [&](const char* account) {
+                drivers::DriverSessionManager::AccountChange change;
+                change.next = {account, was.harness, was.binary, was.account_home, {}, {}, was.limited, was.api_billed};
+                require(server.drivers().set_account(std::to_string(beta_id), std::move(change), clock.now_ms()).is_ok(), "chosen");
+            };
+            choose("another");
+            other = show;
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "not on the account before");
+            other.account = "another";
+            require(server.secrets()->vault_page(other, reply).empty() && reply.bytes() == kValue, "but on the one chosen");
+            reply.clear();
+            choose("fixture");
         }
 
         // A request left open when its window goes is shown by the next one.

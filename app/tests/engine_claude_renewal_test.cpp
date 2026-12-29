@@ -7,6 +7,8 @@
 #include "app/engine/claude_usage.h"
 #include "app/engine/engine.h"
 #include "app/outbound/tests/check.h"
+#include "app/sync/prompt_outbox.h"
+#include "app/sync/session_action.h"
 #include "claude_renewal_rig.h"
 
 #include <cstdio>

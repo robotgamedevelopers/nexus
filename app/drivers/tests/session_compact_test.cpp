@@ -50,6 +50,7 @@ struct Rig {
         cfg.harness = Harness::Claude;
         cfg.account = "work";
         cfg.binary = "/bin/claude";
+        cfg.project_dir = "/srv/proj";
         cfg.account_home = "/srv/harness/claude/ada";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
