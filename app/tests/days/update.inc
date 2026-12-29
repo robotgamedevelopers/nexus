@@ -17,6 +17,7 @@ auto pulse = [&] {
     for (int i = 0; i < 32; ++i) { advance(50); usleep(3000); }
 };
 auto draft = [&](const S &seat, unsigned p) { return tag("WRITING_" + seat, p); };
+const bool queued_file = scenario == "queuedfile";
 const bool receipt = scenario == "receipt";
 const bool large_text = scenario == "text";
 const bool screenshot = scenario == "screenshot";
@@ -74,6 +75,21 @@ if (phase_no == 0) {
         for (unsigned n = 0; n < phase_no; ++n)
             verify(a, "still_once", writes(a, tag("ACTIVE", n)) == 1 && writes(a, tag("QUEUED", n)) == 1 &&
                    writes(b, tag("TIMER", n)) == 1);
+    } else if (queued_file) {
+        check(a, "queued_file_runs", [&] { return idle(a) && writes(a, tag("SENT", last)) == 1; });
+        for (unsigned n = 0; n < phase_no; ++n) {
+            const auto key = tag("SENT", n);
+            const auto placed = contents(flag(a, tag("placed", n)));
+            const auto data = fs::path(snap(a)->config.project_dir) / placed;
+            verify(a, "queued_file_present", !placed.empty() && contents(data) == bytes_for(n));
+            std::istringstream records(io(a));
+            S line;
+            unsigned pairs = 0;
+            while (std::getline(records, line))
+                if (line.find(key) != S::npos && line.find(placed) != S::npos) ++pairs;
+            verify(a, "queued_file_once", pairs == 1 && writes(a, key) == 1 && copies(view(a), key) == 1 &&
+                   writes(a, tag("BUSY", n)) == 1);
+        }
     } else if (receipt) {
         for (unsigned n = 0; n < phase_no; ++n)
             verify(a, "ack_replayed_once", writes(a, tag("ACK", n)) == 1 && copies(view(a), tag("ACK", n)) == 1);
@@ -144,6 +160,32 @@ if (phase_no < 2) {
         if (a != "claude") require(hold("claude", tag("PARENT", phase_no)), "open parent");
         touch("claude", "startchild");
         require(check("claude", "child_running", [&] { return snap("claude")->child_count == 1; }), "child");
+    } else if (queued_file) {
+        require(hold(a, tag("BUSY", phase_no)), "parent before file");
+        const auto key = tag("SENT", phase_no);
+        write_fixture(path, bytes_for(phase_no));
+        ci::Input paste;
+        paste.kind = ci::InputKind::paste;
+        paste.files = {path};
+        paste.text = path;
+        win->window().route_input(paste);
+        win->window().finish_prompt_files({});
+        const auto &files = win->shell().draft_for_session(id(a)).quoted_images;
+        require(files.size() == 1 && window::ready_image(files.front()), "file ready to send");
+        win->type_and_submit(win->tab("ai-" + a), key);
+        require(check(a, "server_has_file", [&] {
+            auto *s = snap(a);
+            return s->open_turn && s->queue.size() == 1 && s->queue.front().text.find(key) != S::npos &&
+                   !writes(a, key) && win->window_sync()->pending_command_count() == 0;
+        }), "server accepted the queued file prompt");
+        const auto &body = snap(a)->queue.front().text;
+        auto begin = body.find("incoming/");
+        auto end = body.find("/minutes.txt");
+        require(begin != S::npos && end != S::npos && end > begin, "the queue names the placed file");
+        const auto placed = body.substr(begin, end + S("/minutes.txt").size() - begin);
+        require(contents(fs::path(snap(a)->config.project_dir) / placed) == bytes_for(phase_no), "original bytes on disk");
+        write_fixture(flag(a, tag("placed", phase_no)), placed);
+        fs::remove(path); // Only the placed copy can serve the request now.
     } else if (scenario == "child") {
         require(hold(a, tag("PARENT", phase_no)), "live parent");
         touch(a, "delegate");
