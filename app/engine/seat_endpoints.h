@@ -179,8 +179,16 @@ private:
     friend class SocketHost;
     [[nodiscard]] SeatStreamLimits stream_limits() const noexcept;
     void close_stream(EndpointRecord& ep, SeatStream& s);
-    static void hand_own(EndpointRecord& ep, int fd);
-    static void hand_passed(EndpointRecord& ep, const std::vector<int>& fds);
+    void hand_own(EndpointRecord& ep, int fd);
+    void hand_passed(EndpointRecord& ep, const std::vector<int>& fds);
+    // The loop's time for what is queued in the sockets it hands to be closed: kMaxPassMs in an endpoint's pass, this for
+    // all of an endpoint's when it is closed.
+    static constexpr int kMaxTakeAtCloseMs = 100;
+    std::chrono::steady_clock::duration take_left_{};
+    // The descriptors this process keeps back for itself.
+    bool past_reserve(int fd) const {
+        return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ >= fd_soft_limit_;
+    }
 #if !defined(_WIN32)
     // Whether the endpoint takes another connection now: not while one passed is being closed, nor with as many closes
     // waiting as it may have connections, so what an AI can pile up behind a close that waits is bounded.
