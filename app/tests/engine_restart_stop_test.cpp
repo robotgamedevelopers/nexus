@@ -244,7 +244,7 @@ struct Box {
         c.project_dir = project;
         std::error_code ec;
         std::filesystem::create_directories(c.project_dir, ec);
-        if (harness == dr::Harness::Antigravity) {
+        if (harness == dr::Harness::Antigravity || harness == dr::Harness::Claude) {
             c.include_project_tools = false;
             c.account_home = (std::filesystem::path(project) / "account").string();
             std::filesystem::create_directories(c.account_home, ec);
@@ -1074,6 +1074,71 @@ void test_idle_muse_exit_before_model_answer_keeps_the_peer_opener() {
     }
 }
 
+// The bus owns the steer across both cuts. No test code supplies its body a second time.
+void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
+    constexpr auto person = "PERSON-BEFORE-STEER";
+    constexpr auto body = "MAIL-STEERED-BEFORE-FIRST-WRITE";
+    constexpr auto later = "PERSON-AFTER-STEER";
+    constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
+    store::MemFs mem;
+    Box box("claude-cut-before-write", false, &mem);
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Claude);
+    if (sid.empty()) { CHECK(false); return; }
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    const auto out = [&](const char* line) {
+        box.host.inner().enqueue_stdout_all(line);
+        CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+    };
+    // Hold Claude's own wake until the person opens a turn. No stop is lifted here.
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "start a background agent"));
+    out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})");
+    out(result);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "throttled"));
+    out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":1796004000}})");
+    out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})");
+    out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})");
+    out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"HELD-OWN"}]}})");
+    CHECK(!box.eng->drivers().session(sid)->held_wake.empty());
+    box.clock.advance(4'000'001);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, person));
+    const auto* waiting = box.eng->drivers().session(sid);
+    CHECK(waiting && waiting->deferred_person_prompt && !waiting->deferred_person_prompt->resumes_stopped_session);
+    if (box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
+    const auto id = mid_of(box.eng->handle_rpc(
+        "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + body + R"("})"));
+    CHECK(!id.empty());
+    box.settle();
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+    CHECK(box.eng->drivers().session(sid)->unwritten_turn_gives.size() == 1);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, later));
+    for (int cut = 0; cut < 2; ++cut) {
+        CHECK(box.count_from(0, person) == 0 && box.count_from(0, body) == 0 && box.count_from(0, later) == 0);
+        mem.kill();
+        box.eng.reset();
+        mem.clean_reboot();
+        box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+        if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+    }
+    (void)box.eng->tick_bus();  // stage real restart mail before the first poll
+    box.settle();
+    const auto* recovered = box.eng->drivers().session(sid);
+    if (recovered && recovered->open_turn_is_wake) out(result);
+    CHECK(box.count_from(0, person) == 1 && box.count_from(0, body) == 0);
+    out(result);
+    box.settle();
+    CHECK(box.count_from(0, body) == 1 && box.count_from(0, later) == 0);
+    for (const auto& line : box.host.writes()) {
+        if (line.find(body) == std::string::npos) continue;
+        CHECK(line.find(id) != std::string::npos && line.find(kAgain) == std::string::npos);
+        CHECK(line.find(body, line.find(body) + 1) == std::string::npos);
+    }
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+    out(result);
+    box.settle();
+    CHECK(box.count_from(0, person) == 1 && box.count_from(0, body) == 1 && box.count_from(0, later) == 1);
+}
+
 // A self-wake opens the turn. Later peer mail can be replayed, but cannot stand in for that interrupted opening.
 void test_a_cut_turns_wake_is_not_given_again() {
     store::MemFs mem;
@@ -1622,6 +1687,7 @@ int main() {
     test_muse_model_failure_keeps_accepted_mail();
     test_muse_deferred_peer_write_recovers_only_when_unwritten();
     test_idle_muse_exit_before_model_answer_keeps_the_peer_opener();
+    test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts();
     test_a_cut_turns_wake_is_not_given_again();
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(false);
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(true);

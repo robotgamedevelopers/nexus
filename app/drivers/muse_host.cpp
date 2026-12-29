@@ -178,7 +178,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
         } else if (rt.deferred_timer_prompt) {
             unwritten = rt.deferred_timer_prompt;
         } else {
-            unwritten = rt.deferred_person_prompt;
+            unwritten = rt.snap.deferred_person_prompt;
         }
     }
     std::string model;
@@ -191,7 +191,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
     auto peer_text = std::exchange(rt.unsent_peer_text, {});
     const auto peer_give = std::exchange(rt.unsent_peer_give, 0);
     const auto replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
-    auto person_prompt = std::exchange(rt.deferred_person_prompt, std::nullopt);
+    auto person_prompt = std::exchange(rt.snap.deferred_person_prompt, std::nullopt);
     auto timer_prompt = std::exchange(rt.deferred_timer_prompt, std::nullopt);
     if (turn == 0) return Status::ok();
     // The instructions the prompt carried go with the next one, and the notice of ended work.
@@ -227,7 +227,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
         rt.unsent_peer_text = std::move(peer_text);
         rt.unsent_peer_give = peer_give;
         rt.unsent_peer_replay_order = replay_order;
-        rt.deferred_person_prompt = std::move(person_prompt);
+        rt.snap.deferred_person_prompt = std::move(person_prompt);
         rt.deferred_timer_prompt = std::move(timer_prompt);
         rt.snap.ended.turn = ended_turn;
         rt.snap.instructions_owed = instructions_owed;

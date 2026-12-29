@@ -11,7 +11,7 @@
 namespace nexus::app::drivers {
 namespace {
 
-const store::SchemaVersion kSessionSchema{1, 2, 1};   // minor 2: the transcript is not in it
+const store::SchemaVersion kSessionSchema{1, 3, 1};   // minor 3: optional deferred person prompt or write intent
 const store::SchemaVersion kLogSchema{1, 0, 1};
 constexpr std::uint8_t kLogFormat = 1;
 
