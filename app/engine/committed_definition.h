@@ -69,8 +69,13 @@ using CommittedLoadDone = std::function<void(const std::string& session_id, std:
 // The absolute path of `name` in the server's PATH, empty when it is not there.
 std::string find_on_path(const std::string& name);
 
-// git's absolute path, as the drivers' git is found: PATH first, then the usual places. Empty when none.
+// git's absolute path, empty when there is none. It runs inside each AI's wall, so only one the wall lets it run counts, not
+// the first a person's shell finds in his own folders: Homebrew's, /usr/local's, one of the PATH's, and last /usr/bin's,
+// which on macOS is a shim that may start what the wall denies.
 std::string find_git_program();
+// The same, for a PATH, the wall's system roots, and what says that a file can be run.
+std::string git_of(const std::string& path, const std::vector<std::string>& reach,
+                   const std::function<bool(const std::string&)>& runs);
 
 // The connection a session's runs go on: one bound to that session, so the walled runner resolves the seat and its
 // directories from the session's own configuration (an AI with several tabs is never given another tab's roots).

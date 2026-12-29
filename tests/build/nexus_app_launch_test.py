@@ -50,7 +50,10 @@ def main():
         home = scratch / "home"
         home.mkdir()
         env = {"HOME": str(home), "PATH": BARE, "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
-               "USER": os.environ.get("USER", "nobody")}
+               "USER": os.environ.get("USER", "nobody"), "SHELL": "/bin/zsh"}
+        # What a person's own shell startup gives, and prints.
+        (home / "sdk/bin").mkdir(parents=True)
+        (home / ".zprofile").write_text('echo "welcome back"\nexport PATH="$HOME/sdk/bin:$PATH"\n')
 
         def opened(*args, limit=20):
             """(exit status, what it said); a run still going at the limit is ended and has no status."""
@@ -91,8 +94,9 @@ def main():
             wait_for("its store", 60, lambda: (state / "store").is_dir())
             check((state / "client.sock").exists(), "it listens for a second open")
             seen = next(iter(server.values())).split(" PATH=", 1)[-1].split(" ")[0]
-            check(seen == f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{BARE}",
-                  f"opened with macOS's bare PATH, the server has the person's: {seen}")
+            wanted = [f"{home}/sdk/bin", f"{home}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", *BARE.split(":")]
+            check(set(wanted) <= set(seen.split(":")) and seen.startswith(f"{home}/sdk/bin:"),
+                  f"opened with macOS's bare PATH, the server has the person's shell's: {seen}")
 
             link = scratch / "same"
             link.symlink_to(state)
@@ -125,11 +129,27 @@ def main():
             last = wait_for("one server that stays, after a crash", 60, settled)
             check(started[-1].poll() is None and not last & (set(server) | next_server),
                   "after a crash nexus opens there again, with a server of its own")
+            # A startup file that never ends holds nothing up: nexus opens, with the places everybody has.
+            (home / ".zprofile").write_text("sleep 600\n")
+            other = scratch / "other"
+            began = time.monotonic()
+            started.append(nexus(other))
+            server = wait_for("a server, though the shell hangs", 60, lambda: servers(other))
+            seen = next(iter(server.values())).split(" PATH=", 1)[-1].split(" ")[0]
+            check(seen == f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{BARE}",
+                  f"with a shell that hangs it has v1's three places ({time.monotonic() - began:.1f} s): {seen}")
         finally:
+            # Asked to quit, not killed: a killed one's server goes on for a moment, writing in what is removed below.
             for p in started:
                 if p.poll() is None:
+                    p.terminate()
+            for p in started:
+                try:
+                    p.wait(60)
+                except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait()
+            wait_for("every server to end", 60, lambda: not servers(state) and not servers(scratch / "other"))
 
     if failures:
         sys.exit(f"{len(failures)} failed")
