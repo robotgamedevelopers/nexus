@@ -181,6 +181,10 @@ driver's tests answer; `tests/driver/no_keychain_check.py`, run by hand, proves 
 nexus v2 puts one wall round an AI's whole harness (`sandbox-exec` on macOS, Landlock and seccomp on Linux). Codex's own
 sandbox, which would be a second one round each command, is off: macOS refuses a sandbox inside a sandbox. Known limits:
 
+- **A walled Antigravity AI reaches this machine's own loopback ports on macOS**, as in v1: its language server listens on one
+  and it connects to it. While the person signs a Claude account in, that sign-in's address is for a moment an argument of
+  a program of this login, which any process of the login can read. So such an AI could spoil that one sign-in; it gets no
+  login by it, and the person signs in again.
 - **An AI's shell can read its own harness login.** Codex, Grok, Antigravity and Muse keep theirs in a file in the AI's own
   account home, which the harness must read, and the AI's commands run inside the same wall. v1 ran each Codex command
   in Codex's own sandbox, which hid that file from it. No other AI's login can be read. Claude's token is handed over on
