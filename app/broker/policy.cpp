@@ -533,6 +533,7 @@ bool ssh_copy_own_leaf_matches(std::string_view canon_root, const std::string& o
     if (own_name.empty()) return true;
     std::string_view r = canon_root;
     while (r.size() > 1 && (r.back() == '/' || r.back() == '\\')) r.remove_suffix(1);
+    if (own_name.find('/') != std::string::npos) return r == own_name;  // a home, by its whole real path
     const std::size_t sep = r.find_last_of("/\\");
     const std::string_view leaf = sep == std::string_view::npos ? r : r.substr(sep + 1);
     return leaf == own_name;
@@ -546,11 +547,13 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
         caller.ai_name.find("..") == std::string::npos) {
         std::string base = dir.ai_work_root_base;
         while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
-        const std::string own = base + "/" + caller.ai_name;
+        // A home of its own (ais.json) stands in the place of the server's work dir for it, by its whole path.
+        const auto home = dir.ai_homes.find(caller.ai_name);
+        const std::string own = home != dir.ai_homes.end() ? home->second : base + "/" + caller.ai_name;
         std::string works = dir.resolve_ai_project_dir ? dir.resolve_ai_project_dir(caller) : std::string();
         while (works.size() > 1 && works.back() == '/') works.pop_back();
         if (!works.empty() && works != own) roots.push_back(SshCopyRoot{works, true, true});
-        roots.push_back(SshCopyRoot{own, true, true, caller.ai_name});
+        roots.push_back(SshCopyRoot{own, true, true, home != dir.ai_homes.end() ? own : caller.ai_name});
         if (std::string temp = dir.resolve_ai_temp_dir ? dir.resolve_ai_temp_dir(caller) : std::string(); !temp.empty()) {
             roots.push_back(SshCopyRoot{std::move(temp), true, true, caller.ai_name});
         }
@@ -565,7 +568,7 @@ SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext&
     SshCopyFence f;
     f.protected_trees = dir.protected_trees;
     if (dir.resolve_ai_kept_out) f.kept_out = dir.resolve_ai_kept_out(caller);
-    // The caller's own places, by its name: the server's work dir for it, then its temporary directory.
+    // The caller's own places, by its name (a home of its own is none of them: it has no exception from the protected trees): the server's work dir for it, then its temporary directory.
     for (const SshCopyRoot& r : ssh_copy_roots_for(dir, caller)) {
         if (r.own_name != caller.ai_name) continue;
         (f.exempt.empty() ? f.exempt : f.exempt_temp) = r.path;

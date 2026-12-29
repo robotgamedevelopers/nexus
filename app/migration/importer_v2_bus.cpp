@@ -6,6 +6,23 @@
 
 namespace nexus::app::migration {
 
+namespace {
+
+store::Status put_all(store::Transaction& tx, const std::vector<V2Put>& puts) {
+    for (const V2Put& p : puts) {
+        if (auto s = tx.put(p.kind, p.key, store::Bytes(p.bytes.begin(), p.bytes.end()), p.schema); !s.is_ok()) return s;
+    }
+    return store::Status::ok();
+}
+
+void sum_all(const std::vector<V2Put>& puts, std::string& summed) {
+    for (const V2Put& p : puts) {
+        summed += p.kind + "\n" + p.key + "\n" + std::to_string(p.bytes.size()) + "\n" + p.bytes;
+    }
+}
+
+}  // namespace
+
 Status open_v2_bus(ImportSink& v2, std::string_view kind, std::string_view epoch, V2Bus& out,
                    std::vector<std::string>& notices) {
     out = V2Bus{};
@@ -37,19 +54,27 @@ Status open_v2_bus(ImportSink& v2, std::string_view kind, std::string_view epoch
 Status commit_v2_bus(V2Bus& b, std::string_view kind, const std::vector<V2Put>& puts, std::string& summed) {
     const std::string meta = bus::encode_meta(b.meta);
     const auto committed = b.store->transact([&](store::Transaction& tx) {
-        for (const V2Put& p : puts) {
-            if (auto s = tx.put(p.kind, p.key, store::Bytes(p.bytes.begin(), p.bytes.end()), p.schema); !s.is_ok()) {
-                return s;
-            }
-        }
+        if (auto s = put_all(tx, puts); !s.is_ok()) return s;
         const store::Bytes m(meta.begin(), meta.end());
         return b.had_meta ? tx.put_if_version("bus.meta", "state", m, b.meta_version) : tx.put("bus.meta", "state", m);
     });
     if (!committed.is_ok()) return Status::IoError("import: " + std::string(kind) + ": " + committed.message());
-    for (const V2Put& p : puts) {
-        summed += p.kind + "\n" + p.key + "\n" + std::to_string(p.bytes.size()) + "\n" + p.bytes;
-    }
-    summed += "bus.meta\nstate\n" + std::to_string(meta.size()) + "\n" + meta;
+    sum_all(puts, summed);
+    // Without v2's own server id, which each import draws afresh (importer_sessions.cpp).
+    bus::BusState of_v1 = b.meta;
+    of_v1.server_guid.clear();
+    const std::string same = bus::encode_meta(of_v1);
+    summed += "bus.meta\nstate\n" + std::to_string(same.size()) + "\n" + same;
+    return Status::Ok();
+}
+
+Status put_v2_records(ImportSink& v2, std::string_view kind, const std::vector<V2Put>& puts, std::string& summed) {
+    if (puts.empty()) return Status::Ok();
+    std::unique_ptr<store::Store> st;
+    if (const Status os = open_v2_store(v2, kind, st); !os.ok()) return os;
+    const auto committed = st->transact([&](store::Transaction& tx) { return put_all(tx, puts); });
+    if (!committed.is_ok()) return Status::IoError("import: " + std::string(kind) + ": " + committed.message());
+    sum_all(puts, summed);
     return Status::Ok();
 }
 
