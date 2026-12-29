@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The switch from nexus v1 to v2, and the way back.
 
+  nexus-switch look      [--accept NAME]...            what `go` would stop at, and whether macOS lets it: v1 goes on, nothing changes
   nexus-switch go        [--accept NAME]...            the whole switch; v2 then runs with every AI held
   nexus-switch lift                                    the person's word: the AIs may start
   nexus-switch back      [--restore]                   the whole way back
@@ -14,6 +15,9 @@
                       [--keep]
                       [--work-root DIR]
 
+look: before the day, in the terminal the switch will be typed in. All that `go` looks at with v1 up; whether this terminal may ask
+nexus's window to quit (it is asked to come to the front, by the same way); whether v1's own program answers and its launch agent is
+there to start it again; whether v2's app may be opened. It ends nothing, and writes only in a directory of its own, which it removes.
 go: with v1 still up it looks at what `before` looks at, and that v2's app is signed as v1's; then v1's window is quit and its
 server stopped (each by its own way, nothing is killed), and the steps below follow, in order. A step whose check fails ends it with exit 1 and says why; nothing after it is done. Run again,
 it goes on where it was: what is done and still true is not done twice, what was cut is put aside and made anew.
@@ -580,6 +584,84 @@ class Run:
             if not until(60, lambda: not self.running()):
                 raise Stop("v1 did not stop (its stop exited %d): %s" % (r.returncode, self.running()))
 
+    def left_over(self):
+        """Processes that name v1's directory and are not its server's: they would be there when it has stopped, and hold up the switch
+        with v1 down. Those of a passing moment are not meant: only what is there for three seconds."""
+        there = None
+        for n in range(4):
+            if n:
+                time.sleep(1)
+            rows = {l.split()[0]: l.split(None, 2)[1:] for l in subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE,
+                                                                                text=True).stdout.splitlines() if len(l.split(None, 2)) == 3}
+            servers = {p for p, (_up, c) in rows.items() if re.search(re.escape(self.v1) + r"(/|\s|$)", c) and re.search(r"[Nn]exus(-server)?( server)? (serve|supervise)( |$)", c)}
+            now = set()
+            for p, (_up, c) in rows.items():
+                line, at = set(), p
+                while at in rows and at not in line and at not in ("0", "1"):
+                    line.add(at)
+                    at = rows[at][0]
+                if self.v1 + "/" in c and "nexus-switch" not in c and not line & servers and str(os.getpid()) not in line:
+                    now.add(p)
+            there = now if there is None else there & now
+            if not there:
+                break
+        return sorted(there, key=int)
+
+    def look(self):
+        """Everything of `go` that can be tried with v1 up. Returns what is not right."""
+        wrong = []
+        def ask(what, right, said):
+            say("  %s: %s" % (what, said if said else "yes"))
+            if not right:
+                wrong.append(what)
+        say("what `go` looks at, with v1 up:")
+        try:
+            self.before(looking=True)
+        except Stop as e:
+            wrong.append(str(e))
+        if not self.app:
+            return wrong
+        say("what the system lets it do:")
+        up = subprocess.run(self.way("window-up", ["/usr/bin/osascript", "-e", 'application id "%s" is running' % APP_ID]), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True).stdout.strip()
+        if up != "true":
+            ask("this terminal may ask nexus's window to quit", False, "not tried, the window is not open (%s): open it, and look again" % (up or "no answer"))
+        else:
+            r = subprocess.run(self.way("ask-window", ["/usr/bin/osascript", "-e", 'tell application id "%s" to activate' % APP_ID]),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            ask("this terminal may ask nexus's window to quit", r.returncode == 0, "it came to the front when asked, and stays" if r.returncode == 0 else
+                "NO: %s. System Settings, Privacy & Security, Automation: allow this terminal for nexus" % r.stdout.strip()[-300:])
+        program = self.v1 + "/current/bin/nexus-server"
+        r = subprocess.run(self.way("v1-status", [program, "supervise", "status", "--dir", self.v1]), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) \
+            if os.path.isfile(program) or "v1-status" in self.ways else None
+        ask("v1's own program, which stops and starts its server, answers", bool(r) and r.returncode == 0,
+            "%s is not there" % program if not r else "" if r.returncode == 0 else "NO: exit %d, %s" % (r.returncode, r.stdout.strip()[-300:]))
+        labels = self.agents()
+        for label in labels:
+            r = subprocess.run(self.way("agent", ["/bin/launchctl", "print"]) + ["gui/%d/%s" % (os.getuid(), label)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ask("the launch agent that starts v1's server on the way back is loaded", r.returncode == 0, label if r.returncode == 0 else "NO: " + label)
+        if not labels:
+            ask("the launch agent that starts v1's server on the way back is loaded", False, "none in ~/Library/LaunchAgents runs %s" % self.v1)
+        r = subprocess.run(self.way("codesign", ["/usr/bin/codesign"]) + ["--verify", "--deep", "--strict", self.app], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        ask("v2's app is whole as it was signed", r.returncode == 0, "" if r.returncode == 0 else "NO: " + r.stdout.strip()[-300:])
+        r = subprocess.run(self.way("quarantine", ["/usr/bin/xattr", "-p", "com.apple.quarantine"]) + [self.app], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        ask("macOS opens v2's app without a question (it was built here, not downloaded)", r.returncode != 0, "" if r.returncode else "NO: it is marked as downloaded")
+        return wrong
+
+    def agents(self):
+        """The launch agents of this login that run v1's server on this directory."""
+        found, at = [], os.path.expanduser("~/Library/LaunchAgents")
+        for n in sorted(os.listdir(at)) if os.path.isdir(at) else ():
+            try:
+                with open(os.path.join(at, n), "rb") as f:
+                    job = plistlib.load(f)
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                continue
+            said = " ".join(map(str, job.get("ProgramArguments") or [job.get("Program", "")])) if isinstance(job, dict) else ""
+            if self.v1 in os.path.expandvars(said).replace("~", os.path.expanduser("~")) and re.search(r"\b(serve|supervise)\b", said):
+                found.append(str(job.get("Label", n)))
+        return found
+
     def before(self, looking=False):
         """`looking`: v1 is up still, and is ended after this look."""
         found = self.app_faults() if self.app else {}
@@ -589,6 +671,10 @@ class Run:
         why = None if looking else self.running()
         if why:
             found["stopped"] = why
+        left = self.left_over() if looking else []
+        if left:
+            found["left-over"] = "pids %s name v1's directory and are not its server's: they would be left when it stops, and hold up the switch. Look " \
+                "at them (ps -o pid,etime,command -p PID) and end them first" % " ".join(left[:12])
         if not self.rehearsal and not looking:
             ps = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
             window = [l.split()[0] for l in ps.splitlines() if re.search(r"/[Nn]exus\.app/Contents/MacOS/", l)]
@@ -1936,7 +2022,7 @@ def installed_app():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("verb", choices=["go", "lift", "back", "memories", "status", "rehearse", "rehearse-inside"])
+    p.add_argument("verb", choices=["look", "go", "lift", "back", "memories", "status", "rehearse", "rehearse-inside"])
     for f in ("v1", "home", "client", "to", "bin", "work", "start-v2", "stop-v2", "start-v1", "outside", "person", "work-root", "profile", "push-guard", "app", "installed"):
         p.add_argument("--" + f)
     p.add_argument("--port", type=int)
@@ -1949,9 +2035,13 @@ def main():
     os.umask(0o077)
     if a.verb in ("go", "lift", "back", "memories", "status"):
         a.work = a.work or default_work()
-    if a.verb == "go":
+    if a.verb == "look":
+        a.work = a.work or default_work() + "-look"
+        if os.path.exists(a.work):
+            p.error("%s is there already: a look makes it and removes it. Remove it, if nothing looks now" % a.work)
+    if a.verb in ("look", "go"):
         defaults(a)
-    want = {"go": ("v1", "home", "client", "to", "bin", "work"), "rehearse": ("bin", "work")}.get(a.verb, ("work",))
+    want = {"look": ("v1", "home", "client", "to", "bin", "work"), "go": ("v1", "home", "client", "to", "bin", "work"), "rehearse": ("bin", "work")}.get(a.verb, ("work",))
     missing = [w for w in want if not getattr(a, w)]
     if missing:
         p.error("missing: " + ", ".join("--" + m for m in missing))
@@ -1961,7 +2051,7 @@ def main():
             rehearse(a)
         elif a.verb == "rehearse-inside":
             rehearse_inside(a)
-        elif a.verb == "go":
+        elif a.verb in ("look", "go"):
             run = Run(a.work, vars(a))
             run.accept = set(a.accept)
             run.profile = a.profile
@@ -1969,6 +2059,13 @@ def main():
             run.app = a.app and os.path.realpath(a.app)
             run.installed = os.path.abspath(a.installed or installed_app()) if a.app else None
             run.ways = dict(w.split("=", 1) for w in a.way)
+            if a.verb == "look":
+                try:
+                    wrong = run.look()
+                finally:
+                    shutil.rmtree(run.work, ignore_errors=True)
+                say("LOOKED: nothing is in the way of `go`" if not wrong else "IN THE WAY OF `go`: " + "; ".join(wrong))
+                return 1 if wrong else 0
             run.go(a.start_v2)
         else:
             run = Run(a.work)
