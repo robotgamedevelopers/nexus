@@ -1494,7 +1494,6 @@ private:
     // The effort, judged by the session's reported options, after the model is told (or alone when it is not).
     Status tell_acp_effort(Runtime& rt);
     // A refused ACP set goes back with v1's words, as Claude's refusal does.
-    static void take_back_choice(Runtime& rt, const Runtime::Settings::Asked& was, std::string& chosen);
     void refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was, const std::string& message);
     // Every asked-but-unanswered ACP setting goes back with refuse_acp_setting's words: at the turn's end,
     // not only at the setting's own 45 s limit (sessions.cpp: the failed-turn path).
