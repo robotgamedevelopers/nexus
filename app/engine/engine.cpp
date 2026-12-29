@@ -4909,9 +4909,9 @@ sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord
     const auto route = route_slash_command(starlark_.get(), row.prompt);
     if (!drivers_->person_gave(row.session_id, row.request_id)) {
         if (!prompts_from_before_) return sync::PromptFate::Uncertain;
-        // One typed that stops or empties is done as its key is (PromptOutboxRecord::action), however often it was caught.
-        const bool ends = route && (route->op == "stop" || route->op == "restart" || route->op == "clear" || route->op == "compact");
-        return ends ? sync::PromptFate::Always : sync::PromptFate::Again;
+        // One typed that stops is done as its key is (PromptOutboxRecord::action), however often it was caught.
+        const bool stops = route && (route->op == "stop" || route->op == "restart");
+        return stops ? sync::PromptFate::Always : sync::PromptFate::Again;
     }
     const bool starts = route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
                                                             !route->args[0].empty() && route->args[0] != "clear"));
@@ -8504,9 +8504,8 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
             const auto it = std::find_if(sent.begin(), sent.end(),
                                          [&](const auto& p) { return (by_command ? p.id : p.session) == of; });
             const auto position = r.u64();
-            if (!r.ok() || it == sent.end() || it->slash_position ||
-                position > std::numeric_limits<std::size_t>::max()) return invalid;
-            it->slash_position = static_cast<std::size_t>(position);
+            if (!r.ok() || it == sent.end() || it->slash_position) return invalid;
+            it->slash_position = position;
         }
         mark = r.done() ? 0 : r.u32();
     }

@@ -164,7 +164,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
         if (Status ps = wait_if_out(rt, now_ms); !ps.is_ok()) return ps;
     }
     if (go_on && cfg.account != before && !rt.snap.driver_down) {
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(change.go_on), false, true});
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt::go_on(std::move(change.go_on)));
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             rt.snap.queue.pop_back();
             return ps;

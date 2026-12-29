@@ -1846,6 +1846,47 @@ void test_a_stopped_ais_cut_mail_waits() {
     CHECK(saw_marked_replay(box, from, "MAIL-STOPPED"));
 }
 
+// The person's /stop was with the server that went, twice caught as it was handed over: the next one stops the AI before the
+// mail of its cut turn is given again. A /compact caught twice is not tried a third time: it may be what ends the server.
+void test_a_caught_stop_goes_before_the_cut_mail() {
+    for (const char* typed : {"/stop", "/compact"}) {
+        const bool stop = std::string(typed) == "/stop";
+        Box box("caughtstop", false);
+        if (!box.open_engine()) { CHECK(false); return; }
+        CHECK(box.add_ai("wren"));
+        CHECK(box.add_ai("ivy"));
+        const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+        CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+        CHECK(!mid_of(box.eng->handle_rpc(
+            "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-CUT"})")).empty());
+        box.settle();
+        CHECK(box.count_from(0, "MAIL-CUT") == 1 && box.eng->drivers().session(a)->open_turn != 0);
+        auto& records = box.eng->store();
+        sync::SyncCommand command;
+        command.client_id = "fixture";
+        command.client_epoch = 1;
+        command.cmd_seq = 1;
+        command.name = sync::kCmdSessionSubmitPrompt;
+        std::string id;
+        CHECK(records.transact([&](store::Transaction& tx) {
+            return sync::enqueue_prompt_in_tx(tx, command, {a, typed}, id);
+        }).is_ok());
+        std::optional<sync::PromptOutboxRecord> caught;
+        CHECK(sync::claim_next_queued_prompt(records, caught).is_ok() && caught && caught->request_id == id);
+        CHECK(sync::recover_prompt_outbox(records, {}, nullptr, [](const auto&) { return sync::PromptFate::Again; }).is_ok());
+        CHECK(sync::claim_next_queued_prompt(records, caught).is_ok() && caught && caught->request_id == id);
+        if (!box.restart_server()) { CHECK(false); return; }
+        const auto from = box.host.writes().size();
+        box.settle();
+        CHECK(box.count_from(from, "MAIL-CUT") == (stop ? 0 : 1));
+        CHECK(box.eng->drivers().session(a)->stopped_by_person == stop);
+        CHECK(box.eng->store().list(sync::kKindPromptOutbox, "p/").empty());
+        const auto record = box.eng->store().get(sync::kKindSessionStatus, a);
+        sync::SessionStatusRecord status;
+        CHECK(record && sync::decode_session_status_record(record->value, status) && status.uncertain_dispatch == !stop);
+    }
+}
+
 // A person's prompt that lifts a stop keeps its head start while ACP is still loading.
 void test_resume_prompt_precedes_cut_mail_while_antigravity_loads() {
     constexpr auto mail = "MAIL-BEFORE-ANTIGRAVITY-STOP";
@@ -2086,6 +2127,7 @@ int main() {
     test_unwritten_external_wake_survives(MuseWakeInterruption::MixedParked);
     test_reopening_after_stop_does_not_resume_the_cancelled_turn();
     test_a_stopped_ais_cut_mail_waits();
+    test_a_caught_stop_goes_before_the_cut_mail();
     test_resume_prompt_precedes_cut_mail_while_antigravity_loads();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {

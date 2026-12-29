@@ -245,10 +245,10 @@ public:
     std::vector<std::string> prompt_history(std::uint64_t session_id) const;
     // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
     void observe_prompt();
-    std::size_t prompt_history_position(std::uint64_t session_id) const;
+    std::uint64_t prompt_history_position(std::uint64_t session_id) const;
     // How many of the prompts the window has now stand before it.
-    std::size_t prompts_before(std::uint64_t session_id, std::size_t position) const;
-    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo = {});
+    std::size_t prompts_before(std::uint64_t session_id, std::uint64_t position) const;
+    void remember_slash_submission(std::uint64_t session_id, std::uint64_t position, std::string text, std::string echo = {});
 
     // Core L7 Engine swap handover:
     [[nodiscard]] store::Bytes save_handover() const;
@@ -519,7 +519,7 @@ private:
         std::vector<std::string> prompts;
     };
     struct SlashSubmission {
-        std::size_t position;
+        std::uint64_t position;
         std::string text;
         std::string echo;       // what the conversation shows for it, in its place
     };

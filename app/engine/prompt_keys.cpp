@@ -303,7 +303,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
 
 // One prompt on its way, its bubble shown from here on. Refused here (no server): its words are held again, or, for a
 // command, stay typed; and the window says why.
-bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::optional<std::size_t> slash_position) {
+bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::optional<std::uint64_t> slash_position) {
     if (auto* page = new_page(sid)) {   // its session is on its way: this waits for it (session_life.cpp)
         NewSession::Entered one;
         one.text = std::move(text);

@@ -162,6 +162,13 @@ struct SessionSnapshot {
         std::uint64_t replay_order = 0;
         bool resumes_stopped_session = false;
         bool restored_opener = false;  // mail steered into this person's deferred turn follows its opening prompt
+        bool goes_on = false;   // a wake that has the AI go on: the clear of a goal the person stopped goes before it
+
+        static QueuedPrompt go_on(std::string words) {
+            QueuedPrompt p{std::move(words), false, true};
+            p.goes_on = true;
+            return p;
+        }
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
@@ -1203,7 +1210,7 @@ private:
     void end_refused_driver(Runtime& rt, bool adopt = false);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     Status wait_if_out(Runtime& rt, std::uint64_t now_ms);
-    Status open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms);
+    Status open_go_on(Runtime& rt, std::string words, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.
     Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);

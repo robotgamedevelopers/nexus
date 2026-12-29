@@ -615,7 +615,71 @@ void test_an_unwritten_command_comes_back_as_one() {
     }
 }
 
+// Another session on the account is answered before the reset: the wake it lets go waits for the clear too, over a server's end.
+void test_a_wake_waits_for_the_clear() {
+    for (const bool server_too : {false, true}) {
+        Rig r(Harness::Claude);
+        r.goal("win");
+        r.claude_says("Goal set: win");
+        r.say(kResult);
+        CHECK(r.mgr->blank_slate("1").is_ok());
+        CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
+        CHECK(r.mgr->end_stop_by_person("1", ++r.now).is_ok());
+        r.say(kResult);
+        CHECK(r.count("mail\"") == 1 && r.snap().open_turn == 0 && r.snap().goal_clear_owed && r.count(kGoalClear) == 0);
+        std::uint64_t turn = 1;
+        CHECK(r.mgr->send_automated_wake("1", "go on now", ++r.now, &turn).is_ok());
+        CHECK(turn == 0 && r.count(kGoalClear) == 1 && r.count("go on now") == 0);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().goes_on);
+        if (server_too) {
+            r.mgr->shutdown();
+            CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+            r.mgr->set_admin_authority([](const std::string&) { return true; });
+            const auto& queue = r.snap().queue;
+            CHECK(std::count_if(queue.begin(), queue.end(), [](const auto& q) { return q.goes_on && q.text == "go on now"; }) == 1);
+            for (int i = 0; i < 3 && r.snap().open_turn == 0; ++i) r.poll();
+            CHECK(r.count(kGoalClear) == 2 && r.count("go on now") == 0);
+        }
+        r.claude_says("Goal cleared: win");
+        r.say(kResult);
+        for (int i = 0; i < 3; ++i) {
+            if (r.snap().open_turn != 0) r.say(kResult);
+        }
+        CHECK(!r.snap().goal_clear_owed && r.count("go on now") == 1);
+    }
+}
+
+// Asked for twice, it is told once; and it goes before the mail that waits, as with no clear owed.
+void test_a_wake_that_waits_is_told_once() {
+    Rig r(Harness::Claude);
+    r.goal("win");
+    r.claude_says("Goal set: win");
+    r.say(kResult);
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    r.host.exit_all(0);
+    r.poll();
+    r.mgr->set_admin_authority([](const std::string&) { return false; });      // the admin's driver has no wall to be refused
+    r.mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&, std::vector<int>&) {
+        return Status::refused("no wall yet");
+    });
+    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
+    (void)r.mgr->end_stop_by_person("1", ++r.now);
+    CHECK(r.snap().open_turn == 0 && r.snap().goal_clear_owed && r.count("mail\"") == 0);
+    for (int i = 0; i < 2; ++i) (void)r.mgr->send_automated_wake("1", "go on now", ++r.now, nullptr);
+    const auto& queue = r.snap().queue;
+    CHECK(std::count_if(queue.begin(), queue.end(), [](const auto& q) { return q.goes_on; }) == 1);
+    const auto place = [&](std::string_view text) {
+        return std::find_if(queue.begin(), queue.end(), [&](const auto& q) { return q.text == text; }) - queue.begin();
+    };
+    CHECK(place(kGoalClear) < place("go on now") && place("go on now") < place("mail"));
+    // Mail of a cut turn, given again now, goes before neither.
+    CHECK(r.mgr->submit_bus_prompt("1", "cut mail", BusGive{1, 42, true, 7, true}).is_ok());
+    CHECK(place(kGoalClear) == 0 && place("go on now") == 1 && place("cut mail") == 2 && place("mail") == 3);
+}
+
 int main() {
+    test_a_wake_waits_for_the_clear();
+    test_a_wake_that_waits_is_told_once();
     test_an_unwritten_command_comes_back_as_one();
     test_the_credits_go_on_waits_for_the_clear();
     test_a_go_on_waits_for_the_clear();
