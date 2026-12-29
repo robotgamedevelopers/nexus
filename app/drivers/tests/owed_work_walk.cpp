@@ -81,7 +81,8 @@ int main(int argc, char** argv) {
         const char* turn = s.open_turn == 0 ? "none" : s.open_turn_is_wake ? "w" : s.open_turn_is_peer ? "m" : "p";
         trace.push_back("[op |-> \"" + op + "\", n |-> " + std::to_string(n) + ", alive |-> " + tb(s.driver_alive) +
                         ", drivers |-> " + std::to_string(r.host.running()) + ", turn |-> \"" + turn + "\", kids |-> " +
-                        tb(s.child_count > 0) + ", queue |-> <<" + q + ">>, stopped |-> " + tb(s.stopped_by_person) +
+                        tb(s.child_count > 0) + ", stoppedKids |-> " + tb(s.stopped_children) +
+                        ", queue |-> <<" + q + ">>, stopped |-> " + tb(s.stopped_by_person) +
                         ", fails |-> " + std::to_string(s.failed_starts) + ", held |-> " + tb(s.starts_held) +
                         ", err |-> " + tb(s.last_turn_errored) + ", down |-> " + tb(s.driver_down) + ", refused |-> " + tb(r.mgr->start_is_refused("s")) + "]");
         ++kinds[op];
@@ -117,6 +118,38 @@ int main(int argc, char** argv) {
         r.mgr->shutdown();
         if (!r.start_server(now) || r.snap().driver_alive) return refused_step("shutdown");
         ++reached["idle-restart"];
+        record("shutdown");
+
+        // A fresh turn adds a child while the cancelled group is still reported.
+        if (!r.mgr->submit_prompt("s", "old", nullptr, false, now).is_ok()) return refused_step("person");
+        record("person");
+        if (!r.say(proto::ChildAgents{1, {"old"}, false, {}, {}}, now)) return refused_step("kids");
+        record("kids");
+        if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+        record("stop");
+        done.turn = r.snap().open_turn;
+        done.outcome = proto::Outcome::Stopped;
+        if (!r.say(done, now)) return refused_step("end");
+        record("end");
+        if (!r.mgr->submit_prompt("s", "fresh", nullptr, false, now).is_ok()) return refused_step("person");
+        record("person");
+        if (!r.say(proto::ChildAgents{2, {"old", "fresh"}, false, {}, {}}, now)) return refused_step("freshchild");
+        record("freshchild");
+        done.turn = r.snap().open_turn;
+        done.outcome = proto::Outcome::Ok;
+        if (!r.say(done, now)) return refused_step("end");
+        record("end");
+        if (!r.start_server(now)) return refused_step("restart");
+        record("restart");
+        for (int pass = 0; pass < 2; ++pass) {
+            if (!r.mgr->poll_session("s", 0, now).is_ok()) return refused_step("poll");
+            record("poll");
+        }
+        done.turn = r.snap().open_turn;
+        if (!r.say(done, now)) return refused_step("end");
+        record("end");
+        r.mgr->shutdown();
+        if (!r.start_server(now)) return refused_step("shutdown");
         record("shutdown");
 
         if (!missing_start()) return refused_step("personrefused");
@@ -220,6 +253,8 @@ int main(int argc, char** argv) {
             if (!s.driver_alive || r.mgr->driver_not_ready("s")) continue;
             proto::ChildAgents ca;
             ca.count = s.child_count > 0 ? 0 : 1;
+            // A cancelled group reaching zero cannot wake this tab after a sibling lifted the stop.
+            ca.wake_required = ca.count == 0 && s.stopped_children;
             if (ca.count > 0) ca.labels.push_back("agent");
             if (!r.say(ca, now)) return refused_step("kids");
             record("kids");

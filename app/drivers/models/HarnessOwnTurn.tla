@@ -39,22 +39,24 @@ VARIABLES
     heldRuns,  \* and the last of them has not ended
     quelled,   \* the running own turn was dropped
     stopped,   \* the person has the AI stopped
+    interrupted, \* the current Codex turn was stopped, even if Submit has lifted stopped
     hold,      \* the account waits
     shown,     \* own turns whose words are in the conversation
     dropped,   \* history: own turns dropped because the AI was stopped
     agents,    \* Codex's agents that run
     ended,     \* how many have ended
     results,   \* results kept
+    cancelled, \* Codex ids whose pending results a stop discarded, including agents still running
     gave,      \* results given to the AI
     prompts    \* history: prompts submitted
 
 vars == <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped, agents,
-          ended, results, gave, prompts>>
+          ended, results, gave, cancelled, interrupted, prompts>>
 
 Init ==
     /\ run = "none" /\ mineIn = FALSE /\ n = 0 /\ open = "none" /\ unsent = FALSE /\ endWaits = FALSE /\ queued = 0
-    /\ held = {} /\ heldRuns = FALSE /\ quelled = FALSE /\ stopped = FALSE /\ hold = FALSE
-    /\ shown = {} /\ dropped = {} /\ agents = 0 /\ ended = 0 /\ results = {} /\ gave = {} /\ prompts = 0
+    /\ held = {} /\ heldRuns = FALSE /\ quelled = FALSE /\ stopped = FALSE /\ interrupted = FALSE /\ hold = FALSE
+    /\ shown = {} /\ dropped = {} /\ agents = 0 /\ ended = 0 /\ cancelled = {} /\ results = {} /\ gave = {} /\ prompts = 0
 
 \* A prompt's turn opens, what is held first. rq: the queue after this prompt has left it.
 OpenAs(kind, rq) ==
@@ -87,6 +89,7 @@ Close == IF queued > 0 /\ ~stopped THEN OpenAs("prompt", queued - 1) ELSE Rest(r
 
 \* The person's prompt: it ends a stop, and waits while a turn is open.
 Submit ==
+    /\ UNCHANGED <<cancelled, interrupted>>
     /\ prompts < MaxPrompts /\ prompts' = prompts + 1 /\ stopped' = FALSE
     /\ hold' = (hold /\ (open # "none" \/ held = {}))  \* what is held is shown in the turn that opens
     /\ UNCHANGED <<run, n, endWaits, agents, ended>>
@@ -99,10 +102,15 @@ Submit ==
 Stop ==
     /\ ~stopped /\ ~unsent /\ ~mineIn
     /\ stopped' = TRUE /\ queued' = 0
+    /\ interrupted' = (Harness = "codex" /\ run \in {"mine", "joined"})
     /\ dropped' = dropped \cup held /\ held' = {} /\ heldRuns' = FALSE /\ quelled' = (quelled \/ heldRuns)
-    /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, hold, shown, agents, ended, results, gave, prompts>>
+    \* The walk numbers fresh agents in start order and finishes them FIFO.
+    /\ cancelled' = cancelled \cup results \cup ((ended + 1)..(ended + agents))
+    /\ results' = {}
+    /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, hold, shown, agents, ended, gave, prompts>>
 
 OwnBegins ==
+    /\ UNCHANGED <<cancelled, interrupted>>
     /\ run = "none" /\ ~mineIn /\ open = "none" /\ n < MaxOwn
     /\ run' = "own" /\ n' = n + 1
     /\ UNCHANGED <<mineIn, unsent, endWaits, queued, stopped, hold, agents, ended, results, gave, prompts>>
@@ -114,6 +122,7 @@ OwnBegins ==
        ELSE open' = "wake" /\ shown' = shown \cup {n + 1} /\ UNCHANGED <<held, heldRuns, quelled, dropped>>
 
 OwnEnds ==
+    /\ UNCHANGED <<cancelled, interrupted>>
     /\ run = "own" /\ run' = "none"
     /\ UNCHANGED <<n, stopped, hold, agents, ended, prompts>>
     /\ IF quelled
@@ -132,6 +141,7 @@ OwnEnds ==
 
 \* The harness begins the prompt and says so.
 MineBegins ==
+    /\ UNCHANGED <<cancelled, interrupted>>
     /\ mineIn /\ (run = "none" \/ (run = "own" /\ Harness = "codex"))
     /\ run' = (IF run = "own" THEN "joined" ELSE "mine")
     /\ mineIn' = FALSE /\ endWaits' = FALSE
@@ -139,12 +149,14 @@ MineBegins ==
                    gave, prompts>>
 
 MineEnds ==
+    /\ interrupted' = FALSE /\ UNCHANGED cancelled
     /\ run \in {"mine", "joined"} /\ run' = "none" /\ hold' = FALSE
     /\ UNCHANGED <<n, endWaits, stopped, agents, ended, prompts>>
     /\ Close
 
 \* The harness refuses the prompt: the account must wait. The turn has failed.
 MineRefused ==
+    /\ UNCHANGED <<cancelled, interrupted>>
     /\ mineIn /\ run = "none"
     /\ hold' = TRUE /\ endWaits' = FALSE
     /\ UNCHANGED <<run, n, stopped, agents, ended, prompts>>
@@ -153,24 +165,31 @@ MineRefused ==
             /\ UNCHANGED <<unsent, queued, held, heldRuns, quelled, shown, dropped, results, gave>>
 
 HoldEnds ==
+    /\ UNCHANGED <<cancelled, interrupted>>
     /\ hold /\ hold' = FALSE
     /\ UNCHANGED <<run, n, endWaits, stopped, agents, ended, prompts>>
     /\ IF open = "none" THEN Rest(results, agents)
        ELSE UNCHANGED <<open, unsent, mineIn, queued, held, heldRuns, quelled, shown, dropped, results, gave>>
 
 AgentStarts ==
+    \* A running report from the interrupted parent can first identify a child after Stop.
+    /\ UNCHANGED interrupted
+    /\ cancelled' = (IF interrupted THEN cancelled \cup {ended + agents + 1} ELSE cancelled)
     /\ Harness = "codex" /\ run \in {"mine", "joined"} /\ agents + ended < MaxAgents
     /\ agents' = agents + 1 /\ hold' = FALSE  \* the AI is at work
     /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, shown, dropped,
                    ended, results, gave, prompts>>
 
 AgentEnds ==
+    /\ UNCHANGED <<cancelled, interrupted>>
     /\ agents > 0 /\ agents' = agents - 1 /\ ended' = ended + 1
     /\ hold' = (hold /\ (open = "none" \/ agents = 1))  \* others still at work in an open turn
     /\ UNCHANGED <<run, n, endWaits, stopped, prompts>>
-    /\ IF open = "none" /\ run # "own" THEN Rest(results \cup {ended + 1}, agents - 1)
-       ELSE /\ results' = results \cup {ended + 1}
-            /\ UNCHANGED <<open, unsent, mineIn, queued, held, heldRuns, quelled, shown, dropped, gave>>
+    /\ LET discard == (ended + 1) \in cancelled /\ (Fault # "stoppedresult" \/ stopped)
+           kept == IF discard THEN results ELSE results \cup {ended + 1}
+       IN IF open = "none" /\ run # "own" THEN Rest(kept, agents - 1)
+          ELSE /\ results' = kept
+               /\ UNCHANGED <<open, unsent, mineIn, queued, held, heldRuns, quelled, shown, dropped, gave>>
 
 Next == \/ Submit \/ Stop \/ OwnBegins \/ OwnEnds \/ MineBegins \/ MineEnds \/ MineRefused \/ HoldEnds \/ AgentStarts
         \/ AgentEnds
@@ -178,13 +197,18 @@ Next == \/ Submit \/ Stop \/ OwnBegins \/ OwnEnds \/ MineBegins \/ MineEnds \/ M
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
+    /\ (interrupted => (Harness = "codex" /\ run \in {"mine", "joined"}))
+    /\ cancelled \subseteq 1..(ended + agents)
     /\ run \in {"none", "mine", "own", "joined"} /\ open \in {"none", "prompt", "wake"}
     /\ held \subseteq 1..MaxOwn /\ shown \subseteq 1..MaxOwn /\ dropped \subseteq 1..MaxOwn
 
 NothingLost == 1..n \subseteq (shown \cup held \cup dropped)
 ShownOnce == shown \cap (held \cup dropped) = {}
-\* Every result is kept or given, never both.
-ResultsKept == 1..ended \subseteq (results \cup gave) /\ results \cap gave = {}
+\* Every completion is accounted for exactly once, including discarded results.
+ResultsKept == /\ (1..ended) = (results \cup gave \cup (cancelled \cap (1..ended)))
+               /\ results \cap gave = {}
+StoppedResult == /\ cancelled \cap (results \cup gave) = {}
+                 /\ (interrupted => ((ended + 1)..(ended + agents)) \subseteq cancelled)
 \* At rest nothing for the AI waits but for a stop, a hold or an agent that runs.
 ResultsWake == open = "none" /\ results # {} => agents > 0 \/ stopped \/ hold
 \* An open turn has its prompt on the way or the harness at work on it.

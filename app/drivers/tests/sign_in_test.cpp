@@ -519,6 +519,45 @@ void cut_turn_gets_one_go_on_after_sign_in() {
     CHECK(r.s("s1").open_turn != 0);
 }
 
+// Signing back in may clear an account hold. It must not resume a turn
+// cancelled by /stop, even if a sibling tab has already lifted that stop.
+void stop_cancels_pending_login_recovery() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    REQUIRE(r.mgr->owes_go_on("s1"));
+    REQUIRE(r.mgr->blank_slate("s1").is_ok());
+    REQUIRE(r.mgr->end_stop_by_person("s1", 1300).is_ok());
+    CHECK(r.s("s1").sign_in_held);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 2000);
+    r.poll("s1", 6100);
+    r.poll("s1", 62000);
+    CHECK(r.host.wrote(kGoOn) == 0 && r.s("s1").next_turn == 2);
+    CHECK(!r.mgr->owes_go_on("s1") && !r.s("s1").sign_in_held);
+}
+
+void late_login_failure_does_not_revive_stopped_turn() {
+    for (auto code : {proto::ErrorCode::NoCredential, proto::ErrorCode::Unreachable}) {
+        Rig r;
+        r.add("s1", "ada", "acct-a");
+        REQUIRE(r.person("s1", "cancel me", 1000) == 1);
+        REQUIRE(r.mgr->blank_slate("s1").is_ok());
+        REQUIRE(r.mgr->end_stop_by_person("s1", 1050).is_ok());
+        r.error("s1", code, 1, 1100);
+        r.done("s1", 1, proto::Outcome::Error, 1200);
+        if (code == proto::ErrorCode::NoCredential) {
+            CHECK(r.s("s1").sign_in_held);
+            (void)r.mgr->clear_account_sign_in_hold("acct-a", 2000);
+        } else {
+            CHECK(r.mgr->login_reach_state("s1") == "cut");
+        }
+        r.poll("s1", 6100);
+        r.poll("s1", 62000);
+        CHECK(r.host.wrote(kGoOn) == 0 && r.s("s1").next_turn == 2);
+        CHECK(!r.mgr->owes_go_on("s1") && r.mgr->login_reach_state("s1") == "ok");
+    }
+}
+
 // supervisor.cpp:2451-2452 (a turn opening for anything else settles what was owed, so the "go on" is dropped).
 // v1 test: supervisor_test.cpp:2911-2914 (the person's prompt while a recovery is owed settles it: !owed).
 void waiting_prompt_settles_the_go_on() {
@@ -1945,6 +1984,8 @@ const Case kCases[] = {
     {"exactly_one_waiting_prompt_after_sign_in", exactly_one_waiting_prompt_after_sign_in},
     {"sign_in_with_nothing_waiting_starts_nothing", sign_in_with_nothing_waiting_starts_nothing},
     {"cut_turn_gets_one_go_on_after_sign_in", cut_turn_gets_one_go_on_after_sign_in},
+    {"stop_cancels_pending_login_recovery", stop_cancels_pending_login_recovery},
+    {"late_login_failure_does_not_revive_stopped_turn", late_login_failure_does_not_revive_stopped_turn},
     {"waiting_prompt_settles_the_go_on", waiting_prompt_settles_the_go_on},
     {"output_never_lifts_the_account_hold", output_never_lifts_the_account_hold},
     {"restart_forgets_the_hold", restart_forgets_the_hold},
