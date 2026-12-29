@@ -1,6 +1,8 @@
 #include "grok_batches.h"
 
+#include "rooms.h"
 #include "sessions.h"
+#include "startup_text.h"
 
 #include <algorithm>
 #include <set>
