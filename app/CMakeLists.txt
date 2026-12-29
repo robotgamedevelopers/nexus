@@ -1944,6 +1944,7 @@ if(NEXUS_UNIFIED_ENGINE)
         foreach(name
                 parity_item05b_account_switch_notice
                 parity_item11_walled_sandbox
+                parity_item12_cairn_roadmap_helpers
                 parity_item14a_reserve_config_tools
                 parity_item14b_bus_start_restart
                 parity_item21_secrets_daily)
