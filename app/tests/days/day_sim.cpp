@@ -175,6 +175,7 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     cfg.local_roster_window = true;
     day_options(cfg);
 #ifdef TOOL_DAY
+    cfg.build_id = "tool-day";
     cfg.app_dir = (state / "build").string();
     cfg.nova_bin_dir = (state / "bin").string();
     cfg.project_shell_path = cfg.nova_bin_dir;
