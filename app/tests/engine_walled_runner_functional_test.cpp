@@ -6,6 +6,7 @@
 //  5. Mid-run `cancel_job(job_id)` with a live walled child + grandchild: group killed (`ESRCH`) + 1 cancelled reply.
 //  6. Mid-run `on_async_connection_closed(conn_id)` with a live walled child + grandchild: group killed (`ESRCH`),
 //     `0` replies delivered, and `has_active_async_work()` drains cleanly to `false`.
+#include "app/drivers/wall_spec.h"
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/engine/walled_runner.h"
@@ -694,6 +695,7 @@ void run_functional_suite() {
                 if (fd >= 3) ::close(fd);
             }
         };
+        bool all_start = true;
         for (const auto kind : {drv::Harness::Claude, drv::Harness::Codex, drv::Harness::Antigravity, drv::Harness::Grok,
                                 drv::Harness::Muse}) {
             const std::string name(drv::harness_name(kind));
@@ -710,6 +712,14 @@ void run_functional_suite() {
             dc.project_dir = project.string();
             drv::HarnessLaunchOptions lo;
             lo.wall.admin = false;
+            if (drv::uses_project_shell(kind)) {
+                const fs::path room = own / "room";
+                for (const fs::path& d : {room, own / "tmp"}) {
+                    fs::create_directories(d, ec);
+                    CHECK_F(::chmod(d.c_str(), 0700) == 0);
+                }
+                lo.wall.cwd = fs::canonical(room).string();
+            }
             const auto start = [&](const char* what) {
                 std::vector<std::string> argv = {"/bin/echo", "driver-ok"};
                 std::vector<int> fds;
@@ -718,7 +728,7 @@ void run_functional_suite() {
                 if (!st.is_ok()) std::fprintf(stderr, "9 %s, %s: %s\n", name.c_str(), what, st.message().c_str());
                 return st.is_ok();
             };
-            CHECK_F(start("start"));
+            all_start = start("start") && all_start;
 
             const fs::path stage = own / "login-stage";
             fs::create_directories(stage, ec);
@@ -734,7 +744,7 @@ void run_functional_suite() {
             const auto signed_in = enforcer.wrap_login(login, login_argv, login_fds);
             close_all(login_fds);
             if (!signed_in.is_ok()) std::fprintf(stderr, "9 %s, sign-in: %s\n", name.c_str(), signed_in.message().c_str());
-            CHECK_F(signed_in.is_ok());
+            all_start = signed_in.is_ok() && all_start;
             fs::remove_all(stage, ec);
 
             // The floor stays: its own home that holds such a place does not start.
@@ -743,6 +753,8 @@ void run_functional_suite() {
             CHECK_F(!start("a credential place in its own home"));
             fs::remove_all(own / ".aws", ec);
         }
+
+        CHECK_F(all_start);
 
         const fs::path agy = state / "harness" / "antigravity" / "emma";
         const fs::path answers = agy / ".gemini" / "antigravity-cli" / "brain" / "one";
