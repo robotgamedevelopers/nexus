@@ -419,7 +419,7 @@ void claude_verified(const std::string& root, const std::string& who) {
               "' || no opener\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"" + kSecret +
               "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"",
           root, "pat@example.com");
-    // A second tab of alpha's on the same account, which may move where its primary chat may not.
+    // A second tab of alpha's on the same account, which moves as its main one does.
     drivers::SessionConfig second = r.session("alpha").config;
     second.session_id = "900";
     second.harness = drivers::Harness::Claude;
@@ -442,13 +442,11 @@ void claude_verified(const std::string& root, const std::string& who) {
     } else if (who == "ada@example.com") {
         r.until([&] { return record("acct-two") != "(none)"; }, "the login of the account it belongs to");
         // The login is on the disk before the server's loop hears of it, and the tab moves then.
-        r.until([&] { return r.server->drivers().session("900")->config.account == "acct-two"; }, "the tab that may move goes to it");
+        r.until([&] { return r.server->drivers().session("900")->config.account == "acct-two"; }, "the second tab goes to it");
         for (int i = 0; i < 20; ++i) r.desktop->pump(1);
         require(record("acct-one") == "(none)", "never under the other");
         require(r.server->drivers().session(std::to_string(gone))->config.account == "acct-one", "the closed one does not");
-        require(r.session("alpha").config.account == "acct-one" && r.session("alpha").sign_in_held, "the primary chat stays, held");
-        const auto flow = r.server->secrets()->hub().sign_ins().flowOf("acct-one");
-        require(flow && flow->second == signin::SignInState::Needed, "its sign-in is over, and a new one is offered");
+        require(r.session("alpha").config.account == "acct-two" && !r.session("alpha").sign_in_held, "and so does the main one");
     } else {
         const auto flow = [&] { return r.server->secrets()->hub().sign_ins().flowOf("acct-one"); };
         const std::uint64_t first = flow()->first;

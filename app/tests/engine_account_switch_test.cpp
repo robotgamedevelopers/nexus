@@ -123,6 +123,7 @@ struct Server {
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto st = eng->open();
         CHECK_MSG(st.ok(), st.what);
+        (void)eng->tick_bus();      // the first says who is signed in; then these are
         for (const char* account : {"one", "two", "sun", "moon", "others"}) eng->secrets()->hub().report_signed_in(account, true);
     }
     std::string tab_of(const std::string& ai) {

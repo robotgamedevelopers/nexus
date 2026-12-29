@@ -2921,10 +2921,13 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!adopt) {
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
     }
+    // The driver of the account it left may still store a login it renewed, and that account may be this one again: the
+    // prompt waits until it has gone (start_owed_work).
+    const bool old_ends = !adopt && account_driver_ends(rt);
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     // One that runs and may not start any more (tab_start.h) gets no other turn: start_driver stops it and says why.
-    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key ||
-        start_refused(rt.snap.config) || owes_unread_definition(rt)) {
+    if (!old_ends && (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key ||
+        start_refused(rt.snap.config) || owes_unread_definition(rt))) {
         // The harness's own turn is gone with the driver that ran it: there is nothing to adopt in a fresh one.
         if (adopt) return Status::refused("the harness's own turn ended with its driver");
         // After kMaxFailedStarts in a row nothing starts it until a prompt (submit_prompt) tries again.
@@ -2940,7 +2943,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const bool timer_only = give ? !give->contains_mail : queued && queued->timer_only;
     const std::uint64_t attempt = give ? (give->contains_mail ? give->attempt : 0) : (queued ? queued->give : 0);
     const auto replay_order = give ? give->replay_order : (queued ? queued->replay_order : 0);
-    if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
+    if (old_ends || rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
         if (give && give->must_write_now) return Status::refused(std::string(kSplitBeforeQueue));
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
@@ -2960,6 +2963,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (turn_out) *turn_out = 0;
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) rt.snap.queue.erase(inserted);
+        else if (old_ends) start_what_waits(rt);
         return ps;
     }
 
@@ -3250,6 +3254,10 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         settle_take(rt);
         // What waits goes first; then a held wake, when nothing holds it any more (v1 Supervisor::tick).
         if (rt.snap.queue.empty()) return send_held_wake(rt, effective_now);
+        if (account_driver_ends(rt)) {
+            start_what_waits(rt);
+            return Status::ok();
+        }
         if (rt.closing_since_ms || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held ||
             rt.snap.starts_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
@@ -5463,6 +5471,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 
 void DriverSessionManager::end_for_account_change(Runtime& rt) {
     if (!rt.proc) return;
+    rt.left_account = true;
     const bool agents = rt.snap.child_count > 0;
     park_stopped_driver(rt, last_now_ms_, /*graceful=*/true);
     rt.started_key.clear();

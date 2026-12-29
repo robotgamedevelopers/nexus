@@ -78,6 +78,14 @@ std::string tab_start_refusal(const LaunchRoster& roster, const drivers::Session
             return session + " has a " + harness + " home whose account could not be confirmed from the incomplete "
                    "roster, so the prompt was not sent.";
         }
+        // Whoever set the home: a driver never works on another account's login (home_of_account).
+        const std::string own = home_of_account(roster.state_dir, roster, tab.harness, tab.ai_name, tab.account);
+        const bool servers = tab.account_home.rfind(roster.state_dir + "/harness/", 0) == 0 ||
+                             tab.account_home.rfind(roster.state_dir + "/harness-accounts/", 0) == 0;
+        if (!roster.state_dir.empty() && servers && tab.account_home != own) {
+            return session + " runs on the account " + tab.account + ", and its " + harness + " home is another account's, so the "
+                   "prompt was not sent.";
+        }
     }
     return {};
 }

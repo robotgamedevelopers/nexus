@@ -30,6 +30,7 @@ struct LaunchRoster {
     std::map<std::string, std::string> programs;      // the drivers file: a harness's program; none at all: no such file
     std::map<std::string, std::string> home_account;  // home_key(): the account whose home is <state>/harness/<harness>/<AI>
     std::set<std::string> unconfirmed_homes;           // existing homes without a binding in an incomplete roster
+    std::string state_dir;      // the server's own, whole; empty: homes are not judged
     std::string machine;
     std::string host_name;
     bool incomplete = false;    // an AI or an instance that is not here is unknown, and nothing is started on what it was
