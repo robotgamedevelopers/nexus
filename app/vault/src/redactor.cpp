@@ -319,8 +319,31 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         for (std::size_t i = 0; i < raw.size(); ++i) {
             const auto ch = static_cast<unsigned char>(raw[i]);
             if (!is_token_char(ch)) {
-                carried.assign(kept);
-                carried.append(raw.data() + i, raw.size() - i);
+                // A held prefix is emitted only when the bytes that follow still begin a needle.
+                const std::string_view follows(raw.data() + i, raw.size() - i);
+                bool keep = false;
+                for (const auto& rule : tbl->rules) {
+                    const std::string& needle = rule.needle;
+                    if (needle.size() < 2) continue;
+                    const std::size_t avail = kept.size() + follows.size();
+                    const std::size_t k = std::min(needle.size(), avail);
+                    bool matched = k > 0;
+                    for (std::size_t n = 0; matched && n < k; ++n) {
+                        const char c = n < kept.size() ? kept[n] : follows[n - kept.size()];
+                        if (c != needle[n]) matched = false;
+                    }
+                    if (matched) {
+                        keep = true;
+                        break;
+                    }
+                }
+                if (keep) {
+                    carried.assign(kept);
+                    carried.append(follows.data(), follows.size());
+                } else {
+                    wipe_str(kept);
+                    carried.assign(follows.data(), follows.size());
+                }
                 wipe_str(swallow_hold_);
                 return false;
             }

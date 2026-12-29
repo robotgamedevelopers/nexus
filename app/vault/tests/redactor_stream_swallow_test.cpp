@@ -73,5 +73,24 @@ int main() {
         CHECK(!contains(out, "YYYYYY"));
         CHECK(contains(out, "\n"));
     }
+    // A long credential ending on a secret's first letter, then a new line.
+    {
+        Redactor pw;
+        pw.add_secret_view("PW", "p@ss:word1");
+        const std::string tok = std::string(16399, 'C') + "p";
+        const std::string out = stream(pw, {"Bearer " + tok, "\nnext\n"});
+        CHECK(!contains(out, "p\n"));
+        CHECK(contains(out, "[REDACTED:TOKEN]"));
+        CHECK(contains(out, "\nnext\n"));
+    }
+    // The same letter, when the secret really follows, stays hidden with it.
+    {
+        Redactor pw;
+        pw.add_secret_view("PW", "p@ss:word1");
+        const std::string out = stream(pw, {std::string(16399, 'F') + "p", "@ss:word1\n"});
+        CHECK(!contains(out, "p@ss:w"));
+        CHECK(!contains(out, "@ss:wo"));
+        CHECK(contains(out, "\n"));
+    }
     return check::finish("redactor_stream_swallow_test");
 }
