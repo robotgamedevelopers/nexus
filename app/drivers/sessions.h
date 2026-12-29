@@ -155,8 +155,8 @@ struct SessionSnapshot {
     // An already shown person's prompt held behind Claude's own turn or Muse's model change.
     // At the first write boundary only its turn number remains, never an exact retry.
     std::optional<QueuedPrompt> deferred_person_prompt;
-    // An accepted self timer stays here until its first prompt frame is attempted.
-    std::optional<QueuedPrompt> deferred_timer_prompt;
+    // An accepted self timer or queue-owned peer prompt without a bus attempt waits here before its first write.
+    std::optional<QueuedPrompt> deferred_bus_prompt;
     std::uint64_t deferred_write_turn = 0;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
     std::uint64_t opening_give = 0; // which of the turn's attempts opened it, if any
@@ -807,7 +807,7 @@ private:
         std::uint64_t deferred_write_at_read = 0;
         bool read_predates_prompt() const {
             // A refused intent can leave the released frame waiting for another poll.
-            return snap.deferred_person_prompt.has_value() || snap.deferred_timer_prompt.has_value() ||
+            return snap.deferred_person_prompt.has_value() || snap.deferred_bus_prompt.has_value() ||
                    (snap.open_turn != 0 && snap.deferred_write_turn == snap.open_turn &&
                     deferred_write_at_read != snap.open_turn);
         }
@@ -949,7 +949,7 @@ private:
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     bool requeue_deferred_person_prompt(Runtime& rt);
-    bool requeue_deferred_timer_prompt(Runtime& rt);
+    bool requeue_deferred_bus_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.
     static void give_back_unsent_peer(std::string text, std::uint64_t give,
                                       std::deque<SessionSnapshot::QueuedPrompt>& queue, std::uint64_t order);
