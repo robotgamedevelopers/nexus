@@ -1075,9 +1075,7 @@ public:
     void link_again();      // there is a new link: the window's sync says hello on it
     void route_input(const core::interface::Input& input);
     // A paste or a drop, files then an image then text (prompt_file.h). `image` is closed when its read ends.
-    // `source` is kept until that drop's reads end.
-    void take_clipboard(const core::interface::Input& input, core::platform::Handle image,
-                        PromptDropSource source = {});
+    void take_clipboard(const core::interface::Input& input, core::platform::Handle image);
     // A paste of files or a picture reaches the prompt only while the prompt has the keyboard.
     // A drop reaches it while that prompt is showing and no card covers it.
     bool prompt_accepts_attachments(const core::interface::Input& input) const;
@@ -1088,6 +1086,8 @@ public:
     bool prompt_file_reserved_for_test(std::uint64_t load, std::uint64_t& size) const;
     // The four readers. Empty until a file is queued on that path. A test may hold this across the engine's end.
     std::shared_ptr<PromptFilePool> prompt_file_readers();
+    // A long paste, as pasted.txt above the prompt; past the 128 MiB, as a file that failed for it.
+    void attach_pasted_text(std::uint64_t session, const std::string& text);
     // Whether what is attached is more than the next window would be given, or still loads: an update waits for it.
     bool holds_an_update() const;
     // What core is told of that, once for each change (core/interface/interface.h kWindowHoldsChannel).
@@ -1265,6 +1265,9 @@ private:
     void drop_loading_prompt_files();
     void prompt_file_note(std::uint64_t session, const std::string& text);
     std::uint64_t staged_attachment_bytes() const;
+    void each_attached(const std::function<void(std::uint64_t, const std::vector<window::QuotedImageRef>&)>& with) const;
+    void drop_text(const core::interface::Input& input);
+    bool update_hold_told_ = false;
     void queue_prompt_file(PromptFileJob job);
     void fail_prompt_file_job(const PromptFileJob& job);
     bool prompt_files_are_manual() const;

@@ -17,10 +17,6 @@ namespace nexus::app::window {
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
 inline constexpr std::uint16_t kHandoverVersion = 8u;
-// The most of images and files a handover has: half of its one message (core/interface/interface.h kMaxFrameBytes, 16 MB).
-inline constexpr std::size_t kHandoverImageBytes = std::size_t(8) << 20;
-// The most images one prompt has in a handover: one with more is refused whole.
-inline constexpr std::uint32_t kHandoverImages = 128u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -2148,7 +2144,8 @@ store::Bytes WindowShell::save_handover() const {
     st.tabs = tabs_.tabs();
     st.closed_tabs = tabs_.undo_tabs();
     // The window that comes next has the files too, as v1's drawing code had when it was replaced in a window that went on
-    // (src/client_reload.h); where they are more than a handover takes, the words alone go.
+    // (src/client_reload.h); where they are more than a handover takes, the words alone go: an update waits for that not to be
+    // (UnifiedWindowEngine::holds_an_update), and the person's own /restart does not.
     st.session_drafts = drafts_;
     std::size_t image_bytes = 0;
     bool fits = true;
@@ -2201,6 +2198,8 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         if (it->second == TabMenuKind::SessionMenu) it = tab_menus_.erase(it);
         else ++it;
     }
+    for (auto& [session, draft] : st.session_drafts)
+        for (auto& image : draft.quoted_images) take_as_file(image);
     restore_composer_drafts(std::move(st.session_drafts));
     selections_ = std::move(st.session_selections);
     find_query_ = std::move(st.find_query);

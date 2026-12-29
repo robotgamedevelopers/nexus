@@ -40,14 +40,20 @@ constexpr char kSizeSentence[] = "Paste individual files up to 32 MiB each.";
 constexpr char kBudgetSentence[] = "Attachments support 128 MiB staged at once: send or remove some first.";
 // How long a stat may be missing before a later file is admitted ahead of it. Frame time, not a wall clock.
 constexpr double kStatPassSec = 1.0;
+constexpr std::uint64_t kHoldChannelId = 0x4e584844;     // "NXHD"
 constexpr char kImageSentence[] = "The clipboard image could not be read within the 32 MiB limit.";
 constexpr char kClipboardFailed[] = "Could not read the clipboard.";
 constexpr char kBadName[] = "Cannot attach a file with this filename.";
 constexpr char kPngSignature[] = "\x89PNG\r\n\x1a\n";
 
 std::string last_component(std::string_view path) {
-    while (!path.empty() && (path.back() == '/' || path.back() == '\\')) path.remove_suffix(1);
-    const auto cut = path.find_last_of("/\\");
+#if defined(_WIN32)
+    constexpr std::string_view kSeparators = "/\\";
+#else
+    constexpr std::string_view kSeparators = "/";       // a backslash is of the name, which is then refused, as in v1
+#endif
+    while (!path.empty() && kSeparators.find(path.back()) != path.npos) path.remove_suffix(1);
+    const auto cut = path.find_last_of(kSeparators);
     if (cut != std::string_view::npos) path.remove_prefix(cut + 1);
     return std::string(path);
 }
@@ -57,94 +63,11 @@ std::string could_not_read(const std::string& name) {
            " from the clipboard. Check that it is still there and readable, and paste it again.";
 }
 
-bool read_source(const PromptDropBody& body, const std::string& name, std::string& out, std::string& error) {
-    out.clear();
-    if (body.directory || (body.known_size && body.size > kMaxAttachmentBytes)) {
-        error = kSizeSentence;
-        return false;
-    }
-    if (body.fd < 0 || !body.known_size || body.size > kMaxAttachmentBytes) {
-        error = could_not_read(name);
-        return false;
-    }
-    if (body.size == 0) {
-        out.clear();
-        return true;
-    }
-    const auto n = static_cast<std::size_t>(body.size);
-    std::string bytes(n, '\0');
-    std::size_t filled = 0;
-#if defined(_WIN32)
-    const auto handle = reinterpret_cast<HANDLE>(body.fd);
-    if (::SetFilePointer(handle, 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER &&
-        ::GetLastError() != NO_ERROR) {
-        error = could_not_read(name);
-        return false;
-    }
-    while (filled < n) {
-        DWORD got = 0;
-        const DWORD want = static_cast<DWORD>(std::min<std::size_t>(n - filled, 1u << 20));
-        if (!::ReadFile(handle, bytes.data() + filled, want, &got, nullptr) || got == 0) {
-            error = could_not_read(name);
-            return false;
-        }
-        filled += got;
-    }
-    char extra = 0;
-    DWORD more = 0;
-    if (::ReadFile(handle, &extra, 1, &more, nullptr) && more > 0) {
-        error = could_not_read(name);
-        return false;
-    }
-#else
-    while (filled < n) {
-        const ssize_t got = ::pread(static_cast<int>(body.fd), bytes.data() + filled, n - filled,
-                                    static_cast<off_t>(filled));
-        if (got < 0) {
-            if (errno == EINTR) continue;
-            error = could_not_read(name);
-            return false;
-        }
-        if (got == 0) {
-            error = could_not_read(name);
-            return false;
-        }
-        filled += static_cast<std::size_t>(got);
-    }
-    char extra = 0;
-    for (;;) {
-        const ssize_t more = ::pread(static_cast<int>(body.fd), &extra, 1, static_cast<off_t>(n));
-        if (more < 0) {
-            if (errno == EINTR) continue;
-            error = could_not_read(name);
-            return false;
-        }
-        if (more > 0) {
-            error = could_not_read(name);
-            return false;
-        }
-        break;
-    }
-#endif
-    out = std::move(bytes);
-    return true;
-}
-
 PromptFileNote stat_prompt_file(const PromptFileJob& job) {
     PromptFileNote note;
     note.work = PromptFileWork::Stat;
     note.load = job.load;
     note.order = job.order;
-    const bool from_source = job.source.body && job.source.body->path == job.path;
-    if (from_source && job.source.body->directory) {
-        note.directory = true;
-        return note;
-    }
-    if (from_source && job.source.body->fd >= 0 && job.source.body->known_size) {
-        note.known = true;
-        note.size = job.source.body->size;
-        return note;
-    }
     if (core::platform::directory_exists(job.path)) {
         note.directory = true;
         return note;
@@ -270,17 +193,6 @@ PromptFileNote read_prompt_file(PromptFileJob job) {
         return note;
     }
 
-    const bool from_source = job.source.body && job.source.body->path == job.path;
-    if (from_source && job.source.body->fd >= 0 && job.source.body->known_size && !job.source.body->directory) {
-        std::string bytes;
-        std::string error;
-        if (!read_source(*job.source.body, job.name, bytes, error)) {
-            note.error = std::move(error);
-            return note;
-        }
-        note.bytes.assign(bytes.begin(), bytes.end());
-        return note;
-    }
     std::string bytes;
     std::string error;
     if (!read_followed_file(job.path, job.name, job.admitted_size, bytes, error)) {
@@ -305,54 +217,6 @@ bool prompt_file_read_admitted(const std::string& path, const std::string& name,
 }
 
 
-PromptDropBody::~PromptDropBody() {
-#if defined(_WIN32)
-    if (fd != -1) ::CloseHandle(reinterpret_cast<HANDLE>(fd));
-#else
-    if (fd >= 0) ::close(static_cast<int>(fd));
-#endif
-}
-
-PromptDropSource::PromptDropSource(std::string path) {
-    auto held = std::make_shared<PromptDropBody>();
-    held->path = std::move(path);
-#if defined(_WIN32)
-    const HANDLE handle = ::CreateFileA(held->path.c_str(), GENERIC_READ,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle != INVALID_HANDLE_VALUE) {
-        held->fd = reinterpret_cast<std::intptr_t>(handle);
-        BY_HANDLE_FILE_INFORMATION info{};
-        if (::GetFileInformationByHandle(handle, &info)) {
-            if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                held->directory = true;
-            } else {
-                ULARGE_INTEGER sized;
-                sized.LowPart = info.nFileSizeLow;
-                sized.HighPart = info.nFileSizeHigh;
-                held->known_size = true;
-                held->size = sized.QuadPart;
-            }
-        }
-    }
-#else
-    const int opened = ::open(held->path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (opened >= 0) {
-        held->fd = opened;
-        struct stat st {};
-        if (::fstat(opened, &st) == 0) {
-            if (S_ISDIR(st.st_mode)) {
-                held->directory = true;
-            } else if (S_ISREG(st.st_mode) && st.st_size >= 0) {
-                held->known_size = true;
-                held->size = static_cast<std::uint64_t>(st.st_size);
-            }
-        }
-    }
-#endif
-    body = std::move(held);
-}
-
 PromptFileSlot& UnifiedWindowEngine::prompt_file_slot() {
     if (!prompt_files_) prompt_files_ = std::make_unique<PromptFileSlot>();
     return *prompt_files_;
@@ -368,20 +232,31 @@ void UnifiedWindowEngine::prompt_file_note(std::uint64_t session, const std::str
 // way (v1.0.80 src/attachments.cpp staged). The window's thread only.
 std::uint64_t UnifiedWindowEngine::staged_attachment_bytes() const {
     std::uint64_t total = 0;
-    const auto count = [&](const std::vector<window::QuotedImageRef>& images) {
+    each_attached([&](std::uint64_t, const std::vector<window::QuotedImageRef>& images) {
         for (const auto& image : images) total += window::quoted_bytes(image).size();
-    };
-    for (const auto& [session, draft] : shell_.composer_drafts()) count(draft.quoted_images);
-    for (const auto& [session, upload] : draft_uploads_) count(upload.images);
-    for (const auto& [session, waiting] : after_uploads_)
-        for (const auto& next : waiting)
-            if (next.upload) count(next.upload->images);
-    for (const auto& made : new_sessions_)
-        for (const auto& one : made.entered)
-            if (one.files) count(one.files->quoted_images);
+    });
     if (prompt_files_)
         for (const auto& [load, size] : prompt_files_->reserved) total += size;
     return total;
+}
+
+// Every image and file that waits in a prompt or is of a message not sent yet, by the session whose prompt has it when the
+// window ends (kept_drafts).
+void UnifiedWindowEngine::each_attached(
+    const std::function<void(std::uint64_t, const std::vector<window::QuotedImageRef>&)>& with) const {
+    const auto home = [&](std::uint64_t session) {
+        const auto* page = new_page(session);
+        return page != nullptr && page->asked_from != 0 ? page->asked_from : session;
+    };
+    for (const auto& [session, draft] : shell_.composer_drafts())
+        if (!draft.quoted_images.empty()) with(home(session), draft.quoted_images);
+    for (const auto& [session, upload] : draft_uploads_) with(session, upload.images);
+    for (const auto& [session, waiting] : after_uploads_)
+        for (const auto& next : waiting)
+            if (next.upload) with(home(session), next.upload->images);
+    for (const auto& made : new_sessions_)
+        for (const auto& one : made.entered)
+            if (one.files) with(home(made.page), one.files->quoted_images);
 }
 
 bool UnifiedWindowEngine::prompt_files_are_manual() const {
@@ -429,7 +304,6 @@ void UnifiedWindowEngine::apply_prompt_file_read(PromptFileNote note) {
         if (!note.error.empty()) {
             image.file_state = window::QuotedFileState::Failed;
             image.file_error = note.error;
-            prompt_file_note(session, note.error);
         } else {
             image.file_state = window::QuotedFileState::Ready;
             image.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(note.bytes));
@@ -671,8 +545,21 @@ bool UnifiedWindowEngine::prompt_accepts_attachments(const core::interface::Inpu
     return shell_.focused_composer_session() != 0;
 }
 
-void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, core::platform::Handle image,
-                                         PromptDropSource source) {
+// Words dropped on the window: the prompt has the keyboard, and they are pasted into it (v1.0.80 src/main.cpp droppedText).
+// The prompt has it once neither the find bar nor a selection in the conversation asks for it (window_prompt.star).
+void UnifiedWindowEngine::drop_text(const core::interface::Input& input) {
+    auto& control = shell_.transcript_control();
+    control.close_find();
+    control.selected = false;
+    shell_.focus_composer();
+    core::interface::Input paste = input;
+    paste.kind = core::interface::InputKind::paste;
+    paste.files.clear();
+    paste.image_bytes = 0;
+    route_input(paste);
+}
+
+void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, core::platform::Handle image) {
     using core::interface::InputKind;
     // v1.0.80 src/frame_host.cpp: while locked, nothing is pasted or dropped. The handle is closed unread.
     if (!shell_.client_lock().draws_content()) return;
@@ -720,11 +607,9 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
         return staged <= budget && reserve <= budget - staged;
     };
 
-    // A dropped picture that is not a file is not pasted-image.png. Text on that drop is still pasted.
-    if (input.kind == InputKind::drop && input.files.empty() && input.image_bytes > 0 &&
-        step == PromptFileStep::Image) {
-        if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, now_sec);
-        checkpoint_composers();
+    // A dropped picture that is no file is nothing to v1; words beside it are a drop of words.
+    if (input.kind == InputKind::drop && step == PromptFileStep::Image) {
+        if (!input.text.empty()) drop_text(input);
         return;
     }
 
@@ -735,8 +620,7 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     case PromptFileStep::Nothing:
         break;
     case PromptFileStep::Text:
-        if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, now_sec);
-        break;
+        break;      // route_input's: the painter says what a paste of words is
     case PromptFileStep::Files: {
         if (sid == 0) break;
         auto& slot = prompt_file_slot();
@@ -749,10 +633,8 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
             // An unknown size reserves nothing while the chip is only listed. The job stats off this loop,
             // then reserves the true size or refuses, in the order the files were given.
             // This call does not stat the path: the window loop does not wait on a disk.
-            const bool from_source = source.body && source.body->path == path;
             if (!fits(0)) {
                 list(name, window::QuotedFileState::Failed, 0, kBudgetSentence);
-                prompt_file_note(sid, kBudgetSentence);
                 continue;
             }
             const auto id = slot.next++;
@@ -766,7 +648,6 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
             job.path = path;
             job.order = order;
             job.work = PromptFileWork::Stat;
-            if (from_source) job.source = source;
             queue_prompt_file(std::move(job));
         }
         break;
@@ -776,13 +657,11 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
         const char* const kName = "pasted-image.png";
         if (input.image_bytes == 0 || input.image_bytes > kMaxAttachmentBytes) {
             list(kName, window::QuotedFileState::Failed, 0, kImageSentence);
-            prompt_file_note(sid, kImageSentence);
             break;
         }
         const std::uint64_t reserve = kMaxAttachmentBytes;
         if (!fits(reserve)) {
             list(kName, window::QuotedFileState::Failed, 0, kBudgetSentence);
-            prompt_file_note(sid, kBudgetSentence);
             break;
         }
         auto& slot = prompt_file_slot();
@@ -803,9 +682,49 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     checkpoint_composers();
 }
 
-bool UnifiedWindowEngine::holds_an_update() const { return false; }
+// A long paste is a file too, over the same 128 MiB (v1.0.80 src/frame_host.cpp stageFile). Its text is the person's: it
+// is kept on disk with the draft, as a file's bytes are not, but where that would leave no room there for what is typed.
+void UnifiedWindowEngine::attach_pasted_text(std::uint64_t session, const std::string& text) {
+    window::QuotedImageRef file;
+    file.path = window::kPastedName;
+    if (const auto staged = staged_attachment_bytes(); staged > kMaxStagedAttachmentBytes || text.size() > kMaxStagedAttachmentBytes - staged) {
+        file.file_state = window::QuotedFileState::Failed;
+        file.file_error = kBudgetSentence;
+    } else {
+        std::size_t on_disk = text.size();
+        each_attached([&](std::uint64_t, const std::vector<window::QuotedImageRef>& images) {
+            for (const auto& image : images) on_disk += image.original_bytes.size();
+        });
+        if (on_disk <= ComposerCheckpoint::kMaxBytes / 2) file.original_bytes.assign(text.begin(), text.end());
+        else file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(text.begin(), text.end());
+    }
+    shell_.end_prompt_history();
+    shell_.draft_for_session(session).quoted_images.push_back(std::move(file));
+}
 
-std::optional<core::interface::Channel> UnifiedWindowEngine::take_update_hold() { return std::nullopt; }
+bool UnifiedWindowEngine::holds_an_update() const {
+    std::size_t bytes = 0;
+    std::map<std::uint64_t, std::size_t> images;    // of each prompt, as the next window would have it
+    bool loading = false;
+    each_attached([&](std::uint64_t session, const std::vector<window::QuotedImageRef>& attached) {
+        for (const auto& image : attached) {
+            if (image.file_state == window::QuotedFileState::Failed) continue;
+            loading = loading || image.file_state == window::QuotedFileState::Loading;
+            bytes += window::quoted_bytes(image).size();
+            ++images[session];
+        }
+    });
+    return loading || bytes > window::kHandoverImageBytes ||
+           std::any_of(images.begin(), images.end(), [](const auto& of) { return of.second > window::kHandoverImages; });
+}
+
+std::optional<core::interface::Channel> UnifiedWindowEngine::take_update_hold() {
+    const bool holds = holds_an_update();
+    if (holds == update_hold_told_) return std::nullopt;
+    update_hold_told_ = holds;
+    return core::interface::Channel{core::interface::ChannelOp::data, kHoldChannelId, core::interface::kWindowHoldsChannel, {},
+                                    {static_cast<std::uint8_t>(holds ? 1 : 0)}};
+}
 
 void PromptFilePool::ensure_started() {
     std::lock_guard<std::mutex> hold(mu);

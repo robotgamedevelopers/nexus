@@ -503,42 +503,6 @@ void directory_is_refused(const char* repo_root, ae::AnimationClock::Clock::time
     CHECK(fs::is_directory(dir));
 }
 
-// take_clipboard keeps the PromptDropSource. Ending it and removing the path does not drop the read.
-void drop_source_ends_before_finish(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
-    TempDir tmp("nexus-pf-kept");
-    CHECK(!tmp.path.empty());
-    if (tmp.path.empty()) return;
-    const fs::path kept = tmp.path / "nexus-pf-kept.txt";
-    CHECK(write_file(kept, "kept-bytes"));
-
-    ae::EngineConfig config;
-    arm(config, repo_root, at);
-    ae::UnifiedWindowEngine engine(config);
-    if (!open_prompt(engine)) return;
-    auto& draft = engine.shell().draft_for_session(101);
-    draft.text = "keep";
-    draft.caret = draft.selection_anchor = draft.text.size();
-
-    ae::PromptDropSource source(kept.string());
-    engine.take_clipboard(file_drop({kept.string()}), cp::Handle{}, source);
-    CHECK(find_chip(draft.quoted_images, "nexus-pf-kept.txt") != nullptr &&
-          find_chip(draft.quoted_images, "nexus-pf-kept.txt")->original_bytes.empty());
-
-    source.end();
-    std::error_code ec;
-    fs::remove(kept, ec);
-    CHECK(!fs::exists(kept));
-    // Still loading, and still empty, before the finish call.
-    CHECK(find_chip(draft.quoted_images, "nexus-pf-kept.txt") != nullptr &&
-          find_chip(draft.quoted_images, "nexus-pf-kept.txt")->original_bytes.empty());
-
-    engine.finish_prompt_files(at);
-    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-kept.txt");
-    CHECK(chip != nullptr && bytes_of(chip_bytes(*chip)) == "kept-bytes");
-    CHECK(draft.text == "keep");
-    CHECK(engine.shell().problem_lines().of(101).empty());
-}
-
 // Command-Enter. A chip still loading stays with the text. v1 refuses a send only while an upload is in flight.
 void send_while_loading_is_refused(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
     TempDir tmp("nexus-pf-send");
@@ -1226,6 +1190,37 @@ void the_window_ends_with_a_reader_in_a_read(const char* repo_root, ae::Animatio
 }
 #endif
 
+// Long pastes are counted with the files: one past the 128 MiB is above the prompt as a file that failed for it. However many
+// there are, what is typed is still saved.
+void long_pastes_count_too(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-pastes");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    config.composer_checkpoint_path = (tmp.path / "composers.bin").string();
+    {
+        ae::UnifiedWindowEngine engine(config);
+        if (!open_prompt(engine)) return;
+        const std::string text(std::size_t(30) << 20, 'p');
+        for (int i = 0; i < 5; ++i) engine.attach_pasted_text(101, text);
+        auto& draft = engine.shell().draft_for_session(101);
+        CHECK(draft.quoted_images.size() == 5);
+        for (std::size_t i = 0; i < draft.quoted_images.size(); ++i) {
+            const auto& chip = draft.quoted_images[i];
+            CHECK(chip.path == "pasted.txt" && nexus::app::window::ready_image(chip) == (i < 4));
+            CHECK(chip_bytes(chip).size() == (i < 4 ? text.size() : 0));
+        }
+        CHECK(draft.quoted_images[4].file_error == "Attachments support 128 MiB staged at once: send or remove some first.");
+        draft.text = "typed";
+        CHECK(engine.flush_composer_checkpoint_for_test().ok());
+    }
+    ae::UnifiedWindowEngine next(config);
+    CHECK(next.open().ok());
+    const auto& draft = next.shell().draft_for_session(101);
+    CHECK(draft.text == "typed" && draft.quoted_images.size() == 1);
+}
+
 #if !defined(_WIN32)
 // v1.0.80 src/frame_host.cpp beginAttachment: the name is the file's own, and one with a backslash is refused.
 void a_name_with_a_backslash_is_refused(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
@@ -1524,7 +1519,6 @@ int main(int argc, char** argv) {
     two_files_attach_at_finish(argv[1], t0 + std::chrono::seconds(10));
     gone_too_large_and_one_good(argv[1], t0 + std::chrono::seconds(20));
     directory_is_refused(argv[1], t0 + std::chrono::seconds(30));
-    drop_source_ends_before_finish(argv[1], t0 + std::chrono::seconds(40));
     send_while_loading_is_refused(argv[1], t0 + std::chrono::seconds(50));
     locked_paste_attaches_nothing(argv[1], t0 + std::chrono::seconds(60));
     locked_drop_attaches_nothing(argv[1], t0 + std::chrono::seconds(70));
@@ -1540,6 +1534,7 @@ int main(int argc, char** argv) {
     what_the_next_window_has(argv[1], t0 + std::chrono::seconds(170));
     a_loading_file_follows_its_prompt(argv[1], t0 + std::chrono::seconds(175));
     an_update_waits_for_what_it_would_lose(argv[1], t0 + std::chrono::seconds(178));
+    long_pastes_count_too(argv[1], t0 + std::chrono::seconds(178));
 #if !defined(_WIN32)
     a_name_with_a_backslash_is_refused(argv[1], t0 + std::chrono::seconds(179));
 #endif

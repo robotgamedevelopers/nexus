@@ -8339,12 +8339,13 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     if (input.kind == InputKind::paste || input.kind == InputKind::drop) {
         const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0, !input.text.empty());
         const bool takes = prompt_accepts_attachments(input);
+        if (takes && input.kind == InputKind::drop && step == PromptFileStep::Text) return drop_text(input);
         if (takes && step != PromptFileStep::Text && step != PromptFileStep::Nothing) {
             take_clipboard(input, core::platform::Handle{});
             checkpoint_roster_selection();
             return;
         }
-        if (!takes && input.kind == InputKind::drop) return;
+        if (input.kind == InputKind::drop) return;
     }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_composers();
@@ -8399,7 +8400,6 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         break;
     }
     case InputKind::paste:
-    case InputKind::drop:
         if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, now_sec);
         break;
     case InputKind::text:
@@ -8413,6 +8413,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         shell_.cancel_transcript_drag();
         break;
     case InputKind::key_up:
+    case InputKind::drop:
         break;
     }
     checkpoint_roster_selection();
@@ -8528,6 +8529,7 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
                 window::QuotedImageRef image;
                 (void)window::read_quoted_image(r, image);
                 if (!r.ok()) return invalid;
+                window::take_as_file(image);
                 it->images.push_back(std::move(image));
             }
         }
@@ -9393,6 +9395,9 @@ private:
         }
         for (const auto request : win_.take_client_requests()) {
             if (Status st = host_.send_channel(conn_, client_channel::encode(request)); !st.ok()) return st;
+        }
+        if (const auto hold = win_.take_update_hold()) {
+            if (Status st = host_.send_channel(conn_, *hold); !st.ok()) return st;
         }
         return Status{};
     }

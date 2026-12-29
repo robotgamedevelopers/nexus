@@ -2,7 +2,7 @@
 // answers are already in one input: a failed read, else the files, else an image, else the text.
 // A paste of files does not also insert the text.
 //
-// The bytes are read off the window's loop. PromptDropSource keeps a drop's files open until those reads end.
+// The bytes are read off the window's loop.
 #pragma once
 
 #include "core/platform/platform.h"
@@ -37,37 +37,12 @@ inline PromptFileStep prompt_file_step(bool read_failed, bool has_files, bool ha
     return PromptFileStep::Nothing;
 }
 
-// One drop's open files. The engine keeps its own copy until that drop's reads finish, so the caller may end its
-// copy and remove the paths as soon as take_clipboard returns. Opening does not read the bytes.
-struct PromptDropBody {
-    PromptDropBody() = default;
-    PromptDropBody(const PromptDropBody&) = delete;
-    PromptDropBody& operator=(const PromptDropBody&) = delete;
-    ~PromptDropBody();
-
-    std::string path;
-    std::intptr_t fd = -1;
-    std::uint64_t size = 0;
-    bool known_size = false;
-    bool directory = false;
-};
-
-class PromptDropSource {
-public:
-    PromptDropSource() = default;
-    explicit PromptDropSource(std::string path);
-    void end() { body.reset(); }
-
-    std::shared_ptr<PromptDropBody> body;
-};
-
 enum class PromptFileWork : std::uint8_t { Stat, Read };
 
 struct PromptFileJob {
     std::uint64_t load = 0;
     std::string name;
     std::string path;
-    PromptDropSource source;
     std::shared_ptr<core::platform::Handle> image;
     std::uint64_t image_bytes = 0;
     bool is_image = false;
