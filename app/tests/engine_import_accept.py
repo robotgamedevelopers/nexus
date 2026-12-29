@@ -410,7 +410,7 @@ def read(path):
         return None
 
 
-def cut(text):
+def beginning(text):
     """An entry as v2 has it: of one over 32 MiB its beginning (app/migration/importer_sessions.cpp cut_entry)."""
     if len(text) <= 32 << 20:
         return text
@@ -672,7 +672,7 @@ def main():
             seen = seen + [(4, "Not sent: these prompts were waiting when this session was archived; send again any you still want:".encode()
                             + b"".join(b"\n\xe2\x80\xa2 " + p for p in unsent), b"", s.info.archived)]
         for kind, text, _prompt, at in seen:
-            text = cut(text)
+            text = beginning(text)
             k = letter.get(kind, b"N")
             kinds[k] += 1
             timed += at != 0
@@ -849,6 +849,8 @@ def main():
         found, top = {}, os.path.join(v1, kind)
         for path in [top] if os.path.isfile(top) else [os.path.join(at, f) for at, _dirs, fs in os.walk(top) for f in fs]:
             rel = os.path.relpath(path, v1)
+            if os.path.islink(path) or not os.path.isfile(path) or os.stat(path).st_nlink != 1:
+                continue  # no plain file of its own: the import leaves it, and says so
             if not rel.startswith("fleet-config/runs/") and not rel.endswith((".tmp", "/lock")):
                 found[rel] = read(path)
         if kind == "tool-grants":
