@@ -1505,8 +1505,9 @@ void SessionSnapshot::disown_conversation() {
     vendor_session_id.clear();
     vendor_session_dir.clear();
     summary_owed = summary_owed || (next_turn > 1 && !transcript.empty());
-    // What the conversation held: the harness's goal, and the standing instructions a new one is given again.
-    goal = {};
+    // What the conversation held: the harness's goal, and the standing instructions a new one is given again. A goal nexus
+    // keeps itself goes on.
+    if (goal_next_ms == 0) goal = {};
     instructions_carried = false;
 }
 
@@ -2845,6 +2846,8 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
     s.pending_steers.clear();
     s.in_flight_steers.clear();
     s.queue.push_front({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
+    s.queue.front().command = rt.settings.command_turn == s.open_turn;     // a /goal goes again as one
+    if (s.open_turn_is_peer) s.queue.front().give = s.opening_give;
     take_back_ended_notice(rt);
     s.open_turn = 0;
     s.open_turn_is_peer = false;
@@ -3218,6 +3221,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             } else if (!is_wake && !prompt.empty() && !(queued && queued->bus_shown)) {
                 rt.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
                 rt.deferred_person_prompt->resumes_stopped_session = queued && queued->resumes_stopped_session;
+                rt.deferred_person_prompt->command = command;
             }
         }
     } catch (const std::exception& error) {
