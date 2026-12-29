@@ -1741,6 +1741,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     if (!rt.snap.vendor_session_id.empty()) rt.adapter->bind_loaded_session(rt.snap.vendor_session_id);
     rt.adapter->set_image_scope(
         CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
+    rt.adapter->set_images_first(static_cast<bool>(image_fitter_));
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
     rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
     AgentParentContext ctx;
@@ -3280,7 +3281,7 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     // its conversation goes with this one.
     const std::string line = turn_line(rt, rt.snap.note_owed + rt.snap.summary_text + std::string(prompt), proto::kMaxTurn,
                                        proto::kMaxInteger, false, is_peer);
-    return line.size() <= max_write_line_bytes(rt.snap.config.harness);
+    return line.size() + pictures_to_come(rt, prompt) <= max_write_line_bytes(rt.snap.config.harness);
 }
 
 bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
@@ -3346,7 +3347,15 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const auto replay_order = give ? give->replay_order : (queued ? queued->replay_order : 0);
     const bool shown = queued != nullptr && queued->shown;
     const bool command = queued != nullptr && queued->command;
-    if (rt.start_owed || rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
+    const bool boots = rt.start_owed || rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt);
+    // The pictures it names are read and fitted first (prompt_images.cpp): until then it is the queue's first, and what
+    // waits stays behind it (v1 driver.ts and backends.py with_images, before the prompt is written).
+    bool pictures = false;
+    if (!boots && !adopt && !is_wake && !command && names_incoming(prompt)) {
+        prompt = scrub_text(prompt);
+        pictures = !images_ready(rt, prompt);
+    }
+    if (boots || pictures) {
         if (give && give->must_write_now) return Status::refused(std::string(kSplitBeforeQueue));
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
@@ -3365,7 +3374,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         waits.timer_only = timer_only;
         waits.replay_order = replay_order;
         auto at = (is_wake || waits.resumes_stopped_session) ? rt.snap.queue.begin() : rt.snap.queue.end();
-        if (waits.restored_opener) {
+        if (pictures && queued != nullptr) {
+            at = rt.snap.queue.begin();     // where it was
+        } else if (waits.restored_opener) {
             at = rt.snap.queue.begin();
             if (at != rt.snap.queue.end() && at->is_wake) ++at;
         } else if (waits.replay_order != 0) {
@@ -3561,6 +3572,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
+    if (!adopt) images_given(rt, full_prompt, turn);
     rt.snap.go_on_owed = false;  // a turn opens: what was owed is settled (v1 writeNext)
     rt.snap.sign_in_go_on_owed = false;
     if (is_wake) rt.snap.wake_pending = false;
@@ -3755,6 +3767,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     // with a notice the person sees, and the next one is tried, so it never holds up the prompts behind it.
     while (true) {
         settle_take(rt);
+        // Its pictures are being read: it goes when they are, and what waits stays behind it (prompt_images.cpp).
+        if (rt.images_job != 0 && !rt.snap.queue.empty() && rt.snap.queue.front().text == rt.images_prompt) return Status::ok();
         // What waits goes first; then a held wake, when nothing holds it any more (v1 Supervisor::tick).
         // With nothing waiting the account they chose is taken here too: a message another AI sends in this same tick asks
         // the holds of the account it goes to.
@@ -3832,9 +3846,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         bool queue_restored = false;
         Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer,
                                        &next_p, /*adopt=*/false, &queue_restored);
-        after_queued_open(rt, os.is_ok());
+        // One that waits for its pictures is the queue's first again: it has not opened.
+        const bool opened = os.is_ok() && (rt.snap.open_turn != 0 || next_p.command);
+        after_queued_open(rt, opened);
         if (os.is_ok() && next_p.command && rt.snap.open_turn == 0) continue;     // Codex takes it outside any turn
-        if (os.is_ok() && persons) settle_held_wakes(rt, effective_now);
+        if (opened && persons) settle_held_wakes(rt, effective_now);
         // An uncertain write consumes the turn even if its error cannot be stored. A
         // proven zero-byte write has already restored the prompt as part of its rollback.
         if (os.is_ok() || rt.snap.next_turn != next_turn || queue_restored) return os;
@@ -4331,6 +4347,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     bool refused_any = false;
     while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms, rt.snap.open_turn)) {
         SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
+        // Read and fitted first: those behind it wait, so the order holds (v1 driver.ts pushSteers).
+        if (!steer_images_ready(rt, ps.text)) break;
         const std::uint64_t steer_req_id = rt.next_req_id;
         std::string line;
         if (rt.snap.config.harness == Harness::Mock) {
@@ -4420,6 +4438,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         const std::uint64_t dispatched_id = ps.steer_id;
         const bool dispatched_person = ps.person;
         if (!dispatched_person) rt.snap.peer_steers_sent.push_back(ps);
+        if (names_incoming(ps.text)) {
+            const std::size_t before = rt.snap.transcript.size();
+            images_given(rt, ps.text, rt.snap.open_turn);
+            refused_any = refused_any || rt.snap.transcript.size() != before;
+        }
         rt.snap.pending_steers.pop_front();
         if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -4493,7 +4516,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
                                              rt.snap.vendor_session_id, text);
             rt.adapter->forget_unsent_steer(probe_id);
         }
-        if (probe.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        if (probe.size() + pictures_to_come(rt, text) > max_write_line_bytes(rt.snap.config.harness)) {
             return refuse_size();
         }
     }
@@ -4706,6 +4729,7 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
     rt.snap.pending_steers.clear();
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
     rt.take = {};
+    forget_images(rt);
     rt.discard_steers_for_turn = rt.snap.open_turn;
     return stop_open_turn(session_id);
 }
@@ -4809,6 +4833,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         rt.adapter->stop_child_results(rt.snap.open_turn);
     }
     rt.take = {};
+    forget_images(rt);
     rt.discard_steers_for_turn = rt.snap.open_turn;
     // What runs: the open turn, and the sub-agents it started, are stopped at the harness (its interrupt). The
     // harness reports the turn's end and its children's count, as for any stop.

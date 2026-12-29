@@ -9,6 +9,7 @@
 #include "app/engine/opening_notice.h"
 #include "app/window/draft_edit.h"
 #include "app/engine/outbound_tools.h"
+#include "app/engine/image_fitter.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/json.h"
 #include "app/broker/project_shell.h"
@@ -2917,6 +2918,8 @@ Status UnifiedServerEngine::open_components(
         async_jobs_ = created_jobs;
     }
     default_async_conn_ = created_jobs->open_connection(0);
+    drivers_->set_image_fitter(make_image_fitter(created_jobs, host_image_fitter_config(*platform_wall_ptr, cfg_.state_dir),
+                                                 [this] { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; }));
     active_async_conn_ = default_async_conn_;
     open_sign_ins(binaries, platform_wall_ptr, engine_env_for_drivers(cfg_.driver_env_override));
 
