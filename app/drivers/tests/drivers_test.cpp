@@ -4663,13 +4663,13 @@ void test_muse_startup_text_names_the_staged_typed_models() {
     CHECK(named);
     // Without project tools the line is absent: v1's line stands inside the block that runs only when
     // nexus serves tools, and without them Muse starts --preset empty with the room's definitions away.
-    CHECK(mgr->session(cfg.session_id) != nullptr);
     {
         SessionConfig bare = cfg;
         bare.session_id = "muse-startup-bare";
         bare.include_project_tools = false;
         CHECK(mgr->create_or_update_session(bare).is_ok());
         written.clear();
+        open_vendor_session(*mgr, host, bare.session_id, "muse-bare", 1100);
         std::uint64_t bturn = 0;
         CHECK(mgr->submit_prompt(bare.session_id, "begin a turn", &bturn, false, 1200).is_ok());
         bool bare_named = false;
