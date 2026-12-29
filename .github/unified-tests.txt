@@ -26,6 +26,9 @@ nightly core_fs_torture_test
 nightly core_chaos_process_test
 nightly core_chaos_network_test
 nightly packaging_cutover_test
+nightly app_engine_nexus_switch_late_test
+nightly app_engine_nexus_switch_full_test
+nightly app_engine_nexus_switch_stuck_test
 nightly core_dst_torture
 nightly core_load_bench_quick
 nightly app_edges_identity_diff_100k
