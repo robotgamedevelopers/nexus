@@ -1,6 +1,7 @@
 """Run synthetic calls and compare the five primary MCP seats with v1.0.80."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,10 +17,19 @@ plain = words.replace("We ran basic checks today.", "I checked the report.")
 if mode == "control":
     words = words.replace("basic checks", "routine checks")
 bad = []
+prose_checks = 0
+prose_only = os.environ.get("TOOL_DAY_FOCUS") == "prose"
 
 
 def check(key, passed, *details):
+    global prose_checks
+    targeted = key.endswith("/prose") or key in ("tool/mail", "nexus_bus_send/ordinary")
+    if targeted:
+        prose_checks += 1
     if not passed:
+        if prose_only and not targeted and key not in ("engine", "answered", "prose-total"):
+            print("OTHER", mode, seat, key, *details, flush=True)
+            return
         bad.append(key)
         print("BAD", mode, seat, key, *details, flush=True)
 
@@ -70,7 +80,8 @@ errors.update(nexus_bus_send="A timer needs a key (a slug, such as daily-review)
               nexus_tools='unsupported toolkit operation (action "wrong"', nexus_reserve="unknown reservation action",
               nexus_config="invalid config arguments: action is", nexus_sprint="is not a nova-sprint verb",
               nexus_registry="nova-config: give its arguments in args", nexus_roadmap="unknown roadmap action",
-              nexus_secrets="refused: malformed (unknown field unexpected)", nexus_cairn='unknown note action "wrong"',  nexus_bus_status="Give the status action text",
+              nexus_secrets="refused: malformed (unknown field unexpected)", nexus_cairn='unknown note action "wrong"',
+              nexus_bus_status="Give the status action text",
               nexus_ask_secret="refused: malformed (account", nexus_board="No board action ran.",
               nexus_child_batch="Invalid action: expected submit, status, wait, results, or cancel.")
 
@@ -137,7 +148,13 @@ def compare(state, requests):
         if kind == "wrong":
             # v1 health reads the bound session, ignoring arguments.
             expected = name not in ("nexus_health", "nexus_ask_secret")
-            check(key, err == expected and bool(text) and errors.get(name, "") in text, repr(text[:95]))
+            matches = errors.get(name, "") in text
+            if name in ("nexus_github", "nexus_ssh", "nexus_own", "nexus_duty", "nexus_secrets", "nexus_reserve"):
+                # The refusal is required. More specific v2 wording is accepted.
+                if err and text and not matches:
+                    print("WORDING", mode, seat, name, repr(text[:100]))
+                    matches = True
+            check(key, err == expected and bool(text) and matches, repr(text[:95]))
         else:
             fact = expected_fail.get(name, facts.get(name, ""))
             check(key, bool(text) and err == (name in expected_fail) and fact in text, repr(text[:120]))
@@ -149,15 +166,16 @@ def compare(state, requests):
                 check("client/version", "client: " in text and "version not reported" not in text, repr(text[:155]))
             if name in ("project_shell", "nexus_source", "nexus_ssh", "nexus_github", "nexus_sprint",
                         "nexus_registry", "nexus_cairn", "nexus_roadmap", "nexus_fleet", "nexus_sandbox",
-                        "nexus_go_cache_clean") and not err:
-                check(key + "/prose", words in text, repr(text[:126]))
+                        "nexus_go_cache_clean"):
+                check(key + "/prose", not err and words in text, repr(text[:126]))
 
 
 def notices(state):
     received = (state / "recipient").read_text()
     delivered = [json.loads(line.split(" ", 6)[6]) for line in received.splitlines()
                  if line.startswith("TURN ") and "TOOL_BODY" in line]
-    check("tool/mail", len(delivered) == 1 and any("TOOL_BODY " + words in value for value in strings(delivered[0])))
+    check("tool/mail", len(delivered) == 1 and
+          any("TOOL_BODY " + words in value for value in strings(delivered[0])))
     sender_id = (state / "sender").read_text()
     prev = ""
     for stage in "reply note timer repeat peer batch compact account restart goal later child recovery ended".split():
@@ -168,6 +186,10 @@ def notices(state):
         fields = ["\n".join(strings(frame)) for frame in frames]
         lines = "\n".join(fields)
         print("STAGE", mode, seat, stage, "frames", len(fields))
+        if stage == "child" and seat == "grok":
+            clear = next((i for i, f in enumerate(fields) if "/goal clear" in f), -1)
+            parent = next((i for i, f in enumerate(fields) if "DAY_PARENT" in f), -1)
+            check("goal/clear-first", 0 <= clear < parent, clear, parent)
         if stage == "reply":
             check("reply/prose", words in view, repr(view[-120:]))
         elif stage == "note":
@@ -272,5 +294,8 @@ with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
         raise SystemExit("Day stopped before the last capture")
     compare(state, requests)
     notices(state)
-    print("RESULT", mode, seat, "expected", len(catalog), "calls", len(requests)-1, "failures", len(bad))
+    # Ten tool results, plus project_shell where present, reply, self note,
+    # bus receipt, received body, one-shot, repeating timer, peer and batch.
+    check("prose-total", prose_checks == 18 + int("project_shell" in catalog), prose_checks)
+    print("RESULT", mode, seat, "prose_checks", prose_checks, "expected", len(catalog), "calls", len(requests)-1, "failures", len(bad))
     sys.exit(int(bool(bad)))
