@@ -33,6 +33,42 @@ struct DayMock {
         return {};
     }
 
+#ifdef UPDATE_VERSION
+    std::vector<std::string> exhaust(std::uint64_t reset) {
+        using J = nexus::app::drivers::JsonValue;
+        using O = J::Object;
+        hold = false;
+        if (seat == "claude") {
+            claude_turn_open = false;
+            return {J(O{{"type","rate_limit_event"}, {"rate_limit_info",O{
+                         {"status","rejected"},{"rateLimitType","five_hour"},{"resetsAt",reset}}}}).dump(),
+                    J(O{{"type","result"},{"subtype","success"},{"is_error",true},
+                        {"result","limit reached"},{"session_id","day-claude-claude"}}).dump()};
+        }
+        if (seat == "codex") {
+            O used{{"usedPercent",100},{"resetsAt",reset}};
+            O failure{{"message","limit reached"},{"codexErrorInfo","usageLimitExceeded"}};
+            return {codex_event("account/rateLimits/updated", {{"rateLimits",O{{"primary",used}}}}),
+                    codex_event("error", {{"threadId",codex_thread_id()},{"turnId",codex_turn_id_},
+                                          {"willRetry",false},{"error",failure}}),
+                    codex_end("failed")};
+        }
+        if (seat == "muse") {
+            O quota{{"limitKind","tierLimit"},{"resetsAtMs",reset * 1000}};
+            auto event = muse_event("turn/completed", {{"turnId",muse_turn},{"terminal","failed"},
+                                {"error",O{{"kind","modelError"},{"quota",quota}}}});
+            muse_turn.clear();
+            return {event};
+        }
+        // The two ACP mocks retain their JSON request ids in different forms.
+        const auto call = seat == "grok" ? grok_prompt_id : antigravity_prompt_id.value().dump();
+        antigravity_prompt_id.reset();
+        grok_prompt_id.clear();
+        J error(O{{"message","quota depleted"},{"code",-32029},{"data",O{{"resetsAt",reset}}}});
+        return {R"({"jsonrpc":"2.0","id":)" + call + R"(,"error":)" + error.dump() + "}"};
+    }
+#endif
+
     std::vector<std::string> finish() {
         if (seat == "claude")
             return claude_finish();

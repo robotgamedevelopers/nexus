@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 
-inline void day_config(const std::filesystem::path &state, bool backup) {
+inline void day_config(const std::filesystem::path &state, bool backup, bool backup_codex = true) {
     namespace fs = std::filesystem;
     using nexus::app::test::write_fixture;
     using nexus::starlark::detail::json_escape;
@@ -37,7 +37,7 @@ inline void day_config(const std::filesystem::path &state, bool backup) {
             accounts += R"(,{"name":"altcodex","provider":"codex","billing":"subscription"})";
         if (seat == "claude")
             accounts += R"(,{"name":"altclaude","provider":"claude","billing":"subscription"})";
-        const std::string more = seat == "codex" ? R"(,"altcodex")" : seat == "claude" && backup ? R"(,"altclaude")" : "";
+        const std::string more = seat == "codex" && backup_codex ? R"(,"altcodex")" : seat == "claude" && backup ? R"(,"altclaude")" : "";
         roster += R"({"name":)" + json_escape("ai-" + std::string(seat)) + R"(,"accounts":[)" + account + more +
                   R"(],"default":)" + account + R"(,"admin":true,"memory":false})";
         const auto binary = binaries / seat;

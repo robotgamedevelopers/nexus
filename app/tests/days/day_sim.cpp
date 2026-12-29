@@ -65,6 +65,13 @@ static int driver(const S &seat) {
     std::ofstream log(flag(seat, "io"), std::ios::app);
     log << "SPAWN " << getpid() << std::endl;
     for (;;) {
+#ifdef UPDATE_VERSION
+        const auto usage = flag(seat, "usage-" + std::to_string(getpid()));
+        if (fs::exists(usage)) {
+            const auto reset = std::stoull(contents(usage));
+            if (fs::remove(usage)) emit(mock.exhaust(reset));
+        }
+#endif
         auto refuse = flag(seat, "limit-" + std::to_string(getpid()));
         if (fs::exists(refuse)) {
             auto packet = contents(refuse);
@@ -963,7 +970,7 @@ int main(int argc, char **argv) {
         const S phase = argv[4];
 #ifdef UPDATE_VERSION
         update_case = phase;
-        if (phase.back() == '0') day_config(state, false);
+        if (phase.back() == '0') day_config(state, false, false);
         return simulate(argv[1], seed, phase.back() != '0', false);
 #else
         const bool trial = phase == "limit" || phase == "limit-after";

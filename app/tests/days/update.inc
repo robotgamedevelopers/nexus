@@ -5,7 +5,7 @@ const bool kill = update_case.find("-kill-") != S::npos;
 auto tag = [&](S key, unsigned n) { return key + "_" + std::to_string(n) + suffix; };
 auto verify = [&](const S &seat, const S &key, bool ok) {
     std::cerr << (ok ? "PASS " : "FAIL ") << key << " " << seat << " phase=" << phase_no << std::endl;
-    if (!ok) { ++errors; show(seat); }
+    if (!ok) { ++errors; if (win) show(seat); }
 };
 auto note = [&](const S &seat) {
     auto s = snap(seat);
@@ -51,10 +51,10 @@ if (phase_no == 0) {
                    writes(b, tag("TIMER", n)) == 1);
     } else if (scenario == "limit") {
         // One originally refused attempt, one authorized continuation, never a third.
-        check("claude", "reset_retry", [&] { return idle("claude") && writes("claude", tag("LIMIT", last)) == 2; });
+        check(a, "reset_retry", [&] { return idle(a) && writes(a, tag("LIMIT", last)) == 2; });
         for (unsigned n = 0; n < phase_no; ++n)
-            verify("claude", "one_retry", writes("claude", tag("LIMIT", n)) == 2 &&
-                   copies(view("claude"), tag("LIMIT", n)) == 1);
+            verify(a, "one_retry", writes(a, tag("LIMIT", n)) == 2 &&
+                   copies(view(a), tag("LIMIT", n)) == 1);
     } else if (attachment) {
         const auto &chips = win->shell().draft_for_session(id(a)).quoted_images;
         bool kept = chips.size() == 1;
@@ -102,19 +102,17 @@ if (phase_no < 2) {
         require(check("claude", "child_running", [&] { return snap("claude")->child_count == 1; }), "child");
     } else if (scenario == "limit") {
         const auto word = tag("LIMIT", phase_no);
-        require(hold("claude", word), "open limited turn");
-        fs::remove(flag("claude", "hold"));
-        const S packet = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":)" +
-            std::to_string(clock.now_ms() / 1000 + 3600) + "}}\n" +
-            R"({"type":"result","subtype":"success","is_error":true,"result":"limit reached","session_id":"day-claude-claude"})" "\n";
-        auto pid = server.drivers().driver_pid(std::to_string(id("claude")));
-        auto path_to_packet = flag("claude", "limit-" + std::to_string(pid));
+        require(hold(a, word), "open limited turn");
+        fs::remove(flag(a, "hold"));
+        const auto packet = std::to_string(clock.now_ms() / 1000 + 3600);
+        auto pid = server.drivers().driver_pid(std::to_string(id(a)));
+        auto path_to_packet = flag(a, "usage-" + std::to_string(pid));
         write_fixture(path_to_packet.string() + ".tmp", packet);
         fs::rename(path_to_packet.string() + ".tmp", path_to_packet);
-        require(check("claude", "limit_wait", [&] {
-            auto s = snap("claude");
+        require(check(a, "limit_wait", [&] {
+            auto s = snap(a);
             return s->limit.waits == drivers::SessionSnapshot::Limit::Waits::Left &&
-                !s->open_turn && s->queue.size() == 1 && writes("claude", word) == 1;
+                !s->open_turn && s->queue.size() == 1 && writes(a, word) == 1;
         }), "refused request must actually wait");
     } else if (scenario == "login") {
         server.secrets()->hub().report_signed_in(account, false);
