@@ -1382,10 +1382,12 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             msg.reply_to = req.reply_to;
             msg.subject = subj;
             msg.body = body;
-            const std::string from_disp = (req.from_session != 0)
-                ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
-                : from_addr;
-            const std::string head = "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
+            // v1 src/sync/hub.cpp:1758-1761: the sender by its AI's name; its tab's address when one tab wrote to another.
+            const std::string named = ascii_lower(req.to), peer = ascii_lower(target.ai_name);
+            const bool to_a_tab = req.from_session != 0 && named != peer && named != "nexus/" + peer;
+            const std::string head = "Nexus message from " + (req.from_session != 0 ? from_ai : from_addr) + " (id " + msg.id +
+                                     ")\nSent: " + utc_time(now_ms) +
+                                     (to_a_tab ? "\nReply address: nexus-" + from_ai + "-" + std::to_string(req.from_session) : std::string());
             std::string extra_note;
             if (target.via_moved_identity) {
                 extra_note = "Note: forwarded from archived session to " + target.canonical_address;
