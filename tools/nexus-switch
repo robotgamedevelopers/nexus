@@ -810,6 +810,19 @@ class Run:
             return {l.split(" ", 1)[0] if not l.startswith("session ") else " ".join(l.split()[:2]): l for l in text.splitlines()}
         a, b = table(open(self.path("v1.counts")).read()), table(self.tool("app_engine_import_accept", "counts", self.to, "--quick", out="after.counts"))
         wrong = []
+        # An AI with no open conversation is given one by v2's first open, as it is shown with one: that, and no other difference.
+        first = int(re.search(r"\bnext (\d+)", a.get("sessions", "next 0"))[1])
+        def places(t):
+            """[(how many open conversations, the main one)] of each AI, of the counter's line `tabs <n>... main <id>...`."""
+            words = re.sub(r" names \S+", "", t["tabs"]).split()[1:]
+            cut = words.index("main")
+            return list(zip(words[:cut], words[cut + 1:]))
+        rows = [x + y for x, y in zip(places(a), places(b))]
+        given = [r for r in rows if r[0] == "0" and r[2] == "1" and int(r[3]) >= first]
+        if given and all(r in given or (r[0], r[1]) == (r[2], r[3]) for r in rows) and \
+                b["sessions"] == re.sub(r"next \d+", "next %d" % (first + len(given)), a["sessions"]):
+            say("  %d AIs had no open conversation, and have a new, empty one" % len(given))
+            b["sessions"], b["tabs"] = a["sessions"], a["tabs"]
         for key in ("sessions", "tabs", "notes", "wakes", "roster", "stopped", "duty", "own_work", "credits", "secrets", "memories",
                     "conversations", "identities", "left_behind"):
             if key in ("memories",) and a.get(key) != b.get(key):
