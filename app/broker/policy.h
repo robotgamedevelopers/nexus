@@ -94,6 +94,9 @@ struct BrokerDirectory {
     // The caller's own temporary directory (its shell's TMPDIR), a place its files may come from and go to, as its work
     // directory is (v1 broker_tools.py places). Unset: none.
     std::function<std::string(const CallerContext&)> resolve_ai_temp_dir;
+    // The temporary directories the harness of the calling session gives its own shell (TMPDIR, and Claude's short one):
+    // where Claude and Codex make a file when they are asked for a temporary one. Places as the one above. Unset: none.
+    std::function<std::vector<std::string>(const CallerContext&)> resolve_harness_temp_dirs;
     // What the wall of the caller's session keeps from it, inside its own directory or not (its keep_out and deny_write): no
     // file is taken from there for it, nor put there.
     std::function<std::vector<std::string>(const CallerContext&)> resolve_ai_kept_out;
@@ -107,6 +110,9 @@ struct BrokerDirectory {
     // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).
     std::string github_program;
     std::vector<std::string> known_secret_names;
+    // The names of the caller's own secrets, never a value, and never an account's login or a key nexus made (nexus_secrets
+    // names). False when its vault could not be read. Unset: known_secret_names.
+    std::function<bool(const CallerContext&, std::vector<std::string>&)> own_secret_names;
     // v1: every AI does the work of pull requests, issues, reviews and runs, on the closed lists (github_security_floor,
     // github_api_rule.h). The engine sets it; unset, a write needs the admin or one of the grants below.
     bool github_every_ai_writes = false;
@@ -214,11 +220,14 @@ struct SshCopyRoot {
     // exactly (same bytes, same case), or the root is skipped. A name the filesystem would alias (Windows strips a
     // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir.
     std::string own_name;
+    // Set on a directory the AI could replace, in a folder it could not: a root only while it is itself, never the place a
+    // link put there leads to.
+    bool no_link = false;
 };
 
 // The roots a caller may copy under, read and write: the directory its session works in (resolve_ai_project_dir, what its
 // shell starts in; first, so a relative path lands there), the server's own work dir for it (<ai_work_root_base>/<ai>) and
-// its temporary directory; then each allowed_workspace_roots entry read-only (a copy_to source only). Another AI's work
+// its temporary directories (its harness's among them); then each allowed_workspace_roots entry read-only (a copy_to source only). Another AI's work
 // dir is never among them.
 std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller);
 
@@ -228,6 +237,7 @@ struct SshCopyFence {
     std::vector<std::string> protected_trees;
     std::string exempt;
     std::string exempt_temp;  // the caller's own temporary directory, the same
+    std::vector<std::string> exempt_harness_temps;  // resolve_harness_temp_dirs, the same
     std::vector<std::string> kept_out;  // BrokerDirectory::resolve_ai_kept_out: refused wherever a root holds it
 };
 SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller);
@@ -256,9 +266,12 @@ struct SshCopyLocalTarget {
 // the root no component may be .git, .ssh, .gnupg, .aws, .kube, .nexus, vault, or .config/nova-bus or
 // .config/nova-secrets (compared without case); the root itself may lie under .nexus (an AI's work dir does). The check is advisory against a racing
 // caller: the copy reaches the file again from the root with confined_io.h, which follows no symlink.
+// `remote`: the path a copy_from fetches. A destination that is a folder (it ends in '/', or is there as one) then takes
+// the file under the remote file's own name, as in v1. A copy_from's folders that are not there yet are no refusal: the
+// check makes nothing, and confined_commit_copy_from makes them.
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
                                   SshCopyLocalTarget& out, std::string& why,
-                                  const SshCopyFence& fence = SshCopyFence{});
+                                  const SshCopyFence& fence = SshCopyFence{}, std::string_view remote = {});
 
 bool is_nova_bridge_tool_name(std::string_view tool_name);
 

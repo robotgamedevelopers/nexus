@@ -18,6 +18,8 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace nexus::app::drivers {
 
@@ -40,12 +42,22 @@ inline constexpr std::string_view kGuardHookMinClaudeVersion = "2.1.322";
 // Whether a Claude Code version (its init message's claude_code_version) holds the guards' hook closed.
 bool claude_holds_guard_hooks(std::string_view version);
 
+// What a launch's Claude asks nexus of before a tool call: nothing; the two tools whose work would outlive the person's
+// stop, for every Claude (kLaterWorkTools); or every tool, for the admin's, which no wall holds.
+enum class GuardHooks : std::uint8_t { None, LaterWork, All };
+inline constexpr std::string_view kLaterWorkTools[] = {"CronCreate", "RemoteTrigger"};
+
+// The fields of a tool's input that name where it reads or searches, in the order v1 reads them (roots.ts rootToolRefusal).
+inline constexpr const char* kHookPathFields[] = {"path", "file_path", "notebook_path", "pattern", "glob", "directory", "dir"};
+
 // One PreToolUse call Claude waits on.
 struct HookCall {
     std::string request_id;
     std::string tool_name;
     std::optional<std::string> command;  // tool_input.command when it is text
     std::string cwd;
+    std::vector<std::pair<std::string, std::string>> paths{};  // tool_input's fields that name a path, those that are text
+    bool durable = false;                                      // tool_input.durable is true
     // The call names another callback id than nexus's: nexus registered no such hook and nothing else answers it,
     // so it is refused at once, never judged and never left waiting (fail closed).
     bool foreign = false;
@@ -61,6 +73,7 @@ struct GuardCall {
     std::uint64_t launch = 0;
     std::int64_t harness_pid = 0;
     std::string fallback_cwd;
+    bool later_work_only = false;   // a walled seat's: judged for that alone, at once
     HookCall call;
 };
 
@@ -68,8 +81,8 @@ struct GuardCall {
 using GuardJudge = std::function<void(GuardCall)>;
 
 // The hooks field of Claude's initialize request: every tool's PreToolUse goes to nexus's callback (v1 gave no
-// matcher, and read only a shell's command), failing closed (onFailure "block") after kGuardHookTimeoutSeconds.
-JsonValue claude_guard_hooks();
+// matcher), or with LaterWork those two alone, failing closed (onFailure "block") after kGuardHookTimeoutSeconds.
+JsonValue claude_guard_hooks(GuardHooks hooks = GuardHooks::All);
 
 // A Claude control_request of subtype hook_callback: read into out, and true; one naming another callback id than
 // nexus's is marked foreign. False for any other line (the line is then read as it was before).

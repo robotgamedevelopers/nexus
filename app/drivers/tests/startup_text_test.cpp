@@ -282,6 +282,11 @@ void handed_over_as_v1() {
 // The words every conversation gets, against v1.0.80's files (their sha256, as v1 strips them), and which harness is
 // told of the project shell: v1's PROJECT_HARNESSES only, never Claude or Codex, which have shells of their own.
 void words_as_v1() {
+    // The table names a tool for a command only when the AI has it (policy/nova_steer.py: "Only a command whose tool exists").
+    CHECK(drv::tool_table({}).empty() && drv::tool_table({"nexus_health"}).empty());
+    CHECK(drv::tool_table({"nexus_bus_send", "nexus_sprint"}) ==
+          "Inside nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that does its "
+          "work:\n- `nova-bus send` -> nexus_bus_send\n- `nova-sprint` -> nexus_sprint");
     const auto sha = [](std::string_view s) {
         return drv::sha256_hex(drv::ByteSpan(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()));
     };
@@ -297,7 +302,7 @@ void words_as_v1() {
         CHECK(drv::memory_reachable(h, false, true) == (shell || h == H::Codex));
         CHECK(drv::child_choice_line(h).empty() == shell);
     }
-    // v1's own lines, byte for byte but for the worker types by effort Grok does not have yet (driver.py:36-45, 99-101; grok_account.py child_line; ai_dirs.py
+    // v1's own lines, byte for byte but for the worker types by effort, told once they are known (driver.py:36-45, 99-101; grok_account.py child_line; ai_dirs.py
     // place_text), after one another in v1's order.
     const std::string project = "\nYour assigned project is /work. Use the nexus_project project_shell tool there for "
                                 "files, Git, builds, tests and your project initialization.";
@@ -316,6 +321,10 @@ void words_as_v1() {
               choice +
               " nexus-worker runs at medium; a nexus_child_batch task takes an effort." +
               place);
+    // Its worker types, once its account has said its levels (v1 grok_account.py child_line).
+    CHECK(contains(drv::compose_startup_context(H::Grok, "", "", "/work", true, false, true, {"xhigh", "high", "medium", "low"}),
+                   choice + " nexus-worker runs at medium, nexus-worker-<effort> (xhigh, high, low) at that effort; a "
+                            "nexus_child_batch task takes an effort."));
     // A tool its endpoint does not serve is not named (nothing in v2 runs the batches yet).
     const std::string no_batches = drv::compose_startup_context(H::Grok, "", "", "/work", true, false, false);
     CHECK(!contains(no_batches, "nexus_child_batch"));

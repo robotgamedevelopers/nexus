@@ -177,6 +177,9 @@ struct SeatMcpStdioCommand {
 
 SeatMcpStdioCommand build_mcp_stdio_command(std::string_view mcp_socket, std::optional<int> dial_fd,
                                             std::string_view mcp_bridge_bin = {});
+// The longest wait one JavaScript timer holds, about 24.8 days (v1 kMcpServerTimeoutMs).
+inline constexpr std::int64_t kClaudeMcpTimeoutMs = 2147483647;
+
 std::string render_claude_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
                                           std::string_view mcp_bridge_bin = {});
 std::vector<std::string> codex_approved_mcp_tools();

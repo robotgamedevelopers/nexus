@@ -19,6 +19,10 @@
 
 namespace nexus::app::engine {
 
+// The temporary directories a harness that has a shell of its own gives it (drivers::build_process_env, and Claude's short one),
+// each inside its AI's wall. None for the harnesses whose shell is project_shell: that has the AI's own.
+[[nodiscard]] std::vector<std::string> harness_shell_temp_dirs(drivers::Harness harness, const std::string& account_home);
+
 class PlatformWallEnforcer final : public jobs::WallEnforcer, public SeatWallBuilder {
 public:
     PlatformWallEnforcer(std::string state_dir,

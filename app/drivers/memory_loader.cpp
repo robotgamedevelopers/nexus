@@ -2,6 +2,7 @@
 
 #include "json.h"
 #include "pq_sign.h"
+#include "rooms.h"
 #include "startup_text.h"
 
 #include <algorithm>
@@ -689,6 +690,7 @@ Status open_memory_dir(const std::string& memory_dir, const std::string& server_
 std::string compose_startup_context(Harness harness, std::string_view committed_prompt,
                                     std::string_view memory_markdown, std::string_view project_dir,
                                     bool include_project_tools, bool native_bus_sender, bool child_batches,
+                                    const std::vector<std::string>& grok_efforts,
                                     const std::optional<std::vector<MuseChildModel>>& child_models) {
     std::string out(committed_prompt);
     if (native_bus_sender) {
@@ -718,9 +720,15 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
             }
             out += " Background children can outlive your reply.\n";
             out += kChildChoice;
-            // v1 also offers nexus-worker-<effort> here. Those types come from the account's catalog, which no Grok
-            // start is given yet (rooms.cpp write_start_room), so an AI is not told of types that are not there.
             out += " nexus-worker runs at medium";
+            // v1 grok_account.py child_line. An AI is not told of types that are not there: none before its account's
+            // first answer.
+            std::string levels;
+            const auto types = grok_worker_types(grok_efforts);
+            for (const auto& effort : grok_efforts) {
+                if (effort != "medium" && types.count("nexus-worker-" + effort)) levels += (levels.empty() ? "" : ", ") + effort;
+            }
+            if (!levels.empty()) out += ", nexus-worker-<effort> (" + levels + ") at that effort";
             out += child_batches ? "; a nexus_child_batch task takes an effort." : ".";
         } else {
             out += "\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has your nexus tools "

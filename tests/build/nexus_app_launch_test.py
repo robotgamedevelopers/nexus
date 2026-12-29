@@ -64,6 +64,18 @@ def main():
             except subprocess.TimeoutExpired:
                 return None, "still running"
 
+        # The build it says it is: the signature's hash, by which the installer and the person know it too.
+        app = Path(PROGRAM).parents[2]
+        shown = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", app], capture_output=True, text=True).stderr
+        build = next(line[7:] for line in shown.splitlines() if line.startswith("CDHash="))
+        said = subprocess.run([PROGRAM, "--headless", "--once", "--state-dir", str(scratch / "once")], env=env, capture_output=True,
+                              text=True, timeout=60).stderr
+        check(f"nexus-server: build {build}\n" in said, f"its server says that it is build {build}: "
+              f"{[line for line in said.splitlines() if ': build' in line]}")
+        source = (app / "Contents/Resources/drivers/source/NEXUS-SOURCE").read_text()
+        check(source.startswith("commit ") and (app / "Contents/Resources/drivers/source/docs/rough-edges-fixed.txt").is_file(),
+              f"the source it was made from is in it: {source.splitlines()[0]}")
+
         # Words it does not know, as a login item's or a supervisor's: a message, no window and no server.
         never = scratch / "never"
         for words in (["window", str(never)], ["--headless", "--state-dir", str(never), "--stat-dir", "x"],

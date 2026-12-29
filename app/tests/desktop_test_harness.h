@@ -301,6 +301,17 @@ public:
         return pred();
     }
 
+    // pump_until where the server's jobs are run by hand: what reads a prompt's pictures runs as it comes
+    // (DriverSessionManager::set_image_fitter), and the placement of an upload is left to the test.
+    template <typename Pred>
+    bool pump_reading(Pred&& pred, unsigned max_rounds = 48) {
+        return pump_until([&] {
+            if (server_.server_sync()->uploads_awaited() == 0 && server_.running_async_job_count() != 0 &&
+                server_.async_jobs().run_next_manual_work()) (void)server_.drain_async_completions();
+            return pred();
+        }, max_rounds);
+    }
+
     window::TabState tab(std::string_view title) const {
         for (const auto& t : window_.shell().tab_strip().tabs()) {
             if (t.group == window::TabGroup::Ai && t.title == title) return t;

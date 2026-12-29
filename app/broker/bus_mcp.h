@@ -14,8 +14,7 @@ namespace nexus::app::broker {
 
 inline constexpr const char* kNativeBusMissing = "The native bus is not connected.";
 inline constexpr const char* kPresenceMissing = "The presence store is not connected.";
-// start and restart: v1's keep the person's stop, end any other and tell the AI (src/server/drivers.cpp adminStart,
-// adminRestart). Until this server has that, both say who can do it.
+// start and restart are the engine's (app/engine/admin_mend.cpp). A server with no engine behind it says who can do it.
 inline constexpr const char* kSessionStartMissing =
     "This nexus server does not start or restart an AI's driver for another AI yet: ask the person, whose /restart in "
     "that AI's tab does it.";
@@ -33,7 +32,7 @@ inline constexpr const char* kArrayToRefusal =
 inline constexpr const char* kIdentityRefusal =
     "Identity comes from the connection, never from a request field.";
 
-// name and show sessions. start and restart answer that they are not served yet.
+// name, show sessions, start and restart.
 class SessionToolsHost {
 public:
     virtual ~SessionToolsHost() = default;

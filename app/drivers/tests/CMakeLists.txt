@@ -121,6 +121,11 @@ add_executable(app_drivers_vendor_update_walk vendor_update_walk.cpp)
 target_link_libraries(app_drivers_vendor_update_walk PRIVATE nexus_app_drivers_base)
 target_compile_options(app_drivers_vendor_update_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk over prompts that wait for their pictures (models/PromptImagesTrace.tla).
+add_executable(app_drivers_prompt_images_walk prompt_images_walk.cpp)
+target_link_libraries(app_drivers_prompt_images_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_prompt_images_walk PRIVATE ${app_drivers_test_warnings})
+
 # The usage book's trace walk (models/UsageBookTrace.tla).
 add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
 target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
@@ -372,6 +377,22 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_own_turn COMMAND app_drivers_own_turn_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_own_turn)
     set_tests_properties(app_drivers_own_turn PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A prompt's pictures: made to fit, given in each harness's form, and waited for (image_fit.h, prompt_images.cpp).
+    add_executable(app_drivers_prompt_images_test prompt_images_test.cpp)
+    target_link_libraries(app_drivers_prompt_images_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_prompt_images_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/prompt_images)
+    add_test(NAME app_drivers_prompt_images COMMAND app_drivers_prompt_images_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/prompt_images)
+    set_tests_properties(app_drivers_prompt_images PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A pasted picture read, scaled down and written with no image tool (png_scale.h; v1's png.ts and its cases).
+    add_executable(app_drivers_png_scale_test png_scale_test.cpp)
+    target_link_libraries(app_drivers_png_scale_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_png_scale_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_png_scale COMMAND app_drivers_png_scale_test)
+    set_tests_properties(app_drivers_png_scale PROPERTIES LABELS unit TIMEOUT 60)
 
     # The turns Grok begins itself, on its recorded traffic (grok_own_turn.cpp).
     add_executable(app_drivers_grok_own_turn_test grok_own_turn_test.cpp)
@@ -630,6 +651,12 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_limit_moves_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_limit_moves COMMAND app_drivers_limit_moves_test)
     set_tests_properties(app_drivers_limit_moves PROPERTIES LABELS unit TIMEOUT 60)
+    # When a limit resets, from Claude's words (reset_words.h).
+    add_executable(app_drivers_reset_words_test reset_words_test.cpp)
+    target_link_libraries(app_drivers_reset_words_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_reset_words_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_reset_words COMMAND app_drivers_reset_words_test)
+    set_tests_properties(app_drivers_reset_words PROPERTIES LABELS unit TIMEOUT 60)
     # The person's /compact (session_account.cpp compact_session).
     add_executable(app_drivers_session_compact_test session_compact_test.cpp)
     target_link_libraries(app_drivers_session_compact_test PRIVATE nexus_app_drivers)
@@ -647,6 +674,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_model_catalog_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_model_catalog COMMAND app_drivers_model_catalog_test)
     set_tests_properties(app_drivers_model_catalog PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A Grok session's child batch in the session manager (grok_batches.cpp).
+    add_executable(app_drivers_grok_batches_test grok_batches_test.cpp)
+    target_link_libraries(app_drivers_grok_batches_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_grok_batches_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_grok_batches COMMAND app_drivers_grok_batches_test)
+    set_tests_properties(app_drivers_grok_batches PROPERTIES LABELS unit TIMEOUT 60)
 
     # The person's /goal: what each harness is written, and a kept goal sent again (goal_command.cpp).
     add_executable(app_drivers_goal_command_test goal_command_test.cpp)

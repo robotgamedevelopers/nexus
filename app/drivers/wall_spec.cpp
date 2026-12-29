@@ -897,6 +897,11 @@ std::string render_claude_mcp_config_json(std::string_view mcp_socket, std::opti
     server["type"] = "stdio";
     server["command"] = cmd.command;
     server["args"] = JsonValue(std::move(args));
+    // As v1 gave its own server (drivers/claude/src/driver.ts:553-555): its tools are there from the start, never behind a
+    // search, and a call runs as long as the AI's own timeoutSeconds says. Without it Claude ends one that is silent for
+    // half an hour.
+    server["alwaysLoad"] = true;
+    server["timeout"] = kClaudeMcpTimeoutMs;
 
     JsonValue::Object servers;
     servers["nexus"] = JsonValue(std::move(server));
@@ -1331,9 +1336,10 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home) {
 }
 
 namespace {
+// v1's also sends them to nexus_reserve (drivers/rpc/nexus_rpc/muse_account.py); left out while v2 refuses every call of it.
 constexpr std::string_view kMuseChildToolsNote =
     "Your tools: your shell is the nexus MCP tool mcp__nexus__project_shell, which runs in your parent's project; "
-    "reach fleet machines with mcp__nexus__nexus_ssh and run work on a bench with mcp__nexus__nexus_reserve. "
+    "reach fleet machines with mcp__nexus__nexus_ssh. "
     "Muse's line that shell execution or file writes are disabled is about Muse's own tools only and does not "
     "apply to these: use them.";
 
