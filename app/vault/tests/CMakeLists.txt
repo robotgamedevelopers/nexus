@@ -34,8 +34,22 @@ foreach(form token token_run password url encoded pem certificate)
              WORKING_DIRECTORY ${forms_dir})
     set_tests_properties(redactor_stream_forms_${form} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
-vault_test(vault_wrap_test vault_wrap_test.cpp unit)
-target_link_libraries(vault_wrap_test PRIVATE nexus_app_vault_platform)
+include(${CMAKE_CURRENT_LIST_DIR}/../../../core/cmake/test_parts.cmake)
+add_executable(vault_wrap_test vault_wrap_test.cpp)
+target_compile_definitions(vault_wrap_test PRIVATE ${test_definitions})
+target_link_libraries(vault_wrap_test PRIVATE nexus_app_vault nexus_app_vault_platform)
+target_include_directories(vault_wrap_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(vault_wrap_test PRIVATE ${vault_warnings})
+# failure_at_each_step_resumes is slow in itself: 28 rounds, each with a vault of its own on the disk (each of the pass's
+# 14 writes, failed before its rename and after it).
+set(vault_wrap_rest marker_round_trip_and_malformed,file_store,resolve_wrap_location,unreadable_seat_key_marks_only_that_seat,wrapped_vault_keeps_the_mas_owner_rule,load_without_recover_changes_nothing)
+if(NOT WIN32)
+    string(APPEND vault_wrap_rest ,server_store_follows_env,key_is_durable_before_the_marker_names_it)
+endif()
+test_in_parts(vault_wrap_test LABEL unit TIMEOUT 60 PARTS
+    steps=failure_at_each_step_resumes
+    keys=fresh_vault_writes_only_wrapped_keys,first_open_migrates_plaintext_keys,old_plaintext_key_put_back_opens_nothing,missing_wrapping_key_is_refused_never_regenerated,wrong_key_and_unreadable_store_are_refused,lost_marker_over_wrapped_keys_is_refused,unwrapped_open_of_wrapped_vault_refuses,wrapped_key_is_bound_to_its_seat
+    seats=staged_key_that_cannot_be_read_is_kept,seat_file_that_does_not_open_waits,rekey_writes_wrapped_key,${vault_wrap_rest})
 # Reaches the real login keychain (a test service of its own, removed after): functional, never a unit test, and
 # registered only when asked for, on a Mac in a person's unlocked login session (a CI runner's keychain is not).
 option(NEXUS_VAULT_KEYCHAIN_TESTS "Register the macOS keychain functional test of the vault's wrapping-key store" OFF)
