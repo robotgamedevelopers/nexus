@@ -170,6 +170,8 @@ public:
     proto::Error account_check_unanswered(std::optional<std::uint64_t> turn);
     // Whether a check failed since the last call: its driver is ended (sign_in.cpp end_unchecked_driver).
     bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
+    // Whether a check has failed, unconsumed: a turn-less error with a turn open is that turn's failure.
+    bool account_check_failed() const { return account_check_failed_; }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -335,6 +337,24 @@ public:
 
     void set_agent_parent_context(AgentParentContext ctx);
     void set_parent_model_effort(std::string model, std::string effort);
+    // The ACP session's listed model/effort options, for /model (session_settings.cpp): the configId v1's acp_select
+    // sends (drivers/rpc/nexus_rpc/backends.py:2342-2365), what it lists, and what the session runs now. None when the
+    // harness never listed that option.
+    struct AcpOption {
+        std::string id;
+        std::vector<std::string> offered;
+        std::string current;
+    };
+    std::optional<AcpOption> acp_model_option() const;
+    std::optional<AcpOption> acp_effort_option() const;
+    // session/set_config_option and v1's no-model-option fallback session/set_model (backends.py:2350).
+    std::string encode_acp_set_config(std::uint64_t req_id, std::string_view vendor_sid, std::string_view config_id,
+                                       std::string_view value) const;
+    std::string encode_acp_set_model(std::uint64_t req_id, std::string_view vendor_sid,
+                                      std::string_view model) const;
+    // What the live ACP session last listed (retained from its answers, above): what a set_config_option answer
+    // reports back (session_settings.cpp).
+    void apply_acp_config_options(const JsonValue& configs_arr);
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
@@ -436,7 +456,6 @@ private:
     std::pair<std::string, std::string> resolve_agy_spawn(std::string_view req_model,
                                                           std::string_view type_name) const;
     bool refresh_agy_transcript_run(const std::string& cid);
-    void apply_acp_config_options(const JsonValue& configs_arr);
     std::pair<std::string, std::string> resolve_muse_run(
         const JsonValue& item, const std::pair<std::string, std::string>& prev) const;
 
@@ -531,6 +550,9 @@ private:
     // `model` answers now: its context's size, when a result has told it before (v1 driver.ts applyPrimaryModel).
     std::optional<std::uint64_t> claude_answers_as(const std::optional<std::string>& model);
     std::string session_effort_;
+    // The configIds the live ACP session last listed for model and effort (v1 selects with the listed id).
+    std::string acp_model_id_;
+    std::string acp_effort_id_;
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;
     std::map<std::string, std::string> default_efforts_;

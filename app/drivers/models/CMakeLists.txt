@@ -674,6 +674,10 @@ foreach(seed RANGE 1 3)
     app_drivers_tlc(app_drivers_tlc_deferred_person_trace_${seed} AppDeferredPersonTrace AppDeferredPersonTrace.cfg pass
                     WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1)
 endforeach()
+# Scenario 4 is the ACP wait's hold/cold/cold, driven by its own walk: the prompt a
+# session/set_config_option answer holds across two cold opens.
+app_drivers_tlc(app_drivers_tlc_deferred_person_trace_4 AppDeferredPersonTrace AppDeferredPersonTrace.cfg pass
+                WALK app_drivers_deferred_person_acp_walk DATA AppDeferredPersonTraceData SEED 4 STEPS 1)
 foreach(pair missingintent:1 lostprompt:2 nowarning:3)
     string(REPLACE ":" ";" parts "${pair}")
     list(GET parts 0 fault)
