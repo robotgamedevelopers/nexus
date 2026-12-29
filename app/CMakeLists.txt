@@ -1403,7 +1403,7 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_composer_prax_test COMMAND app_engine_desktop_composer_prax_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_composer_prax_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
-            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card pickers key_order prompt_files)
+            foreach(scenario prax_window prax_transcript prax_find usage_card session_menu cards page_card pickers key_order prompt_files)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)

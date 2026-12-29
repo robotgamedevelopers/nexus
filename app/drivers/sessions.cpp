@@ -6694,7 +6694,7 @@ std::string DriverSessionManager::usage_report_of(const SessionSnapshot& s, cons
         }
         if (auto card = format_usage_report(harness, meter); !card.empty()) return card;
     }
-    // The meter is of the account the driver runs on: it says nothing of one that waits.
+    // The meter is of the account the driver runs on: it says nothing of another, or of one that waits.
     return account == s.config.account ? format_usage_report(harness, s.meter) : std::string();
 }
 
