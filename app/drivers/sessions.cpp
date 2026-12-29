@@ -2711,12 +2711,13 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!rms.is_ok()) return rms;
     }
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
-        // The account's catalog, for the room's per-model child definitions at medium effort (v1
+        // The account's catalog, for the room's per-model and per-effort child definitions (v1
         // muse_account.subagent_agents with worker_types): none read yet stages the roles alone, as v1 does.
         std::optional<std::vector<MuseChildModel>> child_models;
         if (const HarnessCatalog* known = catalog(Harness::Muse, rt.snap.config.account)) {
             std::vector<MuseChildModel> models;
-            for (const auto& m : known->models) models.push_back(MuseChildModel{m.id, !m.efforts.empty()});
+            for (const auto& m : known->models)
+                models.push_back(MuseChildModel{m.id, m.efforts, m.default_effort});
             child_models = std::move(models);
         }
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools,

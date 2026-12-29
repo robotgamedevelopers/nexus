@@ -1379,6 +1379,35 @@ bool valid_muse_type_name(std::string_view name) {
     return true;
 }
 
+// v1 worker_types._EFFORT: a safe effort level.
+bool valid_muse_effort(std::string_view effort) {
+    if (effort.empty() || effort.size() > 16) return false;
+    for (char c : effort) {
+        if (!(c >= 'a' && c <= 'z')) return false;
+    }
+    return true;
+}
+
+// v1 worker_types.offered: the safe effort levels in catalog order, each once.
+std::vector<std::string> muse_child_efforts(const MuseChildModel& m) {
+    std::vector<std::string> levels;
+    for (const auto& e : m.efforts) {
+        if (valid_muse_effort(e) && std::find(levels.begin(), levels.end(), e) == levels.end()) levels.push_back(e);
+    }
+    return levels;
+}
+
+// v1 worker_types.offered: the plain type's effort: medium where the model offers it, else the catalog's default for
+// it where offered, else its first level, else "" (a model with no levels names no effort, as v1).
+std::string muse_child_default(const MuseChildModel& m) {
+    const std::vector<std::string> levels = muse_child_efforts(m);
+    if (levels.empty()) return "";
+    if (std::find(levels.begin(), levels.end(), "medium") != levels.end()) return "medium";
+    if (!m.default_effort.empty() && std::find(levels.begin(), levels.end(), m.default_effort) != levels.end())
+        return m.default_effort;
+    return levels.front();
+}
+
 std::string render_muse_subagent_md(std::string_view name, std::string_view model,
                                     std::string_view effort, std::string_view desc) {
     std::string out = "---\n";
@@ -1460,9 +1489,9 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
         {"wonder", "muse-wonder-1.0", "medium",
          "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at medium effort."},
     };
-    // The per-model definitions (v1 muse_account.subagent_agents with worker_types): one per model the catalog
-    // offers, each at medium effort (the medium-only rule; v1's plain per-model type runs at DEFAULT_EFFORT). A name
-    // the roles take, or two models share, goes to the first (v1 taken/setdefault); an unsafe one is never written.
+    // The per-model definitions (v1 muse_account.subagent_agents with worker_types): the plain type at the
+    // model's default (medium where offered) and one per effort it offers. A name the roles take, or two models
+    // share, goes to the first (v1 taken/setdefault); an unsafe one is never written.
     struct Extra {
         std::string name;
         std::string model;
@@ -1472,16 +1501,18 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
     std::vector<Extra> extras;
     std::set<std::string> taken;
     for (const auto& d : kDefs) taken.insert(d.name);
+    auto stage = [&](const std::string& name, const std::string& model, const std::string& effort) {
+        if (!valid_muse_type_name(name) || !taken.insert(name).second) return;
+        extras.push_back({name, model, effort, "Sub-agent with the session's nexus tools, running " + model +
+                                                   (effort.empty() ? "." : " at " + effort + " effort.")});
+    };
     if (child_models) {
         for (const auto& m : *child_models) {
             if (!valid_muse_model_id(m.id)) continue;
-            const std::string name = muse_model_slug(m.id);
-            if (!valid_muse_type_name(name) || !taken.insert(name).second) continue;
-            const std::string effort = m.has_efforts ? "medium" : "";
-            extras.push_back(
-                {name, m.id, effort,
-                 "Sub-agent with the session's nexus tools, running " + m.id +
-                     (effort.empty() ? "." : " at medium effort.")});
+            const std::string base = muse_model_slug(m.id);
+            // v1 worker_types: the -effort variants first, then the plain type; each goes to the first claimant.
+            for (const auto& e : muse_child_efforts(m)) stage(base + "-" + e, m.id, e);
+            stage(base, m.id, muse_child_default(m));
         }
     }
 #if !defined(_WIN32)
