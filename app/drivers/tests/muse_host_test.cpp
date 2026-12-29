@@ -1167,6 +1167,40 @@ void a_cut_before_an_accepted_timer_write_warns_without_replay() {
     CHECK(told == 1);
 }
 
+void a_lost_buffered_timer_keeps_its_warning_at_orderly_stop() {
+    Rig r("model-a", false, true);
+    idle_with_a_new_model(r);
+    const std::string timer = "self timer left in the driver input buffer";
+    const BusGive give{19, 76, false};
+    CHECK(r.mgr->submit_bus_prompt("s", timer, give).is_ok());
+    const auto turn = r.snap().open_turn;
+    const auto receipt = r.mgr->bus_given(give.bus_session);
+    CHECK(turn != 0 && receipt.attempt == give.attempt && receipt.as == BusGivenAs::Queued);
+    CHECK(r.written.back().get_str("method") == "session/setModel");
+
+    r.host.buffer_prompt_before_broken_pipe = true;
+    r.say(muse_answers::result(r.written.back().get("id")->dump(), "{}"));
+    CHECK(!r.host.buffer_prompt_before_broken_pipe && r.count("turn/start") == 1);
+    CHECK(r.snap().open_turn == turn && r.snap().deferred_write_turn == turn &&
+          r.snap().deferred_write_is_self_timer);
+    // Only the later flush discovers that the driver never saw the frame.
+    r.polls(1);
+    CHECK(r.host.saw_broken_pipe);
+
+    r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+        r.now += static_cast<std::uint64_t>(ms);
+        r.host.exit_all(0);
+    });
+    r.mgr->shutdown();
+    r.mgr.reset();
+    r.store.reset();
+    r.open(r.now);
+    CHECK(r.snap().open_turn == 0 && delivery_warnings(r, turn) == 1);
+    CHECK(r.snap().last_return_notice.find("could not confirm delivery of a scheduled self-wake") != std::string::npos);
+    CHECK(r.count("turn/start") == 1);
+    for (const auto& queued : r.snap().queue) CHECK(queued.text != timer);
+}
+
 // A silent model call times out after 45 s. The replacement host gets the accepted prompt before later work.
 void a_model_timeout_returns_the_persons_prompt_once() {
     Rig r("model-a");
@@ -1426,6 +1460,7 @@ int main() {
     RUN(a_throw_during_model_selection_keeps_the_timer());
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
     RUN(a_cut_before_an_accepted_timer_write_warns_without_replay());
+    RUN(a_lost_buffered_timer_keeps_its_warning_at_orderly_stop());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
     RUN(a_second_model_write_failure_returns_mail_without_a_go_on());
     RUN(imported_peer_waiting_for_the_model_survives_a_cut());
