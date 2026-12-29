@@ -69,4 +69,17 @@ std::optional<std::string> muse_name_of(std::string_view method, const JsonValue
     return collapse_harness_name(*name->as_string());
 }
 
+std::optional<std::string> acp_title_of(std::string_view method, const JsonValue* params,
+                                       std::string_view session_id) {
+    if (method != "session/update" || session_id.empty() || !params || !params->is_object()) return std::nullopt;
+    if (params->get_str("sessionId").value_or("") != session_id) return std::nullopt;
+    const JsonValue* update = params->get("update");
+    if (!update || !update->is_object()) return std::nullopt;
+    if (update->get_str("sessionUpdate").value_or("") != "session_info_update") return std::nullopt;
+    const JsonValue* title = update->get("title");
+    if (!title) return std::nullopt;
+    if (!title->is_string()) return std::string();
+    return collapse_harness_name(*title->as_string());
+}
+
 }  // namespace nexus::app::drivers

@@ -25,4 +25,8 @@ std::optional<std::string> codex_name_of(std::string_view method, const JsonValu
 // Another session, or any other method, says nothing.
 std::optional<std::string> muse_name_of(std::string_view method, const JsonValue* params, std::string_view session_id);
 
+// session/update session_info_update for this session, when title is present. A string is that name;
+// null or another type clears it. No title, another session, or another update says nothing.
+std::optional<std::string> acp_title_of(std::string_view method, const JsonValue* params, std::string_view session_id);
+
 }  // namespace nexus::app::drivers

@@ -63,6 +63,13 @@ void test_collapse_and_codec() {
     CHECK(parse_json(R"({"sessionId":"ses-1"})", params).is_ok());
     CHECK(muse_name_of("session/nameChanged", &params, "ses-1") == std::optional<std::string>(""));
     CHECK(!muse_name_of("turn/started", &params, "ses-1"));
+    CHECK(parse_json(R"({"sessionId":"ses-1","update":{"sessionUpdate":"session_info_update","title":"  Plot the bed  "}})", params).is_ok());
+    CHECK(acp_title_of("session/update", &params, "ses-1") == std::optional<std::string>("Plot the bed"));
+    CHECK(!acp_title_of("session/update", &params, "ses-2"));
+    CHECK(parse_json(R"({"sessionId":"ses-1","update":{"sessionUpdate":"session_info_update"}})", params).is_ok());
+    CHECK(!acp_title_of("session/update", &params, "ses-1"));
+    CHECK(parse_json(R"({"sessionId":"ses-1","update":{"sessionUpdate":"session_info_update","title":null}})", params).is_ok());
+    CHECK(acp_title_of("session/update", &params, "ses-1") == std::optional<std::string>(""));
 
     const std::string line = proto::encode_driver_message(proto::HarnessName{"Ship the build"});
     proto::DriverMessage back;
@@ -162,6 +169,34 @@ void test_muse_lines() {
     CHECK(names_of(events) == std::vector<std::string>({"Again"}));
 }
 
+
+void test_grok_lines() {
+    HarnessAdapter adapter(Harness::Grok);
+    std::vector<proto::DriverMessage> events;
+    const char* titled =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"session_info_update","title":"  Plot the bed  "}}})";
+    CHECK(adapter.feed_vendor_line(titled, 0, events).is_ok());
+    CHECK(names_of(events).empty());
+    adapter.bind_loaded_session("ses-1");
+    CHECK(adapter.feed_vendor_line(titled, 0, events).is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({"Plot the bed"}));
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":"hi"}}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-9","update":{"sessionUpdate":"session_info_update","title":"Other"}}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"session_info_update","title":null}}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({""}));
+}
+
 }  // namespace
 
 int main() {
@@ -169,6 +204,7 @@ int main() {
         test_collapse_and_codec();
         test_codex_lines();
         test_muse_lines();
+        test_grok_lines();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "app_drivers_harness_name_test: %s\n", error.what());
         return 1;
