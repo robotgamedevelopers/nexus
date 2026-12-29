@@ -5188,7 +5188,8 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms, rt.read_predates_prompt());
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, same_process());
+        // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
+        write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // Row 2.18: a vendor line that could not be read takes the over-limit line's rule, as v1's Rpc.read
             // fails the turn on it (handle_oversized_lines).
@@ -6015,7 +6016,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms, rt.read_predates_prompt());
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, same_process());
+        // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
+        write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // As poll_session does (row 2.18): the over-limit line's rule. Nothing after it is applied only when it
             // ended the turn (the driver stopped, or with no process the turn failed as a crash).
