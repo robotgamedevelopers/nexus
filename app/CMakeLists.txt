@@ -1942,7 +1942,10 @@ if(NEXUS_UNIFIED_ENGINE)
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
         foreach(name
+                parity_item05_return_summary_first_prompt
                 parity_item05b_account_switch_notice
+                parity_item07_tmpdir_copy
+                parity_item08a_github_auth_exit
                 parity_item08b_github_graphql_release
                 parity_item11_walled_sandbox
                 parity_item12_cairn_roadmap_helpers
