@@ -322,6 +322,13 @@ bool clear_draft(const WindowActionContext& c, const jl::JsonValue&, std::string
     c.engine->clear_draft();
     return true;
 }
+// {"do": "clear_composer"}: Command-Backspace. The draft, what is held, and the files above the prompt go. A message
+// already on its way stays, and a goal the AI is working at is stopped.
+bool clear_composer(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->clear_composer(c.now_s);
+    return true;
+}
 // {"do": "prompt_notice", "text"}: one line for the person; what he typed stays.
 bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     if (!with_engine(c, why)) return false;
@@ -484,6 +491,7 @@ constexpr Action kActions[] = {
     {"take_queue", take_queue},
     {"clear_prompt", clear_prompt},
     {"clear_draft", clear_draft},
+    {"clear_composer", clear_composer},
     {"prompt_notice", prompt_notice},
     {"prompt_cut", prompt_cut},
     {"open_terminal", open_terminal},
