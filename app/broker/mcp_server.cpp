@@ -222,13 +222,16 @@ void add_service_secrets(const std::string& tool, const JsonValue& args, const s
     }
 }
 
-bool has_caller_spoof_key(const JsonValue& params) {
+// `account_is_argument`: nexus_ask_secret's account is the one it asks about, checked against the caller's own.
+bool has_caller_spoof_key(const JsonValue& params, bool account_is_argument = false) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
         "caller", "ai", "ai_name", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
         "workspace_org", "is_child", "identity", "as", "from",
     };
-    for (const auto& kv : params.object_val) if (kSpoof.count(kv.first)) return true;
+    for (const auto& kv : params.object_val) {
+        if (kSpoof.count(kv.first) && !(account_is_argument && kv.first == "account")) return true;
+    }
     return false;
 }
 
@@ -323,6 +326,8 @@ McpServer::McpServer(BrokerConfig config)
         tools_.erase(std::remove_if(tools_.begin(), tools_.end(),
                                     [](const ToolSpec& t) { return t.name == "nexus_ui"; }), tools_.end());
     }
+    if (config_.ask_secret) tools_.push_back(make_tool("nexus_ask_secret", kAskSecretDescription,
+                                                          std::string(v1_tool_schema("nexus_ask_secret")).c_str()));
     if (config_.duty_host != nullptr) {
         tools_.push_back(make_tool("nexus_duty", "Your presence, which only you set (docs/coming-back.md). on: work comes as always. available: messages come and wake you when idle, but never into a turn you are in. off: other AIs' messages wait, held by nexus, and their senders are told; the person's prompts still come. Coming back from off answers with your return summary. With no state, says your presence. until and note are what others see.", R"({"type":"object","properties":{"state":{"type":"string","enum":["on","available","off"]},"until":{"type":"string","pattern":"^(?:\\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"},"note":{"type":"string","minLength":1,"maxLength":200}},"additionalProperties":false})"));
     }
@@ -413,7 +418,7 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
                                           const CallerContext& caller, std::uint64_t start_ms) {
     const std::uint64_t end_ms = config_.clock_ms ? config_.clock_ms() : steady_ms();
     const std::uint64_t dur = end_ms >= start_ms ? (end_ms - start_ms) : 0;
-    const std::string outcome = res.ok ? "ok" : (res.refused ? "refused" : "error");
+    const std::string outcome = res.ok && !res.audit_refused ? "ok" : res.refused || res.audit_refused ? "refused" : "error";
 
     BrokerInfraResult scrubbed = res;
     scrubbed.text = redactor().redact(res.text);
@@ -659,7 +664,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     ProcessRunner& runner = config_.process_runner != nullptr ? *config_.process_runner : null_runner;
     PqTlsTransport& tls = config_.tls_transport != nullptr ? *config_.tls_transport : null_tls;
 
-    if (has_caller_spoof_key(tool_args)) {
+    if (has_caller_spoof_key(tool_args, tool_name == "nexus_ask_secret" && config_.ask_secret)) {
         const bool native_bus = (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status") &&
                                !keeps_caller_identity_sentence(config_, tool_name, tool_args);
         const char* spoof_msg =
@@ -667,6 +672,33 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                        : "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session";
         BrokerInfraResult spoof{false, true, spoof_msg, tool_name + ".spoof", "", "", caller.access_domain(), {}};
         return make_tool_response(id, tool_name, spoof, caller, start_ms);
+    }
+
+    // What only the person has, asked for in their window's dialog: nexus_ask_secret, and nexus_secrets set.
+    std::string set_action;
+    const bool sets_vault = tool_name == "nexus_secrets" && config_.ask_vault_secret &&
+                            tool_args.get_string("action", set_action) && set_action == "set";
+    if (sets_vault || (tool_name == "nexus_ask_secret" && config_.ask_secret)) {
+        AskSecretRequest ask;
+        std::string name, refusal;
+        // A refusal is the tool's text like any other answer, never a tool error, as v1's.
+        const auto said = [caller, sets_vault](std::string text, std::string of) {
+            BrokerInfraResult r{true, false, std::move(text), sets_vault ? "secrets.set" : "secrets.ask", std::move(of),
+                                sets_vault ? "set" : "ask", caller.access_domain(), {}};
+            r.audit_refused = r.text != "stored";
+            return r;
+        };
+        if (!(sets_vault ? read_ask_vault_secret(tool_args, name, refusal) : read_ask_secret(tool_args, ask, refusal))) {
+            return make_tool_response(id, tool_name, said(refusal, {}), caller, start_ms);
+        }
+        if (!reply) return make_error_response(id, -32603, "This transport does not support deferred replies");
+        auto answer = [this, caller, said, tool_name, of = sets_vault ? name : ask.account, request_id = *id, start_ms,
+                       reply = std::move(reply)](const std::string& text) {
+            reply(make_tool_response(&request_id, tool_name, said(text, of), caller, start_ms));
+        };
+        if (sets_vault) config_.ask_vault_secret(caller, name, std::move(answer));
+        else config_.ask_secret(caller, ask, std::move(answer));
+        return {};
     }
 
     if (tool_name == "nexus_child_batch") {

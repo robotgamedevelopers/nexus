@@ -347,9 +347,9 @@ void test_every_field_v1_had_reaches_its_handler() {
             }
         }
     }
-    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), the secret
-    // dialog (a row of its own), and tools.json's form for a peer, which was never a tool.
-    const std::set<std::string> absent = {"project_shell", "nexus_ask_secret", "nexus_child_batch", "nexus_bus_send.peer",
+    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), and
+    // tools.json's form for a peer, which was never a tool.
+    const std::set<std::string> absent = {"project_shell", "nexus_child_batch", "nexus_bus_send.peer",
                                           "nexus_board"};
     for (const auto& tool : had.object_val) {
         if (offered.count(tool.first) + absent.count(tool.first) != 1u) {
@@ -595,7 +595,7 @@ void test_each_harness_is_offered_v1s_tools() {
         if (!drivers::uses_project_shell(harness)) v1.erase("project_shell");
         if (harness != H::Grok) v1.erase("nexus_child_batch");
         if (harness != H::Grok) v1.erase("nexus_board");  // v1's words for a Grok that misspells nexus_bus_status
-        for (const char* missing : {"nexus_ask_secret", "nexus_child_batch", "nexus_board"}) {
+        for (const char* missing : {"nexus_child_batch", "nexus_board"}) {
             CHECK(offered.count(missing) == 0u);
             v1.erase(missing);
         }
