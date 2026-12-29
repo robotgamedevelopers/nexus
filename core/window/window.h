@@ -64,6 +64,8 @@ struct WindowOptions {
     std::string title = "nexus";
     // A Quit in the menu of the app, by this name; empty for none (macOS).
     std::string quit_label;
+    // Where this window's place is kept, so a new process opens it there. Empty: nothing is kept.
+    std::string place_path;
     // An interactive macOS overlay can start hidden and register Command-backtick.
     bool global_overlay_hotkey = false;
     // The hotkey overlay's timings and what hides it.

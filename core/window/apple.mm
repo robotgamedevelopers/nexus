@@ -18,17 +18,57 @@
 #import <UIKit/UIKit.h>
 #else
 #import <AppKit/AppKit.h>
+#include "window/place.h"
+#include <vector>
 #import <Carbon/Carbon.h>
 
 @interface NexusWindowCloseDelegate : NSObject <NSWindowDelegate>
 @property(nonatomic) BOOL closeRequested;
+@property(nonatomic) BOOL holdPlace;
+@property(nonatomic, copy) NSString* placePath;
 @end
 
-@implementation NexusWindowCloseDelegate
+static bool current_window_place(NSWindow* window, nexus::core::window::PlaceFrame& out);
+
+static bool same_window_place(const nexus::core::window::PlaceFrame& a, const nexus::core::window::PlaceFrame& b) {
+    return a.display == b.display && a.width == b.width && a.height == b.height && a.x == b.x && a.y == b.y;
+}
+
+@interface NexusWindowCloseDelegate ()
+- (void)keepPlaceForWindow:(NSWindow*)window;
+- (void)rememberQuietForWindow:(NSWindow*)window;
+@end
+
+@implementation NexusWindowCloseDelegate {
+    nexus::core::window::PlaceFrame quiet_;
+    bool haveQuiet_ = false;
+}
 - (BOOL)windowShouldClose:(NSWindow*)sender {
     self.closeRequested = YES;
+    [self keepPlaceForWindow:sender];
     [sender orderOut:nil];
     return NO;
+}
+- (void)windowDidMove:(NSNotification*)note {
+    [self keepPlaceForWindow:note.object];
+}
+- (void)windowDidResize:(NSNotification*)note {
+    [self keepPlaceForWindow:note.object];
+}
+- (void)keepPlaceForWindow:(NSWindow*)window {
+    if (self.holdPlace || window == nil || self.placePath.length == 0) return;
+    nexus::core::window::PlaceFrame frame;
+    if (!current_window_place(window, frame)) return;
+    if (haveQuiet_ && same_window_place(frame, quiet_)) return;
+    if (!nexus::core::window::write_window_place(self.placePath.UTF8String, frame)) return;
+    quiet_ = frame;
+    haveQuiet_ = true;
+}
+- (void)rememberQuietForWindow:(NSWindow*)window {
+    nexus::core::window::PlaceFrame frame;
+    if (!current_window_place(window, frame)) return;
+    quiet_ = frame;
+    haveQuiet_ = true;
 }
 @end
 #import "window/apple_overlay.h"
@@ -312,6 +352,67 @@ WindowGeometry::Notch window_notch(NSWindow* window) noexcept {
     return {};
 }
 
+
+using nexus::core::window::PlaceChoice;
+using nexus::core::window::PlaceFrame;
+using nexus::core::window::PlaceScreen;
+using nexus::core::window::place_window;
+using nexus::core::window::read_window_place;
+using nexus::core::window::write_window_place;
+
+static std::uint32_t screen_number(NSScreen* screen) {
+    id number = screen.deviceDescription[@"NSScreenNumber"];
+    if (![number isKindOfClass:[NSNumber class]]) return 0;
+    return static_cast<std::uint32_t>([number unsignedIntValue]);
+}
+
+static PlaceScreen place_screen(NSScreen* screen, NSWindowStyleMask style) {
+    PlaceScreen out;
+    out.id = screen_number(screen);
+    const NSRect frame = screen.frame;
+    const NSRect work = screen.visibleFrame;
+    out.frame = {frame.origin.x, frame.origin.y, frame.size.width, frame.size.height};
+    out.work = {work.origin.x, work.origin.y, work.size.width, work.size.height};
+    const NSRect content = [NSWindow contentRectForFrameRect:work styleMask:style];
+    out.max_w = content.size.width;
+    out.max_h = content.size.height;
+    return out;
+}
+
+static bool current_window_place(NSWindow* window, PlaceFrame& out) {
+    if (window == nil) return false;
+    NSScreen* screen = window.screen;
+    if (screen == nil) return false;
+    const NSRect content = [window contentRectForFrameRect:window.frame];
+    PlaceFrame frame;
+    frame.display = screen_number(screen);
+    frame.x = NSMinX(content) - NSMinX(screen.frame);
+    frame.y = NSMaxY(screen.frame) - NSMaxY(content);
+    frame.width = static_cast<std::uint32_t>(std::llround(std::max<CGFloat>(content.size.width, 0)));
+    frame.height = static_cast<std::uint32_t>(std::llround(std::max<CGFloat>(content.size.height, 0)));
+    if (frame.width == 0 || frame.height == 0) return false;
+    out = frame;
+    return true;
+}
+
+// Puts the window where it was. A place file is left as it is: a display that is gone must still be there when it returns.
+// With nothing stored, the window is centred and that place is written.
+static void apply_window_place(NSWindow* window, NSString* path, CGFloat open_w, CGFloat open_h) {
+    std::vector<PlaceScreen> screens;
+    for (NSScreen* screen in NSScreen.screens) screens.push_back(place_screen(screen, window.styleMask));
+    const bool stored = path.length != 0;
+    std::optional<PlaceFrame> saved = stored ? read_window_place(path.UTF8String) : std::nullopt;
+    const PlaceChoice choice = place_window(saved ? &*saved : nullptr, open_w, open_h, screens.data(), screens.size());
+    if (!choice.have) {
+        [window center];
+        return;
+    }
+    [window setContentSize:NSMakeSize(choice.shown.width, choice.shown.height)];
+    const NSRect content = NSMakeRect(choice.origin_x, choice.origin_y, choice.shown.width, choice.shown.height);
+    [window setFrameOrigin:[window frameRectForContentRect:content].origin];
+    if (!saved && stored) (void)write_window_place(path.UTF8String, choice.shown);
+}
+
 void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
     NSView* view = window.contentView;
     const NSRect backing = [view convertRectToBacking:view.bounds];
@@ -365,14 +466,19 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 const bool hotkey_overlay = opts.overlay && opts.global_overlay_hotkey;
                 window_ = hotkey_overlay ? make_overlay_panel(content)
                     : [[NSWindow alloc] initWithContentRect:content styleMask:mask backing:NSBackingStoreBuffered defer:NO];
-                // v1's window opens in the middle of the display; an overlay covers it.
-                if (!opts.overlay) [window_ center];
                 window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay && !hotkey_overlay) {
                     window_.level = NSStatusWindowLevel;
                     window_.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary; }
                 if (!opts.overlay) {
                     close_delegate_ = [[NexusWindowCloseDelegate alloc] init];
+                    close_delegate_.placePath = opts.place_path.empty() ? nil : [NSString stringWithUTF8String:opts.place_path.c_str()];
+                    close_delegate_.holdPlace = YES;
                     window_.delegate = close_delegate_;
+                    // v1 opens centred at window_width by window_height, and otherwise where the window last was.
+                    apply_window_place(window_, close_delegate_.placePath, w, h);
+                    [close_delegate_ rememberQuietForWindow:window_];
+                    layer_.frame = CGRectMake(0.0, 0.0, window_.contentView.bounds.size.width, window_.contentView.bounds.size.height);
+                    close_delegate_.holdPlace = NO;
                 }
                 NexusSurfaceView* view = [[NexusSurfaceView alloc] initWithFrame:window_.contentView.bounds];
                 view.layer = layer_;

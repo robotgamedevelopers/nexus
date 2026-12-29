@@ -247,6 +247,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
         opts.initial.scale = scale > 0.0 ? static_cast<float>(scale) : 1.0f;
         opts.initial.width_px = static_cast<std::uint32_t>(std::lround(1000.0f * opts.initial.scale));
         opts.initial.height_px = static_cast<std::uint32_t>(std::lround(780.0f * opts.initial.scale));
+        if (!overlay && !cfg.state_dir.empty()) opts.place_path = cfg.state_dir + "/window-place";
     }
     // Use the Apple backing even without a window server so --once tests import
     // the child's real IOSurface, instead of treating its handle as opaque.

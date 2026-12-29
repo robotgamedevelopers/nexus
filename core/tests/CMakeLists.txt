@@ -45,6 +45,7 @@ core_test(core_window_module_package_test window_module_package_test.cpp unit ne
 core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional nexus_core_supervisor)
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
+core_test(core_window_place_test window_place_test.cpp unit nexus_core_window)
 target_link_libraries(core_window_test PRIVATE Threads::Threads)
 # The window host's one scratch buffer (window/shared_scratch.h): its holder rule, bound, and a two-thread race that
 # must see both orders; and core's peak memory with every external-surface slot in use. Linux only: its one user is
