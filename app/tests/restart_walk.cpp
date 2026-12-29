@@ -341,12 +341,14 @@ private:
             }
         }
         dr::Status write_line(std::string_view line) override {
-            if (p_.ghost) return dr::Status::ok();
-            if (p_.dead) return dr::Status::failed("driver stdin closed");
-            if (p_.wr == Wr::Closed) return dr::Status::failed("driver stdin closed");
-            if (p_.wr == Wr::Full) return dr::Status::refused("driver stdin queue full");
+            return write_line_with_evidence(line).status;
+        }
+        dr::ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+            if (p_.ghost) return {dr::Status::ok()};
+            if (p_.dead || p_.wr == Wr::Closed) return {dr::Status::failed("driver stdin closed"), true};
+            if (p_.wr == Wr::Full) return {dr::Status::refused("driver stdin queue full"), true};
             host_.wrote(p_, line);
-            return dr::Status::ok();
+            return {dr::Status::ok()};
         }
         dr::Status close_stdin() override { return dr::Status::ok(); }
         dr::Status read_lines(int, std::vector<std::string>& lines, bool& eof) override {

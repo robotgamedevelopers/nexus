@@ -101,9 +101,13 @@ public:
     ScriptedHandle(std::int64_t pid, DriverLog& log, std::optional<int> exits_at_once)
         : pid_(pid), log_(log), status_(exits_at_once), exited_(exits_at_once.has_value()) {}
     drivers::Status write_line(std::string_view line) override {
-        if (exited_) return drivers::Status::failed("scripted driver exited");
+        return write_line_with_evidence(line).status;
+    }
+    drivers::ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+        // This fake rejects the entire frame before it writes or records any bytes.
+        if (exited_) return {drivers::Status::failed("scripted driver exited"), true};
         log_.written.emplace_back(line);
-        return drivers::Status::ok();
+        return {drivers::Status::ok(), false};
     }
     drivers::Status close_stdin() override { return drivers::Status::ok(); }
     drivers::Status read_lines(int, std::vector<std::string>& out, bool& eof) override {

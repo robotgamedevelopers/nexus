@@ -2072,7 +2072,7 @@ std::vector<HarnessAdapter::UntakenSteer> HarnessAdapter::take_untaken_steers() 
     std::vector<UntakenSteer> out;
     out.reserve(claude_untaken_steers_.size());
     for (auto& s : claude_untaken_steers_) {
-        out.push_back(UntakenSteer{std::move(s.text), person_steers_.count(s.steer_id) != 0});
+        out.push_back(UntakenSteer{std::move(s.text), person_steers_.count(s.steer_id) != 0, s.steer_id});
     }
     claude_untaken_steers_.clear();
     for (auto& r : refused_untaken_) out.push_back(std::move(r));
@@ -2489,7 +2489,7 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
                                          std::string_view vendor_sid, std::string_view text) {
     if (harness_ != Harness::Antigravity) steer_calls_[req_id] = steer_id;  // Antigravity's steer ids are strings
     // Claude's own list (claude_steers_) keeps what it has not taken.
-    if (harness_ != Harness::Claude) steer_texts_[steer_id] = UntakenSteer{std::string(text), true};
+    if (harness_ != Harness::Claude) steer_texts_[steer_id] = UntakenSteer{std::string(text), true, steer_id};
     switch (harness_) {
         case Harness::Codex:
         case Harness::Muse: {

@@ -163,12 +163,18 @@ public:
 
     // Dispatch & A8 vendor turn reconciliation (#1016 §3.5)
     DispatchReport dispatch_session(std::uint64_t session_id);
-    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch);
+    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only = false);
+    std::size_t dispatch_cut_replays();
     std::size_t dispatch_all();
     Status confirm_vendor_turn(std::uint64_t session_id, std::uint64_t attempt_id, std::string vendor_turn_id);
     Status on_driver_exit(std::uint64_t session_id);
     Status reconcile_pending(std::uint64_t session_id);
     Status simulate_restart_recovery();
+    // Replay peer mail by the globally unique attempts recorded in a cut turn. An unwritten attempt waits again
+    // without a warning; a maybe-read attempt warns the recipient to check before acting. Matching delivered and
+    // pending records are eligible. Timers and other attempts keep their normal recovery. Repeating the call is safe.
+    Status give_cut_turn_again(const std::vector<std::uint64_t>& unwritten_attempts,
+                               const std::vector<std::uint64_t>& maybe_read_attempts);
     Status migrate_legacy();
 
     // Scheduled wakes & repeating timers (at/in/every/key/cancel)
@@ -213,6 +219,16 @@ public:
 
 private:
     friend struct BusRetryWalkProbe;
+    // One call only: a rejected merged take already consumed these notices.
+    struct ReplayRetry {
+        std::optional<std::uint64_t> order;  // ordinary mail has rank zero
+        WakeDeliveryOutcome::Split split = WakeDeliveryOutcome::Split::None;
+        bool new_mail = false;
+        std::string summary;
+        std::string friend_notes;
+    };
+    DispatchReport dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
+                                  ReplayRetry& retry);
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
     // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
     SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only = nullptr);

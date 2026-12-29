@@ -459,6 +459,8 @@ void test_back_to_the_default_is_a_fresh_driver() {
     r.send("two");
     CHECK(r.host.spawned_specs().size() == 1);
     r.say(R"({"type":"system","subtype":"task_notification","task_id":"t1","status":"completed"})");
+    // Claude takes the child's result on the next request within this turn.
+    r.say(R"({"type":"system","subtype":"status","status":"requesting"})");
     r.say(kResult);
     r.send("three");
     CHECK(r.host.spawned_specs().size() == 2);
