@@ -447,6 +447,7 @@ void pressed_while_it_loads(const char* root) {
     const auto second = r.another();
     r.desktop->type_and_submit(r.desktop->tab("alpha"), "one");
     require(r.desktop->pump_until([&] { return r.snap(second).open_turn != 0; }), "the AI works");
+    r.type("old words");
     r.act(sync::kCmdSessionClose, second);
     const auto archived = [&] { return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha").size(); };
     require(r.desktop->pump_until([&] { return r.shown() == first && archived() == 1; }), "archived");
@@ -455,15 +456,29 @@ void pressed_while_it_loads(const char* root) {
     r.type("kept here");
     require(r.desktop->window().load_session(second).is_ok(), "picked");
     require(r.shown() != first && r.draft(r.shown()).text.empty(), "its page is in view at once, its prompt empty");
+    window::QuotedImageRef notes;
+    notes.path = "notes.txt";
+    notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+    r.desktop->shell().draft_for_session(r.shown()).quoted_images = {notes};
     r.send("for the loaded one");
     r.type("still typed");
     require(r.draft(first).text == "kept here" && r.draft(first).held_text.empty(), "the old prompt is as it was");
-    require(r.desktop->pump_until([&] { return r.shown() == second && r.prompts.size() == prompts + 1; }), "it is open, and has what was sent");
+    require(r.desktop->pump_until([&] { return r.shown() == second && r.prompts.size() == prompts + 1; }, 400), "it is open, and has what was sent");
     r.desktop->pump();
     const auto& said = r.snap(second).transcript;
-    require(std::count_if(said.begin(), said.end(), [](const auto& e) { return e.text == "for the loaded one"; }) == 1, "once");
+    require(std::count_if(said.begin(), said.end(), [](const auto& e) { return e.text.find("for the loaded one") != std::string::npos; }) == 1, "once");
+    require(r.prompts.back().find("notes.txt") != std::string::npos && r.prompts.back().find("old words") == std::string::npos, "with its file, and without what stood in its prompt");
+    const auto up = r.desktop->shell().prompt_history(second);
+    require(std::find(up.begin(), up.end(), "old words") != up.end(), "which Up brings back");
     require(r.draft(second).text == "still typed" && r.draft(first).text == "kept here", "each prompt has its own words");
     require(r.snap(first).transcript.empty() && r.snap(first).queue.empty(), "nothing reached the old one");
+
+    // With nothing entered on its page it has its own words again.
+    r.act(sync::kCmdSessionClose, second);
+    require(r.desktop->pump_until([&] { return r.shown() == first && archived() == 1; }), "archived");
+    require(r.desktop->window().load_session(second).is_ok(), "picked");
+    require(r.desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+    require(r.desktop->pump_until([&] { return r.shown() == second; }) && r.draft(second).text == "still typed", "as they were");
 
     // Closed on its page: back at the press, and archived again when it comes.
     r.act(sync::kCmdSessionClose, second);

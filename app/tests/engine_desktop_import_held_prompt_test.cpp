@@ -211,10 +211,16 @@ void other_conversations(const char* repo_root) {
     require(!desktop->shell().transcript_for_session(archived).committed_entries().empty(), "with its history");
     require(waits(*desktop, old).empty(), "and none in the old one");
 
-    require(desktop->window().new_session({}).is_ok(), "a new one is asked for");
+    require(desktop->shell().select_session(desktop->tab("alpha").tab_id, old, 0).is_ok(), "the old one again");
+    desktop->pump();
+    require(desktop->window().new_session("one").is_ok(), "a new one like it is asked for");
     type(kNew, true);
-    require(desktop->pump_until([&] { return shown() != archived && waits(*desktop, shown()) == std::vector<std::string>{kNew}; }), "it is made, its words waiting in it");
+    require(desktop->pump_until([&] { return shown() != old && waits(*desktop, shown()) == std::vector<std::string>{kNew}; }), "it is made, its words waiting in it");
     const auto made = shown();
+    const auto name = [&] { return sync::read_replicated_session_name(*desktop->window_sync(), made); };
+    require(name() == "one", "with its name");
+    type("/name two", true);
+    require(desktop->pump_until([&] { return name() == "two"; }), "and another, given meanwhile");
 
     // Its close waits for the person's word: what is sent there after it is refused, and held in its prompt.
     close(archived);
@@ -235,6 +241,10 @@ void other_conversations(const char* repo_root) {
         require(server->import_held() && host.spawned_specs().size() == spawned && given.size() == before, "nothing is started or given");
     }
 
+    // The session it was made like cannot be started any more: that is nothing to the one that is there.
+    auto unusable = server->drivers().session(std::to_string(old))->config;
+    unusable.binary.clear();
+    require(server->drivers().create_or_update_session(unusable).is_ok(), "the old one has no program");
     write_fixture(state.path / engine::kImportGoFile, "");
     const auto id = [](std::uint64_t sid) { return std::to_string(sid); };
     require(desktop->pump_until([&] { return said(*server, id(archived), kLoaded) == 1 && said(*server, id(made), kNew) == 1 && !has(archived); }, 200), "with the word each is given, and the close is done");
@@ -244,6 +254,7 @@ void other_conversations(const char* repo_root) {
     };
     require(count(kLoaded) <= 1 && count(kNew) == 1 && count("Let's begin") == 1 && count(kLate) == 0 && count("kept here") == 0, "once each, the new one's opening too");
     require(said(*server, id(old), kLoaded) == 0 && said(*server, id(old), kNew) == 0 && desktop->shell().draft_for_session(old).text == "kept here", "and the old one has nothing of it");
+    require(has(made) && name() == "two", "it is there, by the name it was given last");
     require(server->store().list("session_create_outbox").empty(), "no session is still to be made");
 }
 

@@ -484,6 +484,8 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     const auto sid = made.made;
     if (auto* tab = shell_.tab_strip().find_tab_mut(made.tab_id); tab != nullptr) tab->session_id = sid;
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
+    // What stood unsent in a loaded session's prompt goes with nothing that was entered on the page.
+    auto own = std::exchange(shell_.draft_for_session(sid), {});
     for (auto& one : std::exchange(made.entered, {})) {
         // While a message's files are on their way, what came after it waits.
         const auto going = draft_uploads_.find(sid);
@@ -511,10 +513,19 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
         }
     }
     if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
-        waiting.key() = sid;
-        after_uploads_.insert(std::move(waiting));
+        auto& behind = after_uploads_[sid];
+        std::move(waiting.mapped().begin(), waiting.mapped().end(), std::back_inserter(behind));
     }
-    join_draft(shell_.draft_for_session(sid), std::move(page), pressed_now());
+    auto& draft = shell_.draft_for_session(sid);
+    join_draft(draft, std::move(page), pressed_now());
+    if (!composer::unsent(draft)) {
+        draft = std::move(own);
+    } else if (composer::unsent(own)) {
+        // The page's words stay in the prompt, and Up brings the old ones back (clear_draft). Its files are not lost either.
+        if (const auto old = composer::take(own); !composer::blank(old))
+            shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), old);
+        join_draft(draft, std::move(own), pressed_now());
+    }
     std::vector<std::uint64_t> sessions = *shell_.tab_sessions(made.tab_id);
     sessions.erase(std::remove(sessions.begin(), sessions.end(), made.page), sessions.end());
     (void)shell_.set_tab_sessions(made.tab_id, std::move(sessions));

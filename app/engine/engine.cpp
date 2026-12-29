@@ -4702,11 +4702,29 @@ store::Status UnifiedServerEngine::finish_session_create(const store::Record& re
 store::Status UnifiedServerEngine::provision_window_sessions() {
     const auto pending = store_->list(kKindSessionCreate);
     if (pending.empty()) return store::Status::ok();
+    // Once, though a crash brings the request here again: a session that was given something is past its opening.
+    const auto send_opening = [&](const std::string& sid, const std::string& opening) {
+        const auto* made = drivers_->session(sid);
+        if (opening.empty() || made == nullptr || made->next_turn != 1 || !made->queue.empty()) return;
+        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        const auto opened = drivers_->submit_opening(sid, opening, now_ms);
+        if (!opened.is_ok() || !person_starts_ai(sid, now_ms)) {
+            std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n", sid.c_str(), opened.message().c_str());
+        }
+    };
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
-        // Made while an import holds the AIs: its opening goes with the person's word (import_hold.h).
-        if (import_held_ && store_->get("roster", "created:" + record.key)) continue;
+        if (store_->get("roster", "created:" + record.key)) {
+            // Made while an import held the AIs (import_hold.h): its opening goes with the person's word, and it is all
+            // that is left to do. The session is theirs since, its name and all.
+            if (import_held_) continue;
+            send_opening(std::to_string(row.allocated_id), row.opening);
+            if (store_->failed()) return store::Status::failed("the store failed");
+            const auto done = store_->transact([&](store::Transaction& tx) { return tx.erase(kKindSessionCreate, record.key); });
+            if (!done.is_ok()) return done;
+            continue;
+        }
         const auto* source = roster_session_template(row.ai, std::to_string(row.template_id));
         if (!source) {
             if (roster_incomplete_) continue;  // Keep the accepted request until its template can be checked again.
@@ -4775,22 +4793,14 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             });
             if (!named.is_ok()) return named;
         }
-        // Once, though a crash brings the request here again: a session that was given something is past its opening.
         const auto* made = drivers_->session(config.session_id);
         if (made != nullptr && made->next_turn == 1 && made->queue.empty()) {
             if (!sync::note_session_opening(*store_, config.session_id, row.opening).is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
             }
         }
-        if (!import_held_ && !row.opening.empty() && made != nullptr && made->next_turn == 1 && made->queue.empty()) {
-            const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-            const auto opened = drivers_->submit_opening(config.session_id, row.opening, now_ms);
-            if (!opened.is_ok() || !person_starts_ai(config.session_id, now_ms)) {
-                std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n",
-                             config.session_id.c_str(), opened.message().c_str());
-            }
-            if (store_->failed()) return store::Status::failed("the store failed");
-        }
+        if (!import_held_) send_opening(config.session_id, row.opening);
+        if (store_->failed()) return store::Status::failed("the store failed");
 
         const auto finished = finish_session_create(record, row.allocated_id, row.ai, {}, import_held_ && !row.opening.empty());
         if (!finished.is_ok()) return finished;
@@ -9237,7 +9247,14 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     for (auto& [sid, waiting] : std::exchange(after_uploads_, {}))
         for (auto& next : waiting) take_back_waiting(shell_.draft_for_session(sid), std::move(next));
     for (auto& made : new_sessions_)
-        if (made.on_page) leave_new_page(made, "left");
+        if (made.on_page) {
+            // What was entered for a session that is loaded is that session's, in the next window too.
+            if (made.loads) {
+                give_back_page(made, shell_.draft_for_session(made.made), std::exchange(shell_.draft_for_session(made.page), {}));
+                made.entered.clear();
+            }
+            leave_new_page(made, "left");
+        }
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {
         out = std::move(shell_bytes);
