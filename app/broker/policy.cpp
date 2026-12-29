@@ -474,6 +474,19 @@ bool ssh_copy_rel_forbidden(std::string_view rel) {
     return false;
 }
 
+#if !defined(_WIN32)
+// SshCopyRoot::no_link: `canon` is the directory `path` names itself, in the folder it is in, and this login's.
+bool ssh_copy_root_is_itself(const std::string& path, const std::string& canon) {
+    std::string p = path;
+    while (p.size() > 1 && p.back() == '/') p.pop_back();
+    const std::size_t cut = p.rfind('/');
+    char up[PATH_MAX];
+    struct stat st {};
+    return cut != std::string::npos && cut != 0 && ::realpath(p.substr(0, cut).c_str(), up) != nullptr &&
+           std::string(up) + p.substr(cut) == canon && ::stat(canon.c_str(), &st) == 0 && st.st_uid == ::geteuid();
+}
+#endif
+
 // Picks the most specific canonical root holding canon_target and fills out; refuses the root itself as a target.
 bool ssh_copy_place(const std::string& canon_target, const std::vector<std::string>& canon_roots, bool fold_case,
                     SshCopyLocalTarget& out, std::string& why) {
@@ -525,6 +538,10 @@ bool ssh_copy_root_fenced(const std::string& canon_root, const SshCopyFence& fen
         const std::string p = ssh_copy_fence_canon(raw);
         if (!under_dir_prefix(r, p) && !under_dir_prefix(p, r)) continue;
         if (passes(e, p) || passes(t, p)) continue;
+        if (std::any_of(fence.exempt_harness_temps.begin(), fence.exempt_harness_temps.end(),
+                        [&](const std::string& own) { return passes(ssh_copy_fence_canon(own), p); })) {
+            continue;
+        }
         return true;
     }
     return false;
@@ -558,6 +575,10 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
         if (std::string temp = dir.resolve_ai_temp_dir ? dir.resolve_ai_temp_dir(caller) : std::string(); !temp.empty()) {
             roots.push_back(SshCopyRoot{std::move(temp), true, true, caller.ai_name});
         }
+        for (std::string& temp : dir.resolve_harness_temp_dirs ? dir.resolve_harness_temp_dirs(caller) : std::vector<std::string>{}) {
+            roots.push_back(SshCopyRoot{std::move(temp), true, true});
+            roots.back().no_link = true;
+        }
     }
     for (const std::string& r : dir.allowed_workspace_roots) {
         if (!r.empty()) roots.push_back(SshCopyRoot{r, true, false});
@@ -571,6 +592,7 @@ SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext&
     if (dir.resolve_ai_kept_out) f.kept_out = dir.resolve_ai_kept_out(caller);
     // The caller's own places, by its name: the server's work dir for it, then its temporary directory.
     for (const SshCopyRoot& r : ssh_copy_roots_for(dir, caller)) {
+        if (r.no_link) f.exempt_harness_temps.push_back(r.path);
         if (r.own_name != caller.ai_name) continue;
         (f.exempt.empty() ? f.exempt : f.exempt_temp) = r.path;
     }
@@ -641,7 +663,8 @@ static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_t
         if (::realpath(r.c_str(), rbuf) == nullptr) continue;
         struct stat rst {};
         if (::stat(rbuf, &rst) != 0 || !S_ISDIR(rst.st_mode) || ssh_copy_root_too_broad(rbuf) ||
-            ssh_copy_root_fenced(rbuf, fence) || !ssh_copy_own_leaf_matches(rbuf, roots[i].own_name)) {
+            ssh_copy_root_fenced(rbuf, fence) || !ssh_copy_own_leaf_matches(rbuf, roots[i].own_name) ||
+            (roots[i].no_link && !ssh_copy_root_is_itself(r, rbuf))) {
             continue;
         }
         if (i == 0) first_root = rbuf;

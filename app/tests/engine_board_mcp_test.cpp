@@ -101,6 +101,9 @@ struct World {
         cfg.directory.owner = "glenn";
         cfg.directory.enable_host_nova_bridge = false;
         cfg.directory.ai_work_root_base = (root / "work").string();
+        cfg.directory.resolve_harness_temp_dirs = [r = root](const broker::CallerContext& c) {
+            return std::vector<std::string>{(r / "harness" / c.ai_name / "tmp").string()};
+        };
         cfg.starlark_hook = hook;
         cfg.board_host = host.get();
         server = std::make_unique<broker::McpServer>(std::move(cfg));
@@ -401,6 +404,20 @@ void test_files_stay_inside_and_small() {
                                          json_str((w.root / "outside" / "secret.txt").string()) + "]}");
     CHECK(!out.ok);
     CHECK_IN(out.text, "is outside your work directory and your own temporary directory");
+    // The temporary directory her harness gives its shell is hers too, and never another AI's.
+    std::error_code made;
+    fs::create_directories(w.root / "harness" / "emma" / "tmp", made);
+    fs::create_directories(w.root / "harness" / "rowan" / "tmp", made);
+    write_file(w.root / "harness" / "emma" / "tmp" / "shot.txt", "hers");
+    write_file(w.root / "harness" / "rowan" / "tmp" / "shot.txt", "his");
+    const auto attach = [&](const char* of) {
+        return w.call("emma", R"({"action":"board post","text":"x","attach":[)" +
+                                  json_str((w.root / "harness" / of / "tmp" / "shot.txt").string()) + "]}");
+    };
+    CHECK(attach("emma").ok);
+    const Answer his = attach("rowan");
+    CHECK(!his.ok);
+    CHECK_IN(his.text, "is outside your work directory");
     const Answer other = w.call("emma", R"({"action":"board post","text":"x","attach":[)" +
                                            json_str((w.work("rowan") / "patch.diff").string()) + "]}");
     CHECK(!other.ok);

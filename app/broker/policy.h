@@ -94,6 +94,9 @@ struct BrokerDirectory {
     // The caller's own temporary directory (its shell's TMPDIR), a place its files may come from and go to, as its work
     // directory is (v1 broker_tools.py places). Unset: none.
     std::function<std::string(const CallerContext&)> resolve_ai_temp_dir;
+    // The temporary directories the harness of the calling session gives its own shell (TMPDIR, and Claude's short one):
+    // where Claude and Codex make a file when they are asked for a temporary one. Places as the one above. Unset: none.
+    std::function<std::vector<std::string>(const CallerContext&)> resolve_harness_temp_dirs;
     // What the wall of the caller's session keeps from it, inside its own directory or not (its keep_out and deny_write): no
     // file is taken from there for it, nor put there.
     std::function<std::vector<std::string>(const CallerContext&)> resolve_ai_kept_out;
@@ -214,11 +217,14 @@ struct SshCopyRoot {
     // exactly (same bytes, same case), or the root is skipped. A name the filesystem would alias (Windows strips a
     // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir.
     std::string own_name;
+    // Set on a directory the AI could replace, in a folder it could not: a root only while it is itself, never the place a
+    // link put there leads to.
+    bool no_link = false;
 };
 
 // The roots a caller may copy under, read and write: the directory its session works in (resolve_ai_project_dir, what its
 // shell starts in; first, so a relative path lands there), the server's own work dir for it (<ai_work_root_base>/<ai>) and
-// its temporary directory; then each allowed_workspace_roots entry read-only (a copy_to source only). Another AI's work
+// its temporary directories (its harness's among them); then each allowed_workspace_roots entry read-only (a copy_to source only). Another AI's work
 // dir is never among them.
 std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller);
 
@@ -228,6 +234,7 @@ struct SshCopyFence {
     std::vector<std::string> protected_trees;
     std::string exempt;
     std::string exempt_temp;  // the caller's own temporary directory, the same
+    std::vector<std::string> exempt_harness_temps;  // resolve_harness_temp_dirs, the same
     std::vector<std::string> kept_out;  // BrokerDirectory::resolve_ai_kept_out: refused wherever a root holds it
 };
 SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller);

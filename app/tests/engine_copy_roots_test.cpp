@@ -6,6 +6,7 @@
 
 #include "app/broker/policy.h"
 #include "app/bus/traits.h"
+#include "app/engine/wall_enforcer.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -123,6 +124,39 @@ void test_engine_copy_roots_wiring() {
     CHECK(reads(canon(state_dir) + "/tmp/emma/note.txt", dir, emma));
     CHECK(writes(canon(state_dir) + "/tmp/emma/new.txt", dir, emma));
     CHECK(!reads(canon(state_dir) + "/tmp/rowan/note.txt", dir, emma));
+    // The temporary directory her harness gives its own shell (Codex: its account home's tmp), and none that a link put in
+    // its place leads to: the AI writes the account home, and the server is outside her wall.
+    {
+        const std::string home = canon(state_dir) + "/harness/codex/emma";
+        fs::create_directories(home + "/tmp");
+        write_file(home + "/tmp/made.txt", "made\n");
+        write_file(home + "/auth.json", "not a file to send\n");
+        CHECK(!reads(home + "/tmp/made.txt", dir, emma));  // no session of hers yet
+        std::uint64_t sid = 0;
+        CHECK(eng.bus().add_ai("emma").ok && eng.bus().open_session("emma", sid, "main", "local", true).ok);
+        nexus::app::drivers::SessionConfig c;
+        c.session_id = std::to_string(sid);
+        c.ai_name = "emma";
+        c.harness = nexus::app::drivers::Harness::Codex;
+        c.binary = "/bin/codex";
+        c.project_dir = work + "/emma";
+        c.account_home = home;
+        CHECK(eng.drivers().create_or_update_session(c).is_ok());
+        CHECK(reads(home + "/tmp/made.txt", dir, emma) && writes(home + "/tmp/new.txt", dir, emma));
+        CHECK(!reads(home + "/tmp/made.txt", dir, rowan));
+        CHECK(!reads(home + "/auth.json", dir, emma) && !reads(home + "/tmp/../auth.json", dir, emma));
+        fs::rename(home + "/tmp", home + "/was");
+        fs::create_directory_symlink(work + "/rowan", home + "/tmp");
+        CHECK(!reads(home + "/tmp/theirs.txt", dir, emma) && !writes(home + "/tmp/planted.txt", dir, emma));
+        fs::remove(home + "/tmp");
+        fs::rename(home + "/was", home + "/tmp");
+        CHECK(reads(home + "/tmp/made.txt", dir, emma));
+        using nexus::app::drivers::Harness;
+        CHECK(engine::harness_shell_temp_dirs(Harness::Codex, "/h") == std::vector<std::string>{"/h/tmp"});
+        const auto claude = engine::harness_shell_temp_dirs(Harness::Claude, "/h");
+        CHECK(claude.size() == 2 && claude[0] == "/h/tmp" && claude[1].rfind(canon("/tmp") + "/nx-", 0) == 0);
+        CHECK(engine::harness_shell_temp_dirs(Harness::Grok, "/h").empty() && engine::harness_shell_temp_dirs(Harness::Codex, "").empty());
+    }
     // What the session's wall keeps out, inside the AI's own directory too; and what a harness reads as its settings.
     {
         broker::BrokerDirectory kept = dir;
