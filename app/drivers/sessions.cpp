@@ -5563,7 +5563,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             for (char& c : rt.snap.last_error_message) {
                 if (c == '\n' || c == '\r' || c == '\t') c = ' ';
             }
-            tell_failure(rt, failed_turn, er->code, report_text(scrub_text(er->cause)), report_text(scrub_text(er->fix)),
+            // A model's limit is said by the switch, or by the red alone.
+            if (!rt.snap.limit.request) tell_failure(rt, failed_turn, er->code, report_text(scrub_text(er->cause)), report_text(scrub_text(er->fix)),
                          rt.snap.last_error_message);
         } else if (failed_turn == 0 && failure_words_) {
             // One of no turn, such as a driver that starts without its tools (v1 src/server/supervisor.cpp:1371).
