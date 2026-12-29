@@ -47,7 +47,7 @@ way back puts aside have secrets in them.
 app_engine_import_accept, engine_import_accept.py, all of one build. Prints counts, names of AIs and accounts, and v2's own
 notices, never a secret; a notice may name a goal, so a rehearsal counts them, but for those that would stop the switch (--notices: all).
 """
-import argparse, fcntl, hashlib, json, os, plistlib, re, shlex, shutil, signal, socket, stat, subprocess, sys, time
+import argparse, concurrent.futures, fcntl, hashlib, json, os, plistlib, re, shlex, shutil, signal, socket, stat, subprocess, sys, time
 
 STEPS = ["before", "backup", "import", "receipt", "counts", "release", "guard", "open", "after", "app", "start"]
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -71,63 +71,156 @@ def say(*a):
 
 # ---- files ----
 
-def manifest(root, skip=()):
-    """Every file under root by its path: kind, mode, size, time, and its bytes' sha256 (or the link's target)."""
-    out = {}
-    for top, dirs, names in os.walk(root):
-        dirs.sort()
-        for n in list(dirs) + names:
-            p = os.path.join(top, n)
-            rel = os.path.relpath(p, root)
-            st = os.lstat(p)
-            if stat.S_ISLNK(st.st_mode):
-                out[rel] = ["link", os.readlink(p)]
-                if n in dirs:
-                    dirs.remove(n)
-            elif stat.S_ISDIR(st.st_mode):
-                if rel in skip:
-                    dirs.remove(n)
-                    continue
-                out[rel] = ["dir", stat.S_IMODE(st.st_mode)]
-            elif stat.S_ISREG(st.st_mode):
-                h = hashlib.sha256()
-                with open(p, "rb") as f:
-                    for piece in iter(lambda: f.read(1 << 20), b""):
-                        h.update(piece)
-                out[rel] = ["file", stat.S_IMODE(st.st_mode), st.st_size, st.st_mtime_ns, h.hexdigest()]
-            # A socket or a pipe is a running server's, and no state.
+# What lies in v1's directory and is neither its state nor read by the import: v1's programs, what it makes again, and leavings. It
+# is not copied, not backed up and not compared, and the way back leaves it where it is.
+BESIDE = {"builds": "v1's builds", "staging": "builds being made", "harness-binaries": "programs", "signin-bin": "programs",
+          "broker-tmp": "temporary", "handover": "a build's handover", "policy-runtime": "made again", "catalogs": "made again"}
+MADE_AGAIN = {"cache", "caches", ".cache", "log", "logs", "tmp", "node_modules", ".npm", ".cargo", ".rustup"}
+CARRIED_WHOLE = {"plugins", "skills", "hooks", "commands", "agents", "prompts", "rules", "knowledge", "output-styles"}  # settings the import takes whole
+
+
+def beside(rel, is_dir):
+    """Why this of v1's directory is left where it is, or None."""
+    part = rel.split("/")
+    if part[0] in BESIDE:
+        return BESIDE[part[0]] if len(part) == 1 or part[0] != "builds" else BESIDE["builds"]
+    if part[0].startswith("vault-attic-"):
+        return "an old vault"
+    if ".bak-" in part[-1]:
+        return "copies made by hand"
+    if not is_dir and len(part) == 1 and re.search(r"\.log(\.|$)", part[0]):
+        return "logs"
+    if part[0] == "harness" and is_dir and len(part) > 3 and part[-1].lower() in MADE_AGAIN and not CARRIED_WHOLE & set(part[3:-1]):
+        return "caches and logs of the vendors' programs"
+    return None
+
+
+OTHER_PART = "another part"
+
+
+def nothing(_rel, _is_dir):
+    return None
+
+
+def entries(root, leave=nothing, left=None):
+    """(path under root, its lstat) of all in root but what `leave` names, which goes into `left` {path: why}. What goes away
+    meanwhile is not there."""
+    todo = [""]
+    while todo:
+        at = todo.pop()
+        try:
+            found = sorted(os.listdir(os.path.join(root, at)))
+        except FileNotFoundError:
+            continue
+        for n in found:
+            rel = os.path.join(at, n)
+            try:
+                st = os.lstat(os.path.join(root, rel))
+            except FileNotFoundError:
+                continue
+            why = leave(rel, stat.S_ISDIR(st.st_mode))
+            if why:
+                if left is not None and why != OTHER_PART:
+                    left[rel] = why
+                continue
+            yield rel, st
+            if stat.S_ISDIR(st.st_mode):
+                todo.append(rel)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 20), b""):
+            h.update(piece)
+    return h.hexdigest()
+
+
+def manifest(root, leave=nothing):
+    """{path: what it is}, every file by its bytes."""
+    out, files = {}, []
+    for rel, st in entries(root, leave):
+        if stat.S_ISLNK(st.st_mode):
+            out[rel] = ["link", os.readlink(os.path.join(root, rel))]
+        elif stat.S_ISDIR(st.st_mode):
+            out[rel] = ["dir", stat.S_IMODE(st.st_mode)]
+        elif stat.S_ISREG(st.st_mode):
+            files.append((rel, st))
+        # A socket or a pipe is a running server's, and no state.
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for (rel, st), sha in zip(files, pool.map(lambda f: digest(os.path.join(root, f[0])), files)):
+            out[rel] = ["file", stat.S_IMODE(st.st_mode), st.st_size, st.st_mtime_ns, sha]
     return out
 
 
-def stamps(root):
+def stamps(root, leave=nothing):
     """As manifest, by what a write cannot leave alone: size, times, inode. Quick, for `is it as it was`."""
     out = {}
-    for top, dirs, names in os.walk(root):
-        for n in dirs + names:
-            p = os.path.join(top, n)
-            st = os.lstat(p)
-            if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
-                out[os.path.relpath(p, root)] = [st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino]
-            elif stat.S_ISDIR(st.st_mode):
-                out[os.path.relpath(p, root)] = [st.st_mode]
+    for rel, st in entries(root, leave):
+        if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            out[rel] = [st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino]
+        elif stat.S_ISDIR(st.st_mode):
+            out[rel] = [st.st_mode]
     return out
+
+
+class Progress:
+    """A line now and then, so that who waits sees that it goes on."""
+    def __init__(self, what):
+        self.what, self.began, self.next, self.files = what, time.time(), time.time() + 5, 0
+
+    def more(self, n, where):
+        self.files += n
+        if time.time() > self.next:
+            self.next = time.time() + 5
+            say("    ... %s: %d files, %.0f s, now %s" % (self.what, self.files, time.time() - self.began, where))
+
+
+def copy_tree(src, dst, leave=nothing, left=None, only=None, modes=True, what="copy"):
+    """src into dst with times and modes, but for what `leave` names; on macOS each file a clone, which takes no room. `only`: whether
+    a name directly in src is of this part. Returns the number of files."""
+    cp = ["/bin/cp", "-cpP"] if sys.platform == "darwin" else ["/bin/cp", "-pP", "--reflink=auto"]
+    os.makedirs(dst, mode=0o700, exist_ok=True)
+    here, dirs, prog = {}, [], Progress(what)
+
+    def send(at):
+        files = here.pop(at)
+        for i in range(0, len(files), 200):
+            batch = files[i:i + 200]
+            to = os.path.join(dst, at)
+            p = subprocess.run(cp + [os.path.join(src, at, n) for n in batch] + [to + "/"], stderr=subprocess.PIPE, text=True)
+            if p.returncode:  # one that went away meanwhile is not there; anything else is a fault
+                for n in batch:
+                    if os.path.lexists(os.path.join(src, at, n)) and not os.path.lexists(os.path.join(to, n)):
+                        q = subprocess.run(cp + [os.path.join(src, at, n), to + "/"], stderr=subprocess.PIPE, text=True)
+                        if q.returncode and os.path.lexists(os.path.join(src, at, n)):
+                            raise Stop("the copy failed: " + q.stderr.strip()[:400])
+            prog.more(len(batch), at or ".")
+    for rel, st in entries(src, lambda r, d: leave(r, d) if only is None or only(r.split("/")[0]) else OTHER_PART, left):
+        at, n = os.path.split(rel)
+        if stat.S_ISLNK(st.st_mode):
+            os.symlink(os.readlink(os.path.join(src, rel)), os.path.join(dst, rel))
+        elif stat.S_ISDIR(st.st_mode):
+            os.makedirs(os.path.join(dst, rel), mode=0o700, exist_ok=True)
+            dirs.append((rel, stat.S_IMODE(st.st_mode)))
+        elif stat.S_ISREG(st.st_mode):
+            here.setdefault(at, []).append(n)
+            if len(here[at]) >= 200:
+                send(at)
+    for at in list(here):
+        send(at)
+    if modes:
+        for rel, mode in reversed(dirs):
+            os.chmod(os.path.join(dst, rel), mode)
+    return prog.files
 
 
 def differ(a, b):
     return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
 
 
-def copy(src, dst):
-    """A copy with times and modes; on macOS a clone, which takes no room and no time."""
-    args = ["/bin/cp", "-cRp", src, dst] if sys.platform == "darwin" else ["/bin/cp", "-a", "--reflink=auto", src, dst]
-    r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    bad = [l for l in r.stderr.splitlines() if "is a socket" not in l and l.strip()]
-    if (r.returncode and bad) or not os.path.isdir(dst):
-        raise Stop("the copy of %s failed: %s" % (src, " / ".join(bad[:3]) or r.returncode))
-
-
-def size_of(root):
-    return sum(os.lstat(os.path.join(t, n)).st_size for t, _d, ns in os.walk(root) for n in ns)
+def size_of(root, leave=nothing):
+    return sum(st.st_size for _rel, st in entries(root, leave) if stat.S_ISREG(st.st_mode))
 
 
 def write_json(path, value):
@@ -137,6 +230,15 @@ def write_json(path, value):
         f.flush()
         os.fsync(f.fileno())
     os.rename(tmp, path)
+
+
+def reasons(left):
+    """{path: why} in few words: the names directly in v1's directory, the deeper ones counted."""
+    by = {}
+    for rel, why in left.items():
+        by.setdefault(why, []).append(rel)
+    return "; ".join("%s (%s)" % (why, ", ".join(sorted(rels)[:6]) + (" and %d more" % (len(rels) - 6) if len(rels) > 6 else "")
+                                  if all("/" not in r for r in rels) else "%d" % len(rels)) for why, rels in by.items())
 
 
 # ---- the run ----
@@ -364,7 +466,7 @@ class Run:
         for what, d in (("--home", self.home), ("--client", self.client)):
             if not os.path.isdir(d):
                 found[what[2:]] = "%s %s is not there" % (what, d)
-        need = size_of(self.v1) * (1 if sys.platform == "darwin" else 2) + 2 * GIB
+        need = size_of(self.v1, beside) * (1 if sys.platform == "darwin" else 2) + 2 * GIB
         for d in (self.work, os.path.dirname(self.to)):
             free = shutil.disk_usage(d).free
             if free < need:
@@ -417,6 +519,10 @@ class Run:
     def sources(self):
         return {"v1": self.v1, "client": self.client, "nova-secrets": os.path.join(self.home, ".config/nova-secrets")}
 
+    @staticmethod
+    def leaves(name):
+        return beside if name == "v1" else nothing
+
     def backup(self):
         if "backup" in self.s and os.path.isdir(self.path("backup")):
             if not any(self.changed(quick=True).values()):
@@ -437,17 +543,21 @@ class Run:
             if not os.path.isdir(src):
                 say("  %s: none" % name)
                 continue
-            was, a = stamps(src), manifest(src)
-            copy(src, self.path("backup", name))
+            leave, left, t = self.leaves(name), {}, time.time()
+            was, a = stamps(src, leave), manifest(src, leave)
+            say("  %s: %d entries read, %.1f s" % (name, len(a), time.time() - t))
+            copy_tree(src, self.path("backup", name), leave, left, what="backup of " + name)
             b = manifest(self.path("backup", name))  # read back from the copy
             if differ(a, b):
                 raise Stop("the backup of %s is not what is there: %s" % (name, ", ".join(differ(a, b)[:5])))
-            if differ(was, stamps(src)):
+            if differ(was, stamps(src, leave)):
                 raise Stop("%s changed while it was copied" % src)
             write_json(self.path("manifest." + name), a)
             write_json(self.path("stamps." + name), was)
             total += len(a)
-            say("  %s: %d entries, read back equal" % (name, len(a)))
+            say("  %s: %d entries, read back equal, %.1f s" % (name, len(a), time.time() - t))
+            if left:
+                say("    left where they are, being no state: " + reasons(left))
         self.s["backup"] = total
 
     def changed(self, quick=False):
@@ -455,9 +565,9 @@ class Run:
         out = {}
         for n, src in self.sources().items():
             if os.path.exists(self.path("stamps." + n)):
-                out[n] = differ(json.load(open(self.path("stamps." + n))), stamps(src))
+                out[n] = differ(json.load(open(self.path("stamps." + n))), stamps(src, self.leaves(n)))
                 if out[n] and not quick:
-                    out[n] = differ(json.load(open(self.path("manifest." + n))), manifest(src))
+                    out[n] = differ(json.load(open(self.path("manifest." + n))), manifest(src, self.leaves(n)))
         return out
 
     def take_back_memories(self):
@@ -923,9 +1033,14 @@ class Run:
                 raise Stop("there is no whole backup to put back: nothing was moved")
             for n in changed:
                 src = self.sources()[n]
-                self.put_aside(src, "changed since the backup")
-                copy(self.path("backup", n), src)
-                if differ(json.load(open(self.path("manifest." + n))), manifest(src)):
+                old, beside_it = self.put_aside(src, "changed since the backup"), {}
+                copy_tree(self.path("backup", n), src, what="the backup of " + n)
+                for _ in entries(old, self.leaves(n), beside_it):
+                    pass
+                for rel in beside_it:  # v1's builds and the like are not in the backup: they come back as they are
+                    os.makedirs(os.path.dirname(os.path.join(src, rel)), mode=0o700, exist_ok=True)
+                    os.rename(os.path.join(old, rel), os.path.join(src, rel))
+                if differ(json.load(open(self.path("manifest." + n))), manifest(src, self.leaves(n))):
                     raise Stop("the backup of %s did not come back whole: it is in %s" % (n, self.path("backup", n)))
                 say("  %s: put back from the backup" % n)
             if not changed:
@@ -1109,28 +1224,48 @@ def own_file(work, at):
     return at
 
 
+MARKED = ("store", "notes", "nexus-config")
+
+
 def copy_without_secrets(src, dst):
-    """src into dst, but for its secrets, which are not opened. Their paths are returned."""
-    left, batch = [], ["/bin/cp", "-cpP"] if sys.platform == "darwin" else ["/bin/cp", "-pP", "--reflink=auto"]
-    for top, dirs, names in os.walk(src):
-        rel = os.path.relpath(top, src)
-        to = dst if rel == "." else os.path.join(dst, rel)
-        os.makedirs(to, mode=0o700, exist_ok=True)
-        plain = []
-        for n in list(dirs) + names:
-            r = n if rel == "." else rel + "/" + n
-            st = os.lstat(os.path.join(top, n))
-            if stat.S_ISLNK(st.st_mode):
-                os.symlink(os.readlink(os.path.join(top, n)), os.path.join(to, n))
-                if n in dirs:
-                    dirs.remove(n)
-            elif stat.S_ISREG(st.st_mode):
-                (left.append(r) if is_secret(r) else plain.append(os.path.join(top, n)))
-        for i in range(0, len(plain), 200):
-            p = subprocess.run(batch + plain[i:i + 200] + [to + "/"], stderr=subprocess.PIPE, text=True)
-            if p.returncode:
-                raise Stop("the copy failed: " + p.stderr.strip()[:400])
-    return left
+    """src into dst, but for its secrets, which are not opened, and for what is beside its state. The secrets' paths are returned.
+    What v1 writes together (MARKED) is copied last and together, and again when v1 wrote its snapshot meanwhile."""
+    left, t = {}, time.time()
+
+    def leave(rel, is_dir):
+        why = beside(rel, is_dir)
+        if why:
+            return why
+        return "secret" if not is_dir and is_secret(rel) else None
+    for name in sorted(os.listdir(src)):
+        if name in MARKED:
+            continue
+        at = time.time()
+        n = copy_tree(src, dst, leave, left, only=lambda top, name=name: top == name, modes=False, what=name)
+        if time.time() - at > 0.5:
+            say("  %s: %d files, %.1f s" % (name, n, time.time() - at))
+    # Of the builds what says which one writes this state: the links, and each one's list of formats.
+    for rel, st in entries(os.path.join(src, "builds"), lambda r, d: None if r.count("/") == 0 or os.path.basename(r) in ("formats", "current", "previous") else "x"):
+        to = os.path.join(dst, "builds", rel)
+        if stat.S_ISLNK(st.st_mode):
+            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
+            os.symlink(os.readlink(os.path.join(src, "builds", rel)), to)
+        elif stat.S_ISREG(st.st_mode) and os.path.basename(rel) == "formats":
+            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
+            shutil.copyfile(os.path.join(src, "builds", rel), to)
+    for _ in range(5):
+        was, at = marks(src), time.time()
+        for name in MARKED:
+            shutil.rmtree(os.path.join(dst, name), ignore_errors=True)
+        n = copy_tree(src, dst, leave, left, only=lambda top: top in MARKED, modes=False, what="the store, notes and roster")
+        if marks(src) == was:
+            out = {r: w for r, w in left.items() if w != "secret"}
+            if out:
+                say("  not copied, since the import does not read them: " + reasons(out))
+            say("  store, notes and nexus-config, together: %d files, %.1f s; %.1f s in all" % (n, time.time() - at, time.time() - t))
+            return sorted(r for r, w in left.items() if w == "secret")
+        say("  v1 wrote its snapshot meanwhile: once more")
+    raise Stop("v1 wrote its snapshot during every copy: try again")
 
 
 def make_up_secrets(work, bin_dir, left):
@@ -1211,14 +1346,8 @@ def rehearse(a):
     work = os.path.realpath(work)
     t = time.time()
     try:
-        for _ in range(5):
-            was = marks(live)
-            left = copy_without_secrets(live, work + "/v1")
-            if marks(live) == was:
-                break
-            shutil.rmtree(work + "/v1")
-        else:
-            raise Stop("v1 wrote its snapshot during every copy: try again")
+        say("the copy of %s:" % live)
+        left = copy_without_secrets(live, work + "/v1")
         os.makedirs(work + "/home/.config", mode=0o700)
         # Of the window's directory the files the import and the counter read, by name: what a dashboard kept there may be a sign-in.
         os.mkdir(work + "/client", 0o700)
@@ -1261,6 +1390,7 @@ def rehearse(a):
         if a.keep or a.work_root:
             say("kept: %s (it holds sign-ins and private text: remove it)" % work)
         else:
+            say("removing the copy:")
             for _ in range(50):  # a program that was cut short may write a moment longer
                 shutil.rmtree(work, ignore_errors=True)
                 if not os.path.exists(work):
