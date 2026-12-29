@@ -357,6 +357,16 @@ void second_account(const std::string& root) {
     const fs::path second = r.state / "harness-accounts/codex/alpha/acct-two/.codex/auth.json";
     fs::create_directories(first.parent_path());
     test::write_fixture(first, "the first account's");
+    // Something was said on the first account, so there is something to go on with.
+    const std::string sid = r.session("alpha").config.session_id;
+    std::uint64_t said = 0;
+    require(r.server->drivers().submit_prompt(sid, "first", &said, false, r.clock.now_ms()).is_ok() && said != 0, "a turn");
+    drivers::proto::Done done;
+    done.turn = said;
+    done.outcome = drivers::proto::Outcome::Ok;
+    r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(done));
+    r.until([&] { return r.session("alpha").open_turn == 0; }, "its end");
+    const std::uint64_t before = r.session("alpha").next_turn;
     auto& hub = r.server->secrets()->hub();
     hub.report_signed_in("acct-two", false);
     r.until([&] { return hub.sign_ins().live("acct-two") && r.offered(); }, "the offer");
@@ -366,6 +376,9 @@ void second_account(const std::string& root) {
     r.until([&] { return !r.pages.empty(); }, "the page");
     (void)fetch(r.pages.back());
     r.until([&] { return read(second) == kCodex && !hub.sign_ins().live("acct-two"); }, "the second account's login, in its own home");
+    // The tab goes to it, and its idle AI goes on by itself, as after /account.
+    r.until([&] { return r.session("alpha").config.account == "acct-two" && r.session("alpha").next_turn == before + 1; },
+            "the AI goes on on the account that was signed in");
     r.until([&] {   // the run itself has ended too
         if (const auto jobs = r.server->shared_async_jobs()) (void)jobs->drain_completions();
         return r.server->async_drain_refusal().empty();

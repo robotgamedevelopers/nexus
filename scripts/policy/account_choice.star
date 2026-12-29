@@ -67,6 +67,10 @@ def choose_account(ask):
         return {"refused": why}
     return {"account": choice, "notice": "Switched to " + _shown(account), "go_on": GO_ON}
 
+def go_on():
+    """What an idle AI is told after a switch that a sign-in's card made; the card itself says which account."""
+    return GO_ON
+
 def _ask(choice, current = "work"):
     accounts = [
         {"name": "work", "label": "Work", "email": "ada@example.com", "harness": "claude", "runs": True, "subscription": True},

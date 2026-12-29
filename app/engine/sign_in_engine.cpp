@@ -267,6 +267,13 @@ bool UnifiedServerEngine::switch_session_account(const std::string& session_id, 
         drivers::DriverSessionManager::AccountChange change;
         change.next = std::move(*launch);
         change.pinned = true;   // named by the person
+        // Glenn, 2026-12-04 (v1 src/sync/hub.cpp:3201-3204): an AI with nothing to do goes on after its account is switched.
+        if (const auto said = starlark_ ? starlark_->call("scripts/policy/account_choice.star", "go_on", "[]") : starlark::CallResult{};
+            said.ok) {
+            starlark::detail::JsonValue words;
+            std::string unread;
+            if (starlark::detail::parse_json(said.result_json, words, unread) && words.as_string()) change.go_on = *words.as_string();
+        }
         const auto moved = drivers_->set_account(session_id, std::move(change), bus_clock_ ? bus_clock_->now_ms() : 0);
         if (!moved.is_ok()) why = moved.message();
     }
