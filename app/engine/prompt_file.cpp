@@ -9,6 +9,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -118,7 +120,8 @@ bool read_source(const PromptDropBody& body, const std::string& name, std::strin
     return true;
 }
 
-PromptFileResult run_prompt_file_job(const PromptFileJob& job) {
+PromptFileResult run_prompt_file_job(const PromptFileJob& job,
+                                     const std::function<std::uint64_t()>& ready_bytes) {
     PromptFileResult result;
     result.load = job.load;
     result.session = job.session;
@@ -151,9 +154,6 @@ PromptFileResult run_prompt_file_job(const PromptFileJob& job) {
         if (bytes.size() >= sizeof(kPngSignature) - 1 &&
             std::memcmp(data, kPngSignature, sizeof(kPngSignature) - 1) == 0) {
             shot = prompt_shot(data, bytes.size(), nullptr, 0, 0, 0);
-        } else if (bytes.size() % 4u == 0 && bytes.size() / 4u <= 0xffffffffu) {
-            const auto width = static_cast<std::uint32_t>(bytes.size() / 4u);
-            shot = prompt_shot(nullptr, 0, data, width, 1, bytes.size());
         } else {
             result.error = kImageSentence;
             return result;
@@ -166,8 +166,62 @@ PromptFileResult run_prompt_file_job(const PromptFileJob& job) {
         return result;
     }
 
-    if (job.source.body && job.source.body->path == job.path && job.source.body->fd >= 0 &&
-        job.source.body->known_size && !job.source.body->directory) {
+    // Size and kind first. Nothing is read until those are known, and a reserve waits its turn in drop order.
+    bool directory = false;
+    bool known = false;
+    std::uint64_t size = 0;
+    const bool from_source = job.source.body && job.source.body->path == job.path;
+    if (from_source && job.source.body->directory) {
+        directory = true;
+    } else if (from_source && job.source.body->fd >= 0 && job.source.body->known_size) {
+        known = true;
+        size = job.source.body->size;
+    } else if (core::platform::directory_exists(job.path)) {
+        directory = true;
+    } else {
+        const auto sized_ok = core::platform::file_size(job.path, size);
+        if (sized_ok.ok()) known = true;
+    }
+
+    if (job.order != 0 && job.gate) {
+        std::unique_lock<std::mutex> turn(job.gate->mu);
+        job.gate->cv.wait(turn, [&] { return job.gate->admit == job.order; });
+        turn.unlock();
+        const std::uint64_t ready = ready_bytes ? ready_bytes() : 0;
+        turn.lock();
+        const auto refuse = [&](std::string sentence) {
+            result.error = std::move(sentence);
+            ++job.gate->admit;
+            job.gate->cv.notify_all();
+        };
+        if (directory || (known && size > kMaxAttachmentBytes)) {
+            refuse(kSizeSentence);
+            return result;
+        }
+        if (!known) {
+            refuse(could_not_read(job.name));
+            return result;
+        }
+        std::uint64_t held = ready;
+        for (const auto& reserved : job.gate->reserved) held += reserved.second;
+        const auto budget = static_cast<std::uint64_t>(kMaxStagedAttachmentBytes);
+        if (held > budget || size > budget - held) {
+            refuse(kBudgetSentence);
+            return result;
+        }
+        job.gate->reserved[job.load] = size;
+        ++job.gate->admit;
+        job.gate->cv.notify_all();
+        turn.unlock();
+    } else if (directory || (known && size > kMaxAttachmentBytes)) {
+        result.error = kSizeSentence;
+        return result;
+    } else if (!known) {
+        result.error = could_not_read(job.name);
+        return result;
+    }
+
+    if (from_source && job.source.body && job.source.body->fd >= 0 && known && !directory) {
         std::string bytes;
         std::string error;
         if (!read_source(*job.source.body, job.name, bytes, error)) {
@@ -177,16 +231,6 @@ PromptFileResult run_prompt_file_job(const PromptFileJob& job) {
         result.bytes.assign(bytes.begin(), bytes.end());
         return result;
     }
-    if (core::platform::directory_exists(job.path)) {
-        result.error = kSizeSentence;
-        return result;
-    }
-    std::uint64_t sized = 0;
-    const auto sized_ok = core::platform::file_size(job.path, sized);
-    if (sized_ok.ok() && sized > kMaxAttachmentBytes) {
-        result.error = kSizeSentence;
-        return result;
-    }
     std::string bytes;
     const auto read = core::platform::read_file(job.path, kMaxAttachmentBytes, bytes);
     if (!read.ok() || bytes.empty() || bytes.size() > kMaxAttachmentBytes) {
@@ -194,7 +238,7 @@ PromptFileResult run_prompt_file_job(const PromptFileJob& job) {
                                                                   : could_not_read(job.name);
         return result;
     }
-    if (sized_ok.ok() && bytes.size() != sized) {
+    if (known && bytes.size() != size) {
         result.error = could_not_read(job.name);
         return result;
     }
@@ -263,11 +307,8 @@ void UnifiedWindowEngine::prompt_file_note(std::uint64_t session, const std::str
     else shell_.problem_lines().say_too(session, text);
 }
 
-std::uint64_t UnifiedWindowEngine::staged_attachment_bytes() const {
+std::uint64_t UnifiedWindowEngine::bytes_staged_without_reserve() const {
     std::uint64_t total = 0;
-    if (prompt_files_) {
-        for (const auto& reserved : prompt_files_->reserved) total += reserved.second;
-    }
     for (const auto& draft : shell_.composer_drafts()) {
         for (const auto& image : draft.second.quoted_images) {
             if (image.file_state == window::QuotedFileState::Ready) total += image.original_bytes.size();
@@ -275,6 +316,15 @@ std::uint64_t UnifiedWindowEngine::staged_attachment_bytes() const {
     }
     for (const auto& upload : draft_uploads_) {
         for (const auto& file : upload.second.files) total += file.bytes.size();
+    }
+    return total;
+}
+
+std::uint64_t UnifiedWindowEngine::staged_attachment_bytes() const {
+    std::uint64_t total = bytes_staged_without_reserve();
+    if (prompt_files_ && prompt_files_->gate) {
+        std::lock_guard<std::mutex> hold(prompt_files_->gate->mu);
+        for (const auto& reserved : prompt_files_->gate->reserved) total += reserved.second;
     }
     return total;
 }
@@ -296,8 +346,10 @@ void UnifiedWindowEngine::queue_prompt_file(PromptFileJob job) {
         return;
     }
     auto inbox = slot.inbox;
-    std::thread([inbox, job = std::move(job)]() mutable {
-        auto result = run_prompt_file_job(job);
+    std::thread([inbox, job = std::move(job), ready = std::function<std::uint64_t()>([this] {
+                     return bytes_staged_without_reserve();
+                 })]() mutable {
+        auto result = run_prompt_file_job(job, ready);
         std::lock_guard<std::mutex> hold(inbox->mu);
         inbox->done.push_back(std::move(result));
     }).detach();
@@ -311,7 +363,10 @@ void UnifiedWindowEngine::apply_prompt_file_inbox() {
         done.swap(prompt_files_->inbox->done);
     }
     for (auto& result : done) {
-        prompt_files_->reserved.erase(result.load);
+        if (prompt_files_->gate) {
+            std::lock_guard<std::mutex> reserved(prompt_files_->gate->mu);
+            prompt_files_->gate->reserved.erase(result.load);
+        }
         if (result.session == 0) continue;
         auto& draft = shell_.draft_for_session(result.session);
         for (auto& image : draft.quoted_images) {
@@ -339,8 +394,9 @@ void UnifiedWindowEngine::finish_prompt_files(AnimationClock::Clock::time_point 
     if (!prompt_files_) return;
     std::vector<PromptFileJob> queued;
     queued.swap(prompt_files_->queued);
+    const auto ready = [this] { return bytes_staged_without_reserve(); };
     for (const auto& job : queued) {
-        auto result = run_prompt_file_job(job);
+        auto result = run_prompt_file_job(job, ready);
         std::lock_guard<std::mutex> hold(prompt_files_->inbox->mu);
         prompt_files_->inbox->done.push_back(std::move(result));
     }
@@ -353,6 +409,17 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     using core::interface::InputKind;
     // v1.0.80 src/frame_host.cpp: while locked, nothing is pasted or dropped. The handle is closed unread.
     if (!shell_.client_lock().draws_content()) return;
+    // A drop on another tab's rect is that tab's. It does not attach here and it does not insert the text.
+    if (input.kind == InputKind::drop) {
+        const auto shown = shown_session();
+        for (const auto& rect : shell_.rendered_tab_strip().tabs) {
+            const bool inside = input.x >= rect.x && input.y >= rect.y && input.x < rect.x + rect.w &&
+                                input.y < rect.y + rect.h;
+            if (!inside) continue;
+            const auto* tab = shell_.tab_strip().find_tab(rect.tab_id);
+            if (tab != nullptr && tab->session_id != 0 && tab->session_id != shown) return;
+        }
+    }
     apply_prompt_file_inbox();
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
@@ -390,6 +457,14 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
         return staged <= budget && reserve <= budget - staged;
     };
 
+    // A dropped picture that is not a file is not pasted-image.png. Text on that drop is still pasted.
+    if (input.kind == InputKind::drop && input.files.empty() && input.image_bytes > 0 &&
+        step == PromptFileStep::Image) {
+        if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, now_sec);
+        checkpoint_composers();
+        return;
+    }
+
     switch (step) {
     case PromptFileStep::Failed:
         if (sid != 0) shell_.problem_lines().say(sid, kClipboardFailed);
@@ -408,35 +483,25 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
                 prompt_file_note(sid, kBadName);
                 continue;
             }
-            // Size and directory come from a source the caller already opened, or from the read below.
+            // An unknown size reserves nothing while the chip is only listed. The job stats off this loop,
+            // then reserves the true size or refuses, in the order the files were given.
             // This call does not stat the path: the window loop does not wait on a disk.
             const bool from_source = source.body && source.body->path == path;
-            bool directory = from_source && source.body->directory;
-            bool known = false;
-            std::uint64_t size = 0;
-            if (from_source && source.body->fd >= 0 && source.body->known_size && !directory) {
-                known = true;
-                size = source.body->size;
-            }
-            if (directory || (known && size > kMaxAttachmentBytes)) {
-                list(name, window::QuotedFileState::Failed, 0, kSizeSentence);
-                prompt_file_note(sid, kSizeSentence);
-                continue;
-            }
-            const std::uint64_t reserve = known ? size : static_cast<std::uint64_t>(kMaxAttachmentBytes);
-            if (!fits(reserve)) {
+            if (!fits(0)) {
                 list(name, window::QuotedFileState::Failed, 0, kBudgetSentence);
                 prompt_file_note(sid, kBudgetSentence);
                 continue;
             }
             const auto id = slot.next++;
-            slot.reserved[id] = reserve;
+            const auto order = slot.next_order++;
             list(name, window::QuotedFileState::Loading, id, {});
             PromptFileJob job;
             job.load = id;
             job.session = sid;
             job.name = name;
             job.path = path;
+            job.order = order;
+            job.gate = slot.gate;
             if (from_source) job.source = source;
             queue_prompt_file(std::move(job));
         }
@@ -458,7 +523,10 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
         }
         auto& slot = prompt_file_slot();
         const auto id = slot.next++;
-        slot.reserved[id] = reserve;
+        {
+            std::lock_guard<std::mutex> hold(slot.gate->mu);
+            slot.gate->reserved[id] = reserve;
+        }
         list(kName, window::QuotedFileState::Loading, id, {});
         PromptFileJob job;
         job.load = id;

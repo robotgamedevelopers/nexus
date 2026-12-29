@@ -1013,6 +1013,7 @@ private:
     void apply_prompt_file_inbox();
     void prompt_file_note(std::uint64_t session, const std::string& text);
     std::uint64_t staged_attachment_bytes() const;
+    std::uint64_t bytes_staged_without_reserve() const;
     void queue_prompt_file(PromptFileJob job);
     std::unique_ptr<PromptFileSlot> prompt_files_;
     // A command pressed while an earlier message's files are on their way: sent after it, in the order pressed.

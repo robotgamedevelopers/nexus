@@ -77,7 +77,7 @@ std::vector<std::uint8_t> UnifiedWindowEngine::image_bytes(const window::QuotedI
 // The name of the first of the draft's images that cannot go yet, or empty.
 std::string UnifiedWindowEngine::image_not_loaded(const window::DraftState& draft) const {
     for (const auto& image : draft.quoted_images) {
-        // A failed chip stays and does not block a later send. A loading one is the uploading sentence.
+        // A failed or still-loading chip stays on the draft. It is not "has not loaded yet".
         if (image.file_state == window::QuotedFileState::Failed ||
             image.file_state == window::QuotedFileState::Loading)
             continue;
@@ -92,8 +92,8 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
 
 // Takes the message out of the prompt and starts its first file. `interrupt`: the AI is woken to read it once it is sent.
 bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
-    // One message's files at a time, whichever conversation it is in, as v1. A chip still loading is the same wait.
-    if (!draft_uploads_.empty() || prompt_files_loading()) {
+    // One message's files at a time, whichever conversation it is in, as v1 (src/frame_host.cpp upload_.valid()).
+    if (!draft_uploads_.empty()) {
         shell_.problem_lines().say(sid, attachment_words("attachment_uploading_text", "[]"));
         return false;
     }

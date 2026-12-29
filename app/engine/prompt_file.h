@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -57,6 +58,14 @@ public:
     std::shared_ptr<PromptDropBody> body;
 };
 
+// Files of one drop take turns in the order they were given. The stat runs first; the turn is the budget.
+struct PromptFileOrder {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::uint64_t admit = 1;
+    std::map<std::uint64_t, std::uint64_t> reserved;
+};
+
 struct PromptFileJob {
     std::uint64_t load = 0;
     std::uint64_t session = 0;
@@ -66,6 +75,8 @@ struct PromptFileJob {
     std::shared_ptr<core::platform::Handle> image;
     std::uint64_t image_bytes = 0;
     bool is_image = false;
+    std::uint64_t order = 0; // 0: an image, which does not take a file's turn
+    std::shared_ptr<PromptFileOrder> gate;
 };
 
 struct PromptFileResult {
@@ -83,8 +94,9 @@ struct PromptFileInbox {
 struct PromptFileSlot {
     std::shared_ptr<PromptFileInbox> inbox = std::make_shared<PromptFileInbox>();
     std::vector<PromptFileJob> queued;
-    std::map<std::uint64_t, std::uint64_t> reserved;
+    std::shared_ptr<PromptFileOrder> gate = std::make_shared<PromptFileOrder>();
     std::uint64_t next = 1;
+    std::uint64_t next_order = 1;
 };
 
 }  // namespace nexus::app::engine

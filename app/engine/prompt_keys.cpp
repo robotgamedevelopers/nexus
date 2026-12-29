@@ -130,8 +130,8 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     }
     // A full send counts what is still on its way too: the take goes after it.
     // One message's files are on their way at a time, whichever conversation it is in: any other waits, as in v1
-    // (src/frame_host.cpp:2222).
-    const bool uploading = !draft_uploads_.empty() || prompt_files_loading();
+    // (src/frame_host.cpp:2222). A chip that is still loading is not that wait.
+    const bool uploading = !draft_uploads_.empty();
     if (key == "Command+Enter" && !sending_bubbles(sid).empty()) ++queued;
 
     std::string state = "{\"key\":" + jl::json_escape(key) + ",\"text\":" + jl::json_escape(text);
