@@ -3796,7 +3796,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
     if (harness_ == Harness::Codex && params &&
         (method == "turn/started" || method == "turn/completed" ||
-         method == "item/agentMessage/delta" || method == "item/completed" || method == "error")) {
+         method == "item/agentMessage/delta" || method == "item/started" || method == "item/completed" ||
+         method == "error")) {
         if (!active_turn) return Status::ok();
         const auto thread = params->get_str("threadId").value_or("");
         if (!thread.empty() && !vendor_sid_.empty() && thread != vendor_sid_) return Status::ok();
@@ -3806,6 +3807,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (id == codex_last_closed_id_ || (!codex_turn_id_.empty() && id != codex_turn_id_))
                 return Status::ok();
             if (method == "turn/started") codex_turn_id_ = id;
+        }
+        if (method == "item/started" || method == "item/completed") {
+            const auto* item = params->get("item");
+            const auto kind = item ? item->get_str("type").value_or("") : "";
+            if (!id.empty() && (kind == "commandExecution" || kind == "fileChange" || kind == "mcpToolCall" ||
+                                kind == "dynamicToolCall" || kind == "webSearch")) {
+                events_out.push_back(proto::Tool{active_turn, kind, ""});
+            }
         }
         if (method == "error" && params->get_bool("willRetry") == false) {
             const auto* notice = params->get("error");
@@ -4320,13 +4329,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                harness_ == Harness::Muse) {
         if (const JsonValue* item = params->get("item"); item && item->is_object()) {
             const auto ikind = item->get_str("kind").value_or("");
+            const auto session = params->get_str("sessionId");
+            if (ikind == "toolCall" && active_turn != 0 && session &&
+                (vendor_sid_.empty() || *session == vendor_sid_) && !muse_turn_id_.empty() &&
+                item->get_str("turnId") == muse_turn_id_) {
+                events_out.push_back(proto::Tool{active_turn, item->get_str("tool").value_or("tool"), ""});
+            }
             if (method == "item/completed" && ikind == "agentMessage") {
                 // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
                 // answer gave) in this session (2935) is one reply block, Turn.block (driver.py:1569-1571). An
                 // older turn's or a replayed one's never is; one seen before the answer is kept until the answer says
                 // whose it is. item/delta is not reply text in v1, so it is not here. Not here yet: the turn Muse
                 // starts by itself to give a sub-agent's results, which v1 adopts.
-                const auto session = params->get_str("sessionId");
                 const auto text = item->get_str("text");
                 const bool ours = active_turn != 0 && session && (vendor_sid_.empty() || *session == vendor_sid_) &&
                                   text && !text->empty();

@@ -4635,7 +4635,17 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     }
     // An earlier line in this batch may just have unlocked the first write. Keep
     // the output and account effects, but it cannot confirm that frame's delivery.
-    if (!rt.read_predates_prompt()) rt.snap.turn_answered = true;
+    if (!rt.snap.turn_answered && !rt.read_predates_prompt()) {
+        rt.snap.turn_answered = true;
+        if (rt.snap.open_turn != 0 && rt.snap.deferred_write_turn == rt.snap.open_turn) {
+            // The first response can be a tool with no transcript entry. Store its
+            // evidence before returning from this event, even with no credits to release.
+            if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+                rt.snap.turn_answered = false;
+                return saved;
+            }
+        }
+    }
     // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
     // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     const std::string& account = rt.snap.config.account;
