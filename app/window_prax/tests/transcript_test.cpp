@@ -1308,6 +1308,22 @@ void a_copy_across_pieces_is_the_text() {
     across(prose, "word1899", "word");
 }
 
+// The part of a long table has rows nobody sees, which size its columns as the whole table's are.
+void a_copy_of_a_table_is_its_rows() {
+    Rig r;
+    // 98 bytes a row, 20 rows a piece: the last has 5 of them.
+    std::string text = "| name | what |\n|---|---|\n| the widest name of them all | short |\n";
+    for (int i = 1002; i < 1065; ++i) text += "| row " + std::to_string(i) + " | " + std::string(90, 'x') + " |\n";
+    r.add(Kind::Ai, text);
+    r.look();
+    r.frames(30);
+    const auto end = need("row 1064").at;
+    const std::string copied = dragged(r, {end.left + 1, end.top - 320}, {end.right - 1, end.bottom - 3});
+    check(copied.find("row 1058") != std::string::npos && copied.find("row 1064") != std::string::npos &&
+              copied.find("widest") == std::string::npos,
+          "copied: [" + copied + "]");
+}
+
 void short_link_drag() {
     const auto mouse = drag(false, true, false);  // the first changed position arrives with the lift
     check(mouse.selected, "the mouse release selects a character");
@@ -1332,6 +1348,7 @@ int main() {
     run(cross_message_drag, "cross_message_drag");
     run(a_selection_outlives_a_card_written_again, "a_selection_outlives_a_card_written_again");
     run(a_copy_across_pieces_is_the_text, "a_copy_across_pieces_is_the_text");
+    run(a_copy_of_a_table_is_its_rows, "a_copy_of_a_table_is_its_rows");
     run(short_link_drag, "short_link_drag");
     run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
     run(the_shipped_looks_are_v1s, "the_shipped_looks_are_v1s");

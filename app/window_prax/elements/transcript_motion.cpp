@@ -213,7 +213,10 @@ public:
         }
         return marks;
     }
-    void aside(PrLayoutNode node) override { asides_.push_back(node); }
+    void aside(PrLayoutNode node) override {
+        asides_.push_back(node);
+        selection_.aside(node);
+    }
     bool selected() const override { return !selection_.pieces().empty(); }
 
     // ---- A round ----

@@ -9,6 +9,7 @@
 
 #include "clip_content.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -32,6 +33,7 @@ public:
     void begin(PrLayoutTree* tree, std::uint64_t session, std::uint64_t places);
     void paragraph(PrLayoutNode root, PrColor16 ink, std::optional<TextBlock> block);
     void goes_on(PrLayoutNode node, std::string_view between);
+    void aside(PrLayoutNode node) { asides_.push_back(node); }
     void quote_as(PrLayoutNode node, std::string text);
     // True when the selection holds the image.
     bool image(PrLayoutNode box, window::ClipImage image);
@@ -57,10 +59,22 @@ private:
         std::size_t after;   // the paragraphs declared before it
     };
     void select(PrLayoutTextPosition end);
+    // Calls `fn` on each text leaf under `root` that is no aside's, in order. Of the tree as last committed.
+    template <typename F>
+    void text_nodes(PrLayoutNode root, const F& fn) const {
+        if (std::find(asides_.begin(), asides_.end(), root) != asides_.end()) return;
+        if (prLayoutNodeKind(tree_, root) == PrLayoutNodeKind_Text) {
+            fn(root);
+            return;
+        }
+        for (auto c = prLayoutNodeFirstChild(tree_, root); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree_, c)) {
+            text_nodes(c, fn);
+        }
+    }
 
     PrLayoutTree* tree_ = nullptr;
     std::uint64_t session_ = 0, places_ = 0;
-    std::vector<PrLayoutNode> paragraphs_;
+    std::vector<PrLayoutNode> paragraphs_, asides_;
     std::vector<std::pair<TextBlock, PrLayoutNode>> blocks_;
     std::vector<Image> images_;
     std::vector<std::pair<PrLayoutNode, std::string>> goes_on_, quote_as_;
@@ -72,17 +86,5 @@ private:
     bool dragging_ = false;
     std::optional<Quote> quote_;
 };
-
-// Calls `fn` on each text leaf under `root`, in order. Of the tree as last committed.
-template <typename F>
-void text_nodes(PrLayoutTree* tree, PrLayoutNode root, const F& fn) {
-    if (prLayoutNodeKind(tree, root) == PrLayoutNodeKind_Text) {
-        fn(root);
-        return;
-    }
-    for (auto c = prLayoutNodeFirstChild(tree, root); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c)) {
-        text_nodes(tree, c, fn);
-    }
-}
 
 }  // namespace nexus::app::window_prax

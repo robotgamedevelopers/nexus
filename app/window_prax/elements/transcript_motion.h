@@ -97,7 +97,7 @@ public:
         (void)box; (void)image;
         return {};
     }
-    // A node whose text find must not count or light: a control's.
+    // A node whose text find must not count or light and a drag must not select: a control's, or what nobody sees.
     virtual void aside(PrLayoutNode node) { (void)node; }
     // Whether something is selected: a press on a link then opens nothing.
     virtual bool selected() const { return false; }
