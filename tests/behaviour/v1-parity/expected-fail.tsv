@@ -15,7 +15,7 @@
 roadmap_v1_parity_test	9	59	nexus_roadmap does not keep v1's helper answers.	1.5 (sp-helper-tools)
 v1_parity_bus_blob	1868	1881	Delivered mail, wakes and timers keep their body (M1, M2, W1 after delivery, W2). W1 records v1.0.80's refusal of the 51st wake; overrides.json accepts it (row 3.9). B1 records the refusal of the 51st open note; overrides.json accepts it too (row 3.9).	3.1 (sp-bus-idle)
 v1_parity_cairn	11	57	nexus_cairn is not v1's helper. The job runs the suite's nova-cairn stub so the path is not the runner home; the stub and the unknown entry key are the failures.	1.5 (sp-helper-tools)
-v1_parity_exactly_once	36	47	A message from another AI is not given exactly once: a crash between the driver's accept and the bus's delivered gives it again unmarked or not at all, the receipt says DELIVERED for a steer written and not taken in or given back to be held, and a done for another turn neither abandons the turn nor ends the driver.	2.10 (sp-exactly-once)
+v1_parity_exactly_once	40	47	A message from another AI is not given exactly once: a crash between the driver's accept and the bus's delivered gives it again unmarked or not at all, and a done for another turn neither abandons the turn nor ends the driver.	2.10 (sp-exactly-once)
 v1_parity_merge	6	74	v2 has no /merge. The AI's own name action passes where it needs no session (this suite's fallback broker has no bus).	4.15 (sp-slash-commands)
 v1_parity_notices	55	74	The broker built here has no bus, so notify is not answered.	1.6 (sp-bus-tools)
 v1_parity_own	22	26	nexus_own does not keep its ledger across restarts as v1 does.	1.9 (sp-own-ledger)

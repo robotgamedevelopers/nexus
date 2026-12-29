@@ -658,7 +658,7 @@ void FriendNotes::returned(std::uint64_t now_ms, const std::string& sender, cons
 }
 
 // What its sender reads of a message a restart puts back, while it waits (v1 Hub::busDelivery, hub.cpp:2340-2342).
-static std::string again_line(const BusMessage& m) {
+std::string again_line(const BusMessage& m) {
     if (!m.given_again) return {};
     return " A restart of nexus cut the turn it was written in, so " + m.to_ai + " may not have read it; nexus gives it "
            "again.";

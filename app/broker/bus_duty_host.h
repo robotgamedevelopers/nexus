@@ -95,7 +95,7 @@ inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage&
     switch (m.stage) {
         case bus::MessageStage::Held:
             return "QUEUED since " + bus::utc_time(m.sent_at_ms) + ": nexus holds it. " +
-                   m.hold_reason;
+                   m.hold_reason + bus::again_line(m);
         case bus::MessageStage::Queued:
         case bus::MessageStage::TakenPending: {
             const std::uint64_t when = m.stage == bus::MessageStage::Queued
@@ -107,7 +107,7 @@ inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage&
                         " message(s) its harness has not taken in (the oldest held " + v1_held_minutes(turn.oldest, now) +
                         "), so this one waits for that turn to end, however long its work runs.";
             }
-            return line + stopped_suffix;
+            return line + stopped_suffix + bus::again_line(m);  // v1's order (src/sync/hub.cpp:2337-2342)
         }
         case bus::MessageStage::Delivered:
             if (const HeldByDriver* h = held_delivery(held, m)) {

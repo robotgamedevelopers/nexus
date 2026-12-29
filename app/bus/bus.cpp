@@ -2181,6 +2181,10 @@ Status BusEngine::return_summary_given(std::uint64_t session_id, std::string_vie
     ReturnSaid said;
     (void)return_summary_locked(st, session_id, clock_.now_ms(), said);
     if (!given.empty()) {
+        // What changed may have changed back while the prompt waited, and there is no summary now: it was given one.
+        if (said.lines.empty() && left_running_fn_) {
+            if (const auto* sess = find_session(st, session_id)) said.lines = left_running_fn_(sess->ai_name);
+        }
         // What it said then: a line that came since, while the prompt's own line waited, is still to be told. What an
         // earlier summary named stays named.
         const auto told = told_running_.find(session_id);
