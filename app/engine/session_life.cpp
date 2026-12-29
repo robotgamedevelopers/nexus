@@ -454,6 +454,21 @@ void UnifiedWindowEngine::give_back_page(const NewSession& made, window::DraftSt
     join_draft(to, std::move(page), pressed_now());
 }
 
+void UnifiedWindowEngine::take_back_entered(NewSession& made) {
+    NewSession words;
+    std::vector<NewSession::Entered> stay;      // a setting, and a command that is no goal: nothing the AI works at
+    for (auto& one : std::exchange(made.entered, {})) {
+        const bool command = one.act.empty() ? one.slash_position && goal_set_text(one.text).empty() : one.act != sync::kCmdSessionTakeQueue;
+        if (one.act == sync::kCmdSessionTakeQueue) continue;    // of what is taken back
+        (command ? stay : words.entered).push_back(std::move(one));
+    }
+    made.entered = std::move(stay);
+    auto& draft = shell_.draft_for_session(made.page);
+    auto typed = std::exchange(draft, {});
+    give_back_page(words, draft, std::move(typed));
+    checkpoint_composers();
+}
+
 void UnifiedWindowEngine::came_back(std::uint64_t session_id) {
     std::uint64_t in = 0;
     for (const auto& tab : shell_.tab_strip().tabs()) {

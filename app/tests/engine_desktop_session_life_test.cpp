@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -483,6 +484,32 @@ void pressed_before_it_is_made(const char* root) {
     require(r.snap(r.open_sessions().front()).queue.empty(), "and not sent");
 }
 
+// A stop on the page of a session on its way takes back what was entered there before it, or a message whose file takes longer
+// than the stop would go after it, and end it.
+void stopped_before_it_is_made(const char* root) {
+    Rig r(root);
+    const auto old = r.shown();
+    r.press('n', kCommand);
+    window::QuotedImageRef notes;
+    notes.path = "notes.txt";
+    notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+    r.desktop->shell().draft_for_session(r.shown()).quoted_images = {notes};
+    r.send("do not start");
+    require(r.draft(r.shown()).held_text.empty() && r.draft(r.shown()).quoted_images.empty(), "it is on its way");
+    r.press(kEscape, kCommand);
+    require(r.draft(r.shown()).held_text == "do not start" && r.draft(r.shown()).quoted_images.size() == 1, "taken back, in sight");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    const auto made = r.shown();
+    require(made != old && r.desktop->pump_until([&] { return r.server->bus().stopped("alpha"); }), "the AI is stopped");
+    for (int i = 0; i < 40; ++i) {
+        r.desktop->pump(4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto has = std::count_if(r.prompts.begin(), r.prompts.end(), [](const auto& line) { return line.find("do not start") != std::string::npos; });
+    require(has == 0 && r.server->bus().stopped("alpha"), "and stays so: nothing goes after the stop");
+    require(r.draft(made).held_text == "do not start" && r.draft(made).quoted_images.size() == 1, "the message is in its prompt");
+}
+
 // The same from the pick of an archived session on, until it is open again (v1.0.80 src/sync/mirror.h awaitLoadShown).
 void pressed_while_it_loads(const char* root) {
     Rig r(root);
@@ -832,6 +859,7 @@ int main(int argc, char** argv) {
         a_new_session(argv[1]);
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
+        stopped_before_it_is_made(argv[1]);
         pressed_while_it_loads(argv[1]);
         restarted_while_it_loads(argv[1]);
         where_it_works(argv[1]);

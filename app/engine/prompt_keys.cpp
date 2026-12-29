@@ -424,6 +424,9 @@ std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t sess
 void UnifiedWindowEngine::cancel_uploads() {
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr) return;
+    // On the page of a session on its way nothing has gone yet: what was entered there is in the prompt again, held, or the
+    // stop would be done before a message whose files take longer, which would end it (session_life.cpp fill_new_session).
+    if (auto* page = new_page(tab->session_id)) take_back_entered(*page);
     bool dropped = false;
     const auto cancel = [&](std::uint64_t sid) {
         if (draft_uploads_.erase(sid) != 0) shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);

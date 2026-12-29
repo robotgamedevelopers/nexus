@@ -1268,6 +1268,7 @@ private:
     const NewSession* new_page(std::uint64_t session_id) const { return const_cast<UnifiedWindowEngine*>(this)->new_page(session_id); }
     void give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const;
     void leave_new_page(NewSession& made, const char* end);      // what was entered there is the person's again, where they came from
+    void take_back_entered(NewSession& made);   // the person's words on its page, before a stop
     void show_new_page(NewSession made);
     void fill_new_session(NewSession& made);    // it is made and listed: all of it goes there
     void wire_session_archive();
