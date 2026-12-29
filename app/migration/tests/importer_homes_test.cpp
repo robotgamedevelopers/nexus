@@ -121,6 +121,10 @@ struct Rig {
     }
     std::string home_v1(const HomeSeat& s) const { return v1 + "/harness/" + s.provider + "/" + home_account(s) + "/"; }
     std::string home_v2(const HomeSeat& s) const { return to + "/harness/" + s.provider + "/" + s.ai + "/"; }
+    // Where v2 starts its harness (drivers::driver_working_dir): Claude and Codex in the AI's directory `at`, the others in a
+    // room of their home.
+    static bool in_a_room(const HomeSeat& s) { return std::string(s.provider) != "claude" && std::string(s.provider) != "codex"; }
+    std::string runs_in(const HomeSeat& s, const std::string& at) const { return in_a_room(s) ? home_v2(s) + "room" : at; }
     static std::string prefix(const HomeSeat& s) { return std::string(s.provider) == "claude" ? ".claude/" : ""; }
 
     const KindTally* tally(const std::string& kind) const {
@@ -183,7 +187,7 @@ void carried() {
 
     std::map<std::string, std::string> want;
     for (const HomeSeat& s : kHomeSeats) {
-        want[std::string(s.provider) + "/" + s.ai + "/" + Rig::prefix(s) + home_conversation(s, home_of(r.homes, s))] =
+        want[std::string(s.provider) + "/" + s.ai + "/" + Rig::prefix(s) + home_conversation(s, r.runs_in(s, home_of(r.homes, s)))] =
             std::string(s.said) + "\n";
     }
     want.erase("claude/aspen/.claude/" + home_conversation(aspen, home_of(r.homes, aspen)));
@@ -270,7 +274,7 @@ void resumed() {
     check(got["7"].vendor_session_id.empty() && !got["7"].summary_owed, "nothing said yet: no summary");
     for (const HomeSeat& s : {kHomeSeats[3], kHomeSeats[5]}) {
         const auto& g = got[std::to_string(s.session)];
-        check(g.vendor_session_id == s.id && g.vendor_session_dir == home_of(r.homes, s) && !g.summary_owed,
+        check(g.vendor_session_id == s.id && g.vendor_session_dir.empty() && !g.summary_owed,
               std::string("goes on: ") + s.ai);
     }
     check(got["8"].vendor_session_id == kHomeSeats[3].id && got["8"].summary_owed, "a summary v1 still owed is owed");
@@ -348,8 +352,8 @@ void renamed() {
         const HomeSeat& s = kHomeSeats[i];
         const std::string now = home_of(r.homes, s) + "-moved";
         const auto& g = got[std::to_string(s.session)];
-        check(g.vendor_session_id == s.id && g.vendor_session_dir == now, std::string("goes on where it is: ") + s.ai);
-        check(slurp(r.home_v2(s) + Rig::prefix(s) + home_conversation(s, now)) == std::string(s.said) + "\n",
+        check(g.vendor_session_id == s.id && g.vendor_session_dir == (Rig::in_a_room(s) ? "" : now), std::string("goes on where it is: ") + s.ai);
+        check(slurp(r.home_v2(s) + Rig::prefix(s) + home_conversation(s, r.runs_in(s, now))) == std::string(s.said) + "\n",
               std::string("filed under the directory's name: ") + s.ai);
     }
 }

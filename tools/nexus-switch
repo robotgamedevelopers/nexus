@@ -39,7 +39,7 @@ way back puts aside have secrets in them.
 
 --profile DIR: the one of v1's profile directories v2 takes, when its drivers name several and they differ. --accept NAME lets a check of `before` pass that is known and decided (its name is printed). bin: nexus-engine,
 app_engine_import_accept, engine_import_accept.py, all of one build. Prints counts, names of AIs and accounts, and v2's own
-notices: no text of anybody's, no secret.
+notices, never a secret; a notice may name a goal, so a rehearsal counts them, but for those that would stop the switch (--notices: all).
 """
 import argparse, fcntl, hashlib, json, os, re, shlex, shutil, signal, socket, stat, subprocess, sys, time
 
@@ -168,7 +168,7 @@ class Run:
             raise Stop("nothing was begun in " + self.work)
         for k, v in self.s["dirs"].items():
             setattr(self, k, v)
-        self.rehearsal = False
+        self.rehearsal, self.quiet = False, False
         self.accept = set()
         self.profile = self.push_guard = None
 
@@ -377,12 +377,17 @@ class Run:
         notices = [l[7:] for l in lines if l.startswith("notice ")]
         for l in kinds:
             say("  " + re.sub(r" sha256=\S+", "", l))
-        bad = {}
+        bad, untold = {}, {}
         for n in notices:
             name = next((k for k, words in STOPS.items() if words in n), None)
             if name and name not in self.accept:
                 bad.setdefault(name, n)
+            if not name and self.quiet:
+                untold[n.split(":")[0]] = untold.get(n.split(":")[0], 0) + 1
+                continue
             say("  %s %s" % ("notice" if not name else "accepted [%s]" % name if name in self.accept else "STOPS [%s]" % name, n))
+        if untold:
+            say("  notices, not shown (--notices): " + ", ".join("%s %d" % kv for kv in untold.items()))
         said = [n for n in notices if "has two values" in n]
         if said:
             say("  -> %d secrets have two values: read those lines with the person" % len(said))
@@ -418,7 +423,9 @@ class Run:
 
     def release(self):
         text = self.tool("nexus-engine", "import", "--release-v1", "--from", self.v1, "--to", self.to, out="release.txt").strip()
-        say("  " + text.replace("\n", "\n  "))
+        lines = text.splitlines()
+        shown = [l for l in lines if not (self.quiet and l.startswith("notice ")) or any(w in l for w in STOPS.values())]
+        say("  " + "\n  ".join(shown) + ("" if len(shown) == len(lines) else "\n  notices, not shown (--notices): %d" % (len(lines) - len(shown))))
         if "window went on after the import" in text and "window" not in self.accept:
             for later in STEPS[STEPS.index("import"):]:
                 self.s["done"].pop(later, None)
@@ -970,9 +977,9 @@ def rehearse(a):
             listener = socket.create_server(("127.0.0.1", 0))
             with open(work + "/wall.sb", "w") as f:
                 f.write(wall(work, bin_dir, live))
-            cmd = ["/usr/bin/sandbox-exec", "-f", work + "/wall.sb", *inner, "--port", str(listener.getsockname()[1]), "--outside", outside, "--person", h, *(["--work-root", os.path.abspath(a.work_root)] if a.work_root else [])]
+            cmd = ["/usr/bin/sandbox-exec", "-f", work + "/wall.sb", *inner, "--port", str(listener.getsockname()[1]), "--outside", outside, "--person", h, *(["--notices"] if a.notices else []), *(["--work-root", os.path.abspath(a.work_root)] if a.work_root else [])]
         elif a.no_wall:
-            cmd = inner
+            cmd = inner + (["--notices"] if a.notices else [])
             say("NO WALL (--no-wall): for made-up data only")
         else:
             raise Stop("no wall on this system: --no-wall, for made-up data only")
@@ -998,6 +1005,7 @@ def rehearse_inside(a):
     before = manifest(dirs["v1"])
     run = Run(a.work + "/work", dirs)
     run.rehearsal = True
+    run.quiet = not a.notices
     if os.path.isdir(a.work + "/guard"):
         run.push_guard = a.work + "/guard"
     run.profile = open(a.work + "/choice").read() if os.path.exists(a.work + "/choice") else None
@@ -1033,7 +1041,7 @@ def main():
         p.add_argument("--" + f)
     p.add_argument("--port", type=int)
     p.add_argument("--accept", action="append", default=[])
-    for f in ("restore", "keep", "no-wall"):
+    for f in ("restore", "keep", "no-wall", "notices"):
         p.add_argument("--" + f, action="store_true")
     a = p.parse_args()
     os.umask(0o077)

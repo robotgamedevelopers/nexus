@@ -1242,6 +1242,11 @@ if(NEXUS_UNIFIED_ENGINE)
             target_include_directories(app_engine_imported_memory_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
                                        ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
             target_compile_options(app_engine_imported_memory_walk PRIVATE ${app_warnings})
+            add_executable(app_engine_import_hold_walk tests/engine_import_hold_walk.cpp)
+            target_link_libraries(app_engine_import_hold_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_import_hold_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_options(app_engine_import_hold_walk PRIVATE ${app_warnings})
         endif()
 
         # The link's line channels: the limit a line may reach, a longer line answered with -32600 and passed over, and
@@ -1713,6 +1718,23 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_imported_memory_trace_bad ImportedMemoryTrace ImportedMemoryTrace.cfg
                            invariant PROPERTY Matches
                            WALK app_engine_imported_memory_walk DATA ImportedMemoryTraceData SEED 3 STEPS 40 FAULTY lost)
+            endif()
+
+            # What an import holds back until the person's word, and the way back, each step cut once (ImportHold.tla).
+            engine_tlc(app_engine_tlc_import_hold ImportHold ImportHold.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_no_hold ImportHold witnesses/WImportHoldNoHold.cfg invariant PROPERTY Asked NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_eager ImportHold witnesses/WImportHoldEager.cfg invariant PROPERTY Asked NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_early ImportHold witnesses/WImportHoldEarly.cfg invariant PROPERTY NothingOwed NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_unmark ImportHold witnesses/WImportHoldUnmark.cfg invariant PROPERTY WordKept NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_twice ImportHold witnesses/WImportHoldTwice.cfg invariant PROPERTY Once NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_live ImportHold witnesses/WImportHoldLive.cfg invariant PROPERTY OneRuns NODEADLOCK)
+            if(NOT WIN32)
+                foreach(seed 1 2 3 4 5 6 7 8 9 10)
+                    engine_tlc(app_engine_tlc_import_hold_trace_${seed} ImportHoldTrace ImportHoldTrace.cfg pass
+                               WALK app_engine_import_hold_walk DATA ImportHoldTraceData SEED ${seed} STEPS 24)
+                endforeach()
+                engine_tlc(app_engine_tlc_import_hold_trace_bad ImportHoldTrace ImportHoldTrace.cfg invariant PROPERTY Matches
+                           WALK app_engine_import_hold_walk DATA ImportHoldTraceData SEED 5 STEPS 24 FAULTY eager)
             endif()
 
             # Row 5.9: the grant and revoke path (EngineGrantPath.tla), its reversed witnesses, and its trace walk.

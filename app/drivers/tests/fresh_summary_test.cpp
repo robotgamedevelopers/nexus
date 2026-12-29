@@ -265,6 +265,8 @@ void lost(Harness harness, bool is_peer) {
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, host, "guid-l", "/srv", mgr, {}, 1000).is_ok());
     mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    // Grok and its like are walled for the admin too.
+    mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&, std::vector<int>&) { return Status::ok(); });
     const auto count = [&](const char* what) {
         std::size_t n = 0;
         for (const std::string& w : writes) n += w.find(what) != std::string::npos;
