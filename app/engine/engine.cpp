@@ -7046,6 +7046,11 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
             checkpoint_composers();
             return;
         }
+        if (input.kind == InputKind::drop && !input.files.empty() && !prompt_accepts_attachments(input)) {
+            const auto* tab = shell_.tab_strip().active_tab();
+            if (tab != nullptr && tab->group != window::TabGroup::Ai && tab->session_id != 0)
+                prompt_file_note(tab->session_id, "A file was dropped away from the prompt.");
+        }
     }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_composers();

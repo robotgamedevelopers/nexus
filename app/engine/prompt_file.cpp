@@ -606,6 +606,11 @@ bool UnifiedWindowEngine::prompt_accepts_attachments(const core::interface::Inpu
     if (shell_.secret_dialog_covers() || shell_.help_open() || shell_.picker() != nullptr ||
         shell_.disconnected_holds())
         return false;
+    if (shell_.transcript_find_open() || shell_.transcript_control().find_open || shell_.archive_question_open())
+        return false;
+    if (window_host_ && window_host_->frame_calls() != 0 &&
+        (!window_host_->output().has_caret || window_host_->key_holder() != KeyHolder::Prompt))
+        return false;
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr || tab->group != window::TabGroup::Ai) return false;
     if (input.kind == core::interface::InputKind::drop) return true;

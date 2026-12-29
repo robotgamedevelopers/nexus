@@ -1172,6 +1172,70 @@ void no_reader_fails_the_chip(const char* repo_root, ae::AnimationClock::Clock::
     CHECK(file_bytes(notes) == "still-there");
 }
 
+
+// The find bar has the keyboard: a paste of a file attaches nothing.
+void a_find_bar_takes_no_file(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-find");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path notes = tmp.path / "nexus-pf-find.txt";
+    CHECK(write_file(notes, "find-bytes"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+    auto& control = engine.shell().transcript_control();
+    control.follow(2, 101);
+    CHECK(control.open_find());
+    CHECK(control.find_open);
+
+    ci::Input pasted{};
+    pasted.kind = ci::InputKind::paste;
+    pasted.files = {notes.string()};
+    engine.route_input(pasted);
+    engine.finish_prompt_files(at);
+    CHECK(draft.quoted_images.empty());
+    CHECK(draft.text == "keep");
+    CHECK(file_bytes(notes) == "find-bytes");
+}
+
+// A file dropped on a terminal is not the prompt's, and the terminal says so.
+void a_drop_away_from_the_prompt_says_so(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-away");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path notes = tmp.path / "nexus-pf-away.txt";
+    CHECK(write_file(notes, "away-bytes"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+
+    nexus::app::window::TabState term;
+    term.tab_id = 9;
+    term.session_id = 8;
+    term.group = nexus::app::window::TabGroup::Terminal;
+    term.title = "zsh";
+    CHECK(engine.shell().open_tab(term).is_ok());
+    CHECK(engine.shell().select_tab(9, seconds_of(at)).is_ok());
+
+    auto drop = file_drop({notes.string()});
+    drop.text.clear();
+    engine.route_input(drop);
+    CHECK(draft.quoted_images.empty());
+    CHECK(draft.text == "keep");
+    CHECK(engine.shell().problem_lines().of(8) == "A file was dropped away from the prompt.");
+    CHECK(file_bytes(notes) == "away-bytes");
+}
+
 int main(int argc, char** argv) {
     files_then_image_then_text();
     if (argc != 2) {
@@ -1203,6 +1267,8 @@ int main(int argc, char** argv) {
 #endif
     a_locked_frame_leaves_the_revision_still(argv[1], t0 + std::chrono::seconds(190));
     no_reader_fails_the_chip(argv[1], t0 + std::chrono::seconds(200));
+    a_find_bar_takes_no_file(argv[1], t0 + std::chrono::seconds(210));
+    a_drop_away_from_the_prompt_says_so(argv[1], t0 + std::chrono::seconds(220));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;
