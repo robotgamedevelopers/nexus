@@ -133,6 +133,8 @@ void ApplicationPair::start(Child child, bool handover) {
     // This server-only pair survives the close that asks it to stop.
     if (st.ok() && child == Child::server) st = cp::local_pair(p->status, status_end);
     if (st.ok()) {
+        cp::give_room(p->connection);
+        cp::give_room(app_end);
         spawn.handles = {{0, app_end.get()}};
         if (status_end.valid()) spawn.handles.push_back({1, status_end.get()});
         if (const auto err = cp::standard_handle(2); err != cp::invalid_handle) spawn.handles.push_back({2, err});

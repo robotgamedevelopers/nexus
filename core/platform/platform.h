@@ -286,6 +286,11 @@ Status connect_local(const std::string& name, Handle& out);
 // blocked reading `b` holds up another writing it (every other connection end core makes is overlapped, and is not
 // held up so). Refusals: os.
 Status local_pair(Handle& a, Handle& b);
+// Room for a few frames of what passes, for an end that is written with write_some_now: macOS gives a pair 8 KiB, and a
+// sender that does not wait would get no more than that through in each turn of its loop. For both ends of a pair, before one
+// goes to its child. Not for ends that block in both directions at once: with this room macOS did not get through that
+// (platform_torture_test's full duplex, 28 December 2026). The system may give less; Windows has its own room.
+void give_room(const Handle& connection);
 
 // Writes all `size` bytes. Refusals: closed (the other end is gone), os.
 Status write_all(const Handle& connection, const void* data, std::size_t size);

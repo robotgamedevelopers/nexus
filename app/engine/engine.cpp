@@ -4036,23 +4036,17 @@ std::string UnifiedServerEngine::roster_aside_target() const {
         }
     }
 
-    // Nothing published for the window yet: an admin's session, or else the first kept AI's.
-    bool any_admin = false;
-    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
-        if (i < roster_is_admin_.size() && roster_is_admin_[i]) any_admin = true;
-    }
+    // Nothing published for the window yet: an admin's tab, or else the first AI's, or else any that is open.
     const std::string first = roster_ais_.empty() ? std::string() : roster_ais_.front();
+    std::string of_first, of_any;
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* snap = drivers_->session(sid);
-        if (snap == nullptr || !drivers_->tab_is_open(sid)) continue;
-        const std::string& ai = snap->config.ai_name;
-        if (any_admin) {
-            if (seat_is_admin(ai)) return sid;
-        } else if (!first.empty() && ai == first) {
-            return sid;
-        }
+        if (snap == nullptr || !kept(snap->config.ai_name) || !drivers_->tab_is_open(sid)) continue;
+        if (seat_is_admin(snap->config.ai_name)) return sid;
+        if (of_first.empty() && snap->config.ai_name == first) of_first = sid;
+        if (of_any.empty()) of_any = sid;
     }
-    return {};
+    return of_first.empty() ? of_any : of_first;
 }
 
 void UnifiedServerEngine::announce_roster_aside() {

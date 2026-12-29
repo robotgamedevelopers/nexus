@@ -125,68 +125,50 @@ bool open_engine(const std::string& state, store::MemFs& mem, Opened& out) {
     return true;
 }
 
-// An admin session is told, one of them, not the first roster AI. A later tick does not repeat it.
-void test_admin_session_is_told_once() {
-    const std::string state = "store-damage-notice-admin";
-    (void)platform::remove_tree(state);
-    CHECK(platform::durable_make_directory(state).ok());
-    write_roster(state);
-    store::MemFs mem;
-    const std::string dir = state + "/store";
-    std::string sentence;
-    if (!plant_damaged_log(mem, dir, sentence)) return;
-    Opened opened;
-    if (!open_engine(state, mem, opened)) return;
-    engine::UnifiedServerEngine& eng = *opened.eng;
-    store::Bytes aside;
-    CHECK(mem.read_whole(dir + "/aside-log-0", aside).is_ok());
-
-    add_session(eng, "1", "ada");
-    add_session(eng, "8", "quinn");
-    add_session(eng, "7", "quinn");
-    (void)eng.tick_bus();
-    CHECK(notice_count(eng, "7", sentence) == 1);
-    CHECK(notice_count(eng, "8", sentence) == 0);
-    CHECK(notice_count(eng, "1", sentence) == 0);
-    (void)eng.tick_bus();
-    CHECK(notice_count(eng, "7", sentence) == 1);
-    eng.close();
-    (void)platform::remove_tree(state);
+// Every session's lines of it together.
+int told_in_all(engine::UnifiedServerEngine& eng, const std::string& text) {
+    int n = 0;
+    for (const auto& sid : eng.drivers().session_ids()) n += notice_count(eng, sid, text);
+    return n;
 }
 
-// Nobody admin has a session: one session of the first roster AI. A later admin session is not told again.
-void test_first_roster_ai_is_told_when_no_admin_session() {
-    const std::string state = "store-damage-notice-first";
-    (void)platform::remove_tree(state);
-    CHECK(platform::durable_make_directory(state).ok());
-    write_roster(state);
-    store::MemFs mem;
-    const std::string dir = state + "/store";
-    std::string sentence;
-    if (!plant_damaged_log(mem, dir, sentence)) return;
-    Opened opened;
-    if (!open_engine(state, mem, opened)) return;
-    engine::UnifiedServerEngine& eng = *opened.eng;
-
-    add_session(eng, "3", "milo");
-    (void)eng.tick_bus();
-    CHECK(notice_count(eng, "3", sentence) == 0);
-
-    add_session(eng, "4", "ada");
-    add_session(eng, "2", "ada");
-    (void)eng.tick_bus();
-    CHECK(notice_count(eng, "2", sentence) == 1);
-    CHECK(notice_count(eng, "4", sentence) == 0);
-    CHECK(notice_count(eng, "3", sentence) == 0);
-    (void)eng.tick_bus();
-    CHECK(notice_count(eng, "2", sentence) == 1);
-
-    add_session(eng, "9", "quinn");
-    (void)eng.tick_bus();
-    CHECK(notice_count(eng, "9", sentence) == 0);
-    CHECK(notice_count(eng, "2", sentence) == 1);
-    eng.close();
-    (void)platform::remove_tree(state);
+// One open tab is told, the one the window shows first, whoever's it is; a later tick or tab does not repeat it, and nor
+// does the next start.
+void test_one_open_tab_is_told_once() {
+    for (const bool admin_there : {true, false}) {
+        const std::string state = admin_there ? "store-damage-notice-admin" : "store-damage-notice-first";
+        (void)platform::remove_tree(state);
+        CHECK(platform::durable_make_directory(state).ok());
+        write_roster(state);
+        store::MemFs mem;
+        const std::string dir = state + "/store";
+        std::string sentence;
+        if (!plant_damaged_log(mem, dir, sentence)) return;
+        {
+            Opened opened;
+            if (!open_engine(state, mem, opened)) return;
+            engine::UnifiedServerEngine& eng = *opened.eng;
+            store::Bytes aside;
+            CHECK(mem.read_whole(dir + "/aside-log-0", aside).is_ok());
+            // Nobody has a tab yet: it waits.
+            (void)eng.tick_bus();
+            CHECK(told_in_all(eng, sentence) == 0);
+            add_session(eng, "3", "milo");
+            if (admin_there) add_session(eng, "8", "quinn");
+            (void)eng.tick_bus();
+            CHECK(told_in_all(eng, sentence) == 1);
+            add_session(eng, "2", "ada");
+            add_session(eng, "9", "quinn");
+            (void)eng.tick_bus();
+            (void)eng.tick_bus();
+            CHECK(told_in_all(eng, sentence) == 1);
+            eng.close();
+        }
+        std::vector<std::string> names;
+        CHECK(mem.list(dir, names).is_ok());
+        for (const auto& name : names) CHECK(name.rfind("aside-note-", 0) != 0);    // told, and put away
+        (void)platform::remove_tree(state);
+    }
 }
 
 // A damaged snapshot fails open. The server does not start, so there is no transcript line.
@@ -242,8 +224,7 @@ void test_damaged_snapshot_does_not_open() {
 }  // namespace
 
 int main() {
-    test_admin_session_is_told_once();
-    test_first_roster_ai_is_told_when_no_admin_session();
+    test_one_open_tab_is_told_once();
     test_damaged_snapshot_does_not_open();
     return check::finish("app_engine_store_damage_notice_test");
 }

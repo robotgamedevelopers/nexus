@@ -871,6 +871,8 @@ void func_slice1_aurora_hardening() {
             ++polls;
 #if !defined(_WIN32)
             if (polls == 1) CHECK(said.ok() && gone() < 100);
+#else
+            (void)polls;
 #endif
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }

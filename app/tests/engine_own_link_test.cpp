@@ -37,6 +37,8 @@ class Child {
 public:
     Child(ci::Side side, engine::EngineConfig config) : session_(ci::Role::core) {
         require(cp::local_pair(core_, app_).ok(), "a connection");
+        cp::give_room(core_);       // as core and Nexus.app make it
+        cp::give_room(app_);
         options_.struct_size = sizeof options_;
         options_.abi_version = NEXUS_APP_ABI_VERSION;
         options_.connection_handle = app_.get();
@@ -93,6 +95,7 @@ public:
                 if (m.channel.name == kState && m.channel.op == ci::ChannelOp::close) ++closes;
                 if (m.channel.name == kState && m.channel.op == ci::ChannelOp::open) ++opens;
                 if (m.channel.name == "nexus.engine.rpc") ++replies;
+                if (m.channel.name == "app.pair.sync.cmd") command_bytes += m.channel.payload.size();
                 unheard_.push_back(std::move(m.channel));
             }
         }
@@ -130,6 +133,7 @@ public:
     void beat_no_more() { beaten_ = Clock::now() + std::chrono::hours(1); }
     std::uint64_t answered = 0;
     int closes = 0, opens = 0, replies = 0;
+    std::size_t command_bytes = 0;      // of its answers to a window's commands
     std::function<void(const ci::Channel&)> heard;
     std::atomic<bool> exited{false};
     int exit_code = 0;
@@ -388,18 +392,11 @@ void busy_with_commands(const char* repo_root) {
         server.send(ci::ChannelOp::data, "app.pair.sync.cmd", 257, command(seq));
         if (seq % 50 == 0) server.turn();
     }
-    // A turn of its loop makes a few of them, each a write to the disk. Where other programs keep the disk this busy a write
-    // takes long, and says nothing of the loop: so the limit follows what one takes here.
-    long long slowest = 0;
-    for (int i = 0; i < 20; ++i) {
-        const auto from = Clock::now();
-        const char byte = 'x';
-        require(cp::durable_replace(w.config.state_dir + "/probe", &byte, 1).ok(), "a write to the disk");
-        slowest = std::max(slowest, static_cast<long long>(
-                                        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count()));
-    }
-    std::fprintf(stderr, "a write to the disk takes %lld ms at the most\n", slowest);
-    answers_in_time(server, "the server answers between a window's commands", std::max(4000LL, 60 * slowest));
+    // How long each takes is the machine's and the disk's. That they come between the commands is the loop's: after five of them
+    // there is more of the work still to be done.
+    answers_in_time(server, "the server answers between a window's commands", 30000);
+    const std::size_t done = server.command_bytes;
+    require(server.until([&] { return server.command_bytes > done; }, 60000), "and not after the last of them");
     require(server.closes == 0, "for they are all in good form");
 }
 

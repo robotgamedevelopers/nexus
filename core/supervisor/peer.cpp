@@ -139,6 +139,8 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     if (Status s = platform::local_pair(side.conn, app_conn); !s.ok()) {
         return s;
     }
+    platform::give_room(side.conn);
+    platform::give_room(app_conn);
     if (Status s = platform::local_pair(side.said, says); !s.ok()) {
         return s;
     }
