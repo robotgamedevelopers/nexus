@@ -318,26 +318,23 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(draft().text.empty() && draft().quoted_images.empty() && draft().held_text.empty(),
                 "what is above the prompt leaves");
         require(desktop.window().draft_upload_pending(alpha), "the message already on its way stays");
-        require(desktop.pump_until([&] { return given("/goal clear") >= 0; }),
+        require(desktop.pump_until([&] {
+                    const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+                    return (!held || held->goal.empty()) && desktop.window().draft_upload_pending(alpha);
+                }),
                 "the goal is stopped without waiting for the files");
         require(given("keep this message") < 0 && snap()->config.model != "haiku",
                 "the message and the setting are still waiting");
-        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
-        require(desktop.pump_until([&] { return snap()->open_turn == 0; }), "the clear's turn ends");
         run_placement(desktop, server);
         require(desktop.pump_until([&] {
                     return !desktop.window().draft_upload_pending(alpha) && given("keep this message") >= 0 &&
                            snap()->config.model == "haiku";
                 }),
                 "the message goes, and then the setting");
-        require(given("/goal clear") < given("keep this message"), "the goal was stopped first");
-        host.enqueue_stdout(
-            "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal cleared"})");
-        require(desktop.pump_until([&] {
-                    const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
-                    return !held || held->goal.empty();
-                }),
-                "the goal is gone");
+        {
+            const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+            require(!held || held->goal.empty(), "the goal stays stopped");
+        }
         require(draft().text.empty() && draft().quoted_images.empty() && !desktop.window().draft_upload_pending(alpha),
                 "the prompt is clear");
     }
