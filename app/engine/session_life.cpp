@@ -89,6 +89,12 @@ drivers::Status UnifiedServerEngine::load_session(const std::string& sid) {
         if (config.project_dir.empty()) config.project_dir = state_path("work/" + ai);
         if (const auto filled = drivers_->create_or_update_session(config); !filled.is_ok()) return filled;
     }
+    // An archived one has not had what every open session takes at the server's open. Before anything is put in its directory.
+    if (launch_settings_) {
+        auto config = drivers_->session(sid)->config;
+        launch_settings_(config);
+        if (const auto taken = drivers_->create_or_update_session(config); !taken.is_ok()) return taken;
+    }
     const auto restored = bus_->restore_session(std::stoull(sid), ai);
     if (!restored.ok) return drivers::Status::failed(restored.message);
     if (const auto back = drivers_->take_back_session(sid); !back.is_ok()) return back;
@@ -304,9 +310,26 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
 }
 
 sync::Status UnifiedWindowEngine::load_session(std::uint64_t session_id) {
-    const auto sent = send_session_action(sync::kCmdSessionLoad, session_id);
-    // The tab in front shows it once it is open; a later pick replaces this one.
-    if (sent.is_ok()) loading_ = LoadingSession{shell_.tab_strip().active_tab_id(), session_id};
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai) {
+        return sync::Status::make(sync::Code::Refused, "a session is loaded in its AI's tab: none is in front");
+    }
+    if (!open_ || !win_sync_ || awaiting_window_handover_) return sync::Status::make(sync::Code::Closed, "window disconnected");
+    auto* page = new_page(tab->session_id);
+    if (tab->session_id == session_id || (page != nullptr && page->loads && page->made == session_id)) return sync::Status::ok();
+    // Another window has loaded it meanwhile: a pick like any other.
+    if (const auto* open = shell_.tab_sessions(tab->tab_id); open != nullptr && std::find(open->begin(), open->end(), session_id) != open->end()) {
+        const auto shown = shell_.select_session(tab->tab_id, session_id, 0.0);
+        return shown.is_ok() ? sync::Status::ok() : sync::Status::make(sync::Code::Refused, shown.message());
+    }
+    NewSession made;
+    const auto sent = win_sync_->send_command(
+        sync::kCmdSessionLoad, sync::encode_session_action_payload({std::to_string(session_id), {}}), &made.command_seq);
+    if (!sent.is_ok()) return sent;
+    if (page != nullptr) leave_new_page(*page, "left");
+    made.loads = true;
+    made.made = session_id;
+    show_new_page(std::move(made));
     return sent;
 }
 
@@ -337,20 +360,29 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     if (!open_ || !win_sync_ || awaiting_window_handover_) return sync::Status::make(sync::Code::Closed, "window disconnected");
     sync::NewSessionRequest asked;
     asked.ai = tab->title;
-    // The one on its way whose page is in view is the one they get (v1 src/sync/tab_sessions.cpp).
-    if (new_page(tab->session_id) != nullptr) return sync::Status::ok();
-    if (tab->session_id != 0) asked.like = std::to_string(tab->session_id);
+    // The one on its way whose page is in view is the one they get (v1 src/sync/tab_sessions.cpp); a load's page is no
+    // new session, and is left (v1 Mirror::newOnItsWay).
+    auto* page = new_page(tab->session_id);
+    if (page != nullptr && !page->loads) return sync::Status::ok();
+    const auto from = page != nullptr ? page->asked_from : tab->session_id;
+    if (from != 0) asked.like = std::to_string(from);
     asked.name = name;
     asked.opening = opening_prompt();
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(sync::kCmdSessionNew, sync::encode_new_session_payload(asked), &seq);
     if (!sent.is_ok()) return sent;
-    // A load still on its way for this tab does not take it from the new page.
-    if (loading_ && loading_->tab_id == tab->tab_id) loading_.reset();
+    if (page != nullptr) leave_new_page(*page, "left");
     NewSession made;
-    made.tab_id = tab->tab_id;
-    made.asked_from = tab->session_id;
     made.command_seq = seq;
+    show_new_page(std::move(made));
+    return sent;
+}
+
+// The page of the session asked for, in the tab in front, at the press.
+void UnifiedWindowEngine::show_new_page(NewSession made) {
+    const auto* tab = shell_.tab_strip().active_tab();
+    made.tab_id = tab->tab_id;
+    made.asked_from = tab->session_id < kNewPages ? tab->session_id : 0;
     made.page = kNewPages + ++pages_;
     auto* shown = shell_.tab_strip().find_tab_mut(made.tab_id);
     shown->session_id = made.page;
@@ -362,7 +394,6 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     }
     (void)shell_.set_tab_sessions(made.tab_id, std::move(sessions));
     new_sessions_.push_back(std::move(made));
-    return sent;
 }
 
 sync::Status UnifiedWindowEngine::close_shown_session() {
@@ -452,6 +483,7 @@ void UnifiedWindowEngine::leave_new_page(NewSession& made, const char* end) {
     }
     made.entered.clear();
     checkpoint_composers();
+    checkpoint_roster_selection();
 }
 
 void UnifiedWindowEngine::fill_new_session(NewSession& made) {
@@ -459,6 +491,8 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     const auto sid = made.made;
     if (auto* tab = shell_.tab_strip().find_tab_mut(made.tab_id); tab != nullptr) tab->session_id = sid;
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
+    // What stood unsent in a loaded session's prompt goes with nothing that was entered on the page.
+    auto own = std::exchange(shell_.draft_for_session(sid), {});
     for (auto& one : std::exchange(made.entered, {})) {
         // While a message's files are on their way, what came after it waits.
         const auto going = draft_uploads_.find(sid);
@@ -486,14 +520,19 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
         }
     }
     if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
-        waiting.key() = sid;
-        after_uploads_.insert(std::move(waiting));
+        auto& behind = after_uploads_[sid];
+        std::move(waiting.mapped().begin(), waiting.mapped().end(), std::back_inserter(behind));
     }
-    join_draft(shell_.draft_for_session(sid), std::move(page), pressed_now());
+    // Then the session's own words are in its prompt again, in sight, with what was typed on the page after them.
+    auto& draft = shell_.draft_for_session(sid);
+    join_draft(own, std::move(draft), pressed_now());
+    join_draft(own, std::move(page), pressed_now());
+    draft = std::move(own);
     std::vector<std::uint64_t> sessions = *shell_.tab_sessions(made.tab_id);
     sessions.erase(std::remove(sessions.begin(), sessions.end(), made.page), sessions.end());
     (void)shell_.set_tab_sessions(made.tab_id, std::move(sessions));
     checkpoint_composers();
+    checkpoint_roster_selection();      // no key may come before the person quits: it is the one in view then, too
 }
 
 void UnifiedWindowEngine::apply_new_session_results() {
@@ -501,13 +540,22 @@ void UnifiedWindowEngine::apply_new_session_results() {
         std::string failed;
         // Another session was picked, or the tab went.
         if (const auto* tab = shell_.tab_strip().find_tab(it->tab_id); it->on_page && (tab == nullptr || tab->session_id != it->page)) leave_new_page(*it, "left");
-        if (it->request.empty()) {
+        if (!it->answered) {
             const auto result = win_sync_->take_command_result(it->command_seq);
             if (!result) {
                 ++it;
                 continue;
             }
-            (result->accepted ? it->request : failed).assign(result->payload.begin(), result->payload.end());
+            it->answered = true;
+            sync::SubmitPromptAck ack;
+            if (!result->accepted) {
+                failed.assign(result->payload.begin(), result->payload.end());
+                if (failed.empty()) failed = "refused";
+            } else if (it->loads) {
+                if (sync::decode_submit_prompt_ack(store::ByteSpan(result->payload.data(), result->payload.size()), ack)) it->place = ack.enqueue_seq;
+            } else {
+                it->request.assign(result->payload.begin(), result->payload.end());
+            }
         }
         if (failed.empty() && it->made == 0) {
             const auto made = win_sync_->get("roster", "created:" + it->request);
@@ -527,6 +575,11 @@ void UnifiedWindowEngine::apply_new_session_results() {
             const auto* open = shell_.tab_sessions(it->tab_id);
             const bool listed = open != nullptr && std::find(open->begin(), open->end(), it->made) != open->end();
             const auto gone = [&] {     // closed by another window before this one heard of it
+                // An archived session is in that list until its load is done, and stays there when it could not be.
+                if (it->loads) {
+                    return it->place != 0 && sync::read_prompts_applied(*win_sync_, it->made) >= it->place &&
+                           !win_sync_->get("roster", "session:" + std::to_string(it->made));
+                }
                 const auto* tab = shell_.tab_strip().find_tab(it->tab_id);
                 const auto closed = sync::read_replicated_archived_sessions(*win_sync_, tab != nullptr ? tab->title : std::string());
                 return std::any_of(closed.begin(), closed.end(), [&](const auto& s) { return s.session_id == it->made; });
@@ -535,37 +588,38 @@ void UnifiedWindowEngine::apply_new_session_results() {
                 ++it;
                 continue;
             }
-            if (!listed && it->on_page) leave_new_page(*it, "closed");
+            if (!listed && it->on_page) {
+                if (it->loads && it->asked_from != 0) act_refused(it->asked_from, sync::kCmdSessionLoad, "the server could not load it");
+                leave_new_page(*it, it->loads ? "refused" : "closed");
+            }
+            // Loaded again after its page was closed, it is the person's again (v1 Mirror::apply).
+            const auto wanted_again = [&] {
+                const auto* tab = shell_.tab_strip().find_tab(it->tab_id);
+                return it->loads && ((tab != nullptr && tab->session_id == it->made) ||
+                                     std::any_of(new_sessions_.begin(), new_sessions_.end(), [&](const auto& other) {
+                                         return other.on_page && other.loads && other.made == it->made;
+                                     }));
+            };
             if (it->on_page) {
                 fill_new_session(*it);
-            } else if (it->closed) {
+            } else if (it->closed && (listed || !it->loads) && !wanted_again()) {
                 if (const auto sent = send_session_action(sync::kCmdSessionClose, it->made); !sent.is_ok())
                     std::fprintf(stderr, "nexus window: could not archive the session: %s\n", sent.message.c_str());
             }
         } else if (it->on_page) {
             // What was entered stays held. The reason is logged and shown as well when the server gave one,
             // including the session limit.
+            if (it->loads && it->asked_from != 0) act_refused(it->asked_from, sync::kCmdSessionLoad, failed);
             leave_new_page(*it, "refused");
-            if (!failed.empty()) {
+            if (it->loads) {
+                std::fprintf(stderr, "nexus window: the server declined %s: %s\n", sync::kCmdSessionLoad, failed.c_str());
+            } else if (!failed.empty()) {
                 std::fprintf(stderr, "nexus window: a new session was refused: %s\n", failed.c_str());
                 if (it->asked_from != 0) shell_.problem_lines().say_too(it->asked_from, failed);
             }
         }
         it = new_sessions_.erase(it);
     }
-}
-
-void UnifiedWindowEngine::show_loaded_session(std::uint64_t tab_id) {
-    if (!loading_) return;
-    const auto* sessions = shell_.tab_sessions(tab_id);
-    if (sessions == nullptr || std::find(sessions->begin(), sessions->end(), loading_->session_id) == sessions->end()) return;
-    // Its own AI's tab, whichever was in front; no cue, the pick had its own.
-    if (auto* tab = shell_.tab_strip().find_tab_mut(tab_id); tab != nullptr && tab_id == loading_->tab_id) {
-        tab->session_id = loading_->session_id;
-        tab->working_agents = 0;
-        tab->unread_count = 0;
-    }
-    loading_.reset();
 }
 
 void UnifiedWindowEngine::wire_session_archive() {

@@ -207,7 +207,11 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
                                                  const SyncCommand& cmd,
                                                  const std::string& session_id,
                                                  const std::string& text,
-                                                 std::string& out_request_id);
+                                                 std::string& out_request_id,
+                                                 std::uint64_t* out_enqueue_seq = nullptr);
+
+// Whether that act on that session waits in the outbox.
+[[nodiscard]] bool action_waits_in_tx(const store::Transaction& tx, const std::string& session_id, std::string_view action);
 
 // Builds a ServerSync::CommandHandler for kCmdSessionSubmitPrompt.
 // Fails closed (Code::Refused) if `validator` is empty.

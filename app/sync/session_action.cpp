@@ -90,9 +90,10 @@ ServerSync::CommandHandler make_session_action_command_handler(PromptSessionVali
         const Status allowed = validator(cmd, SubmitPromptRequest{req.session_id, req.text}, tx);
         if (!allowed.is_ok()) return refuse(res, allowed.code, allowed.message);
         std::string request_id;
-        const store::Status queued = enqueue_action_in_tx(tx, cmd, req.session_id, req.text, request_id);
+        std::uint64_t place = 0;
+        const store::Status queued = enqueue_action_in_tx(tx, cmd, req.session_id, req.text, request_id, &place);
         if (!queued.is_ok()) return queued;
-        res.payload = encode_submit_prompt_ack(SubmitPromptAck{std::move(request_id)});
+        res.payload = encode_submit_prompt_ack(SubmitPromptAck{std::move(request_id), place});
         return store::Status::ok();
     };
 }

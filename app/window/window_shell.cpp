@@ -1006,8 +1006,12 @@ void WindowShell::keep_problem_lines() {
 }
 
 void WindowShell::drop_files_of_no_tab() {
+    for (const auto& tab : tabs_.tabs()) {
+        had_in_tab_.insert(tab.session_id);
+        if (const auto* others = tab_sessions(tab.tab_id)) had_in_tab_.insert(others->begin(), others->end());
+    }
     for (auto& [session, draft] : drafts_) {
-        if (draft.quoted_images.empty() || in_a_tab(session)) continue;
+        if (draft.quoted_images.empty() || in_a_tab(session) || had_in_tab_.count(session) == 0) continue;
         (void)composer::take_images(draft, [](const QuotedImageRef&) { return true; });
         ++composer_revision_;
     }

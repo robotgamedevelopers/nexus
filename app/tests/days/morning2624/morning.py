@@ -69,9 +69,25 @@ def run(binary, repo, engine, seed):
                 raise RuntimeError("first open did not keep the import hold")
             print("HOMES", invoke(engine, "import", "--check-homes", *args).strip()[:160], flush=True)
             codes = []
+            archive = env.get("MORNING_ARCHIVE")
+            if archive and archive not in ("held", "live", "settled", "bare", "twice", "stale", "later", "running", "listed", "again", "change"):
+                raise ValueError(archive)
             for phase in ("morning", "after"):
                 r = subprocess.run([binary, repo, v2, seed, phase], cwd=work, env=env)
                 codes.append(r.returncode)
+                if archive and old and phase == "morning" and archive in ("held", "bare"):
+                    # Between quitting v2 under the hold and reopening v2.
+                    # Take the ordinary v1 writer gate as well as comparing raw files.
+                    unchanged("before-interim-v1")
+                    if invoke(old, v1 / "store", "back") != rows:
+                        raise RuntimeError("v1 reads different sessions in between")
+                    unchanged("after-interim-v1")
+                    token = ("WINTER_LINE_" + str(seed) + "_END").encode()
+                    matches = [p for tree in (image(v1), image(client)) for p, item in tree.items()
+                               if item[0] == "file" and token in item[1]]
+                    print("INTERIM", seed, "v1 rows unchanged, token in", matches, flush=True)
+                    if matches:
+                        raise RuntimeError("v2 line in v1")
                 if r.returncode not in (0, 1):
                     break
             if codes != [0, 0]:
