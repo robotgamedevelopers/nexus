@@ -254,7 +254,9 @@ void an_unwritten_steer_outlives_antigravitys_error() {
     r.refuse("session/prompt", R"({"code":-32000,"message":"the model failed"})");
     // Antigravity's process ends with its failed prompt, as in v1: the message goes to a fresh one, once.
     CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 0 && r.snap().queue.size() == 1);
-    for (int i = 0; i < 6; ++i) r.poll();
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.last("session/load").get("params")->get_str("sessionId") == "root");     // in the same conversation
+    r.answer("session/load", "{}");
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
 }
 
