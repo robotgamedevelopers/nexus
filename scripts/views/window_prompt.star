@@ -151,6 +151,8 @@ def prompt_actions(state, layer = {}):
         return [{"do": "sign_in"}]
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
+    if names == ["restart"]:
+        return [{"do": "command_ran", "remember": True}, {"do": "restart_window"}]
     if names == ["help"] and state.get("cards", True):   # a window that draws no card has no sheet to show
         return [{"do": "show_help"}, {"do": "clear_draft"}]     # it ran, so it leaves the draft; what is held stays
     if [n for n in names if n not in _CARRIED_OUT or (n in ["load", "open_terminal"] and not pickers)] or (command and words[0] == "/account"):
@@ -536,6 +538,9 @@ def test_refusals_and_commands():
         ("a terminal", _press("Enter", "/terminal"), ["command_ran", "open_terminal"]),
         ("a terminal in a window that draws none", _press("Enter", "/terminal", cards = False), ["send_draft"]),
         ("the session closed", _press("Enter", "/close"), ["command_ran", "close_session"]),
+        ("this window restarted", _press("Enter", "/restart"), ["command_ran", "restart_window"]),
+        ("words after /restart", _press("Enter", "/restart now"), ["prompt_notice"]),
+        ("/restart window", _press("Enter", "/restart window"), ["prompt_notice"]),
         ("every session closed", _press("Enter", "/close all"), ["send_draft"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
         ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),

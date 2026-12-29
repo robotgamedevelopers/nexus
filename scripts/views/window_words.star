@@ -52,10 +52,7 @@ COMMAND_HELP = [
     (["/help"], "/help", "Show help"),
     (["/quiet"], "/quiet", "Mute sounds"),
     (["/loud"], "/loud", "Unmute sounds"),
-    # The owner, 2026-12-11 and 12: /restart restarts the AI of the tab, and /restart window this window (v1.0.80's
-    # /restart was the window's).
-    (["/restart"], "/restart", "Restart AI"),
-    (["/restart window"], "/restart", "Restart window"),
+    (["/restart"], "/restart", "Restart window"),
     (["/close"], "/close", "Close session"),
     (["/close all"], "/close", "Close all sessions"),
     (["/quit"], "/quit", "Quit window"),
@@ -63,7 +60,7 @@ COMMAND_HELP = [
 
 # Commands that work when typed and are not on the sheet, and forms of one that are not.
 UNLISTED_COMMANDS = ["/secrets", "/signin"]
-UNLISTED_FORMS = ["/goal", "/restart window"]
+UNLISTED_FORMS = ["/goal"]
 
 # Commands taken out, and what a person who types one is told. None is ever sent to the AI.
 REMOVED_COMMANDS = {
@@ -86,7 +83,7 @@ COMMAND_PROBLEMS = {
 }
 ACCOUNT_PICKER_OPEN = "Close the open picker first, then press Enter on {command}."
 TAKES_NOTHING = "{command} takes nothing after it."
-RESTART_TAKES_NOTHING = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."
+RESTART_TAKES_NOTHING = "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."
 RESTART_FAILED = "Restart failed: {why}. This window keeps running."
 RESTART_FAILED_WHY = {
     "not_started": "the new window could not be started",

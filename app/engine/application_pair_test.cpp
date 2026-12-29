@@ -3,7 +3,7 @@
 // 4.17; application_pair.h).
 //
 //   1. both come up, sync, and a frame is shown;
-//   2. "/restart window", typed: another window process shows, what was typed is there, and the server never noticed;
+//   2. "/restart", typed: another window process shows, what was typed is there, and the server never noticed;
 //   3. a restart whose new window does not start leaves the old one as it was;
 //   4. a window that is killed, and then a server that is killed, come back by themselves, and the rescue view goes;
 //   5. "/quit", typed: no window, the server still there; opened again, what was typed is there;
@@ -372,7 +372,7 @@ void run(const std::string& self, const std::string& root) {
     };
 
     // 2. The restart is asked for in words, and what is typed right after it, while one window follows another, is kept.
-    command("/restart window");
+    command("/restart");
     nexus.type("kept ");
     nexus.until([&] { return nexus.pid(Child::window) != window && nexus.pid(Child::window) != 0; }, "another window");
     nexus.type("words");
