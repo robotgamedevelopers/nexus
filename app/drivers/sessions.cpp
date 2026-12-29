@@ -3724,7 +3724,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // The goal the person's stop ended is cleared in the harness right before their next prompt, as its own command,
         // once to a driver before each prompt: until the harness has carried it out it is owed before the one after too.
         // Another AI's message does not wait for it; nexus's own "go on" does, or the AI would go on with that goal.
-        const bool goes_on = rt.snap.queue.front().is_wake && rt.snap.queue.front().text == kInterruptedPrompt;
+        const auto& front = rt.snap.queue.front();
+        const bool goes_on = front.is_wake && (front.text == kInterruptedPrompt || front.text == kSignInResumes || front.text == kCreditsResume);
         if (rt.snap.goal_clear_owed && !rt.goal_clear_tried && (persons || goes_on) &&
             !(rt.snap.queue.front().command && rt.snap.queue.front().text == kGoalClear)) {
             SessionSnapshot::QueuedPrompt clear{std::string(kGoalClear), false, false, true};
@@ -5204,7 +5205,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
         // prompt behind the rest).
         if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
         if (rt.snap.wake_pending) {
-            return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
+            return open_go_on(rt, kSignInResumes, now_ms);
         }
         return go_on_if_due(rt, now_ms);
     }
@@ -5247,7 +5248,8 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
             }
             (void)drain_queue_internal(rt, now_ms);
             if (rt.snap.open_turn == 0 && rt.snap.wake_pending && rt.snap.queue.empty()) {
-                (void)send_automated_wake(sid, "Sign-in restored; resuming pending work.", now_ms);
+                if (rt.snap.goal_clear_owed) (void)open_go_on(rt, kSignInResumes, now_ms);
+                else (void)send_automated_wake(sid, std::string(kSignInResumes), now_ms);
             }
         }
         // Released: its own hold lifted (its turn may open only once the refused driver is reaped), or a turn opened.
@@ -6612,8 +6614,7 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
             rt.snap.queue.push_front(std::move(wake));
             return drain_queue_internal(rt, now_ms);
         }
-        return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
-                                  true, now_ms, nullptr);
+        return open_go_on(rt, kCreditsResume, now_ms);
     }
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
     // The prompts kept while the credits were out.

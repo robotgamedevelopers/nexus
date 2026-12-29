@@ -566,7 +566,31 @@ void test_a_login_that_lands_clears_first() {
     CHECK(m.count("The session was interrupted") == 1);
 }
 
+// The credits come back: nexus's word to go on waits for the clear, as its others do.
+void test_the_credits_go_on_waits_for_the_clear() {
+    Rig r(Harness::Claude);
+    r.goal("win");
+    r.claude_says("Goal set: win");
+    r.say(kResult);
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
+    CHECK(r.mgr->end_stop_by_person("1", ++r.now).is_ok());
+    CHECK(r.count("mail\"") == 1 && r.snap().open_turn != 0 && r.snap().goal_clear_owed);
+    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})");
+    r.say(R"({"type":"result","subtype":"error_during_execution","is_error":true})");
+    CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.count(kGoalClear) == 0);
+    r.now = 4000 * 1000ULL + 1;
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("1", r.now, woke).is_ok() && woke);
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.count(kGoalClear) == 1 && r.count("Credits have reset") == 0);
+    r.claude_says("Goal cleared: win");
+    r.say(kResult);
+    CHECK(r.count("Credits have reset") == 1);
+}
+
 int main() {
+    test_the_credits_go_on_waits_for_the_clear();
     test_a_go_on_waits_for_the_clear();
     test_a_login_that_lands_clears_first();
     test_the_record_names_what_the_person_sent();
