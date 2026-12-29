@@ -4014,7 +4014,8 @@ void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
 Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg,
                                                             std::uint64_t now_ms) {
     ++rt.snap.revision;
-    if (rt.snap.ended.turn != 0 || rt.snap.told_turn != 0) {
+    // Nothing said before the turn's prompt was written is an answer to what goes with it: Claude's own turn is ending.
+    if ((rt.snap.ended.turn != 0 || rt.snap.told_turn != 0) && rt.unsent_prompt.empty()) {
         // The driver speaks of the turn that carried the notice of ended work: the AI has it. It leaves the store now.
         // So do a summary and nexus's own note, unless all that is said of the turn is that it failed: then the AI may
         // have had nothing, and they go again.
