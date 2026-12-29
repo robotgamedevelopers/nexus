@@ -40,6 +40,8 @@ def star(rel, own):
 
 
 def copies(floor):
+    """Each copy's path and text. v2's trees are not there where v1 is tested alone (.github/v1-alone.sh); v2's own test
+    (app/wall/CMakeLists.txt) judges their copies, with them there."""
     lines = lambda indent, quote=json.dumps: "".join(f"{indent}{quote(e)},\n" for e in floor)
     go = lambda package, name: (f"// {HEADER}\n\npackage {package}\n\n"
                                 f"// {name} is the wall's floor under HOME (policy/wall_floor.txt).\n"
@@ -49,16 +51,20 @@ def copies(floor):
     own = [e for e in floor if e.startswith(".nexus")]
     array = lambda name, names: (f"inline constexpr std::string_view {name}[] = {{\n"
                                  + "".join(f"    {json.dumps(e)},\n" for e in names) + "};\n")
-    return {
+    v2 = {
         "app/wall/nexus_dirs_gen.h": (f"// {HEADER}\n#pragma once\n\n#include <string_view>\n\n"
                                       f"namespace nexus::app::wall {{\n\n// Nexus's own directories (nexus_dirs.h).\n"
                                       f"{array('kNexusDirs', own)}\n// The whole floor under the home directory.\n"
                                       f"{array('kWallFloorStores', floor)}\n}}  // namespace nexus::app::wall\n"),
+    } if (ROOT / "app").is_dir() else {}
+    if (ROOT / "scripts").is_dir():
+        v2.update((rel, star(rel, own)) for rel in ("scripts/policy/housekeeping.star", "scripts/policy/wall.star"))
+    return {
+        **v2,
         "tools/secrets/nexus_dirs_gen.go": (f"// {HEADER}\n\npackage main\n\n"
                                             f"// nexusDirs are Nexus's own directories under HOME (policy/wall_floor.txt).\n"
                                             f"var nexusDirs = []string{{\n"
                                             + "".join(f"\t{json.dumps(e)},\n" for e in own) + "}\n"),
-        **{rel: star(rel, own) for rel in ("scripts/policy/housekeeping.star", "scripts/policy/wall.star")},
         "src/policy/wall_floor.h": (f"// {HEADER}\n#pragma once\n\nnamespace nexus::policy {{\n\n"
                                     f"// The wall's floor under the home directory (policy/wall_floor.txt).\n"
                                     f"inline constexpr const char* kWallFloorStores[] = {{\n{lines('    ')}}};\n\n"
