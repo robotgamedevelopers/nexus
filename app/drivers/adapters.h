@@ -283,7 +283,7 @@ public:
     }
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
-    bool can_dispatch_queued_steer(std::uint64_t now_ms);
+    bool can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64_t open_turn);
     void note_mcp_preempted();
     void on_steer_dispatched(std::uint64_t steer_id, bool person);
     // A steer encode_steer recorded but whose line never reached the driver (refused or failed write):

@@ -3851,7 +3851,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         return Status::ok();
     }
     bool refused_any = false;
-    while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms)) {
+    while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms, rt.snap.open_turn)) {
         SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
         const std::uint64_t steer_req_id = rt.next_req_id;
         std::string line;
@@ -4026,7 +4026,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     const bool preempt = person && harness_queues(rt.snap.config.harness) && mcp_busy;
     const bool waits = !rt.snap.pending_steers.empty() || !rt.unsent_prompt.empty() || rt.muse_model_req != 0 ||
                        (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy && !preempt) ||
-                       !rt.adapter->can_dispatch_queued_steer(now_ms > 0 ? now_ms : last_now_ms_);
+                       !rt.adapter->can_dispatch_queued_steer(now_ms > 0 ? now_ms : last_now_ms_, rt.snap.open_turn);
     if (queued_person_parts != 0 && (waits || queued_person_parts > rt.snap.queue.size())) {
         return Status::refused("the queued prompts are not ready to steer");
     }

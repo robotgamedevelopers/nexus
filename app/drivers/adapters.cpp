@@ -2095,7 +2095,11 @@ void HarnessAdapter::withdraw_untaken_steers() {
     claude_boundary_result_ms_ = 0;
 }
 
-bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
+bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64_t open_turn) {
+    // An adopted Codex turn names itself. If a prompt crossed it, only the
+    // turn/start answer tells us which turn took that prompt.
+    if (harness_ == Harness::Codex)
+        return !codex_joining_ && open_turn == reply_turn_ && !codex_turn_id_.empty();
     // Muse takes one into the turn it names, so not before its answer named it (v1 muse_turn's steering, 2932).
     if (harness_ == Harness::Muse && turn_active_ && muse_reply_turn_id_.empty()) return false;
     if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return true;
@@ -3536,36 +3540,32 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         }
         if (harness_ == Harness::Antigravity) {
             if (const auto steer_id = extract_steer_id_from_doc(doc)) {
+                // An answer from an earlier turn cannot finish this one.
+                if (in_flight_steers_.erase(*steer_id) == 0) return Status::ok();
                 const bool silent_ok = is_silent_turn_error_obj(*error_obj) &&
                                        (tools_used_ || person_steers_.count(*steer_id) == 0);
-                in_flight_steers_.erase(*steer_id);
                 if (silent_ok) {
                     // v1 driver.py:472-493: a steer's answer only marks it answered; its usage is never counted
                     // (only the prompt's own result is, backends.py:2730).
                     delivered_steers_.push_back(*steer_id);
                     steer_texts_.erase(*steer_id);
-                    if (!in_flight_steers_.empty()) {
-                        prompt_generating_ = true;
-                    } else {
-                        prompt_generating_ = false;
-                    }
-                    if (!ahead_ && in_flight_steers_.empty() && !has_pending_steers_) {
-                        (void)seal_text_block(active_turn, events_out);
-                        clear_antigravity_turn_children(&events_out);
-                        turn_active_ = false;
-                        active_mcp_calls_.clear();
-                        proto::Done dn;
-                        dn.turn = active_turn;
-                        dn.outcome = proto::Outcome::Ok;
-                        events_out.push_back(std::move(dn));
-                    }
                 } else {
                     give_back_refused(*steer_id);
                     person_steers_.erase(*steer_id);
                     refused_steers_.insert(*steer_id);
-                    if (!handoff_pending()) {
-                        prompt_generating_ = !in_flight_steers_.empty();
-                    }
+                }
+                prompt_generating_ = !in_flight_steers_.empty();
+                // The primary end may already have arrived. A refusal finishes
+                // the wait too, with its words given back at Done.
+                if (!ahead_ && in_flight_steers_.empty() && !has_pending_steers_) {
+                    (void)seal_text_block(active_turn, events_out);
+                    clear_antigravity_turn_children(&events_out);
+                    turn_active_ = false;
+                    active_mcp_calls_.clear();
+                    proto::Done dn;
+                    dn.turn = active_turn;
+                    dn.outcome = proto::Outcome::Ok;
+                    events_out.push_back(std::move(dn));
                 }
                 return Status::ok();
             }
