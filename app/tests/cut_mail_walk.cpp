@@ -306,6 +306,83 @@ std::vector<std::size_t> order_case(bool held) {
 }
 
 
+// Fresh ordinary mail has rank zero. Legal individual messages can exceed the native cap when joined.
+int large_ordinary_mail_case() {
+    World w;
+    w.antigravity = true;
+    const auto fail = [](const char* why) {
+        std::fprintf(stderr, "large ordinary mail: %s\n", why);
+        return 1;
+    };
+    if (!w.first_open() || !w.bus->set_duty("wren", bus::Duty::Off).ok ||
+        !w.mgr->submit_prompt(w.sid, "start the idle recipient", nullptr, false, w.clock.now_ms()).is_ok())
+        return fail("cannot start the recipient");
+    w.settle();
+    const auto finish_turn = [&] {
+        w.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + w.prompt_id +
+                                  R"(,"result":{"stopReason":"end_turn"}})");
+        w.settle();
+    };
+    if (w.prompts.size() != 1 || w.prompt_id.empty()) return fail("recipient did not boot");
+    finish_turn();
+    const auto* idle = w.mgr->session(w.sid);
+    if (!idle || !idle->driver_alive || idle->open_turn != 0 || w.mgr->driver_not_ready(w.sid))
+        return fail("recipient is not ready and idle");
+
+    constexpr std::size_t count = 18;
+    const auto marker = [](std::size_t i) { return "MAIL-OVERFLOW-" + std::to_string(i) + "-END"; };
+    std::vector<std::string> ids;
+    for (std::size_t i = 0; i < count; ++i) {
+        bus::SendRequest req;
+        req.from_session = w.from;
+        req.to = "wren";
+        req.subject = "ordinary";
+        req.body = marker(i) + std::string(960u * 1024u, 'x');
+        const auto receipt = w.bus->send(req);
+        if (!receipt.status.ok || receipt.message_id.empty()) return fail("individually valid mail was refused");
+        ids.push_back(receipt.message_id);
+    }
+    if (w.prompts.size() != 1 || !w.bus->set_duty("wren", bus::Duty::Available).ok)
+        return fail("mail did not wait for duty to resume");
+
+    const auto disposition = w.bus->dispatch_session(w.to);
+    if (!disposition.status.ok || w.prompts.size() == 1) {
+        const auto stranded = w.bus->snapshot();
+        const auto retained = std::count_if(stranded.messages.begin(), stranded.messages.end(), [&](const auto& msg) {
+            return std::find(ids.begin(), ids.end(), msg.id) != ids.end() && msg.replay_order == 0 && msg.attempt == 0 &&
+                   msg.stage == bus::MessageStage::Queued;
+        });
+        std::fprintf(stderr, "ordinary oversize: %zu attempted, %zu driver writes, %zu queued original IDs\n",
+                     disposition.attempted_messages, w.prompts.size() - 1, static_cast<std::size_t>(retained));
+        return fail("oversized ordinary batch did not deliver a fitting prefix");
+    }
+    for (std::size_t i = 0; i < count && w.mgr->session(w.sid)->open_turn != 0; ++i) finish_turn();
+
+    std::vector<std::size_t> observed;
+    for (std::size_t i = 1; i < w.prompts.size(); ++i) {
+        const auto& prompt = w.prompts[i];
+        if (prompt.size() > proto::kMaxWriteLineBytes) return fail("accepted an oversized ACP request");
+        std::vector<std::pair<std::size_t, std::size_t>> positions;
+        for (std::size_t j = 0; j < count; ++j) {
+            const auto body = marker(j);
+            for (auto at = prompt.find(body); at != std::string::npos; at = prompt.find(body, at + body.size()))
+                positions.emplace_back(at, j);
+        }
+        std::sort(positions.begin(), positions.end());
+        for (const auto& position : positions) observed.push_back(position.second);
+    }
+    if (observed.size() != count) return fail("lost or repeated a body");
+    const auto final_state = w.bus->snapshot();
+    for (std::size_t i = 0; i < count; ++i) {
+        if (observed[i] != i) return fail("mail was delivered out of order");
+        const auto msg = std::find_if(final_state.messages.begin(), final_state.messages.end(),
+                                      [&](const auto& row) { return row.id == ids[i]; });
+        if (msg == final_state.messages.end() || msg->stage != bus::MessageStage::Delivered || msg->replay_order != 0)
+            return fail("the ordinary receipt was not delivered");
+    }
+    return 0;
+}
+
 // Both writes fit Mock separately. The cut gives them one replay rank, but
 // their combined line cannot fit. Keep the later person's prompt behind both.
 int large_replay_case(bool cut_timer) {
@@ -622,6 +699,7 @@ const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--large-ordinary-mail") == 0) return large_ordinary_mail_case();
     if (argc == 2 && std::strcmp(argv[1], "--large-replay") == 0) return large_replay_case(false);
     if (argc == 2 && std::strcmp(argv[1], "--timer-stage-failure") == 0) return large_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
