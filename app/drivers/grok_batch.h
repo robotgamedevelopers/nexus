@@ -2,7 +2,7 @@
 
 // Grok child-session batches: the nexus_child_batch tool a Grok AI runs flat batches of nexus-worker children with
 // (Grok's own sub-agent depth limit is 1: a nexus-worker child cannot start children). Ported from v1's
-// drivers/rpc/nexus_rpc/grok_batch.py as main had it at 1.0.73 (#2044, #2045, #2046, #2051, #2054):
+// drivers/rpc/nexus_rpc/grok_batch.py, v1.0.80:
 //
 // - GrokBatchState: the pure state machine (no I/O, an injected clock): effective capacity, a first-in-first-out
 //   queue with automatic refill, per-task identity, placement and progress, kept results, refusals with their reason
@@ -13,7 +13,7 @@
 //   lost. The format is v1's, byte for byte in its fields, so a v2 driver reads the ledger a v1 driver left.
 // - acp_session_params: the one session/new constructor an ACP harness's parent session and each Grok worker's are
 //   both built by, so the two never drift (#2051: Grok refused every worker whose McpServer entry lacked name and env).
-// - GrokWorkerSession: one worker's ACP conversation (initialize, session/new, the model, session/prompt), as a pure
+// - GrokWorkerSession: one worker's ACP conversation (initialize, session/new, the model, the effort, session/prompt), as a pure
 //   line-in, lines-out machine; ProcessGrokWorkerHost runs one per task on an A8 ProcessHost.
 // - GrokBatchRunner: the coordinator the tool calls reach: it starts a worker for each task the state starts, takes
 //   their ends, answers `wait` when something changes or its deadline passes, and saves the ledger on each change.
@@ -63,6 +63,9 @@ inline constexpr std::string_view kHostEnded = "the Grok host ended at the turn'
 inline constexpr std::string_view kConversationCleared = "conversation cleared";
 inline constexpr std::string_view kCancelledByParent = "cancelled by parent";
 inline constexpr std::string_view kWorkerExited = "grok worker exited before answering";
+// A worker's turn is its task's result only when Grok ended it itself (stopReason end_turn). Any other stop (Grok
+// cancels a worker's whole turn over one refused call) refuses the task with this and what ended it.
+inline constexpr std::string_view kWorkerStopped = "grok worker stopped";
 
 // The agent profile a worker runs with, under the account's home (v1 grok_account.WORKER).
 inline constexpr std::string_view kWorkerProfile = ".grok/agents/nexus-worker.md";
@@ -98,6 +101,7 @@ struct BatchTask {
     std::string prompt;
     std::string placement = "local";
     std::string model;
+    std::string effort;  // "": its worker type's, medium
     TaskState state = TaskState::Queued;
     std::string reason;
     std::string next_step;
@@ -137,6 +141,7 @@ public:
     std::size_t active_count() const;
     std::vector<std::string> active_ids() const;
     std::vector<std::string> active_labels() const;
+    std::vector<std::pair<std::string, std::string>> active_runs() const;  // each one's model and effort (/agents)
     Counts counts(std::string_view batch_id = {}) const;
     const std::deque<std::string>& queue() const { return queue_; }
     const std::vector<std::string>& order() const { return order_; }
@@ -230,19 +235,21 @@ struct McpCommand {
 JsonValue acp_session_params(std::string_view cwd, const McpCommand* mcp);
 
 // Whether a worker's session/request_permission may go ahead: only a served nexus_project tool, on its own session.
+// A served tool's bare name (use_tool "project_shell") goes ahead too: Grok has no tool of that name and fails the call
+// itself, which the worker reads and goes on from, where a refusal here cancels its whole turn.
 JsonValue grok_permission_outcome(const JsonValue& params, std::string_view session,
                                   const std::set<std::string>& served_tools);
 
 class GrokWorkerSession {
 public:
-    enum class Phase { Init, SessionNew, Model, Prompt, Done };
+    enum class Phase { Init, SessionNew, Model, Effort, Prompt, Done };
     struct Event {
         enum class Kind { None, Waiting, Finished, Failed } kind = Kind::None;
         std::string text;  // Waiting: why; Finished: the output; Failed: the cause
     };
 
     GrokWorkerSession(std::string room, std::optional<McpCommand> mcp, std::set<std::string> served_tools,
-                      std::string model, std::string prompt);
+                      std::string model, std::string effort, std::string prompt);
 
     std::string begin();  // the initialize line
     // One stdout line from the worker: the lines to write back, and what it meant for the task.
@@ -253,17 +260,23 @@ public:
 
 private:
     std::string request(std::string_view method, JsonValue params);
+    std::string set_option(std::string_view id, const std::string& value);
+    std::string prompt_or_effort();  // the line after the model: the effort while it is not asked, else the prompt
+    std::string stopped_reason(const JsonValue& answer) const;
 
     std::string room_;
     std::optional<McpCommand> mcp_;
     std::set<std::string> served_tools_;
     std::string model_;
+    std::string effort_;
     std::string prompt_;
     std::string sid_;
     std::uint64_t next_id_ = 0;
     std::uint64_t awaiting_ = 0;
     Phase phase_ = Phase::Init;
     std::string chunks_;
+    std::size_t ran_ = 0;                // the tool calls it ran to their end
+    std::vector<std::string> refused_;  // the tools nexus refused it, each once
 };
 
 // The worker's launch: the parent's Grok launch spec with its agent profile swapped for the worker's.

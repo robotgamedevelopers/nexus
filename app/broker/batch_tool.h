@@ -32,7 +32,8 @@ inline ToolSpec child_batch_tool_spec() {
               "label": {"type": "string", "maxLength": 120},
               "prompt": {"type": "string", "maxLength": 64000},
               "host": {"type": "string", "maxLength": 64},
-              "model": {"type": "string", "maxLength": 80}
+              "model": {"type": "string", "maxLength": 80},
+              "effort": {"type": "string", "maxLength": 16}
             },
             "required": ["prompt"],
             "additionalProperties": false

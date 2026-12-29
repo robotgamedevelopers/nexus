@@ -165,6 +165,15 @@ std::vector<std::string> GrokBatchState::active_labels() const {
     return out;
 }
 
+std::vector<std::pair<std::string, std::string>> GrokBatchState::active_runs() const {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& id : order_) {
+        const BatchTask& t = tasks_.at(id);
+        if (is_active(t.state)) out.emplace_back(t.model, t.effort.empty() ? "medium" : t.effort);
+    }
+    return out;
+}
+
 Counts GrokBatchState::counts(std::string_view batch_id) const {
     Counts c;
     for (const auto& id : order_) {
@@ -265,6 +274,15 @@ Status GrokBatchState::submit(const JsonValue& raw_tasks, const JsonValue* limit
             out.submitted.push_back(add(std::move(t)).id);
             continue;
         }
+        const std::string effort = strip(str_field(item, "effort"));
+        if (!effort.empty() && !effort_word(effort)) {
+            BatchTask t = refused(tid, label, "effort '" + first_chars(effort, 16, cut) + "' is not an effort level",
+                                  "give an effort the model offers (low, medium, high, ...), or none for medium");
+            t.placement = placement;
+            t.model = model;
+            out.submitted.push_back(add(std::move(t)).id);
+            continue;
+        }
         const JsonValue* prompt = item.get("prompt");
         const std::string prompt_s = (prompt && prompt->is_string()) ? strip(*prompt->as_string()) : std::string();
         if (prompt_s.empty()) {
@@ -281,6 +299,7 @@ Status GrokBatchState::submit(const JsonValue& raw_tasks, const JsonValue* limit
         t.prompt = prompt_s;
         t.placement = placement;
         t.model = model;
+        t.effort = effort;
         t.state = TaskState::Queued;
         t.reason = "queued for dispatch";
         t.next_step = "automatic refill will start it when a slot opens";
@@ -412,6 +431,7 @@ JsonValue GrokBatchState::to_record(std::string_view conversation) const {
         o["label"] = t.label;
         o["placement"] = t.placement;
         o["model"] = t.model;
+        o["effort"] = t.effort;
         o["state"] = std::string(state_name(t.state));
         o["reason"] = t.reason;
         o["next_step"] = t.next_step;
@@ -459,6 +479,7 @@ std::vector<std::string> GrokBatchState::restore(const JsonValue& record) {
         t.label = str_field(item, "label");
         t.placement = str_field(item, "placement");
         t.model = str_field(item, "model");
+        t.effort = str_field(item, "effort");  // a ledger before v1.0.80 has none
         t.state = parse_state(str_field(item, "state")).value_or(TaskState::Cancelled);
         t.reason = str_field(item, "reason");
         t.next_step = str_field(item, "next_step");
@@ -924,7 +945,7 @@ JsonValue grok_permission_outcome(const JsonValue& params, std::string_view sess
         const auto tool_name = raw->get_str("tool_name");
         bool served = false;
         if (tool_name) {
-            for (const auto& t : tools) served = served || *tool_name == "nexus_project__" + t;
+            for (const auto& t : tools) served = served || *tool_name == "nexus_project__" + t || *tool_name == t;
         }
         registered = xtool && xtool->is_object() &&
                      xtool->get_str("name") == std::optional<std::string>("use_tool") && served;
@@ -949,10 +970,48 @@ JsonValue grok_permission_outcome(const JsonValue& params, std::string_view sess
     return JsonValue(std::move(out));
 }
 
+namespace {
+// The name of the call a permission outcome refused, nothing when it was allowed (v1 grok_batch.py refused_tool).
+std::optional<std::string> refused_tool(const JsonValue& params, const JsonValue& outcome) {
+    if (const JsonValue* options = params.get("options"); options && options->is_array()) {
+        for (const JsonValue& o : *options->as_array()) {
+            if (outcome.get_str("optionId") && o.get_str("optionId") == outcome.get_str("optionId") &&
+                o.get_str("kind") == std::optional<std::string>("allow_once")) {
+                return std::nullopt;
+            }
+        }
+    }
+    static const JsonValue kEmpty = JsonValue::object();
+    const auto in = [](const JsonValue& v, const char* key) -> const JsonValue& {
+        const JsonValue* found = v.is_object() ? v.get(key) : nullptr;
+        return found && found->is_object() ? *found : kEmpty;
+    };
+    const JsonValue& call = in(params, "toolCall");
+    std::string name = str_field(in(call, "rawInput"), "tool_name");
+    if (name.empty()) name = str_field(call, "name");
+    if (name.empty()) name = str_field(in(in(call, "_meta"), "x.ai/tool"), "name");
+    if (name.empty()) name = str_field(call, "title");
+    if (name.empty()) name = "an unnamed tool";
+    std::string line;  // on one line
+    for (const char c : name) {
+        const bool space = c == ' ' || (c >= '\t' && c <= '\r');
+        if (!space) line += c;
+        else if (line.empty() || line.back() != ' ') line += ' ';
+    }
+    bool cut = false;
+    return first_chars(line, 120, cut);
+}
+
+bool effort_word(std::string_view s) {
+    return !s.empty() && s.size() <= 16 && std::all_of(s.begin(), s.end(), [](char c) { return c >= 'a' && c <= 'z'; });
+}
+} // namespace
+
 GrokWorkerSession::GrokWorkerSession(std::string room, std::optional<McpCommand> mcp,
-                                     std::set<std::string> served_tools, std::string model, std::string prompt)
+                                     std::set<std::string> served_tools, std::string model, std::string effort,
+                                     std::string prompt)
     : room_(std::move(room)), mcp_(std::move(mcp)), served_tools_(std::move(served_tools)),
-      model_(std::move(model)), prompt_(std::move(prompt)) {}
+      model_(std::move(model)), effort_(std::move(effort)), prompt_(std::move(prompt)) {}
 
 std::string GrokWorkerSession::request(std::string_view method, JsonValue params) {
     awaiting_ = ++next_id_;
@@ -962,6 +1021,46 @@ std::string GrokWorkerSession::request(std::string_view method, JsonValue params
     o["method"] = std::string(method);
     o["params"] = std::move(params);
     return JsonValue(std::move(o)).dump();
+}
+
+std::string GrokWorkerSession::set_option(std::string_view id, const std::string& value) {
+    JsonValue::Object p;
+    p["sessionId"] = sid_;
+    p["configId"] = std::string(id);
+    p["value"] = value;
+    return request("session/set_config_option", JsonValue(std::move(p)));
+}
+
+std::string GrokWorkerSession::prompt_or_effort() {
+    if (phase_ != Phase::Effort && !effort_.empty()) {
+        phase_ = Phase::Effort;
+        return set_option("reasoning_effort", effort_);
+    }
+    phase_ = Phase::Prompt;
+    JsonValue::Object text;
+    text["type"] = "text";
+    text["text"] = prompt_;
+    JsonValue::Array parts;
+    parts.emplace_back(std::move(text));
+    JsonValue::Object p;
+    p["sessionId"] = sid_;
+    p["prompt"] = JsonValue(std::move(parts));
+    return request("session/prompt", JsonValue(std::move(p)));
+}
+
+std::string GrokWorkerSession::stopped_reason(const JsonValue& answer) const {
+    std::string out = std::string(kWorkerStopped) + ": " + answer.get_str("stopReason").value_or("no stopReason") +
+                      " after " + std::to_string(ran_) + " tool call(s) ran";
+    for (std::size_t i = 0; i < refused_.size(); ++i) out += (i ? ", " : "; nexus refused ") + refused_[i];
+    const std::string said = strip(chunks_);
+    if (said.empty()) return out;
+    // Its last 300 characters (v1 said[-300:]).
+    std::size_t at = said.size();
+    for (int n = 0; at > 0 && n < 300; ++n) {
+        do --at;
+        while (at > 0 && (static_cast<unsigned char>(said[at]) & 0xC0u) == 0x80u);
+    }
+    return out + "; its last words: " + said.substr(at);
 }
 
 std::string GrokWorkerSession::begin() {
@@ -982,17 +1081,9 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
     if (id && !id->is_null() && !method) {
         if (id->as_u64() != std::optional<std::uint64_t>(awaiting_)) return none;
         if (const JsonValue* err = msg.get("error")) {
-            if (phase_ == Phase::Model) {  // a model the worker does not take: it runs on its own (v1 ignored it too)
-                JsonValue::Array parts;
-                JsonValue::Object text;
-                text["type"] = "text";
-                text["text"] = prompt_;
-                parts.emplace_back(std::move(text));
-                JsonValue::Object p;
-                p["sessionId"] = sid_;
-                p["prompt"] = JsonValue(std::move(parts));
-                phase_ = Phase::Prompt;
-                write_out.push_back(request("session/prompt", JsonValue(std::move(p))));
+            if (phase_ == Phase::Model || phase_ == Phase::Effort) {
+                // One the worker does not take: it runs on its own model, at its type's effort (medium), as in v1.
+                write_out.push_back(prompt_or_effort());
                 return none;
             }
             phase_ = Phase::Done;
@@ -1015,31 +1106,21 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
                 }
                 sid_ = *sid;
                 if (!model_.empty()) {
-                    JsonValue::Object p;
-                    p["sessionId"] = sid_;
-                    p["configId"] = "model";
-                    p["value"] = model_;
                     phase_ = Phase::Model;
-                    write_out.push_back(request("session/set_config_option", JsonValue(std::move(p))));
+                    write_out.push_back(set_option("model", model_));
                     return none;
                 }
                 [[fallthrough]];
             }
-            case Phase::Model: {
-                JsonValue::Array parts;
-                JsonValue::Object text;
-                text["type"] = "text";
-                text["text"] = prompt_;
-                parts.emplace_back(std::move(text));
-                JsonValue::Object p;
-                p["sessionId"] = sid_;
-                p["prompt"] = JsonValue(std::move(parts));
-                phase_ = Phase::Prompt;
-                write_out.push_back(request("session/prompt", JsonValue(std::move(p))));
+            case Phase::Model:
+            case Phase::Effort:
+                write_out.push_back(prompt_or_effort());
                 return none;
-            }
             case Phase::Prompt:
                 phase_ = Phase::Done;
+                if (result->get_str("stopReason") != std::optional<std::string>("end_turn")) {
+                    return {Event::Kind::Failed, stopped_reason(*result)};
+                }
                 return {Event::Kind::Finished, strip(chunks_)};
             case Phase::Done:
                 return none;
@@ -1051,7 +1132,12 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
     if (!params || !params->is_object()) params = &kEmpty;
     if (method == std::optional<std::string>("session/request_permission") && id && !id->is_null()) {
         JsonValue::Object result;
-        result["outcome"] = grok_permission_outcome(*params, sid_, served_tools_);
+        JsonValue outcome = grok_permission_outcome(*params, sid_, served_tools_);
+        if (const auto tool = refused_tool(*params, outcome);
+            tool && std::find(refused_.begin(), refused_.end(), *tool) == refused_.end()) {
+            refused_.push_back(*tool);
+        }
+        result["outcome"] = std::move(outcome);
         JsonValue::Object o;
         o["jsonrpc"] = "2.0";
         o["id"] = *id;
@@ -1073,6 +1159,9 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
             if (title.empty()) title = update->get_str("name").value_or("");
             if (title.empty()) title = "tool call";
             return {Event::Kind::Waiting, "running " + title};
+        } else if (kind == std::optional<std::string>("tool_call_update") &&
+                   update->get_str("status") == std::optional<std::string>("completed")) {
+            ++ran_;
         }
     }
     return none;
@@ -1383,7 +1472,7 @@ ProcessGrokWorkerHost::ProcessGrokWorkerHost(ProcessHost& host, HarnessLaunchSpe
 
 void ProcessGrokWorkerHost::start(const BatchTask& task) {
     Worker w;
-    w.session = std::make_unique<GrokWorkerSession>(room_, mcp_, served_tools_, task.model, task.prompt);
+    w.session = std::make_unique<GrokWorkerSession>(room_, mcp_, served_tools_, task.model, task.effort, task.prompt);
     HarnessLaunchSpec spec = spec_;
     spec.cwd = room_;
     const Status s = host_.spawn(spec, mcp_ ? preserve_fds_ : std::vector<int>{}, w.proc);
