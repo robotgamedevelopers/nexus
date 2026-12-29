@@ -628,12 +628,13 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
 
     // Verify contiguity between snapshot and first kept batch after snapshot.
     std::uint64_t first_after_snap = 0;
-    for (const auto& b : parsed_batches) {
+    for (auto& b : parsed_batches) {
         if (b.seq > out.snapshot_seq) {
             if (first_after_snap == 0) {
                 first_after_snap = b.seq;
             }
-            out.batches.push_back(b);
+            // Transfer the verified payload. Copying here would hold a third journal's worth of bytes.
+            out.batches.push_back(std::move(b));
         }
     }
     if (first_after_snap != 0 && first_after_snap != out.snapshot_seq + 1) {
