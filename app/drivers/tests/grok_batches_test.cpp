@@ -85,7 +85,7 @@ struct Rig {
         if (!s.is_ok()) std::fprintf(stderr, "start: %s\n", s.message().c_str());
         CHECK(s.is_ok());
         poll(3);
-        CHECK(!mgr->session("1")->vendor_session_id.empty());
+        CHECK(!mgr->session("1")->vendor_session_id.empty() && mgr->session("1")->driver_alive);
     }
     void poll(int times = 1) {
         for (int i = 0; i < times; ++i) CHECK(mgr->poll_session("1", 0, now += 10).is_ok());
@@ -96,6 +96,7 @@ struct Rig {
         const std::string id = msg.get("id")->dump();
         const std::string method = msg.get_str("method").value_or("");
         const auto result = [&](const std::string& r) { return R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + r + "}"; };
+        if (method == "_x.ai/billing") return {result(R"({"subscription_tier":"SuperGrok"})")};
         if (method == "session/new") return {result(R"({"sessionId":"g)" + std::to_string(++opened) + "\"}")};
         if (method == "session/prompt") {
             const auto* parts = msg.get("params")->get("prompt")->as_array();
