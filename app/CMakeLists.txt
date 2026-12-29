@@ -1951,6 +1951,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 parity_item12_cairn_roadmap_helpers
                 parity_item14a_reserve_config_tools
                 parity_item14b_bus_start_restart
+                parity_item17_premature_delivered_pending
                 parity_item21_secrets_daily)
             add_executable(app_${name}_test tests/${name}_test.cpp)
             target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
