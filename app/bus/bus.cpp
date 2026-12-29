@@ -2369,8 +2369,13 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 }
             }
 
-            // Surface any one-time unknown notices cleanly on next prompt.
+            // A self-wake can be cancelled independently of mail. Leave earlier unknown
+            // notices owed for tell_unknowns or the next mail instead of binding them to it.
+            const bool self_only = std::all_of(batch.begin(), batch.end(), [](const BusMessage* message) {
+                return self_scheduled_wake(*message);
+            });
             for (auto& um : st.messages) {
+                if (self_only) break;
                 if (drv.turn_open && um.from_timer) continue; // Notices include the original timed prompt.
                 if (um.to_session == session_id && um.stage == MessageStage::Unknown && !um.unknown_told_to_ai) {
                     if (!included_unknown) included_unknown.emplace();
