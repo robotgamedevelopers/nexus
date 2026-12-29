@@ -112,6 +112,30 @@ public:
         bytes = static_cast<std::uint64_t>(size.QuadPart);
         return Status::ok();
     }
+    Status check_disk_headroom(std::uint64_t data_bytes, std::uint64_t scratch_bytes) const override {
+        std::wstring volume(MAX_PATH, L'\0');
+        constexpr DWORD flags = FILE_NAME_OPENED | VOLUME_NAME_GUID;
+        DWORD length = ::GetFinalPathNameByHandleW(h_.get(), volume.data(), static_cast<DWORD>(volume.size()), flags);
+        if (length >= volume.size()) {
+            volume.resize(length);
+            length = ::GetFinalPathNameByHandleW(h_.get(), volume.data(), static_cast<DWORD>(volume.size()), flags);
+        }
+        if (length == 0 || length >= volume.size()) return Status::ok();
+        volume.resize(length);
+        if (volume.rfind(L"\\\\?\\Volume{", 0) != 0) return Status::ok();
+        const auto root_end = volume.find(L"}\\");
+        if (root_end == std::wstring::npos) return Status::ok();
+        volume.resize(root_end + 2);
+        ULARGE_INTEGER available{};
+        if (!::GetDiskFreeSpaceExW(volume.c_str(), &available, nullptr, nullptr)) return Status::ok();
+        DWORD sectors = 0, sector_bytes = 0, free_clusters = 0, total_clusters = 0;
+        std::uint64_t block_bytes = 1;
+        if (::GetDiskFreeSpaceW(volume.c_str(), &sectors, &sector_bytes, &free_clusters, &total_clusters) &&
+            sectors != 0 && sector_bytes != 0) {
+            block_bytes = static_cast<std::uint64_t>(sectors) * sector_bytes;
+        }
+        return check_disk_blocks(path_, available.QuadPart / block_bytes, block_bytes, data_bytes, scratch_bytes);
+    }
     Status append(ByteSpan data) override {
         LARGE_INTEGER zero{};
         if (!::SetFilePointerEx(h_.get(), zero, nullptr, FILE_END)) {

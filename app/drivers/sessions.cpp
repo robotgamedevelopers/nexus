@@ -6187,8 +6187,11 @@ std::string DriverSessionManager::usage_report(const std::string& session_id) co
 }
 
 Status DriverSessionManager::usage_looked_up(const std::string& account, int weekly, int fable, int short_window,
-                                             std::uint64_t now_ms) {
-    if (Status s = usage_book_.set_verified(account, true, weekly, fable, short_window, false, now_ms); !s.is_ok()) return s;
+                                             std::uint64_t now_ms, bool beyond, const std::vector<proto::Quota>& models) {
+    if (Status s = usage_book_.set_verified(account, true, weekly, fable, short_window, beyond, now_ms); !s.is_ok()) return s;
+    if (!models.empty()) {
+        if (Status s = usage_book_.replace_models(account, true, models, now_ms); !s.is_ok()) return s;
+    }
     return usage_book_.flush();
 }
 

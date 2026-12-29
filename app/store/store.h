@@ -114,10 +114,19 @@ struct RecoveryReport {
 };
 
 struct OpenOptions {
+    static constexpr std::uint64_t kAutoCompactSnapshotCap = 256u * 1024u * 1024u;
+
     SchemaManifest manifest;
     std::size_t max_history_entries = 10000;
     std::size_t max_history_bytes = 16u * 1024u * 1024u;
+    // Minimum journal size for automatic compaction. Zero disables it.
     std::uint64_t auto_compact_bytes = 4u * 1024u * 1024u;
+    // Limit the snapshot contribution, while honoring any explicit larger minimum.
+    std::uint64_t auto_compact_threshold(std::uint64_t snapshot_bytes) const noexcept {
+        if (auto_compact_bytes == 0) return 0;
+        const auto adaptive = snapshot_bytes < kAutoCompactSnapshotCap ? snapshot_bytes : kAutoCompactSnapshotCap;
+        return adaptive > auto_compact_bytes ? adaptive : auto_compact_bytes;
+    }
     bool create_if_missing = true;
     bool read_only = false;
     int adopt_lock_fd = -1;
@@ -247,6 +256,8 @@ private:
 
     Store(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<FileLock> lock);
 
+    bool auto_compact_due_unlocked() const;
+    Status compact_internal(bool automatic);
     Status apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                              std::vector<WatchEvent>* out_events);
     // The snapshot payload, written to and read from a Writer/Reader or their streamed forms (snapshot_stream.h);
@@ -266,6 +277,9 @@ private:
     OpenOptions opts_;
     std::unique_ptr<FileLock> lock_;
     Journal journal_;
+    // A refused automatic snapshot can be expensive even to measure. Wait one configured
+    // journal interval before retrying. A manual compact or a reopen can retry immediately.
+    std::uint64_t refused_at_log_bytes_ = 0;
 
     bool closed_ = false;
     bool failed_ = false;
