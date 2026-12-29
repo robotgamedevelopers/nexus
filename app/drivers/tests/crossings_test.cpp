@@ -413,6 +413,25 @@ void an_unwritten_person_steer_survives_shutdown(bool power_cut) {
     std::printf("  PASS an_unwritten_person_steer_survives_%s\n", power_cut ? "two_power_cuts" : "immediate_shutdown");
 }
 
+// An orderly end keeps an unwritten /goal the command it was, not shown yet; what was written as words stays words.
+void an_unwritten_goal_survives_shutdown_as_a_command() {
+    Rig r(Harness::Claude);
+    (void)submit_prompt_behind_claudes_own_turn(r);
+    CHECK(r.mgr->steer_open_turn("s", "/goal win", true, nullptr, 1520).is_ok());
+    CHECK(r.mgr->steer_open_turn("s", "as words", true, nullptr, 1530).is_ok());
+    CHECK(r.snap().pending_steers.size() == 2 && r.count("/goal win") == 0);
+    r.mgr->shutdown();
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    const auto& queue = r.snap().queue;
+    const auto find = [&](std::string_view text) {
+        const auto at = std::find_if(queue.begin(), queue.end(), [&](const auto& q) { return q.text == text; });
+        CHECK(at != queue.end());
+        return *at;
+    };
+    CHECK(find("/goal win").command && !find("/goal win").shown && !find("as words").command);
+    std::printf("  PASS an_unwritten_goal_survives_shutdown_as_a_command\n");
+}
+
 void an_unwritten_person_prompt_survives_driver_exit() {
     Rig r(Harness::Claude);
     const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
@@ -1350,6 +1369,7 @@ int main() {
     an_unwritten_person_prompt_survives_ordered_shutdown();
     an_unwritten_person_steer_survives_shutdown(false);
     an_unwritten_person_steer_survives_shutdown(true);
+    an_unwritten_goal_survives_shutdown_as_a_command();
     an_unwritten_person_prompt_survives_driver_exit();
     a_refused_bus_display_checkpoint_has_one_owner_after_a_cut();
     a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer();

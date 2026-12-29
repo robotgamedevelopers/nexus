@@ -180,7 +180,7 @@ struct SentPrompt {
     std::uint64_t session = 0;
     std::string text;
     // A slash command, which shows no bubble: where it was typed, for the prompt's history.
-    std::optional<std::size_t> slash_position{};
+    std::optional<std::uint64_t> slash_position{};
     bool answered = false;   // the server took it: it is the server's to keep now
     // A message that went with files: the person's own words and his images, which `text` has as the files' places.
     std::string typed{};

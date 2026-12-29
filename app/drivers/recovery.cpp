@@ -105,7 +105,7 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
     s.go_on_owed = false;
     if (fresh) s.durable_live = false;  // a server that ends meanwhile finds no driver it did not see end
     const bool tell = work && !told;
-    if (tell) s.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true});
+    if (tell) s.queue.push_front(SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt)));
     if (Status ps = persist_session(s); !ps.is_ok()) {
         if (tell) s.queue.pop_front();
         std::tie(s.driver_down, s.last_turn_errored, s.last_error_code, s.last_error_message, s.last_exit_status,

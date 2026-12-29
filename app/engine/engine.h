@@ -1153,7 +1153,7 @@ private:
         std::uint64_t made = 0;
         struct Entered {
             std::string text;                           // a prompt or a command; or the act's text
-            std::optional<std::size_t> slash_position;
+            std::optional<std::uint64_t> slash_position;
             bool for_him = false;
             std::string act;                            // sync::kCmdSession...
             std::optional<window::DraftState> files;    // a message with images, as it stood in the prompt
@@ -1222,7 +1222,7 @@ private:
     void read_prompt_chords();
     // A key of the prompt's that depends on its draft: its history, and its newest image. Whether it was one here.
     bool prompt_edit_key(const core::interface::Input& input);
-    bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
+    bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::uint64_t> slash_position);
     void settle_sent_prompts();
     void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
     std::map<std::uint64_t, window::DraftState> kept_drafts() const;
@@ -1251,7 +1251,7 @@ private:
     // A command pressed while an earlier message's files are on their way: sent after it, in the order pressed.
     struct AfterUpload {
         std::string text;
-        std::optional<std::size_t> position;    // where it was typed, for the prompt's history
+        std::optional<std::uint64_t> position;  // where it was typed, for the prompt's history
         std::optional<DraftUpload> upload;      // a goal's own files
         bool entered_for_him = false;           // a pick's, not typed
         std::uint64_t pressed = 0;              // which press of the window's: they go in that order, over all sessions

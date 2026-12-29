@@ -1767,7 +1767,7 @@ namespace {
 constexpr unsigned kAheadBits = 16;
 }
 
-std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
+std::uint64_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
     std::size_t count = 0;
     if (const auto* transcript = find_transcript_for_session(session_id)) {
         for (const auto& entry : transcript->committed_entries()) {
@@ -1784,19 +1784,19 @@ std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const
     const auto queue = prompt_queues_.find(session_id);
     if (queue != prompt_queues_.end()) count += queue->second.prompts.size();
     // And how many more were ahead of it, which had none yet (v1 src/prompt_history.h PromptCommands::Position).
-    return (static_cast<std::size_t>(through) << kAheadBits) | std::min<std::size_t>(count, (std::size_t{1} << kAheadBits) - 1);
+    return (through << kAheadBits) | std::min<std::uint64_t>(count, (std::uint64_t{1} << kAheadBits) - 1);
 }
 
-std::size_t WindowShell::prompts_before(std::uint64_t session_id, std::size_t position) const {
+std::size_t WindowShell::prompts_before(std::uint64_t session_id, std::uint64_t position) const {
     std::size_t seen = 0;
     if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
         const auto& numbers = synced->second.prompt_numbers;
         seen = static_cast<std::size_t>(std::upper_bound(numbers.begin(), numbers.end(), position >> kAheadBits) - numbers.begin());
     }
-    return seen + (position & ((std::size_t{1} << kAheadBits) - 1));
+    return seen + static_cast<std::size_t>(position & ((std::uint64_t{1} << kAheadBits) - 1));
 }
 
-void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo) {
+void WindowShell::remember_slash_submission(std::uint64_t session_id, std::uint64_t position, std::string text, std::string echo) {
     slash_submissions_[session_id].push_back({position, std::move(text), std::move(echo)});
 }
 
