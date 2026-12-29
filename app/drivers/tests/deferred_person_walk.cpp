@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
     const int seed = std::atoi(argv[1]);
     const std::string fault = argc == 5 ? argv[4] : "";
     if (seed < 1 || seed > 3 || std::string_view(argv[2]) != "1") return 2;
+    constexpr auto server = "srv1";  // the server identity is part of each durable session key
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(mem, "walk", {}, store).is_ok());
@@ -53,7 +54,7 @@ int main(int argc, char** argv) {
         return muse_answers::at_start(line, "root", "model-a");
     });
     std::unique_ptr<DriverSessionManager> mgr;
-    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+    CHECK(DriverSessionManager::open(*store, host, server, "/srv", mgr).is_ok());
     mgr->set_admin_authority([](const std::string&) { return true; });
     mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
                              std::vector<std::string>& argv_out, std::vector<int>&) {
@@ -157,7 +158,7 @@ int main(int argc, char** argv) {
         CHECK(st::Store::open(*cut, "walk", {}, disk).is_ok());
         MockProcessHost fresh;
         std::unique_ptr<DriverSessionManager> cold;
-        CHECK(DriverSessionManager::open(*disk, fresh, "srv2", "/srv", cold, {}, now).is_ok());
+        CHECK(DriverSessionManager::open(*disk, fresh, server, "/srv", cold, {}, now).is_ok());
         record("cold", *disk);
         cut->kill();
     }
