@@ -13,11 +13,13 @@
 //                     the waiting prompts (alder's message as peer), shown, then the person's queued prompt, not
 //                     shown; the request that turn was continuing is not sent again, the message written in it is; the
 //                     goal clear is owed as v2 owes one; alder's queue is the person's queued prompt, not shown; the
-//                     held message is Queued in the bus and its v1 entry gone; no import.v1_pending record is left
+//                     held message is Queued in the bus and its v1 entry kept, which says whose it is; no import.v1_pending record is left
 //   as_v1_starts      a request still to be continued goes with v1's words; an AI working with no turn open is owed the
 //                     word, and told to go on; an archived session is given nothing, and its held mail stays Held
 //   said_once         a word to go on that v1 had queued, or v2 for a turn of its own before the release, is said once, as
 //                     the server's and not the person's; to an AI the person stopped, not at all
+//   by_their_entries  each prompt that waits shown already names its own entry, with the same words said twice too: what a
+//                     fresh conversation is told before it ends there
 //   wrong_directory   a copy of the v1 directory that was imported is refused
 //   second_release    a second release changes nothing and counts 0
 //   uncertain_release the release's commit is in place but its last directory sync failed: told as not known, with "do not
@@ -34,6 +36,7 @@
 #include "importer_v1_fixture.h"
 
 #include "../../bus/types.h"
+#include "../../drivers/fresh_summary.h"
 #include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
 #include "../../store/fs.h"
@@ -333,10 +336,10 @@ void gate() {
     {
         const store::Bytes& b = whole_imported.at("1");
         check(drivers::decode_session_record(store::ByteSpan(b), alder_imported).is_ok() &&
-                  alder.transcript.size() + 1 == alder_imported.transcript.size() &&
-                  std::none_of(alder.transcript.begin(), alder.transcript.end(),
-                               [](const auto& x) { return x.text == fixture_held_entry().text; }),
-              "alder's transcript is as imported but for the held mail's entry, which the bus writes when it gives it");
+                  alder.transcript.size() == alder_imported.transcript.size() &&
+                  std::count_if(alder.transcript.begin(), alder.transcript.end(),
+                                [](const auto& x) { return x.text == fixture_held_entry().text && x.source == kHeldMessageId; }) == 1,
+              "alder's transcript is as imported, with the held mail's entry, which says whose it is");
     }
 
     bus::BusMessage held;
@@ -537,6 +540,49 @@ void goals_go_on() {
         const auto& q = birch.queue[i];
         check(q.text == want[i].first && q.command == want[i].second.first && q.shown == want[i].second.second && !q.is_wake,
               "birch's queue " + std::to_string(i) + ": " + q.text.substr(0, 40));
+    }
+}
+
+void by_their_entries() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState from = fixture_store_for_gate();
+    V1Session& b = from.sessions[2];
+    b.driver.open_turn = 0;
+    b.driver.turn_mail.clear();
+    b.transcript = {fixture_entry(0, "Check the fence.", kT0 + 500), fixture_entry(1, "It stands.", kT0 + 600),
+                    fixture_entry(0, "Go on.", kT0 + 700), fixture_waiting_peer_entry(), fixture_entry(0, "Go on.", kT0 + 5500),
+                    fixture_entry(0, "Go on.", kT0 + 5600)};
+    b.driver.continuation_prompt = "Go on.";
+    b.driver.waiting = {fixture_waiting_peer_prompt(), "Go on.", "Go on."};
+    b.queue.clear();
+    make_v1_from(v1, from);
+    ImportOptions o;
+    o.from = v1;
+    o.to = to;
+    o.home_dir = v1 + "-home";
+    fs::create_directories(o.home_dir);
+    ImportReport irep;
+    check(run_import(o, irep).ok(), "one that waits with the same words said again imports");
+    GateReport rep;
+    check(release(v1, to, rep).ok(), "and is released");
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+    if (!v2) return;
+    drivers::SessionSnapshot s;
+    const auto rec = drivers::whole_session_record(*v2, "2");
+    check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), s).is_ok(), "birch's record decodes");
+    check(s.transcript.size() == 6 && s.queue.size() == 4, "six entries, and four that wait (" + std::to_string(s.queue.size()) + ")");
+    if (s.transcript.size() != 6 || s.queue.size() != 4) return;
+    for (std::size_t i = 0; i < 4; ++i) {   // each by the entry it stands at, the third and those after it
+        const auto& q = s.queue[i];
+        const std::vector<drivers::SessionSnapshot::TranscriptItem> before(s.transcript.begin(), s.transcript.begin() + 2 + static_cast<std::ptrdiff_t>(i));
+        check(drivers::fresh_session_summary("birch", s.transcript, q.text, q.is_peer, q.shown, q.source) ==
+                  drivers::fresh_session_summary("birch", before, q.text, q.is_peer, false),
+              "a fresh conversation is told what came before waiting prompt " + std::to_string(i) + ", and nothing of it or after it");
     }
 }
 
@@ -923,6 +969,7 @@ int main() {
     as_v1_starts();
     said_once();
     of_no_ai();
+    by_their_entries();
     goals_go_on();
     long_sessions();
     store_gone();

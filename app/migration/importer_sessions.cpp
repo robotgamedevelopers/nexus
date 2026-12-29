@@ -130,6 +130,7 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
                 break;
             case 5:
                 it.kind = Item::Kind::Bus;
+                it.source = bus::envelope_id(e.bus_prompt);
                 if (turns == 0 || !came_into_turn(entries, i, persons_turn)) {
                     ++turns;
                     persons_turn = false;
@@ -492,6 +493,19 @@ private:
             }
             if (s.driver.open_turn != 0 || s.driver.working || !continuation.empty() || !waiting.empty() ||
                 !s.queue.empty()) {
+                // Which entry shows each of the person's: two may have the same words, and the later of them is the later entry's.
+                auto& said = snaps_.back().transcript;
+                std::size_t end = said.size();
+                const auto shows = [&](const std::string& prompt, std::string source) {
+                    for (std::size_t i = end; i-- > 0;) {
+                        if (said[i].kind != Item::Kind::UserPrompt || said[i].text != prompt) continue;
+                        said.set_source(i, std::move(source));
+                        end = i;
+                        return;
+                    }
+                };
+                for (std::size_t i = waiting.size(); i-- > 0;) shows(waiting[i], v1_waiting_source(i));
+                if (!continuation.empty()) shows(continuation, std::string(kV1ContinuedSource));
                 store::AdditiveRecordBuilder owed(kPendingSchema);
                 owed.add_u64(s.driver.open_turn).add_str(continuation);
                 owed.add_u64(waiting.size());

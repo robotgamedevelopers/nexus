@@ -65,13 +65,42 @@ void words() {
     auto t = said();
     CHECK(fresh_session_summary("ada", t, "Water them.", false, false) ==
           std::string(kSaid) + "[nexus: the person's prompt follows.]\n\n");
-    t.push_back(item(Item::Kind::UserPrompt, "Water them.", true));
-    CHECK(fresh_session_summary("ada", t, "Water them.", true, true) ==
-          std::string(kSaid) + "[nexus: the bus message follows.]\n\n");
+    t.push_back(item(Item::Kind::UserPrompt, "Water them."));
+    CHECK(fresh_session_summary("ada", t, "Water them.", false, true) ==
+          std::string(kSaid) + "[nexus: the person's prompt follows.]\n\n");
     // With no other AI's message in it, the heading says nothing of them.
     CHECK(fresh_session_summary("ada", {item(Item::Kind::UserPrompt, "Beans.")}, "", false, false) ==
           "[nexus: this conversation with ada continues in a fresh harness session. Its newest entries so far, oldest first:]\n"
           "The person: Beans.\n[nexus: the person's prompt follows.]\n\n");
+}
+
+// A prompt whose entry the transcript has: what is told ends before it, by which message or prompt the entry shows and not by
+// its words, which another entry can have. Messages given together end it before the first of them.
+void before_its_own_entry() {
+    const auto shows = [](Item::Kind kind, std::string text, std::string source) {
+        Item i = item(kind, std::move(text));
+        i.source = std::move(source);
+        return i;
+    };
+    const auto envelope = [](const std::string& id, const std::string& says) {
+        return "Nexus message from birch (id " + id + ")\nSent: 2026-09-21T13:47:00Z\n\n" + says;
+    };
+    auto t = said();
+    const std::string ends = "[nexus: the bus message follows.]\n\n";
+    for (const char* id : {"nx-2-01", "nx-2-02", "nx-2-03"}) t.push_back(shows(Item::Kind::Bus, "nexus/birch\nThe roof leaks.", id));
+    CHECK(fresh_session_summary("ada", t, envelope("nx-2-01", "The roof leaks."), true, true) == std::string(kSaid) + ends);
+    CHECK(fresh_session_summary("ada", t, envelope("nx-2-02", "See (id nx-2-01) above."), true, true) ==
+          std::string(kSaid) + "Message bus: nexus/birch\n  The roof leaks.\n" + ends);
+    CHECK(fresh_session_summary("ada", t, envelope("nx-2-01", "The roof leaks.") + "\n\n" + envelope("nx-2-02", "The roof leaks."),
+                                true, true) == std::string(kSaid) + ends);
+    // The person's, said twice and both waiting: each by the name of its entry, a line of nexus's before its words or not.
+    t = said();
+    t.push_back(shows(Item::Kind::UserPrompt, "Go on.", "v1-waiting-0"));
+    t.push_back(shows(Item::Kind::UserPrompt, "Go on.", "v1-waiting-1"));
+    const std::string follows = "[nexus: the person's prompt follows.]\n\n";
+    CHECK(fresh_session_summary("ada", t, "Go on.", false, true, "v1-waiting-0") == std::string(kSaid) + follows);
+    CHECK(fresh_session_summary("ada", t, "[nexus: again]\n\nGo on.", false, true, "v1-waiting-1") ==
+          std::string(kSaid) + "The person: Go on.\n" + follows);
 }
 
 void bound() {
@@ -409,6 +438,7 @@ void record() {
 
 int main() {
     words();
+    before_its_own_entry();
     bound();
     carried();
     too_long_with_it();

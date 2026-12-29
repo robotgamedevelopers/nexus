@@ -69,6 +69,7 @@ void test_messages_of_one_delivery_each_have_an_entry() {
     check_eq(shown[0], "nexus/emma\nfirst\n\none\ntwo", "the first message");
     check_eq(shown[1], "nexus/emma\nsecond\n\nthree", "the second message");
     check(w.sink.delivered[0].prompt.find("Nexus message from emma") != std::string::npos, "the AI has the envelope");
+    check(w.sink.delivered[0].shown_ids == w.sink.delivered[0].message_ids, "each entry goes with its message's id");
 }
 
 void test_outside_sender_goes_by_its_bare_name() {

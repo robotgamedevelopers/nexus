@@ -233,6 +233,35 @@ void test_mail_given_again_is_not_shown_twice() {
     CHECK(shown == std::vector<std::string>{hi});
 }
 
+// An entry says which message it shows, stored, queued or steered: one that has it is not shown again, whenever it is given,
+// and one with the same words and another id is.
+void test_an_entry_says_which_message_it_shows() {
+    Bench b(Harness::Mock);
+    const std::string hi = "nexus/rowan\nhello\n\nhi";
+    BusGive give{7, 3};
+    give.ids = {"nx-1-aa"};
+    const auto turn = b.prompt("go");
+    CHECK(b.mgr->submit_bus_prompt("7", "ENVELOPE", give, nullptr, true, std::vector<std::string>{hi}).is_ok());
+    {
+        std::unique_ptr<DriverSessionManager> again;    // through a restart, queued
+        CHECK(DriverSessionManager::open(*b.store, b.host, "guid", "/srv", again).is_ok());
+        CHECK(again->session("7")->queue.back().bus_ids == give.ids);
+    }
+    b.say(proto::Done{turn, proto::Outcome::Ok, {}, {}});
+    CHECK(b.items().size() == 2 && b.items()[1].source == "nx-1-aa");
+    BusGive steered{7, 4};
+    steered.ids = {"nx-1-bb"};
+    CHECK(b.mgr->steer_bus_turn("7", "ENVELOPE", steered, std::vector<std::string>{hi}).is_ok());
+    CHECK(b.items().size() == 3 && b.items()[2].source == "nx-1-bb");
+    SessionSnapshot::TranscriptItem read;
+    CHECK(decode_transcript_item(encode_transcript_item(b.items()[2]), read).is_ok() && read.source == "nx-1-bb");
+    std::vector<std::string> shown{hi, hi, hi}, ids{"nx-1-bb", "nx-1-cc", ""};
+    b.mgr->leave_out_shown("7", {}, shown, &ids);
+    CHECK(shown.size() == 2 && ids == (std::vector<std::string>{"nx-1-cc", ""}));
+    b.mgr->leave_out_shown("7", {0}, shown, &ids);     // given before, and never shown: the same words are another's
+    CHECK(shown.size() == 2);
+}
+
 // Nothing to show (an outside AI's own broadcast come back): the envelope is not shown in its place.
 void test_nothing_to_show_shows_nothing() {
     Bench b(Harness::Mock);
@@ -418,6 +447,7 @@ int main() {
     test_bus_message_steered_into_a_turn();
     test_untaken_bus_steer_is_not_shown_twice();
     test_mail_given_again_is_not_shown_twice();
+    test_an_entry_says_which_message_it_shows();
     test_nothing_to_show_shows_nothing();
     test_answers_and_the_account_switch_are_marked_and_kept();
     test_compaction();

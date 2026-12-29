@@ -60,6 +60,8 @@ void given_to_a_window(const std::string& base) {
     mig::testing::make_v1_whole(v1, st1);
     mig::ImportOptions o;
     o.from = v1;
+    o.home_dir = v1 + "-home";
+    fs::create_directories(o.home_dir);
     o.to = to;
     mig::ImportReport rep;
     auto done = mig::run_import(o, rep);
@@ -103,13 +105,13 @@ void given_to_a_window(const std::string& base) {
     }
     check(hidden == 3, "hide mode hides the three messages: " + std::to_string(hidden));
     check(folded == 4, "and peer talk folded, the tool's line in it too: " + std::to_string(folded));
-    // What v1 held for alder: its entry is written when alder is given it, and not twice.
+    // What v1 held for alder: its entry stands where v1 shows it, and it still waits to be given.
     check(sync::read_session_transcript(eng.store(), 1, open_turn, got), "alder's conversation is given too");
     std::size_t held = 0;
     for (const auto& e : got) held += e.text == mig::testing::fixture_held_entry().text;
     std::size_t waits = 0;
     for (const auto& m : eng.bus().snapshot().messages) waits += m.id == mig::testing::kHeldMessageId;
-    check(held == 0 && waits == 1, "the message v1 held waits in the bus, and is in no conversation yet");
+    check(held == 1 && waits == 1, "the message v1 held is shown once, and waits in the bus");
     eng.close();
 }
 

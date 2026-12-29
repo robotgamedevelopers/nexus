@@ -507,6 +507,7 @@ private:
                 } else {
                     front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
                                            false, true});
+                    front.back().source = kV1ContinuedSource;
                 }
                 ++rep_.shown_prompts;
             } else if ((o.open_turn != 0 || o.working != 0) && !told) {
@@ -540,6 +541,7 @@ private:
                     continue;
                 }
                 front.push_back(Queued{p, v1_bus_prompt(p), false, true});
+                front.back().source = v1_waiting_source(i);
                 ++rep_.shown_prompts;
             }
             for (std::size_t i = 0; i < o.queued.size(); ++i) {
@@ -548,23 +550,14 @@ private:
                 ++rep_.person_prompts;
             }
         }
-        if (const auto it = held_.find(id); it != held_.end()) {
+        // A held message's entry stays where v1 shows it, and says which message it is: given, it is not shown again
+        // (DriverSessionManager::leave_out_shown).
+        if (const auto it = held_.find(id); it != held_.end() && archived_.count(id) != 0) {
             for (bus::BusMessage& m : it->second) {
-                if (archived_.count(id) != 0) {
-                    // v1 keeps it with the archived session; so does the bus, which gives nothing to one.
-                    m.stage = bus::MessageStage::Held;
-                    m.hold_reason = "the session it was sent to is archived";
-                    ++archived_mail;
-                    continue;
-                }
-                // The bus writes a message's entry when it gives it, and v1 wrote one when it arrived: that one goes, so
-                // that the message is in the transcript once, where the AI got it.
-                const std::string shown = m.from_ai + "\n" + (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
-                const auto entry = std::find_if(snap.transcript.rbegin(), snap.transcript.rend(), [&](const auto& x) {
-                    return x.kind == drivers::SessionSnapshot::TranscriptItem::Kind::Bus &&
-                           (x.text == shown || x.text == "nexus/" + shown);
-                });
-                if (entry != snap.transcript.rend()) snap.transcript.erase(std::next(entry).base());
+                // v1 keeps it with the archived session; so does the bus, which gives nothing to one.
+                m.stage = bus::MessageStage::Held;
+                m.hold_reason = "the session it was sent to is archived";
+                ++archived_mail;
             }
             if (archived_mail != 0) {
                 rep_.notices.push_back("session " + id + " is archived: " + std::to_string(archived_mail) +

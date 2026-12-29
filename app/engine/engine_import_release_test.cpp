@@ -182,8 +182,8 @@ done
         const auto* alder = eng.drivers().session("1");
         check(alder != nullptr && alder->queue.size() == 1 && alder->queue[0].text == "And the gate?",
               "alder's queue is the person's prompt");
-        check(alder != nullptr && items_with(*alder, held_text) == 0 && items_with(*alder, held_prompt) == 0,
-              "the held message has no entry until it is given");
+        check(alder != nullptr && items_with(*alder, held_text) == 1 && items_with(*alder, held_prompt) == 0,
+              "the held message has its entry before it is given, as in v1");
 
         // No released timer before its time.
         (void)eng.tick_bus();

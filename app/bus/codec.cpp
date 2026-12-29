@@ -406,6 +406,13 @@ std::string format_bus_prompt(std::string_view head, std::string_view sender, st
     return prompt;
 }
 
+std::string envelope_id(std::string_view prompt) {
+    const std::string_view line = prompt.substr(0, prompt.find('\n'));
+    const auto open = line.rfind(" (id ");
+    if (open == line.npos || line.back() != ')') return {};
+    return std::string(line.substr(open + 5, line.size() - open - 6));
+}
+
 std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_label) {
     // A timer says so, with its key and period, so the AI knows it comes again and how to stop it (v1 wakePrompt).
     const std::string head =

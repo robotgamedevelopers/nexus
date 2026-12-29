@@ -228,9 +228,10 @@ std::string overdue_prompt(const std::vector<std::pair<const ScheduledWake*, std
 
 std::vector<std::string> shown_messages(const BusState& state, const std::vector<BusMessage*>& batch,
                                         const std::vector<const ScheduledWake*>& overdue, std::uint64_t now_ms,
-                                        std::vector<std::size_t>& again) {
+                                        std::vector<std::size_t>& again, std::vector<std::string>& ids) {
     std::vector<std::string> out;
     again.clear();
+    ids.clear();
     if (!overdue.empty()) {
         // Of one author, that author's; of several, nexus's (each names its own below).
         const std::string& first = overdue.front()->author_ai;
@@ -239,6 +240,7 @@ std::vector<std::string> shown_messages(const BusState& state, const std::vector
         std::vector<std::pair<const ScheduledWake*, std::string>> items;
         for (const ScheduledWake* w : overdue) items.emplace_back(w, w->subject + "\n\n" + w->body);
         out.push_back("nexus/" + (one ? first : std::string("nexus")) + "\n" + overdue_text(items, now_ms, true));
+        ids.emplace_back();
     }
     for (std::size_t i = overdue.size(); i < batch.size(); ++i) {
         const BusMessage& m = *batch[i];
@@ -262,7 +264,9 @@ std::vector<std::string> shown_messages(const BusState& state, const std::vector
         } else if (ascii_lower(m.from_ai) != ascii_lower(m.to_ai)) {
             out.push_back(m.from_ai + "\n" + m.body);
         }
-        if (out.size() != before && m.replay_order != 0) again.push_back(before);
+        if (out.size() == before) continue;
+        ids.push_back(envelope_id(m.prompt));
+        if (m.replay_order != 0) again.push_back(before);
     }
     return out;
 }
