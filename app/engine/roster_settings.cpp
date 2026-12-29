@@ -1,4 +1,5 @@
 #include "app/engine/roster_settings.h"
+#include "app/wall/nexus_dirs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -287,7 +288,7 @@ std::string old_home_place_refusal(const std::string& path, std::string_view log
     if (!plain(home)) return "has no home directory to be checked against";
     for (const std::string& h : {home, fold_firmlink(canonical_or_plain(home))}) {
         if (under(h, p)) return "is the home directory or holds it";
-        for (const std::string_view store : kOldHomeFloorStores) {
+        for (const std::string_view store : wall::kWallFloorStores) {
             const std::string place = h + "/" + std::string(store);
             if (under(p, place) || under(place, p)) {
                 return "is, holds or is inside ~/" + std::string(store) + ", which no AI's wall reaches";

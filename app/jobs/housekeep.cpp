@@ -1,4 +1,5 @@
 #include "jobs/jobs.h"
+#include "wall/nexus_dirs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -119,9 +120,12 @@ bool is_protected_root(const std::string& raw_path, const std::string& raw_home)
     // Ancestor of home (e.g. /Users or /home).
     if (within(home, path)) return true;
     static const char* const kProtectedSubdirs[] = {
-        ".nexus", ".ssh", ".config", "Library", "Documents", "Desktop", "Downloads", "Pictures",
+        ".ssh", ".config", "Library", "Documents", "Desktop", "Downloads", "Pictures",
         "Movies", "Music", "Public", "Applications", ".Trash", ".gnupg", ".aws", ".kube", ".docker",
     };
+    for (const std::string& own : wall::nexus_dirs(home, {})) {
+        if (within(path, own)) return true;
+    }
     for (const char* sub : kProtectedSubdirs) {
         if (within(path, home + "/" + sub)) return true;
     }

@@ -59,7 +59,9 @@ struct ReplyImageRead {
 };
 
 // The folders under a home that hold logins and keys, which no reply image ever comes from (v1 homeDenied).
-std::vector<std::string> home_login_folders(const std::string& home);
+// Nexus's own among them (wall::nexus_dirs, with the running server's `state_dir`), but not one `project` lies inside:
+// a project under state/work holds nothing of the server's.
+std::vector<std::string> home_login_folders(const std::string& home, const std::string& state_dir = {}, const std::string& project = {});
 
 // The path's own shape; false with the code otherwise.
 bool reply_image_path_shape(std::string_view path, std::string* code);

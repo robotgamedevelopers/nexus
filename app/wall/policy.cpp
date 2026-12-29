@@ -1,6 +1,7 @@
 // nexus engine, layer A5: OS-independent policy, wallFloor, command/path preflight, EnvArgvGuard, SSH stripping
 // & stand-ins, push-guard verification, Seatbelt profile generator, and Linux Landlock+seccomp planner.
 #include "wall.h"
+#include "nexus_dirs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -555,7 +556,6 @@ void append_login_protected_subpaths(const std::string& raw_login,
 #endif
     static const char* const kCommonSubs[] = {
         "/.ssh", "/.nexus/core", "/.config/nova-secrets", "/.config/nova-bus",
-        "/.nexus-vault-wrap", // the vault's seat-key wrapping key, beside ~/.nexus (app/vault wrap.h)
         "/Library/Keychains", // macOS keychain files: never a grant root for a walled program
         "/Documents", "/Desktop", "/Downloads", "/Movies", "/Music", "/Pictures", "/Photos",
     };
@@ -581,6 +581,9 @@ void append_login_protected_subpaths(const std::string& raw_login,
             (std::strncmp(sub, "/.nexus/", 8) == 0 && nexus_link) ||
             (std::strncmp(sub, "/.config/", 9) == 0 && config_link);
         add_sub(sub, p_link);
+    }
+    for (const std::string_view own : kNexusDirs) {  // a vault's wrapping key, beside each server's state
+        if (is_wrap_dir_name(own)) add_sub(("/" + std::string(own)).c_str(), false);
     }
 }
 
@@ -1463,8 +1466,9 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
         for (const std::string& lh : {f_c_login, f_r_login}) {
             if (lh.empty()) continue;
             if (under_path_casefolded(lh, cand)) return true;
-            const std::string nexus_dir = lh + "/.nexus";
-            if (under_path_casefolded(cand, nexus_dir)) {
+            for (const std::string& nexus_dir : nexus_dirs(lh, {})) {
+                if (!under_path_casefolded(cand, nexus_dir)) continue;
+                if (is_wrap_dir_name(nexus_dir)) return true;
                 auto under_strict_child = [&](const std::string& parent) -> bool {
                     return under_path_casefolded(cand, parent) && !eq_casefolded(cand, parent);
                 };
@@ -1852,7 +1856,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.ssh");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-secrets");
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.config/nova-bus");
-            all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus-vault-wrap");
+            for (std::string& own : nexus_dirs(spec.login_home, spec.state_dir)) {
+                if (is_wrap_dir_name(own)) all_denies.push_back(std::move(own));
+            }
             const std::string nx_srv_raw = trim_trailing_slashes(spec.login_home) + "/.nexus/server";
             all_denies.push_back(nx_srv_raw);
             all_denies.push_back(trim_trailing_slashes(spec.login_home) + "/.nexus/core");
@@ -2032,26 +2038,28 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         // When spec.login_home was canonicalized before build_plan (e.g. macOS /var/folders/... ->
         // /private/var/folders/...) while a grant path still carries the unresolved prefix above login_home,
         // rewrite only the prefix before the first "/.nexus" segment iff that prefix resolves to login_home.
-        static constexpr std::string_view kDotNexus = "/.nexus";
-        for (std::size_t pos = 1; pos + kDotNexus.size() <= cand.size(); ++pos) {
-            if (cand[pos] != '/') continue;
-            const std::string_view seg(cand.data() + pos, kDotNexus.size());
-            const bool match_seg = (host.os == TargetOS::macos) ? eq_casefolded(seg, kDotNexus) : (seg == kDotNexus);
-            if (!match_seg) continue;
-            const std::size_t after = pos + kDotNexus.size();
-            if (after < cand.size() && cand[after] != '/') continue;
-            const std::string prefix = cand.substr(0, pos);
-            const std::string real_prefix_raw = real_if_exists(prefix);
-            if (!real_prefix_raw.empty()) {
-                const std::string real_prefix =
-                    (host.os == TargetOS::macos) ? fold_firmlink(real_prefix_raw) : real_prefix_raw;
-                for (const std::string& lh : login_home_forms) {
-                    if (!lh.empty() && eq_os_path(real_prefix, lh)) {
-                        return lh + cand.substr(pos);
+        for (const std::string_view own : kNexusDirs) {
+            const std::string kDotNexus = "/" + std::string(own);
+            for (std::size_t pos = 1; pos + kDotNexus.size() <= cand.size(); ++pos) {
+                if (cand[pos] != '/') continue;
+                const std::string_view seg(cand.data() + pos, kDotNexus.size());
+                const bool match_seg = (host.os == TargetOS::macos) ? eq_casefolded(seg, kDotNexus) : (seg == kDotNexus);
+                if (!match_seg) continue;
+                const std::size_t after = pos + kDotNexus.size();
+                if (after < cand.size() && cand[after] != '/') continue;
+                const std::string prefix = cand.substr(0, pos);
+                const std::string real_prefix_raw = real_if_exists(prefix);
+                if (!real_prefix_raw.empty()) {
+                    const std::string real_prefix =
+                        (host.os == TargetOS::macos) ? fold_firmlink(real_prefix_raw) : real_prefix_raw;
+                    for (const std::string& lh : login_home_forms) {
+                        if (!lh.empty() && eq_os_path(real_prefix, lh)) {
+                            return lh + cand.substr(pos);
+                        }
                     }
                 }
+                break;
             }
-            break;
         }
         return cand;
     };
@@ -2082,23 +2090,24 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                                    is_account_home_of(cand, lh + "/.nexus/server/harness-accounts"));
         });
     };
-    // The running server's own state directory, as named and as it is on disk.
-    std::vector<std::string> state_dir_forms;
+    // Every server's state directory: Nexus's own under the home, and the running server's, as named and as it is on disk.
+    std::vector<std::string> state_roots;
+    for (const std::string& lh : login_home_forms) {
+        for (const std::string& own : nexus_dirs(lh, {})) {
+            if (!is_wrap_dir_name(own)) push_unique(state_roots, own);
+        }
+    }
     if (is_abs(spec.state_dir)) {
         for (const std::string& raw : {trim_trailing_slashes(lexically_clean_posix(spec.state_dir)), real_if_exists(spec.state_dir)}) {
-            if (!raw.empty() && raw != "/") push_unique(state_dir_forms, host.os == TargetOS::macos ? fold_firmlink(raw) : raw);
+            if (!raw.empty() && raw != "/") push_unique(state_roots, host.os == TargetOS::macos ? fold_firmlink(raw) : raw);
         }
     }
     auto is_valid_harness_seat_shape = [&](const std::string& raw_cand) -> bool {
         if (spec.seat_name.empty()) return false;
         const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
         if (is_valid_server_harness_seat_shape(cand)) return true;
-        for (const std::string& state : state_dir_forms) {
-            if (is_seat_home_of(cand, state + "/harness") || is_account_home_of(cand, state + "/harness-accounts")) return true;
-        }
-        return std::any_of(login_home_forms.begin(), login_home_forms.end(), [&](const std::string& lh) {
-            return !lh.empty() && (is_seat_home_of(cand, lh + "/.nexus/harness") ||
-                                   is_account_home_of(cand, lh + "/.nexus/harness-accounts"));
+        return std::any_of(state_roots.begin(), state_roots.end(), [&](const std::string& state) {
+            return is_seat_home_of(cand, state + "/harness") || is_account_home_of(cand, state + "/harness-accounts");
         });
     };
     auto has_nested_secret_entry_on_disk = [&](const std::string& dir) -> bool {
@@ -2150,9 +2159,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                                                 : ((host.os == TargetOS::macos) ? fold_firmlink(real_oa_raw) : real_oa_raw);
                 auto is_forbidden_in_lh = [&](const std::string& cand, const std::string& lh) -> bool {
                     if (!under_os_path(cand, lh)) return false;
-                    const std::string nx = lh + "/.nexus";
-                    if (under_os_path(cand, nx)) {
-                        return !is_valid_harness_seat_shape(cand);
+                    for (const std::string& own : nexus_dirs(lh, spec.state_dir)) {
+                        if (under_os_path(cand, own)) return !is_valid_harness_seat_shape(cand);
                     }
                     for (const char* sub : {"/Library", "/.ssh", "/.aws", "/.gnupg", "/.kube",
                                             "/.config/nova-secrets", "/.config/nova-bus",
@@ -2277,50 +2285,39 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         return false;
     };
+    // As state_roots, with an older server's own directory inside ~/.nexus.
+    std::vector<std::string> server_roots = state_roots;
+    for (const std::string& lh : login_home_forms) {
+        if (!lh.empty()) push_unique(server_roots, lh + "/.nexus/server");
+    }
     auto is_builds_carveout = [&](const std::string& path) -> bool {
         if (path.empty()) return false;
         const std::string cand = normalize_login_home_dot_nexus_prefix(path);
-        for (const std::string& lh : login_home_forms) {
-            if (lh.empty()) continue;
-            for (const std::string& br : {lh + "/.nexus/server/builds", lh + "/.nexus/builds"}) {
-                if (under_os_path(cand, br)) return true;
-            }
-        }
-        return false;
+        return std::any_of(server_roots.begin(), server_roots.end(),
+                           [&](const std::string& root) { return under_os_path(cand, root + "/builds"); });
     };
     auto violates_account_or_harness_isolation = [&](const std::string& path) -> bool {
         if (path.empty()) return false;
         const std::string cand = normalize_login_home_dot_nexus_prefix(path);
-        for (const std::string& lh : login_home_forms) {
-            if (lh.empty()) continue;
-            if (under_os_path(cand, lh + "/.nexus/server/accounts") ||
-                under_os_path(cand, lh + "/.nexus/accounts")) {
-                return true;
+        // Below `root` and not in `own` below it, which only a named seat has.
+        auto anothers = [&](const std::string& root, const std::string& own) {
+            return under_os_path(cand, root) && (spec.seat_name.empty() || !under_os_path(cand, root + own));
+        };
+        for (const std::string& root : state_roots) {
+            for (const char* sub : {"/work", "/tmp", "/mcp"}) {
+                if (anothers(root + sub, "/" + spec.seat_name)) return true;
             }
-            for (const std::string& seat_scoped_root :
-                 {lh + "/.nexus/work", lh + "/.nexus/tmp", lh + "/.nexus/mcp"}) {
-                if (under_os_path(cand, seat_scoped_root)) {
-                    if (spec.seat_name.empty()) return true;
-                    if (!under_os_path(cand, seat_scoped_root + "/" + spec.seat_name)) return true;
-                }
-            }
-            for (const std::string& ais_root : {lh + "/.nexus/server/ais", lh + "/.nexus/ais"}) {
-                if (under_os_path(cand, ais_root)) {
-                    if (spec.seat_name.empty()) return true;
-                    if (!under_os_path(cand, ais_root + "/" + spec.seat_name + "/memory")) return true;
-                }
-            }
-            for (const std::string& root_harn : {lh + "/.nexus/server/harness", lh + "/.nexus/harness",
-                                                 lh + "/.nexus/server/harness-accounts", lh + "/.nexus/harness-accounts"}) {
-                if (under_os_path(cand, root_harn)) {
-                    for (const std::string& oh : own_harness_forms) {
-                        if (under_os_path(cand, oh)) return false;
-                    }
-                    for (const std::string& oa : own_account_forms) {
-                        if (is_valid_harness_seat_shape(oa) && under_os_path(cand, oa)) return false;
-                    }
-                    return true;
-                }
+        }
+        for (const std::string& root : server_roots) {
+            if (under_os_path(cand, root + "/accounts")) return true;
+            if (anothers(root + "/ais", "/" + spec.seat_name + "/memory")) return true;
+            if (under_os_path(cand, root + "/harness") || under_os_path(cand, root + "/harness-accounts")) {
+                const bool own = std::any_of(own_harness_forms.begin(), own_harness_forms.end(),
+                                             [&](const std::string& oh) { return under_os_path(cand, oh); }) ||
+                                 std::any_of(own_account_forms.begin(), own_account_forms.end(), [&](const std::string& oa) {
+                                     return is_valid_harness_seat_shape(oa) && under_os_path(cand, oa);
+                                 });
+                if (!own) return true;
             }
         }
         return false;
@@ -2382,9 +2379,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 }
                 const std::string norm_clean = normalize_login_home_dot_nexus_prefix(clean);
                 const std::string norm_real = normalize_login_home_dot_nexus_prefix(real);
-                for (const std::string& lh : login_home_forms) {
-                    if (lh.empty()) continue;
-                    const std::string nx = lh + "/.nexus";
+                for (const std::string& nx : state_roots) {
                     for (const char* ro_sub : {"/builds", "/harness-binaries", "/current", "/drivers", "/releases"}) {
                         if (match_os_under(norm_clean, nx + ro_sub) || match_os_under(norm_real, nx + ro_sub) ||
                             push_guard_place(norm_clean, nx) || push_guard_place(norm_real, nx)) {

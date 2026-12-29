@@ -1,4 +1,5 @@
 #include "v1_json.h"
+#include "wall/nexus_dirs.h"
 
 #include "common/ai_name.h"
 
@@ -771,9 +772,11 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
             return Status::Refused("ais.json: invalid home_root \"" + reg.home_root + "\"");
         }
         if (!home_dir.empty()) {
-            const std::string dot_nexus = std::string(home_dir) + "/.nexus";
-            if (reg.home_root == home_dir || under_or_equal_dir(reg.home_root, dot_nexus)) {
-                return Status::Refused("ais.json: home_root cannot be HOME or inside ~/.nexus");
+            if (reg.home_root == home_dir) return Status::Refused("ais.json: home_root cannot be HOME or inside ~/.nexus");
+            for (const std::string_view own : wall::kNexusDirs) {
+                if (under_or_equal_dir(reg.home_root, std::string(home_dir) + "/" + std::string(own))) {
+                    return Status::Refused("ais.json: home_root cannot be HOME or inside ~/" + std::string(own));
+                }
             }
         }
     }

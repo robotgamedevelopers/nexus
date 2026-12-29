@@ -7,6 +7,9 @@ namespace nexus::policy {
 inline constexpr const char* kWallFloorStores[] = {
     ".ssh",
     ".nexus",
+    ".nexus-v2",
+    ".nexus-vault-wrap",
+    ".nexus-v2-vault-wrap",
     ".config/nova-bus",
     ".config/nova-secrets",
     ".local/share/nova",

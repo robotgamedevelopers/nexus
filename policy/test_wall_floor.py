@@ -18,7 +18,7 @@ class OneFloor(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_the_list_holds_the_logins_and_stores(self):
-        for place in (".ssh", ".nexus", ".config/nova-bus", ".config/nova-secrets", "Library/Keychains", ".config/gh",
+        for place in (".ssh", ".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap", ".config/nova-bus", ".config/nova-secrets", "Library/Keychains", ".config/gh",
                       ".git-credentials", ".netrc", ".aws", ".docker", ".kube", ".gnupg", ".codex", ".claude",
                       ".gemini", ".grok", ".config/sops", ".local/share/nova", ".config/muse"):
             self.assertIn(place, wall_floor.FLOOR)

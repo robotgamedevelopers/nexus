@@ -325,6 +325,7 @@ use github
 core/**
 app/vault/**
 app/jobs/**
+app/wall/**
 app/common/**
 app/edges/**
 
@@ -338,6 +339,7 @@ app/vault/**
 app/bus/**
 app/drivers/**
 app/migration/**
+app/wall/**
 
 area app-security
 use github
