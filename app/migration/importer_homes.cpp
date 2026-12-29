@@ -147,6 +147,7 @@ public:
         std::string ai;
         std::string dir;      // where v2 runs it
         std::string v1_dir;   // where v1 did, as v1 names it
+        std::string home;     // the home it goes to
     };
 
     // Every conversation of `wanted` under one account's home.
@@ -158,7 +159,7 @@ public:
         return Status::Ok();
     }
 
-    Status settings(const ProviderLayout& lay, const std::string& home, const std::string& ai) {
+    Status settings(const ProviderLayout& lay, const std::string& home, const std::string& ai, const std::string& to) {
         for (const std::string_view rel : lay.settings) {
             const std::string path(rel);
             const std::size_t slash = path.rfind('/');
@@ -174,7 +175,7 @@ public:
                 std::vector<std::string> files;
                 if (const Status st = whole(home, path, e, files, true); !st.ok()) return st;
                 for (const std::string& f : files) {
-                    if (const Status st = add(lay, home, ai, f, HomeFile::Folder::None, "", "", 0); !st.ok()) return st;
+                    if (const Status st = add(lay, home, ai, to, f, HomeFile::Folder::None, "", "", 0); !st.ok()) return st;
                 }
             }
         }
@@ -266,7 +267,7 @@ private:
                 // Claude shortens a long directory's name in a way of its own: one found under another name stays there
                 // while the AI works where it did.
                 if (folder == HomeFile::Folder::Claude && !own && !w->dir.empty()) folder = HomeFile::Folder::None;
-                if (const Status st = add(lay, home, w->ai, path, folder, root, w->dir, w->session, own, in != nullptr); !st.ok()) return st;
+                if (const Status st = add(lay, home, w->ai, w->home, path, folder, root, w->dir, w->session, own, in != nullptr); !st.ok()) return st;
                 if (main && holds_it(lay.provider, e.name, w->id, in)) out_.sessions[w->session].resume = HomeResume::Resume;
             }
         }
@@ -290,16 +291,17 @@ private:
     }
 
     // `session`: whose conversation; 0 for a setting. `tree`: `path` is a whole directory.
-    Status add(const ProviderLayout& lay, const std::string& home, const std::string& ai, const std::string& path,
+    Status add(const ProviderLayout& lay, const std::string& home, const std::string& ai, const std::string& to, const std::string& path,
                HomeFile::Folder folder, const std::string& root, const std::string& dir, std::uint64_t session,
                bool first = false, bool tree = false) {
         HomeFile f;
         f.from = home + "/" + path;
         f.ai = ai;
+        f.home = to;
         f.setting = session == 0;
         f.tree = tree;
         if (session != 0) f.sessions.push_back(session);
-        const std::string base = joined(v2_harness_home(lay.provider, ai), lay.v2_prefix);
+        const std::string base = joined(to, lay.v2_prefix);
         if (folder == HomeFile::Folder::None) {
             f.head = base;
             f.tail = path;
@@ -466,8 +468,10 @@ private:
 
 }  // namespace
 
-std::string v2_harness_home(std::string_view provider, std::string_view ai) {
-    return "harness/" + std::string(provider) + "/" + std::string(ai);
+std::string v2_harness_home(std::string_view provider, std::string_view ai, std::string_view account, std::string_view first) {
+    const std::string of = std::string(provider) + "/" + std::string(ai);
+    if (provider == "claude" || account.empty() || account == first) return "harness/" + of;
+    return "harness-accounts/" + of + "/" + std::string(account);
 }
 
 std::string claude_folder(std::string_view dir) {
@@ -509,14 +513,14 @@ bool sign_in_file(std::string_view name, bool setting) {
            ends(".key") || ends(".p12");
 }
 
-std::string v2_start_dir(std::string_view provider, std::string_view ai, const std::string& to_root, const std::string& project_dir) {
+std::string v2_start_dir(std::string_view provider, const std::string& home, const std::string& to_root, const std::string& project_dir) {
     const auto harness = drivers::parse_harness(provider);
-    return harness ? drivers::driver_working_dir(*harness, to_root + "/" + v2_harness_home(provider, ai), project_dir, {}, false) : project_dir;
+    return harness ? drivers::driver_working_dir(*harness, to_root + "/" + home, project_dir, {}, false) : project_dir;
 }
 
 std::string HomeFile::to(const std::string& to_root) const {
     if (folder == Folder::None) return head + "/" + tail;
-    const std::string named = v2_start_dir(folder == Folder::Claude ? "claude" : "grok", ai, to_root,
+    const std::string named = v2_start_dir(folder == Folder::Claude ? "claude" : "grok", home, to_root,
                                            dir.empty() ? to_root + "/work/" + ai : dir);
     return head + "/" + (folder == Folder::Claude ? claude_folder(named) : grok_folder(named)) + "/" + tail;
 }
@@ -568,6 +572,20 @@ std::map<std::string, std::uint64_t> continuing_sessions(const V1StoreState& sto
     return out;
 }
 
+std::map<std::string, std::string> first_accounts(const V1StoreState& store, const V1Registry& roster) {
+    std::map<std::string, std::string> out;
+    const auto going = continuing_sessions(store, &roster);
+    for (const V1Ai& ai : roster.ais) {
+        std::string& account = out[ai.name];
+        account = !ai.preferred.empty() ? ai.preferred : ai.accounts.empty() ? std::string() : ai.accounts.front();
+        const auto at = going.find(ai.name);
+        if (at == going.end()) continue;
+        const SessionAccount on = session_account(&roster, store.sessions.at(at->second).info, true);
+        if (!on.account.empty()) account = on.account;
+    }
+    return out;
+}
+
 Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Registry* roster, HomesPlan& out) {
     out = HomesPlan{};
     std::string configured;
@@ -582,7 +600,14 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
     const auto first = continuing_sessions(store, roster);
     using Home = std::pair<std::string, std::string>;  // provider, account
     std::map<Home, std::vector<Planner::Wanted>> wanted;
-    std::map<std::pair<std::string, std::string>, std::string> account_of;  // AI, provider: whose settings it gets
+    std::map<std::string, std::string> starts_on;
+    if (roster != nullptr) starts_on = first_accounts(store, *roster);
+    const auto home_for = [&](const std::string& provider, const std::string& ai, const std::string& account) {
+        const auto at = starts_on.find(ai);
+        // Of an AI that is gone, or without a roster, nothing says which account is its first: all is in the one home.
+        return v2_harness_home(provider, ai, account, at == starts_on.end() ? account : at->second);
+    };
+    std::map<std::pair<std::string, std::string>, std::string> account_of;  // AI, home: the account whose settings go there
     if (roster != nullptr) {
         // The session an AI goes on in says which account's settings are its; without one, ais.json does.
         for (const V1Ai& ai : roster->ais) {
@@ -590,7 +615,14 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
             info.ai_name = ai.name;
             if (const auto at = first.find(ai.name); at != first.end()) info = store.sessions.at(at->second).info;
             const SessionAccount on = session_account(roster, info, true);
-            if (!on.provider.empty()) account_of.try_emplace({ai.name, on.provider}, on.account);
+            if (!on.provider.empty()) account_of.try_emplace({ai.name, home_for(on.provider, ai.name, on.account)}, on.provider + "/" + on.account);
+        }
+        // Each further account's home has that account's own.
+        for (const V1Ai& ai : roster->ais) {
+            for (const V1Account& a : roster->accounts) {
+                if (a.provider == "claude" || std::find(ai.accounts.begin(), ai.accounts.end(), a.name) == ai.accounts.end()) continue;
+                account_of.try_emplace({ai.name, home_for(a.provider, ai.name, a.name)}, a.provider + "/" + a.name);
+            }
         }
     }
     for (const auto& [id, s] : store.sessions) {
@@ -602,7 +634,9 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
             const auto ai = std::find_if(roster->ais.begin(), roster->ais.end(),
                                          [&, n = s.info.ai_name](const V1Ai& a) { return a.name == n; });
             if (ai != roster->ais.end()) {
-                if (!on.provider.empty()) account_of.try_emplace({ai->name, on.provider}, on.account);
+                if (!on.provider.empty()) {
+                    account_of.try_emplace({ai->name, home_for(on.provider, ai->name, on.account)}, on.provider + "/" + on.account);
+                }
                 in = other_instance(roster, s.info);
                 if (in == nullptr && !ai->instances.empty()) in = &ai->instances.front();
             }
@@ -625,7 +659,8 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
             hs.resume = HomeResume::NotFound;  // until its files are found
             if (usable_id(s.driver.session) && layout_of(on.provider) != nullptr && !on.account.empty()) {
                 wanted[{on.provider, on.account}].push_back(
-                    {id, s.driver.session, s.info.ai_name, hs.dir, in != nullptr ? in->dir : s.driver.session_dir});
+                    {id, s.driver.session, s.info.ai_name, hs.dir, in != nullptr ? in->dir : s.driver.session_dir,
+                     home_for(on.provider, s.info.ai_name, on.account)});
             }
         }
     }
@@ -639,9 +674,10 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
         }
     }
     for (const auto& [who, account] : account_of) {
-        const ProviderLayout* lay = layout_of(who.second);
-        if (lay == nullptr || account.empty()) continue;
-        if (const Status st = planner.settings(*lay, "harness/" + who.second + "/" + account, who.first); !st.ok()) return st;
+        const std::size_t slash = account.find('/');
+        const ProviderLayout* lay = layout_of(std::string_view(account).substr(0, slash));
+        if (lay == nullptr || slash + 1 == account.size()) continue;
+        if (const Status st = planner.settings(*lay, "harness/" + account, who.first, who.second); !st.ok()) return st;
     }
     // What was found of a conversation that does not go on stays in v1.
     out.files.erase(std::remove_if(out.files.begin(), out.files.end(),

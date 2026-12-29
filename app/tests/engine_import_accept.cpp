@@ -151,7 +151,9 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
         if (s.vendor_session_id.empty()) continue;
         ++going;
         const std::string kind(drivers::harness_name(s.config.harness));
-        const fs::path root(dir + "/harness/" + kind + "/" + s.config.ai_name + "/" + held_in.at(kind));
+        // A further account's home is there when its conversation or its login came (app/drivers/rooms.h harness_home).
+        const std::string further = dir + "/harness-accounts/" + kind + "/" + s.config.ai_name + "/" + s.config.account;
+        const fs::path root((fs::is_directory(further) ? further : dir + "/harness/" + kind + "/" + s.config.ai_name) + "/" + held_in.at(kind));
         std::vector<std::string> lines;
         if (quick) units_of(root, "", s.vendor_session_id, 0, lines);
         for (const std::string& rel : quick ? std::vector<std::string>{} : files_under(root)) {
@@ -174,7 +176,13 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
         ".nexus-grok-batches/", ".gemini/antigravity-cli/brain/", ".gemini/antigravity-cli/conversations/",
         ".local/share/muse/sessions/"};
     std::size_t strangers = 0, sign_ins = 0;
-    for (const std::string& file : quick ? std::vector<std::string>{} : files_under(dir + "/harness")) {
+    std::vector<std::string> homes;
+    for (const std::string& file : quick ? std::vector<std::string>{} : files_under(dir + "/harness")) homes.push_back(file);
+    for (const std::string& file : quick ? std::vector<std::string>{} : files_under(dir + "/harness-accounts")) {
+        const std::size_t account = file.find('/', file.find('/') + 1);
+        homes.push_back(file.substr(0, account) + file.substr(file.find('/', account + 1)));  // <harness>/<AI>/<its file>
+    }
+    for (const std::string& file : homes) {
         const std::size_t ai_at = file.find('/') + 1, rel_at = file.find('/', ai_at) + 1;
         const std::string ai = file.substr(ai_at, rel_at - ai_at - 1), rel = file.substr(rel_at);
         // A conversation's own files are taken as they are, whatever they are named.

@@ -22,6 +22,7 @@
 #include "homes_check.h"
 #include "importer_homes_fixture.h"
 
+#include "../../drivers/rooms.h"
 #include "../../drivers/sessions.h"
 #include "../../store/fs.h"
 #include "../../store/store.h"
@@ -339,6 +340,67 @@ void login() {
     check(s.config.account == "acct-codex" && s.vendor_session_id == kHomeSeats[2].id, "and the session is on it");
 }
 
+// cedar has two Codex accounts and a Muse one, aspen lists the second Codex one too: each account's login and conversation is in one
+// home, cedar's own for that account, and no login is anywhere twice.
+void further() {
+    Rig r;
+    const auto change = [&](const char* file, const std::string& from, const std::string& with) {
+        std::string text = slurp(r.v1 + "/nexus-config/" + file);
+        const std::size_t at = text.find(from);
+        check(at != std::string::npos, "the fixture's " + from);
+        if (at != std::string::npos) fixture_put(r.v1 + "/nexus-config/" + file, text.replace(at, from.size(), with));
+    };
+    change("accounts.json", R"({"name":"acct-codex",)",
+           R"({"name":"acct-codex-2","provider":"codex","billing":"subscription"},{"name":"muse-2","provider":"muse","billing":"subscription"},{"name":"acct-codex",)");
+    change("ais.json", R"(["acct-codex"])", R"(["acct-codex","acct-codex-2","muse-2"])");
+    change("ais.json", R"({"name":"aspen","accounts":["acct-claude"])", R"({"name":"aspen","accounts":["acct-claude","acct-codex-2"])");
+    const HomeSeat cedar = kHomeSeats[2];
+    HomeSeat second = cedar;
+    second.session = 7;
+    second.id = "019a53cc-7777-7ccc-8ccc-000000000007";
+    second.said = "cedar planted peas";
+    const std::string home = r.v1 + "/harness/codex/acct-codex-2/";
+    fixture_put(home + home_conversation(second, home_of(r.homes, cedar)), "cedar planted peas\n");
+    fixture_put(home + ".codex/auth.json", "the second account's");
+    fixture_put(home + ".codex/config.toml", "model = \"second\"\n");
+    fixture_put(r.home_v1(cedar) + ".codex/config.toml", "model = \"first\"\n");
+    fixture_put(r.v1 + "/harness/muse/muse-2/.config/muse/auth.json", "the muse account's");
+    V1Session& tab = r.st.sessions[7] = r.st.sessions[3];
+    tab.id = 7;
+    tab.info.account = "acct-codex-2";
+    tab.driver.session = second.id;
+    tab.driver.session_account = "acct-codex-2";
+    r.st.next_session = 8;
+    if (!r.run(true)) return;
+    const std::string first = r.home_v2(cedar), more = r.to + "/harness-accounts/codex/cedar/acct-codex-2/";
+    check(more == drivers::harness_home(r.to, drivers::Harness::Codex, "cedar", "acct-codex-2") + "/" &&
+              first == drivers::harness_home(r.to, drivers::Harness::Codex, "cedar") + "/",
+          "the homes are where the drivers look for them");
+    check(slurp(first + ".codex/auth.json") == kSignInCanary, "the first account's login is in the AI's first home");
+    check(slurp(more + ".codex/auth.json") == "the second account's", "the second one's in a home of its own");
+    check(slurp(r.to + "/harness-accounts/muse/cedar/muse-2/.config/muse/auth.json") == "the muse account's",
+          "and that of an account of another provider");
+    check(slurp(r.to + "/migration/login-seeded/acct-codex-2") == "cedar\n", "whose it is, is marked");
+    check(slurp(first + ".codex/config.toml") == "model = \"first\"\n" && slurp(more + ".codex/config.toml") == "model = \"second\"\n",
+          "each home has its account's settings");
+    check(slurp(first + home_conversation(cedar, "")) == std::string(cedar.said) + "\n" && !fs::exists(first + home_conversation(second, "")),
+          "the first account's conversation is in the first home alone");
+    check(slurp(more + home_conversation(second, "")) == "cedar planted peas\n" && !fs::exists(more + home_conversation(cedar, "")),
+          "the second account's is in its own alone");
+    const auto s = r.sessions()["7"];
+    check(s.config.account == "acct-codex-2" && s.vendor_session_id == second.id && !s.summary_owed, "and the session goes on in it");
+    std::map<std::string, int> seen;
+    for (const std::string& f : files_under(r.to)) {
+        const std::string leaf = f.substr(f.rfind('/') + 1);
+        if (leaf == "auth.json" || leaf == "antigravity-oauth-token") ++seen[slurp(r.to + "/" + f)];
+    }
+    check(seen["the second account's"] == 1 && seen["the muse account's"] == 1, "no login is copied twice");
+    check(!fs::exists(r.to + "/harness-accounts/codex/aspen/acct-codex-2/.codex/auth.json"), "the other AI on the account has none");
+    check(r.notices("roster").find("account acct-codex-2 (codex): its sign-in goes to cedar alone") != std::string::npos &&
+              r.notices("roster").find("aspen signs in on v2") != std::string::npos,
+          "and is named: " + r.notices("roster"));
+}
+
 void renamed() {
     Rig r;
     for (const std::size_t i : {std::size_t{0}, std::size_t{3}}) {
@@ -500,6 +562,7 @@ int main() {
     held();
     taken_whole();
     login();
+    further();
     renamed();
     memory();
     added_after();

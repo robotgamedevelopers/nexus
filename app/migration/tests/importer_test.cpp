@@ -768,15 +768,17 @@ void vendor_logins_seeded_per_ai() {
           "server-held marker records alice for account johnny");
 
     // Item 2 (primary vs secondary): alice lists ["johnny","sec-shared","orphan-sec"] while bob has primary "sec-shared":
-    // bob (primary) wins "sec-shared", NOT alice; and "orphan-sec" (no AI's primary) has no winner -> no seed!
+    // bob (primary) wins "sec-shared", NOT alice; and "orphan-sec" (no AI's primary) goes to alice, who lists it.
     check(slurp(to + "/harness/grok/bob/.grok/auth.json") == R"({"oidc":"sec-for-bob"})",
           "F2: bob (primary sec-shared) received grok auth.json instead of earlier secondary-holder alice");
     check(!fs::exists(to + "/harness/grok/alice/.grok/auth.json"),
           "F2: alice did not receive secondary account sec-shared or orphan-sec");
     check(slurp(to + "/migration/login-seeded/sec-shared") == "bob\n",
           "server-held marker records bob for sec-shared");
-    check(!fs::exists(to + "/migration/login-seeded/orphan-sec"),
-          "F2: account with no primary AI holder has no winner and writes no seed");
+    check(slurp(to + "/harness-accounts/grok/alice/orphan-sec/.grok/auth.json") == R"({"oidc":"orphan-no-primary"})" &&
+              slurp(to + "/migration/login-seeded/orphan-sec") == "alice\n",
+          "an account no AI starts on goes to the one that lists it, in a home of its own");
+    check(!fs::exists(to + "/harness-accounts/grok/alice/sec-shared/.grok/auth.json"), "and one that is another AI's does not");
 
     // Nit 2: missing login grok-missing writes no marker!
     check(!fs::exists(to + "/migration/login-seeded/grok-missing"),
