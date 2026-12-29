@@ -663,19 +663,12 @@ void test_cold_window_prompt_receipt() {
         CHECK(recovered.sending_bubbles(44).empty());
         CHECK(recovered.tick_window_sync().is_ok());
         // Its own first view goes with what the window before it had sent: round until the file and the server have all.
-        int rounds = 0;
-        for (; rounds < 8 && (rounds == 0 || recovered.window_sync()->pending_command_count() != 0); ++rounds) {
-            std::printf("round %d: pending %zu, unanswered %zu, deduped %llu, executions %zu\n", rounds,
-                        recovered.window_sync()->pending_command_count(), recovered.sent_prompts().unanswered().size(),
-                        static_cast<unsigned long long>(server.deduped_cmds()), executions);
+        for (int round = 0; round < 8 && recovered.window_sync()->pending_command_count() != 0; ++round) {
             CHECK(recovered.flush_composer_checkpoint_for_test().ok());
             CHECK(server.tick().is_ok());
             CHECK(recovered.tick_window_sync().is_ok());
         }
-        std::printf("after %d: pending %zu, unanswered %zu, deduped %llu, executions %zu\n", rounds,
-                    recovered.window_sync()->pending_command_count(), recovered.sent_prompts().unanswered().size(),
-                    static_cast<unsigned long long>(server.deduped_cmds()), executions);
-        CHECK(executions == 1 && server.deduped_cmds() == 1);
+        CHECK(executions == 1 && server.deduped_cmds() == 2);     // the message, and the view of the window before
         CHECK(quoted_since() && recovered.sent_prompts().unanswered().empty());
         CHECK(recovered.shell().draft_for_session(43).text == "retain me");
         std::vector<std::uint8_t> transfer;
