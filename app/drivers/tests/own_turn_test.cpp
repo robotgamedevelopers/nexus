@@ -775,6 +775,77 @@ void muse_interrupts_a_stopped_result(bool reported_late) {
     CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake);
 }
 
+enum class MuseRetask { StatusOnly, FailedSend, NewWork, StoppedAgain };
+
+// The recorded Muse items retain the spawning turn and advance the item revision.
+// A fresh assignment through subagent_send_message can reuse that same child item.
+void muse_retasking_a_stopped_child_allows_its_result(MuseRetask outcome) {
+    const bool stopped_again = outcome == MuseRetask::StoppedAgain;
+    const bool retasked = outcome == MuseRetask::NewWork || stopped_again;
+    Rig r(Harness::Muse);
+    r.person("start the child");
+    r.takes("t1");
+    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":1,"kind":"subagent","status":"inProgress","controlStatus":"accepted","subagentId":"subagent-1"}}})");
+    constexpr auto running = R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":2,"kind":"subagent","status":"inProgress","controlStatus":"running","subagentId":"subagent-1","childSessionId":"child"}}})";
+    r.out(running);
+    CHECK(r.snap().child_count == 1);
+    // An idle stop marks the child but has no parent turn to mark as stopped.
+    if (stopped_again) r.ends("t1");
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    if (!stopped_again) r.ends("t1", "cancelled");
+    if (retasked) {
+        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":3,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"OLD-RESULT"}}}})");
+    }
+    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+
+    r.person(outcome == MuseRetask::StatusOnly ? "check the stopped child's status" : "give the same child new work");
+    r.takes("t2");
+    if (outcome != MuseRetask::StatusOnly) {
+        r.out(std::string(R"({"method":"item/completed","params":{"sessionId":"root","item":{"itemId":"send","turnId":"t2","revision":2,"kind":"toolCall","status":")") +
+              (retasked ? "completed" : "failed") +
+              R"(","tool":"subagent_send_message","callId":"call-send","args":"{\"command_id\":\"send-new\",\"subagent_id\":\"subagent-1\",\"message\":\"Do the new work\"}"}}})");
+    }
+    if (stopped_again) {
+        // No running report has arrived for the re-tasked child. The second stop must use its new parent.
+        CHECK(r.snap().open_turn != 0 && r.snap().child_count == 0);
+        const auto interrupts = r.count("turn/interrupt");
+        CHECK(r.mgr->blank_slate("s").is_ok() && r.snap().stopped_by_person);
+        CHECK(r.count("turn/interrupt") == interrupts + 1);
+        CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "t2");
+        r.ends("t2", "cancelled");
+        CHECK(r.snap().open_turn == 0 && r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    }
+    if (outcome != MuseRetask::StatusOnly) {
+        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":4,"kind":"subagent","status":"inProgress","controlStatus":"running","subagentId":"subagent-1","childSessionId":"child"}}})");
+    } else {
+        r.out(running);  // Reobserving the old assignment during a fresh turn is insufficient.
+    }
+    CHECK(r.snap().child_count == 1);
+    if (!stopped_again) {
+        CHECK(r.snap().open_turn != 0);
+        r.ends("t2");
+    }
+    r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":5,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"WORK-RESULT"}}}})");
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    if (retasked) {
+        // A native turn can also open with no IDs. Check the reused child's fresh result before adoption consumes it.
+        const auto pending = r.mgr->adapter("s")->snapshot_turn_context().muse_results;
+        CHECK(pending.size() == 1);
+        CHECK(pending.front().first == "c1" && pending.front().second == "subagent-1: WORK-RESULT");
+    }
+    const auto interrupts = r.count("turn/interrupt");
+    r.begins("native-result");
+    if (outcome == MuseRetask::NewWork) {
+        CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake && r.count("turn/interrupt") == interrupts);
+        r.says("native-result", "RESULT-ANSWER");
+        r.ends("native-result");
+        CHECK(r.ai_text() == "RESULT-ANSWER|");
+    } else {
+        CHECK(r.snap().open_turn == 0 && r.count("turn/interrupt") == interrupts + 1);
+        CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "native-result");
+    }
+}
+
 void muse_distinguishes_overlapping_child_results(bool cancelled_first, bool reported_late) {
     Rig r(Harness::Muse);
     const auto start_child = [&](const std::string& child, const std::string& turn) {
@@ -916,6 +987,10 @@ int main(int argc, char** argv) {
         RUN(muse_distinguishes_overlapping_child_results(true, reported_late));
         RUN(muse_distinguishes_overlapping_child_results(false, reported_late));
     }
+    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::StatusOnly));
+    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::FailedSend));
+    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::NewWork));
+    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::StoppedAgain));
     RUN(codex_results_open_a_wake());
     RUN(codex_results_go_ahead_of_a_prompt());
     RUN(results_the_ai_waited_for_open_nothing());

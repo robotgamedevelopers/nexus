@@ -1,8 +1,6 @@
 // An install of the shape a real one has (app/migration/tests/importer_homes_fixture.h make_v1_live_shape): five AIs, one of
 // them admin, every one with `instances`, several tabs each, several accounts of one vendor. v1's directory is imported (app/migration) and the engine opens it: every open tab is on
-// this server, in its AI's home, on its own account, and starts, with one exception this build has on purpose: a tab of a
-// harness whose login is in the AI's one home for it, on another account than that login's, is refused in words
-// (app/engine/tab_start.h).
+// this server, in its AI's home, on its own account, and starts, one on a further account of its AI's too.
 //
 // Made-up names. The drivers are not started for real: the process host records what each would be given.
 #include "app/engine/import_hold.h"
@@ -194,13 +192,9 @@ int main() {
                   who + " keeps its account and harness");
             check(snap->config.model == "model-" + id, who + " keeps its model");
             const auto status = eng.drivers().start_driver(id);
-            check(status.is_ok() == t.starts, who + (t.starts ? " starts: " : " is refused") + status.message());
-            if (!t.starts) {
-                check(status.message().find("login is the account acct-codex's") != std::string::npos,
-                      who + " is refused for its login: " + status.message());
-            }
-            started += t.starts ? 1 : 0;
-            check(host.started.size() == started, who + ": one program started for each tab that starts");
+            check(status.is_ok(), who + " starts: " + status.message());
+            ++started;
+            check(host.started.size() == started, who + ": one program started for each tab");
         }
         eng.close();
     }

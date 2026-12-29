@@ -255,6 +255,26 @@ void HarnessAdapter::stop_child_results(std::uint64_t open_turn) {
     if (harness_ == Harness::Grok && !grok_wake_said_ && !claude_own_turn_lines_.empty()) quell_own_turn();
 }
 
+void HarnessAdapter::retask_muse_child(const JsonValue& item) {
+    const auto call = item.get_str("itemId");
+    const auto args = item.get_str("args");
+    if (!call || call->empty() || !args || stopped_muse_parent_ids_.count(muse_reply_turn_id_) != 0) return;
+    JsonValue input;
+    if (!parse_json(*args, input).is_ok()) return;
+    const auto target = input.get_str("subagent_id");
+    if (!target) return;
+    const auto child = muse_child_items_.find(*target);
+    if (child == muse_child_items_.end() || !muse_retask_calls_.insert(*call).second) return;
+
+    // Muse keeps naming the original spawning turn in the reused child item.
+    const auto& key = child->second;
+    muse_retask_parents_[key] = muse_reply_turn_id_;
+    stopped_result_ids_.erase(key);
+    muse_seen_result_ids_.erase(key);
+    muse_results_.erase(std::remove_if(muse_results_.begin(), muse_results_.end(),
+        [&](const auto& result) { return result.first == key; }), muse_results_.end());
+}
+
 void HarnessAdapter::note_muse_result(std::uint64_t active_turn, const JsonValue& item) {
     if (item.get_str("kind") != "subagent" || item.get_str("controlStatus") != "resultReady") return;
     const auto first_of = [](const JsonValue* from, std::initializer_list<const char*> keys) {

@@ -238,10 +238,12 @@ void first_turns(const std::string& self, bool live) {
         const std::string prompt = "Water what " + name + " planted.";
         const auto sent = eng.drivers().submit_prompt(sid, prompt, nullptr, false, ++now);
         check(sent.is_ok(), name + " takes the prompt: " + sent.message());
+        // fir's Muse account is not the one it starts on, so it has a home of its own.
+        const fs::path account_home = snap != nullptr ? snap->config.account_home : std::string();
         std::string log;
         for (int i = 0; i < 1000 && log.find(prompt) == std::string::npos; ++i) {  // bounded: at most 30 s
             (void)eng.drivers().poll_session(sid, 20, now += 20);
-            log = slurp(log_of(s.provider, home, fs::path(to) / "harness" / s.provider / s.ai));
+            log = slurp(log_of(s.provider, home, account_home));
             const auto* at = eng.drivers().session(sid);
             if (at != nullptr && !at->driver_alive && i > 50) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));

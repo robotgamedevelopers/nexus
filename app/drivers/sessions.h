@@ -1085,7 +1085,7 @@ private:
                               const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
                               bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
-    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     bool requeue_deferred_person_prompt(Runtime& rt);
