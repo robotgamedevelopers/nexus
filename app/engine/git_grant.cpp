@@ -409,9 +409,9 @@ Status GitGrant::write_grant(const std::string& ai, bool home_only, std::string&
 #endif
 }
 
-Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, drivers::GitSettings& out) {
+Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, drivers::GitSettings& out, bool look) {
     out = drivers::GitSettings{};
-    if (rows_->due()) refresh();
+    if (!look && rows_->due()) refresh();
     const GitRows::Rows rows = rows_->now();
     broker::GitIdentityRow row;
     if (const auto it = rows.find(ai); it != rows.end()) row = it->second;
@@ -424,7 +424,7 @@ Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, dri
         if (!broker::git_identity(ai, plain, name, email, why)) return refused(why);
     }
     out.environment = {{"GIT_AUTHOR_NAME", name}, {"GIT_AUTHOR_EMAIL", email}, {"GIT_COMMITTER_NAME", name}, {"GIT_COMMITTER_EMAIL", email}};
-    if (!admin && gateway_.port() != 0) {
+    if (!admin && !look && gateway_.port() != 0) {
         std::string dir;
         if (Status st = write_grant(ai, home_only, dir); !st.ok()) {
             log_once("git: " + ai + " has no way to a git host: " + st.what);

@@ -13,7 +13,7 @@
 //                               its formats, or a link out of v1 refuses with --to absent; no current: count 0
 //   house_end_to_end            edges, turns, asked/started and a round are carried byte for byte, complete lines
 //                               only; names v1 never reads are not read; counts and checksum are over what was written
-//   house_refuses               a house file without its header, a house that is a file, a link in the house
+//   house_left                  a house file without its header, a house that is a file, a link in the house
 //   house_large                 a house file of many pieces carries every record, the unfinished last line left out
 //   house_appended_during_run   v1 appends to a house file between the importer's read and its write: the import
 //                               carries what it read and counts it the same
@@ -70,6 +70,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -516,27 +517,35 @@ void house_end_to_end() {
     check(!fs::exists(none.path + "/v2/house"), "and no house is written");
 }
 
-void house_refuses() {
+// A house file v1 would not read either stays in v1, and is said; the rest of v1 comes.
+void house_left() {
     TempDir t;
+    const auto said = [](const ImportReport& rep) {
+        std::string out;
+        for (const auto& [kind, line] : rep.notices) {
+            if (kind == "house" && line.find(kCameWithout) == 0) out += line + "\n";
+        }
+        return out;
+    };
     {
         const std::string v1 = t.path + "/a";
         put(v1 + "/house/edges", "nexus-house-turns 1\nkind=ok\n");
         ImportReport rep;
         const Status st = import(v1, t.path + "/a2", rep);
-        check(st.code == StatusCode::Refused, "edges without its header refuses, as v1 does: " + st.message);
-        check(!fs::exists(t.path + "/a2"), "and --to is never made");
+        check(st.ok() && said(rep).find("house/edges does not start with") != std::string::npos, "edges without its header: " + st.message + said(rep));
+        check(!fs::exists(t.path + "/a2/house/edges"), "and it is not carried");
     }
     {
         const std::string v1 = t.path + "/b";
         put(v1 + "/house/asked/2026-12-02", "something else\nkind=round\n");
         ImportReport rep;
-        check(import(v1, t.path + "/b2", rep).code == StatusCode::Refused, "a round without its header refuses");
+        check(import(v1, t.path + "/b2", rep).ok() && !said(rep).empty(), "a round without its header");
     }
     {
         const std::string v1 = t.path + "/c";
         put(v1 + "/house", "a file, not v1's house\n");
         ImportReport rep;
-        check(import(v1, t.path + "/c2", rep).code == StatusCode::Refused, "a house that is a file refuses");
+        check(import(v1, t.path + "/c2", rep).ok() && !said(rep).empty(), "a house that is a file");
     }
     {
         const std::string v1 = t.path + "/d";
@@ -544,7 +553,7 @@ void house_refuses() {
         fs::create_directories(v1 + "/house");
         fs::create_symlink(t.path + "/elsewhere-edges", v1 + "/house/edges");
         ImportReport rep;
-        check(import(v1, t.path + "/d2", rep).code == StatusCode::Refused, "a house file that is a link refuses");
+        check(import(v1, t.path + "/d2", rep).ok() && !said(rep).empty() && !fs::exists(t.path + "/d2/house/edges"), "a house file that is a link");
         check(!read_listed(rep, "house/edges"), "and the link is not followed");
     }
     {
@@ -976,13 +985,105 @@ void log_appended_between_kinds() {
         ++logs;
         check(r.size == whole, "every read of the log is as long as the first (" + std::to_string(r.size) + ")");
     }
-    check(logs == 3, "the sessions, bus messages and timers kinds read the log");
+    check(logs == 1, "the log is read once, for every kind that needs it (" + std::to_string(logs) + ")");
     check(kind_of(rep, "bus_messages") != nullptr && kind_of(rep, "bus_messages")->count == 1,
           "the message that came between them is in neither");
     ImportReport next;
     check(import(v1, t.path + "/v2-next", next).ok() && kind_of(next, "bus_messages") != nullptr &&
               kind_of(next, "bus_messages")->count == 2,
           "and the next import carries it");
+}
+
+// The window's directory and the home: read in the same snapshot, by the same rules; and v1's lock says whether it runs.
+class OthersKind final : public ImportKind {
+public:
+    explicit OthersKind(std::function<void()> act = {}) : act_(std::move(act)) {}
+    std::string_view name() const noexcept override { return "others"; }
+    Status read(V1Source& v1) override {
+        stopped = v1.stopped();
+        has_client = v1.client() != nullptr;
+        has_home = v1.home() != nullptr;
+        bool exists = false;
+        if (has_client) {
+            if (const Status st = v1.client()->read_file("tab-order.txt", client, exists); !st.ok()) return st;
+        }
+        if (has_home) {
+            std::string first;
+            const Status st = v1.home()->read_file("notes.txt", first, exists,
+                                                   stopped ? V1Growth::Still : V1Growth::Replaced);
+            if (!st.ok()) return st;
+            if (!stopped) still = v1.home()->read_file("other.txt", first, exists, V1Growth::Still).code;
+        }
+        if (act_) std::exchange(act_, {})();
+        return Status::Ok();
+    }
+    Status write(V1Source& v1, ImportSink&) override {
+        bool exists = false;
+        return has_home ? v1.home()->read_file("notes.txt", home, exists) : Status::Ok();
+    }
+    KindTally tally() const override { return {1, sha256_hex_str(client + home)}; }
+    bool stopped = false, has_client = false, has_home = false;
+    StatusCode still = StatusCode::Ok;
+    std::string client, home;
+
+private:
+    std::function<void()> act_;
+};
+
+void other_directories() {
+    TempDir t;
+    const std::string v1 = t.path + "/home/v1", client = t.path + "/client", home = t.path + "/home";
+    put(v1 + "/store/log", "");
+    put(client + "/tab-order.txt", "alder\n");
+    put(home + "/notes.txt", "one\n");
+    put(home + "/other.txt", "x\n");
+    const auto run = [&](const std::string& to, OthersKind*& kind, ImportReport& rep, std::function<void()> act = {},
+                         Steps* steps = nullptr, bool given = true) {
+        auto owned = std::make_unique<OthersKind>(std::move(act));
+        kind = owned.get();
+        static std::vector<std::unique_ptr<ImportKind>> kinds;
+        kinds.clear();
+        kinds.push_back(std::move(owned));
+        ImportOptions o;
+        o.from = v1;
+        o.to = to;
+        if (given) {
+            o.client_dir = client;
+            o.home_dir = home;
+        }
+        o.kinds = &kinds;
+        o.observer = steps;
+        return run_import(o, rep);
+    };
+    OthersKind* k = nullptr;
+    ImportReport rep;
+    // --to inside the home, as ~/.nexus-v2 is.
+    Status st = run(home + "/v2", k, rep);
+    check(st.ok() && k->stopped && k->client == "alder\n" && k->home == "one\n",
+          "both directories are read, and a v1 whose lock is free is stopped: " + st.message);
+    check(read_listed(rep, "client:tab-order.txt") && read_listed(rep, "home:notes.txt"), "the receipt names them");
+    st = run(t.path + "/v2-none", k, rep, {}, nullptr, false);
+    check(st.ok() && !k->has_client && !k->has_home, "not given, a kind sees none");
+    // Changed after it was read, before the check: read again, with what it then holds.
+    Steps steps;
+    st = run(t.path + "/v2-again", k, rep, [&] { replace(home + "/notes.txt", "two\n"); }, &steps);
+    check(st.ok() && steps.count("v1_changed") == 1 && k->home == "two\n", "a change there is a change: " + st.message);
+    // Changed after the snapshot: a file read as Still is not held open, so the run fails rather than take the new one.
+    Steps after;
+    after.at_step = "verified";
+    after.at = [&] { replace(home + "/notes.txt", "three\n"); };
+    st = run(t.path + "/v2-late", k, rep, {}, &after);
+    check(st.code == StatusCode::ConcurrentV1Mutation, "changed after the snapshot, it is a change: " + st.message);
+    {
+        const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
+        check(fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0, "the runs let v1's lock go; a stand-in v1 takes it");
+        st = run(t.path + "/v2-running", k, rep);
+        check(st.ok() && !k->stopped && k->still == StatusCode::Refused,
+              "a v1 that holds its lock is not stopped, and nothing is read as Still: " + st.message);
+        ::close(fd);
+    }
+    check(run(client + "/v2", k, rep).code == StatusCode::Refused, "--to inside the window's directory is refused");
+    check(!fs::exists(client + "/v2"), "and never made");
 }
 
 void friends_json() {
@@ -1130,7 +1231,7 @@ void real_shaped_v1() {
     const Status st = import(v1, to, rep);
     check(st.ok(), "a real-shaped v1 imports: " + st.message);
     check(tree_hash(v1) == before, "and v1 is byte for byte unchanged");
-    for (const char* never : {"server.sock", "server.log", "accounts/acct-north/token", "drivers"}) {
+    for (const char* never : {"server.sock", "server.log", "accounts/acct-north/token"}) {
         check(!read_listed(rep, never), std::string("the importer did not read ") + never);
     }
     ImportState s = ImportState::NotStarted;
@@ -1206,7 +1307,7 @@ int main(int argc, char** argv) {
     resolve_refuses();
     build_kind();
     house_end_to_end();
-    house_refuses();
+    house_left();
     house_large();
     house_appended_during_run();
     house_rewritten_during_run();
@@ -1218,6 +1319,7 @@ int main(int argc, char** argv) {
     snapshot_refusal_rereads();
     snapshot_gives_up();
     log_appended_between_kinds();
+    other_directories();
     friends_json();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_real_test: %d check(s) failed\n", failures);

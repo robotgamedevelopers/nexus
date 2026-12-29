@@ -77,6 +77,7 @@ add_library(nexus_app_drivers_base STATIC
     registry_definition.cpp
     startup_text.h
     startup_text.cpp
+    fresh_summary.cpp
     codex_images.h
     codex_images.cpp
     claude_child_runs.h

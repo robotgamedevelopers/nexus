@@ -1,16 +1,17 @@
-// An install of the shape a real one has: five AIs, one of them admin, every one with `instances`, several tabs each,
-// several accounts of one vendor. v1's directory is imported (app/migration) and the engine opens it: every open tab is on
-// this server, in its AI's home, on its own account, and starts, with one exception this build has on purpose: a tab of a
-// harness whose login is in the AI's one home for it, on another account than that login's, is refused in words
-// (app/engine/tab_start.h).
+// An install of the shape a real one has (app/migration/tests/importer_homes_fixture.h make_v1_live_shape): five AIs, one of
+// them admin, every one with `instances`, several tabs each, several accounts of one vendor. v1's directory is imported (app/migration) and the engine opens it: every open tab is on
+// this server, in its AI's home, on its own account, and starts, one on a further account of its AI's too.
 //
 // Made-up names. The drivers are not started for real: the process host records what each would be given.
+#include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
+#include "app/migration/homes_check.h"
 #include "app/migration/importer_gate.h"
-#include "app/migration/tests/importer_v1_fixture.h"
+#include "app/migration/tests/importer_homes_fixture.h"
 #include "app/tests/claude_token_fixture.h"
 
+#include <fstream>
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -37,24 +38,6 @@ void check(bool cond, const std::string& what) {
     std::fprintf(stderr, "CHECK failed: %s\n", what.c_str());
     ++failures;
 }
-
-struct Tab {
-    std::uint64_t id;
-    const char* ai;
-    const char* harness;
-    const char* account;
-    const char* instance;  // as v1 stores it: the name, or none in a session from before the AI had instances
-    bool starts;
-};
-
-const std::vector<Tab> kTabs = {
-    {1, "alder", "claude", "moon", "main", true},     {2, "alder", "claude", "sun", "main", true},
-    {3, "alder", "claude", "moon", "", true},         {4, "birch", "claude", "sun", "main", true},
-    {5, "birch", "claude", "sun", "main", true},      {6, "cedar", "codex", "wind", "main", true},
-    {7, "cedar", "codex", "wind", "main", true},      {8, "cedar", "codex", "rain", "main", false},
-    {9, "dogwood", "claude", "moon", "main", true},   {10, "dogwood", "codex", "rain", "main", true},
-    {11, "elm", "grok", "snow", "main", true},         {12, "elm", "grok", "snow", "main", true},
-};
 
 class Host final : public drivers::ProcessHost {
 public:
@@ -85,46 +68,16 @@ int main() {
     char resolved[PATH_MAX];
     if (::realpath(base.c_str(), resolved) != nullptr) base = resolved;
     const std::string v1 = base + "/v1", to = base + "/v2", login = base + "/login";
-    const auto home = [&](const std::string& ai) { return base + "/homes/" + ai; };
 
-    mig::V1StoreState st;
-    for (const Tab& t : kTabs) {
-        mig::V1Session& s = st.sessions[t.id];
-        s.id = t.id;
-        s.info.ai_name = t.ai;
-        s.info.harness = t.harness;
-        s.info.account = t.account;
-        s.info.instance = t.instance;
-        s.info.model = "model-" + std::to_string(t.id);
-        s.transcript.push_back(mig::testing::fixture_entry(0, "Hello from " + std::to_string(t.id), mig::testing::kT0));
-        s.driver.next_turn = 2;
-    }
-    st.next_session = kTabs.size() + 1;
-    mig::testing::make_v1_from(v1, st);
+    mig::testing::put_v1_store(v1, mig::testing::make_v1_live_shape(v1, base + "/homes", host_name()));
+    const std::vector<mig::testing::LiveRow> tabs = mig::testing::live_open_tabs();
     std::error_code ec;
-    fs::remove_all(v1 + "/notes", ec);
-    std::string accounts;
-    for (const auto& [name, provider] : std::map<std::string, std::string>{
-             {"moon", "claude"}, {"sun", "claude"}, {"wind", "codex"}, {"rain", "codex"}, {"snow", "grok"}}) {
-        accounts += (accounts.empty() ? "" : ",") + std::string("{\"name\":\"") + name + "\",\"provider\":\"" + provider +
-                    "\",\"billing\":\"subscription\"}";
-    }
-    mig::testing::fixture_put(v1 + "/nexus-config/accounts.json",
-                              "{\"version\":3,\"owner\":\"casey\",\"accounts\":[" + accounts + "]}\n");
-    std::string ais;
-    for (const auto& [name, list] : std::vector<std::pair<std::string, std::string>>{
-             {"alder", "\"moon\",\"sun\""}, {"birch", "\"sun\",\"moon\""}, {"cedar", "\"wind\",\"rain\""},
-             {"dogwood", "\"moon\",\"rain\""}, {"elm", "\"snow\""}}) {
-        fs::create_directories(home(name), ec);
-        ais += (ais.empty() ? "" : ",") + std::string("{\"name\":\"") + name + "\",\"accounts\":[" + list + "],\"admin\":" +
-               (name == "alder" ? "true" : "false") + ",\"instances\":[{\"name\":\"main\",\"machine\":\"" + host_name() +
-               "\",\"dir\":\"" + home(name) + "\"}]}";
-    }
-    mig::testing::fixture_put(v1 + "/nexus-config/ais.json", "{\"version\":2,\"ais\":[" + ais + "]}\n");
 
     mig::ImportOptions io;
     io.from = v1;
     io.to = to;
+    io.home_dir = login;
+    fs::create_directories(login, ec);
     mig::ImportReport rep;
     const auto imported = mig::run_import(io, rep);
     check(imported.ok(), "the import succeeds: " + imported.message);
@@ -142,7 +95,7 @@ int main() {
     const std::string vendor = "\"" + base + "/bin/vendor\"";
     mig::testing::fixture_put(to + "/nexus-config/driver-launch.json",
                               "{\"version\":1,\"binaries\":{\"claude\":" + vendor + ",\"codex\":" + vendor + ",\"grok\":" +
-                                  vendor + "}}");
+                                  vendor + ",\"antigravity\":" + vendor + ",\"muse\":" + vendor + "}}");
     nexus::app::test::store_claude_fixture_tokens(to + "/nexus-config");
 
     Host host;
@@ -153,6 +106,51 @@ int main() {
     cfg.driver_process_host_override = &host;
     cfg.wall_exec_bin = base + "/bin/nexus-wall-exec";
     cfg.login_home = login;
+    // Before the person's word, on a copy with a login of Codex's that a start would copy into its AI's home: each tab's wall is
+    // looked at, as the switch asks before it goes on, and no file is made, changed or copied, and nothing starts.
+    {
+        const fs::path held = base + "/held";
+        fs::copy(to, held, fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+        fs::remove_all(held / "migration");
+        for (const auto& ai : fs::directory_iterator(held / "harness/codex", ec)) fs::remove(ai.path() / ".codex/auth.json", ec);
+        mig::testing::fixture_put((held / "accounts/acct-codex/.codex/auth.json").string(), "{\"made\":\"up\"}\n");
+        engine::EngineConfig hc = cfg;
+        hc.state_dir = held.string();
+        engine::UnifiedServerEngine eng(hc);
+        const auto opened = eng.open(false);
+        check(opened.ok() && eng.import_held(), "the held import opens: " + opened.what);
+        const auto files = [&] {
+            std::map<std::string, std::string> out;
+            for (const auto& e : fs::recursive_directory_iterator(held)) {
+                if (!e.is_regular_file() || e.is_symlink()) continue;
+                std::ifstream in(e.path(), std::ios::binary);
+                out[e.path().string()] = std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+            return out;
+        };
+        const auto before = files();
+        for (const auto& [name, bytes] : before) {
+            check(bytes != "{\"made\":\"up\"}\n" || name.find("/accounts/acct-codex/") != std::string::npos, "the open copied no login: " + name);
+        }
+        for (const mig::testing::LiveRow& t : tabs) {
+            const auto wall = eng.drivers().check_wall(std::to_string(t.id));
+            check(wall.is_ok(), "the wall of " + std::string(t.ai) + "'s tab " + std::to_string(t.id) + ": " + wall.message());
+        }
+        std::string changed;
+        const auto after = files();
+        for (const auto& [name, bytes] : after) {
+            const auto was = before.find(name);
+            if (was == before.end() || was->second != bytes) changed += (was == before.end() ? " made " : " changed ") + name;
+        }
+        for (const auto& [name, bytes] : before) changed += after.count(name) == 0 ? " gone " + name : "";
+        check(changed.empty(), "a look at every wall leaves every file as it was:" + changed);
+        check(host.started.empty(), "and starts nothing");
+        eng.close();
+    }
+    mig::HomesCheckReport homes_same;
+    const auto same = mig::check_homes(v1, to, homes_same);
+    check(same.ok() && homes_same.trees != 0, "the conversations' directories are in v2 as in v1: " + same.message);
+    std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     // Twice: the first open settles the tabs, the second finds them settled.
     for (int open = 1; open <= 2; ++open) {
         const std::string at = "open " + std::to_string(open) + ": ";
@@ -166,7 +164,7 @@ int main() {
         for (const auto& s : bs.sessions) {
             if (!s.archived && s.instance == "local") here[s.id] = true;
         }
-        check(here.size() == kTabs.size(), at + "this server has the " + std::to_string(kTabs.size()) + " tabs of v1 and no other, not " +
+        check(here.size() == tabs.size(), at + "this server has the " + std::to_string(tabs.size()) + " tabs of v1 and no other, not " +
                                                std::to_string(here.size()));
         check(bs.continuing_sessions.size() == 5, at + "each AI has its main tab");
         if (open == 1) {
@@ -176,11 +174,11 @@ int main() {
                 last[h.key] = std::max(last[h.key], h.tx_seq);
             }
             std::set<std::uint64_t> commits;
-            for (const Tab& t : kTabs) commits.insert(last[std::to_string(t.id)]);
+            for (const mig::testing::LiveRow& t : tabs) commits.insert(last[std::to_string(t.id)]);
             check(commits.size() == 1, at + "the tabs' settings are stored in one commit, not " + std::to_string(commits.size()));
         }
         std::size_t started = 0;
-        for (const Tab& t : kTabs) {
+        for (const mig::testing::LiveRow& t : tabs) {
             const std::string id = std::to_string(t.id), who = at + t.ai + "'s tab " + id;
             check(here.count(t.id) == 1, who + " is on this server");
             const auto* snap = eng.drivers().session(id);
@@ -188,18 +186,15 @@ int main() {
                 check(false, who + " has its record");
                 continue;
             }
-            check(snap->config.project_dir == home(t.ai), who + " works in " + home(t.ai) + ", not " + snap->config.project_dir);
-            check(snap->config.account == t.account && drivers::harness_name(snap->config.harness) == std::string(t.harness),
+            const std::string home = base + "/homes/" + t.dir;
+            check(snap->config.project_dir == home, who + " works in " + home + ", not " + snap->config.project_dir);
+            check(snap->config.account == t.account && drivers::harness_name(snap->config.harness) == t.harness,
                   who + " keeps its account and harness");
             check(snap->config.model == "model-" + id, who + " keeps its model");
             const auto status = eng.drivers().start_driver(id);
-            check(status.is_ok() == t.starts, who + (t.starts ? " starts: " : " is refused") + status.message());
-            if (!t.starts) {
-                check(status.message().find("login is the account wind's") != std::string::npos,
-                      who + " is refused for its login: " + status.message());
-            }
-            started += t.starts ? 1 : 0;
-            check(host.started.size() == started, who + ": one program started for each tab that starts");
+            check(status.is_ok(), who + " starts: " + status.message());
+            ++started;
+            check(host.started.size() == started, who + ": one program started for each tab");
         }
         eng.close();
     }

@@ -370,6 +370,17 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         if (!mk.is_ok()) {
             return mk;
         }
+        // A store that has nothing yet: its directory's own name is on the disk before anybody is told that it is open. The
+        // journal syncs the names in it, and a power cut could still lose the directory they are in.
+        std::vector<std::string> names;
+        const auto cut = dir.find_last_of('/');
+        if (cut != std::string::npos && cut != 0 && fs.list(dir, names).is_ok() &&
+            std::none_of(names.begin(), names.end(), [](const std::string& n) { return n == "log" || n == "snapshot"; })) {
+            Status sd = fs.sync_dir(dir.substr(0, cut));
+            if (!sd.is_ok()) {
+                return sd;
+            }
+        }
     }
 
     // 1. Single-writer OS lock acquired BEFORE reading or writing anything in the store.

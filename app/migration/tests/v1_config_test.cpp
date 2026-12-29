@@ -4,11 +4,15 @@
 //                     key, never part of the address; the name is whole, spaces and words like id=x in it; an id=
 //                     with nothing after it, or no id, refuses (src/sync/dashboards.cpp parseDashboardLine)
 //
+//   login_recipients  each account's one login goes to one AI: whose default it is, else the first that lists it
+//
 // Made-up addresses only; no files, no time, no network.
+#include "../v1_json.h"
 #include "../v1_parsers.h"
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 using namespace nexus::app::migration;
 
@@ -52,8 +56,20 @@ void dashboard_lines() {
 
 }  // namespace
 
+void login_recipients() {
+    const std::vector<std::string> ais = {"ada", "bo", "cy"};
+    const std::vector<std::string> defaults = {"one", "two", "two"};
+    const std::vector<std::vector<std::string>> linked = {{"one", "spare"}, {"two", "one", "spare"}, {"two", "last"}};
+    const auto to = [&](const char* account) { return designated_login_seed_recipient(account, ais, defaults, linked); };
+    check(to("one") == "ada" && to("two") == "bo", "the AI whose default it is, the first of two");
+    check(to("spare") == "ada" && to("last") == "cy", "no AI's default: the first that lists it");
+    check(to("nobodys").empty() && to("").empty(), "one that no AI has goes nowhere");
+    check(designated_login_seed_recipient("spare", ais, defaults).empty(), "with no lists given, a default's alone");
+}
+
 int main() {
     dashboard_lines();
+    login_recipients();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_v1_config_test: %d check(s) failed\n", failures);
         return 1;

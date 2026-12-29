@@ -129,7 +129,7 @@ struct EngineConfig {
     std::string login_home;
     // Row 1.16: this server's machine name (v1's server config `machine`), matched without case, as is the whole host
     // name, against the machine of each AI's default instance; an AI whose instance is here works in its "dir". Empty:
-    // the host name up to its first dot (v1's serverMachine), which run_unified_l6_side sets and the engine falls back to.
+    // the `machine` line of <state_dir>/config, else the host name up to its first dot (v1's serverMachine).
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
@@ -462,6 +462,8 @@ public:
     std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
+    // Whether an import holds every AI (import_hold.h).
+    bool import_held() const noexcept { return import_held_; }
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
     [[nodiscard]] bool drivers_at_work() const;
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
@@ -539,6 +541,12 @@ public:
     [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
 
     [[nodiscard]] bool has_configured_roster() const noexcept { return !roster_ais_.empty(); }
+    [[nodiscard]] bool on_roster(std::string_view ai) const noexcept {
+        for (const std::string& a : roster_ais_) {
+            if (a == ai) return true;
+        }
+        return false;
+    }
     [[nodiscard]] core::platform::Status reload_configured_roster();
     [[nodiscard]] std::uint64_t engine_now_ms() const noexcept;
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
@@ -587,16 +595,14 @@ private:
     void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
                        const std::map<std::string, std::string>& driver_env);
     bool switch_session_account(const std::string& session_id, const std::string& account);
+    // The session's settings on another of its AI's accounts; none when it may not start there.
+    [[nodiscard]] std::optional<drivers::SessionConfig> on_account(const drivers::SessionConfig& cfg, const std::string& account) const;
     // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
     std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
     // Another account whose login a sign-in of `account` into the AI's `home` (empty: the AI's own) would replace, or whose
     // sign-in is going there now; empty: none. A home with no login in it is nobody's, whatever the record says.
     std::string login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
                                  const std::string& account) const;
-    // Makes the home `account`'s before its sign-in starts: a server that ends in the middle knows whose login may be there.
-    // False: it is another's. settle: a sign-in that left no login gives the home back.
-    bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
-    void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -738,6 +744,10 @@ private:
     bool pending_failed_login_seeds_ = true;
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
+    bool import_held_ = false;
+    bool said_unreleased_ = false;
+    // Reads the hold at an open; ends it when the person's word is there.
+    void look_at_import_hold(bool opening);
     void retry_failed_login_seed_notice();
     bool move_legacy_account_homes();
     std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;
@@ -809,13 +819,6 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
-    struct ClaimedHome {
-        std::string key;
-        std::string was;        // whose it was before
-        std::string home;
-        drivers::Harness harness{};
-    };
-    std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);

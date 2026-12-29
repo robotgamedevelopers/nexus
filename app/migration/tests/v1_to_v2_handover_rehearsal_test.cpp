@@ -475,17 +475,12 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
                     "{\"who\":\"person\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
                     0600);
     write_file_mode(cli + "/tab-order.txt", "nexus tab order 1\nrowan\nemma\njohnny\nstella\n", 0600);
-    write_file_mode(cli + "/tab-layout.json", R"({
-  "selected": "ai:emma",
-  "tabs": [
-    { "key": "ai:rowan", "group": "main" },
-    { "key": "ai:emma", "group": "main" },
-    { "key": "term:1", "group": "shells", "detail": "/tmp/emma-v2-handover" }
-  ]
-}
-)", 0600);
+    write_file_mode(cli + "/tab-layout.json",
+                    "{\"version\":1,\"selected\":\"ai:emma\",\"tabs\":[[\"ai:rowan\",\"ais\",\"\"],[\"ai:emma\",\"ais\",\"\"],"
+                    "[\"terminal:1\",\"terminals\",\"/tmp/emma-v2-handover\"]]}\n",
+                    0600);
     write_file_mode(cli + "/selected-tab.txt", "nexus selected tab 2\nai emma\n", 0600);
-    write_file_mode(cli + "/text-scale.txt", "nexus text scale 1\n1.15\n", 0600);
+    write_file_mode(cli + "/text-scale.txt", "nexus text scale 1\n2\n", 0600);
     write_file_mode(cli + "/hide-mode.txt", "nexus hide mode 1\nhide\n", 0600);
     write_file_mode(cli + "/terminals.txt", "nexus terminals 1\nterminal\nterminal /tmp/emma-v2-handover\n", 0600);
     write_file_mode(cli + "/restart.txt", "nexus restart 1\noverlay visible\n", 0600);

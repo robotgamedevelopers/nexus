@@ -4,7 +4,7 @@
 // - a made-up v1 (app/migration/tests/importer_v1_fixture.h make_v1_for_gate) imports, and is released at a time
 //   given as an argument; the engine then opens the state directory (the clock is an argument: ManualClock)
 // - the mail v1 held for alder is in the bus, not said to be delivered; both wakes are in the live bus
-// - birch's open v1 turn is cut by the engine's restart recovery (RETURNED owed) and its owed prompts are queued
+// - birch's open v1 turn is cut by the release, as v2's restart cuts one (RETURNED owed) and its owed prompts are queued
 // - with alder's driver started (a made-up driver program that answers each turn), the person's queued prompt opens its
 //   turn with its one entry; then the bus gives the held mail, which is Delivered and has exactly one entry
 // - owed work starts by itself after a release as after a restart (app_drivers_owed_work); alder's first start is the
@@ -12,6 +12,7 @@
 // - the released timer does not fire before its time and fires at it (tick_bus), to alder's session 1
 //
 // The driver program is a shell script run as alder's (the admin seat's) driver: a functional test.
+#include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/bus/traits.h"
 #include "app/drivers/sessions.h"
@@ -19,12 +20,17 @@
 #include "app/migration/importer_gate.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
+#include "app/store/store.h"
+#include "app/store/fs.h"
 #include "app/tests/claude_token_fixture.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -70,6 +76,8 @@ int main() {
     {
         mig::ImportOptions o;
         o.from = v1;
+        o.home_dir = v1 + "-home";
+        std::filesystem::create_directories(o.home_dir);
         o.to = to;
         mig::ImportReport rep;
         const auto imported = mig::run_import(o, rep);
@@ -82,6 +90,48 @@ int main() {
         check(released.ok(), "the release succeeds: " + released.message);
         check(gate_rep.wakes == 2 && gate_rep.held_messages == 1 && gate_rep.open_turns == 1,
               "and releases what was held back");
+    }
+
+    {
+        // v2's first open writes no session's record again for what the import left out: of a store of a real size each such
+        // write is a compaction of the whole of it, and core waits two seconds for the server's hello. (This v1 names no
+        // program for its drivers. With one, the engine gives each AI's sessions their launch settings at its first open,
+        // engine.cpp provision_primary_drivers: they depend on where v2 runs, and are its own to write.)
+        const auto records = [&] {
+            const auto os = nexus::app::store::make_os_fs();
+            std::unique_ptr<nexus::app::store::Store> store;
+            nexus::app::store::OpenOptions opts;
+            opts.create_if_missing = false;
+            opts.read_only = true;
+            std::map<std::string, std::uint64_t> versions;
+            if (nexus::app::store::Store::open(*os, to + "/store", opts, store).is_ok()) {
+                for (const auto& r : store->list(std::string(drivers::DriverSessionManager::kSessionKind))) versions[r.key] = r.version;
+            }
+            return versions;
+        };
+        const auto before = records();
+        nexus::app::bus::ManualClock first_clock(t0 + 60'000);
+        nexus::app::engine::EngineConfig first;
+        std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
+        first.state_dir = to;
+        first.clock_override = &first_clock;
+        const auto open_once = [&] {
+            nexus::app::engine::UnifiedServerEngine eng(first);
+            const auto opened = eng.open(false);
+            check(opened.ok(), "the engine opens the release: " + opened.what);
+            eng.close();
+        };
+        open_once();
+        const auto after = records();
+        std::set<std::uint64_t> commits;  // the versions the first open wrote: each tab's launch settings, all in one commit
+        for (const auto& [id, version] : after) {
+            const auto was = before.find(id);
+            if (was == before.end() || was->second != version) commits.insert(version);
+        }
+        check(before.size() == 3 && after.size() == 3 && commits.size() <= 1,
+              "and writes the sessions' launch settings in one commit at most (" + std::to_string(commits.size()) + ")");
+        open_once();
+        check(records() == after, "and the next open leaves every session's record as it is");
     }
 
     const std::string held_text = mig::testing::fixture_held_entry().text;
@@ -125,7 +175,7 @@ done
 
         const auto* birch = eng.drivers().session("2");
         check(birch != nullptr && birch->open_turn == 0 && birch->return_owed >= 1,
-              "birch's open v1 turn is cut by the restart recovery, RETURNED owed");
+              "birch's open v1 turn is cut, RETURNED owed");
         check(birch != nullptr && birch->queue.size() == 5 && birch->queue.front().is_wake,
               "birch is told to go on with the cut turn, ahead of its four owed prompts");
 

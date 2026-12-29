@@ -243,8 +243,8 @@ Status check_personal_and_core_floor(std::string_view clean_path,
         if (clean_path == srv_root) {
             return Status{Code::invalid, 0, "wall refused: server state_dir root cannot be granted"};
         }
-        static constexpr std::array<std::string_view, 7> kServerFloors = {
-            "/vault", "/store", "/audit", "/link", "/bus", "/harness", "/nexus-config",
+        static constexpr std::array<std::string_view, 8> kServerFloors = {
+            "/vault", "/store", "/audit", "/link", "/bus", "/harness", "/harness-accounts", "/nexus-config",
         };
         for (std::string_view sf : kServerFloors) {
             const std::string floor_dir = srv_root + std::string(sf);

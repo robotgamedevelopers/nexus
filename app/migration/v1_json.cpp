@@ -912,22 +912,12 @@ Status parse_v1_tab_layout_json(std::string_view text, V1ClientHomeState& out) {
     if (const JsonValue* tabs = doc.find("tabs")) {
         if (!tabs->is_array()) return Status::Corrupt("tab-layout.json: \"tabs\" must be array");
         for (const JsonValue& t : tabs->arr) {
-            if (!t.is_object()) return Status::Corrupt("tab-layout.json: tab entry must be object");
-            const JsonValue* k = t.find("key");
-            if (!k || !k->is_string() || k->s.empty()) {
-                return Status::Corrupt("tab-layout.json: tab missing string \"key\"");
+            // [key, group, detail], as v1.0.80 writes one and the only form it reads (src/tab_order.cpp formatLayout, parseLayout)
+            if (!t.is_array() || t.arr.size() != 3 || !t.arr[0].is_string() || t.arr[0].s.empty() || !t.arr[1].is_string() ||
+                !t.arr[2].is_string()) {
+                return Status::Corrupt("tab-layout.json: a tab must be its key, group and detail");
             }
-            V1LayoutTab lt;
-            lt.key = k->s;
-            if (const JsonValue* g = t.find("group")) {
-                if (!g->is_string()) return Status::Corrupt("tab-layout.json: \"group\" must be string");
-                lt.group = g->s;
-            }
-            if (const JsonValue* d = t.find("detail")) {
-                if (!d->is_string()) return Status::Corrupt("tab-layout.json: \"detail\" must be string");
-                lt.detail = d->s;
-            }
-            out.layout_tabs.push_back(std::move(lt));
+            out.layout_tabs.push_back(V1LayoutTab{t.arr[0].s, t.arr[1].s, t.arr[2].s});
         }
     }
     return Status::Ok();
@@ -1032,7 +1022,8 @@ Status parse_v1_sprint_bundle_json(std::string_view text, V1SprintState& out) {
 std::string designated_login_seed_recipient(
     std::string_view account,
     const std::vector<std::string>& ai_names,
-    const std::vector<std::string>& primary_accounts) {
+    const std::vector<std::string>& primary_accounts,
+    const std::vector<std::vector<std::string>>& linked_accounts) {
     if (account.empty()) return {};
     auto lower_ascii = [](std::string_view s) {
         std::string out(s);
@@ -1050,6 +1041,10 @@ std::string designated_login_seed_recipient(
         if (lower_ascii(ai_names[j]) == acc_low) {
             return ai_names[j];
         }
+    }
+    for (std::size_t j = 0; winner.empty() && j < std::min(ai_names.size(), linked_accounts.size()); ++j) {
+        const auto& own = linked_accounts[j];
+        if (std::find(own.begin(), own.end(), account) != own.end()) winner = ai_names[j];
     }
     return winner;
 }

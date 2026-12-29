@@ -331,6 +331,7 @@ void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::ui
         log(account, "usage lookup not run: " + why);
         answer_usage(desk.asks.over(account, std::nullopt));
     };
+    if (import_held_) return over("the AIs are held until the person's word");
     const ClaudeAccountRoster roster = claude_account_roster(account);
     if (drivers_->account_signed_out(account)) return over("the account is signed out");
     if (desk.book.waits(account)) {  // the token it has now is about to end

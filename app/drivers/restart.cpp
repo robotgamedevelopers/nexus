@@ -48,7 +48,7 @@ void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms
     if (graceful) (void)rt.proc->close_stdin();
     else (void)rt.proc->terminate(false);
     reaping_.push_back(ReapingDriver{rt.snap.config.session_id, std::move(rt.proc), now_ms, std::move(jobs),
-                                      std::move(known), now_ms, std::nullopt});
+                                      std::move(known), now_ms, std::nullopt, false, false, {}});
     if (graceful) reaping_.back().ending.emplace(now_ms);
 }
 
@@ -203,6 +203,13 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
+    if (rt.old_driver_wait && !account_driver_ends(rt)) {
+        rt.old_driver_wait = false;
+        if (!rt.start_owed) {
+            (void)start_arrived(rt, now_ms);
+            return true;
+        }
+    }
     if (rt.start_owed && rt.proc) rt.start_owed = false;  // started
     if ((rt.start_owed || rt.restart) && !session_is_live(session_id)) {
         rt.start_owed = false;  // a tab closed meanwhile: it is owed nothing and has no part in the AI's restart
