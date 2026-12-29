@@ -111,7 +111,7 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) 
             // to leave the live mark behind for recovery when the shutdown grace is spent.
             if (exited || (act == DriverEnding::Act::done && row.force_stop_accepted)) {
                 const auto it = sessions_.find(row.session_id);
-                if (it != sessions_.end()) store_driver_end(it->second);
+                if (it != sessions_.end()) store_driver_end(it->second, *row.proc);
             }
             if (act == DriverEnding::Act::terminate) (void)row.proc->terminate(false);
             if (act == DriverEnding::Act::kill) row.force_stop_accepted = row.proc->terminate(true).is_ok();
@@ -119,13 +119,18 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) 
             continue;
         }
         // POSIX poll_exit ends the group before reaping its leader. Never signal a collected number.
-        if (row.proc->poll_exit().exited) continue;
+        bool exited = row.proc->poll_exit().exited;
         row.term_ms = std::min(row.term_ms, now_ms);  // a clock that stepped back keeps no driver alive longer
         const bool grace_spent = now_ms - row.term_ms >= kTermGraceMs;
-        if (grace_spent) (void)row.proc->terminate(true);
+        if (!exited && grace_spent) row.force_stop_accepted = row.proc->terminate(true).is_ok();
+        if (!exited) exited = row.proc->poll_exit().exited;
+        if (row.immediate_shutdown && (exited || row.force_stop_accepted)) {
+            const auto it = sessions_.find(row.session_id);
+            if (it != sessions_.end()) store_driver_end(it->second, *row.proc);
+        }
         // A final server stop has no replacement waiting on this handle. Release it after the force attempt
         // and finish any detached job sweeps before joining workers, even if the process has not yet reaped.
-        if (!row.proc->poll_exit().exited && !(ending_server && grace_spent)) keep.push_back(std::move(row));
+        if (!exited && !(ending_server && grace_spent)) keep.push_back(std::move(row));
     }
     reaping_ = std::move(keep);
 }
@@ -378,7 +383,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
                       ? "This turn was ended by the restart: its driver exited before the turn's end."
                       : "This turn was ended by the restart: its driver was ended with its child agents before the turn's end.";
         }
-        const Status slate = blank_slate(sid);
+        const Status slate = blank_slate_internal(sid, nullptr, /*restarting=*/true);
         // blank_slate ends a driver that would not take its stop line, and says so in the session.
         if (rt.proc == nullptr) cut.clear();
         end_driver_by_person(rt, now, cut);
