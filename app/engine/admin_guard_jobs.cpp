@@ -56,6 +56,13 @@ std::optional<std::string> admin_guard_deny_reason(const guards::Judgement& j, c
             args = "[" + j.json + "]";
             data = "admin_guards kill";
             break;
+        case Kind::root:
+            return j.json;  // its own words, as every shell nexus runs is told them (guards/roots.cpp)
+        case Kind::later_work:
+            fn = "later_work_words";
+            args = "[" + quoted(j.json) + "]";
+            data = "admin_guards later_work " + j.json;
+            break;
         case Kind::unchecked:
             fn = "unchecked_words";
             args = "[" + quoted(j.cause) + "," + quoted(env.allow_file_shown) + "]";
@@ -72,6 +79,12 @@ drivers::GuardJudge make_admin_guard_judge(AdminGuardEnv env_in) {
     auto env = std::make_shared<const AdminGuardEnv>(std::move(env_in));
     return [env](drivers::GuardCall g) {
         auto call = std::make_shared<const drivers::GuardCall>(std::move(g));
+        if (call->later_work_only) {    // two words are looked at: no job, and nothing of the seat's is read
+            deliver(*env, *call, guards::is_later_work(call->call.tool_name, call->call.durable)
+                                     ? guards::Judgement{guards::Judgement::Kind::later_work, call->call.tool_name, ""}
+                                     : guards::Judgement{});
+            return;
+        }
         const auto jobs = env->jobs ? env->jobs() : nullptr;
         if (!jobs) {
             deliver_unchecked(*env, *call, "unjudged");
@@ -86,12 +99,13 @@ drivers::GuardJudge make_admin_guard_judge(AdminGuardEnv env_in) {
         spec.reserved_room = true;  // other jobs that keep their workers busy never hold up a guarded call
         spec.started_at_ms = now;
         spec.deadline_ms = env->deadline_ms > 0 ? now + env->deadline_ms : 0;
-        spec.work = [env, call](const std::atomic<bool>&) -> std::string {
-            guards::ToolCall tc{call->call.tool_name, call->call.command, call->call.cwd};
-            guards::GuardRules rules{true, true};
+        spec.work = [env, call](const std::atomic<bool>& cancel) -> std::string {
+            guards::ToolCall tc{call->call.tool_name, call->call.command, call->call.cwd, call->call.paths, call->call.durable};
+            guards::GuardRules rules{true, true, true, true};
             guards::JudgeReads reads;
             reads.home = env->home;
             reads.fallback_cwd = call->fallback_cwd.empty() ? env->home : call->fallback_cwd;
+            reads.stop = [&cancel] { return cancel.load(); };
             reads.server = env->server_pid;
             reads.harness = call->harness_pid;
             reads.table = env->table;

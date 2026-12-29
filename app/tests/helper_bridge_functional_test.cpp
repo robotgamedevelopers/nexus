@@ -433,6 +433,20 @@ void run_helper_bridge_functional_suite() {
             const McpReply sub = call_mcp_tool(eng, "rowan", worker, there ? 35 : 36, "nexus_fleet", play);
             CHECK_HF(sub.is_error && sub.text.find("a sub-agent's play is handed no secrets") != std::string::npos);
         }
+        // A name both seats hold: the caller's own value, told from the server's by its length.
+        for (const auto& [seat, value] : {std::pair{"server", "made-up-by-server"}, std::pair{"rowan", "made-up-by-rowan-herself"}}) {
+            nexus::app::vault::PqIdentity id;
+            CHECK_HF(eng.vault().load_local_identity(seat, id).ok());
+            CHECK_HF(eng.vault().accept_secret(seat, "SEED_ORDER", nexus::app::vault::SecretBytes(std::string_view(value)), id).ok());
+        }
+        broker::JsonValue play = broker::JsonValue::make_object();
+        play.set("action", broker::JsonValue::make_string("plays"));
+        broker::JsonValue names = broker::JsonValue::make_array();
+        names.array_val.push_back(broker::JsonValue::make_string("SEED_ORDER"));
+        play.set("secrets", std::move(names));
+        const McpReply rep = call_mcp_tool(eng, "rowan", admin, 37, "nexus_fleet", play);
+        if (rep.is_error) std::fprintf(stderr, "a play with a name of both seats: %s\n", rep.raw.c_str());
+        CHECK_HF(rep.text.find("FLEET_PROBE_OK handed=24") != std::string::npos);
     }
 
     // 3c. A server that was told no helper directory, as an app bundle's is: a helper that is not beside the program is taken

@@ -21,6 +21,7 @@ constexpr const char* kKindRecord = "jobs_record";
 constexpr const char* kKindTimer = "jobs_timer";
 constexpr const char* kKindOwned = "jobs_owned";
 constexpr const char* kKindReserve = "jobs_reserve";
+constexpr const char* kKindSshEnded = "jobs_ssh_ended";
 
 Status from_store_status(const store::Status& st) {
     if (st.is_ok()) return Status{};
@@ -429,6 +430,30 @@ Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>&
     return store_put(store_, kKindReserve, "state", jl::json_dump(jl::JsonValue(std::move(o))));
 }
 
+std::map<std::string, std::vector<std::string>> load_ended_ssh_jobs(store::Store& store) {
+    std::map<std::string, std::vector<std::string>> out;
+    for (const auto& rec : store.list(kKindSshEnded)) {
+        jl::JsonObject o;
+        if (!parse_record_obj(rec, o)) continue;
+        const auto it = o.find("lines");
+        if (it == o.end() || !it->second.as_array()) continue;
+        std::vector<std::string>& lines = out[rec.key];
+        for (const auto& item : *it->second.as_array()) {
+            if (const auto* line = item.as_string()) lines.push_back(*line);
+        }
+    }
+    return out;
+}
+
+Status save_ended_ssh_jobs(store::Store& store, const std::string& ai, const std::vector<std::string>& lines) {
+    if (lines.empty()) return store_erase(store, kKindSshEnded, ai);
+    jl::JsonArray arr;
+    for (const std::string& line : lines) arr.emplace_back(line);
+    jl::JsonObject o;
+    o["lines"] = jl::JsonValue(std::move(arr));
+    return store_put(store, kKindSshEnded, ai, jl::json_dump(jl::JsonValue(std::move(o))));
+}
+
 // ---- StoredOwnedWork ----
 
 namespace {
@@ -452,14 +477,30 @@ std::string utc_of(std::int64_t unix_seconds) {
 bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& what, const std::string& until,
                               const std::string& how_to_stop, std::string& out_id, std::string& why) {
     const std::int64_t now = clock_.now_seconds();
+    constexpr std::int64_t kMostAhead = 7 * 24 * 3600;  // for a time from now, as v1 src/sync/ledger.cpp:157-165
     std::int64_t until_unix = 0;
-    if (!until.empty() && (!jobs::parse_until_spec(until, now, until_unix).ok() || until_unix <= now)) {
+    if (!until.empty() && (!jobs::parse_until_spec(until, now, until_unix).ok() || until_unix <= now ||
+                           (until.front() == '+' && until_unix - now > kMostAhead))) {
         why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
         return false;
     }
     jobs::OwnedEntry made;
     // `made` is filled once the store has it: what fails after that is the audit's line, not the declaration.
     if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made); !st.ok() && made.id.empty()) {
+        why = "It was not kept: " + st.what;
+        return false;
+    }
+    out_id = made.id;
+    return true;
+}
+
+bool StoredOwnedWork::declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
+                                      const std::string& host, const std::string& job, std::string& out_id, std::string& why) {
+    (void)how_to_stop;  // the ledger's own words for a job are the same
+    const std::string bare = "nexus_ssh job " + job + " on " + host + ": ";
+    jobs::OwnedEntry made;
+    const Status st = ledger_.note_ssh_job_started(ai_name, host, job, what.size() > bare.size() ? what.substr(bare.size()) : std::string(), made);
+    if (!st.ok() && made.id.empty()) {
         why = "It was not kept: " + st.what;
         return false;
     }
@@ -484,6 +525,31 @@ bool StoredOwnedWork::release(const std::string& ai_name, const std::string& id,
     return false;
 }
 
+namespace {
+
+std::string due_line(const jobs::OwnedEntry& e) {
+    return e.id + " (" + e.what + ") is past its until time, " + utc_of(e.until_unix) +
+           ": release it with nexus_own release, or declare it again with a later until.";
+}
+
+}  // namespace
+
+std::vector<std::string> StoredOwnedWork::due(const std::string& ai_name) const {
+    std::vector<std::string> out;
+    for (const jobs::OwnedEntry& e : ledger_.list(ai_name)) {
+        if (!e.past_until) continue;
+        std::string line = due_line(e);
+        if (asked_.count(ai_name + ":" + line) == 0) out.push_back(std::move(line));
+    }
+    return out;
+}
+
+void StoredOwnedWork::asked(const std::string& ai_name, const std::vector<std::string>& lines) {
+    for (const std::string& line : due(ai_name)) {
+        if (std::find(lines.begin(), lines.end(), line) != lines.end()) asked_.insert(ai_name + ":" + line);
+    }
+}
+
 std::vector<broker::OwnedWorkItem> StoredOwnedWork::list(const std::string& ai_name) {
     std::vector<broker::OwnedWorkItem> out;
     std::vector<jobs::OwnedEntry> entries = ledger_.list(ai_name);
@@ -492,9 +558,9 @@ std::vector<broker::OwnedWorkItem> StoredOwnedWork::list(const std::string& ai_n
         return a.id.size() != b.id.size() ? a.id.size() < b.id.size() : a.id < b.id;
     });
     for (const jobs::OwnedEntry& e : entries) {
-        std::string until = e.until_unix > 0 ? utc_of(e.until_unix) : std::string();
-        if (e.past_until) until += ", past";
-        out.push_back(broker::OwnedWorkItem{e.id, e.owner, e.what, std::move(until), e.how_to_stop});
+        const auto at = [](std::int64_t unix_seconds) { return unix_seconds > 0 ? utc_of(unix_seconds) : std::string(); };
+        out.push_back(broker::OwnedWorkItem{e.id, e.owner, e.what, at(e.until_unix), e.how_to_stop, at(e.declared_unix),
+                                            e.past_until});
     }
     return out;
 }

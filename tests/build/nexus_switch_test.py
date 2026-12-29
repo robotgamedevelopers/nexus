@@ -205,7 +205,14 @@ def main(engine, accept, source, scratch, *names):
                 assert held(root / "v2/store") and not held(root / "v1/store")
             pids = re.search(r"\(pids ([0-9 ]+)\)", result[1])[1]
             assert len(pids.split()) == 2, pids
+            # One that is gone from the list of processes, while its lock is let go only two seconds later.
+            lock = subprocess.Popen([sys.executable, "-I", "-c", "import fcntl, os, sys, time; os.chdir(sys.stdin.readline().strip()); "
+                                     "f = os.open('store', os.O_RDONLY); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(2)"],
+                                    stdin=subprocess.PIPE, text=True)
+            lock.stdin.write(f"{root / 'v2'}\n")
+            lock.stdin.close()
             right(switch("back", "--stop-v2", "kill -9 " + pids), "BACK on v1")
+            lock.wait()
             (root / "deaf").unlink()
             back_on_v1()
             print("ok   back with a v2 that hangs", flush=True)
@@ -312,9 +319,19 @@ def main(engine, accept, source, scratch, *names):
                                     "--state", root / "v2", "--dir", root / "updates"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 assert r.returncode == 1 and "NOT UPDATED: nexus-update (process 7) works" in r.stdout, r.stdout
             assert held(root / "v2/store") and held(root / "v2/client.sock.lock")
-            right(switch("back"), "BACK on v1")
+            # One that was suspended, with Control-Z, holds the locks.
+            first = subprocess.Popen([sys.executable, "-I", source / "tools/nexus-switch", "back", "--work", root / "work", *ways],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            said = first.stdout.readline()
+            first.send_signal(signal.SIGSTOP)
+            try:
+                stops(switch("back"), f"another nexus-switch (process {first.pid}) works in", "Type `fg`")
+            finally:
+                first.send_signal(signal.SIGCONT)
+            said += first.stdout.read()
+            right((first.wait(), said), "BACK on v1")
             back_on_v1()
-            print("ok   nexus-switch and nexus-update: one at a time", flush=True)
+            print("ok   nexus-switch and nexus-update: one at a time, and one that was suspended is named", flush=True)
 
         def old_copy():
             """A window of v1 from an old copy of the app: it would start v1's server again."""
@@ -358,6 +375,37 @@ def main(engine, accept, source, scratch, *names):
             right(switch("back"), "BACK on v1")
             back_on_v1()
             print("ok   v1 that ran again after the switch: lift refuses, and back and go bring what is new", flush=True)
+
+        def known():
+            """What was changed in v1 may be accepted, but never its store or a login; and v1 beside a lifted v2 that is down."""
+            nonlocal was
+            right(switch("go"), "SWITCHED")
+            for name in ("store/by-v1", "accounts/by-v1"):
+                made = not (root / "v1" / name).parent.exists()
+                (root / "v1" / name).parent.mkdir(exist_ok=True)
+                (root / "v1" / name).write_text("new")
+                result = switch("lift", "--accept", "v1-changed")
+                stops(result, "its store or its logins are not as they were", name, "`back`, then `go` brings it")
+                assert "[accepted]" not in result[1] and (root / "v2/store").is_dir(), result[1]
+                (root / "v1" / name).unlink()
+                if made:
+                    (root / "v1" / name).parent.rmdir()
+            (root / "v1/by-hand").write_text("new")
+            right(switch("lift", "--accept", "v1-changed"), "by-hand   [accepted]", "LIFTED: v2 took the word")
+            was = picture()
+            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
+            wait(lambda: not held(root / "v2/store") and not held(root / "v2/client.sock.lock"), "v2 did not end")
+            way(root, "start", [])
+            wait(lambda: held(root / "v1/store"), "v1 did not start")
+            result = switch("go")
+            stops(result, "v1 runs again", "then `back`, then `go`")
+            assert "as you would any day" not in result[1], result[1]
+            way(root, "stop", [])
+            wait(lambda: not held(root / "v1/store"), "v1 did not end")
+            stops(switch("go"), "start it as you would any day")
+            right(switch("back"), "BACK on v1")
+            back_on_v1()
+            print("ok   what lift accepts of v1's changes, and v1 beside a lifted v2 that is down", flush=True)
 
         def broken():
             """What nobody thought of ends in words, and says whether a nexus runs."""
@@ -430,7 +478,7 @@ def main(engine, accept, source, scratch, *names):
             print("ok   v1's server does not stop: it is there, and that is said", flush=True)
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
-                                                     again, broken, stuck, drive_away, stop_fails)}
+                                                     again, known, broken, stuck, drive_away, stop_fails)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])

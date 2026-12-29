@@ -1,5 +1,5 @@
 // The Grok child batch (app/drivers/grok_batch.h): ported from v1's drivers/rpc/test_grok_batch.py and
-// test_acp_session_params.py (main at 1.0.73). No real time (a counter clock), no sockets, no network, no processes
+// test_acp_session_params.py (v1.0.80). No real time (a counter clock), no sockets, no network, no processes
 // (MockProcessHost); the ledger is written in a private temporary directory.
 
 #include "grok_batch.h"
@@ -590,7 +590,7 @@ void test_worker_session_new_is_the_parents() {
 void test_malformed_session_new_is_refused_with_the_harness_cause() {
     // Negative control: a worker whose session/new is not the parent's shape (the 2026-12-14 entry: command and args
     // only) is refused by the harness, and the task says so with the harness's own words.
-    GrokWorkerSession bare("/h/room", std::nullopt, {}, "", "go");
+    GrokWorkerSession bare("/h/room", std::nullopt, {}, "", "", "go");
     std::vector<std::string> w;
     (void)bare.begin();
     const auto ev = bare.feed(R"({"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Invalid params"}})", w);
@@ -599,9 +599,65 @@ void test_malformed_session_new_is_refused_with_the_harness_cause() {
     CHECK(init.kind == GrokWorkerSession::Event::Kind::None && w.size() == 1);
     const auto refused = bare.feed(R"({"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Invalid params"}})", w);
     CHECK(refused.kind == GrokWorkerSession::Event::Kind::Failed && has(refused.text, "Invalid params"));
-    GrokWorkerSession gone("/h/room", std::nullopt, {}, "", "go");
+    GrokWorkerSession gone("/h/room", std::nullopt, {}, "", "", "go");
     (void)gone.begin();
     CHECK(gone.eof().text == kWorkerExited);
+}
+
+// v1 test_grok_batch.py: a worker's turn is a result only when Grok ended it itself.
+void test_a_turn_grok_cancelled_is_no_result() {
+    const auto turn = [](const std::string& answer, const std::string& said) {
+        GrokWorkerSession w("/h/room", std::nullopt, {"project_shell"}, "", "", "go");
+        std::vector<std::string> out;
+        (void)w.begin();
+        (void)w.feed(R"({"id":1,"result":{}})", out);
+        (void)w.feed(R"({"id":2,"result":{"sessionId":"w"}})", out);
+        (void)w.feed(R"({"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","status":"completed"}}})", out);
+        (void)w.feed(R"({"id":7,"method":"session/request_permission","params":{"sessionId":"w","toolCall":{"rawInput":{"variant":"UseTool","tool_name":"open_page"},"_meta":{"x.ai/tool":{"name":"use_tool"}}},"options":[{"kind":"allow_once","optionId":"y"},{"kind":"reject_once","optionId":"n"}]}})", out);
+        (void)w.feed(R"({"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":")" + said + "\"}}}}", out);
+        return w.feed(R"({"id":3,"result":)" + answer + "}", out);
+    };
+    const auto cut = turn(R"({"stopReason":"cancelled"})", "First I'll read the sources");
+    CHECK(cut.kind == GrokWorkerSession::Event::Kind::Failed);
+    CHECK(cut.text == "grok worker stopped: cancelled after 1 tool call(s) ran; nexus refused open_page; its last words: "
+                      "First I'll read the sources");
+    CHECK(has(turn("{}", "").text, "grok worker stopped: no stopReason after 1"));
+    CHECK(turn(R"({"stopReason":"cancelled"})", std::string(500, 'x')).text.size() < 420);
+    const auto done = turn(R"({"stopReason":"end_turn"})", "done");
+    CHECK(done.kind == GrokWorkerSession::Event::Kind::Finished && done.text == "done");
+}
+
+// v1 test_child_model_effort.py: a task's effort, set on its session after the model; one Grok refuses is no failure.
+void test_a_task_runs_at_its_effort() {
+    FakeClock c;
+    GrokBatchState st(4, c.fn());
+    SubmitResult r;
+    CHECK(st.submit(parse(R"([{"id":"a","prompt":"go","effort":" high "},{"id":"b","prompt":"go"},{"id":"c","prompt":"go","effort":"High!"}])"),
+                    nullptr, "", r).is_ok());
+    CHECK(st.task("a")->effort == "high" && st.task("b")->effort.empty());
+    CHECK((st.active_runs() == std::vector<std::pair<std::string, std::string>>{{"", "high"}, {"", "medium"}}));
+    CHECK(st.task("c")->state == TaskState::Refused && st.task("c")->reason == "effort 'High!' is not an effort level");
+    const JsonValue kept = st.to_record("conv");
+    GrokBatchState next(4, c.fn());
+    (void)next.restore(kept);
+    CHECK(next.task("a")->effort == "high");
+
+    for (const bool taken : {true, false}) {
+        GrokWorkerSession w("/h/room", std::nullopt, {}, "grok-4", "high", "go");
+        std::vector<std::string> out;
+        (void)w.begin();
+        (void)w.feed(R"({"id":1,"result":{}})", out);
+        (void)w.feed(R"({"id":2,"result":{"sessionId":"w"}})", out);
+        (void)w.feed(R"({"id":3,"result":{}})", out);
+        CHECK(out.size() == 3);
+        const JsonValue asked = parse(out.back());
+        CHECK(asked.get_str("method") == std::optional<std::string>("session/set_config_option"));
+        CHECK(asked.get("params")->get_str("configId") == std::optional<std::string>("reasoning_effort"));
+        CHECK(asked.get("params")->get_str("value") == std::optional<std::string>("high"));
+        const auto ev = w.feed(taken ? R"({"id":4,"result":{}})" : R"({"id":4,"error":{"code":-32602,"message":"no"}})", out);
+        CHECK(ev.kind == GrokWorkerSession::Event::Kind::None && out.size() == 4);
+        CHECK(parse(out.back()).get_str("method") == std::optional<std::string>("session/prompt"));
+    }
 }
 
 void test_permission_only_served_tools_on_own_session() {
@@ -614,6 +670,9 @@ void test_permission_only_served_tools_on_own_session() {
     };
     CHECK(ask("w-1", "nexus_project__project_shell", "use_tool") == "y");
     CHECK(ask("w-2", "nexus_project__project_shell", "use_tool") == "n");
+    // A served tool's bare name goes ahead: Grok fails that call itself. Its own tools by name do not.
+    CHECK(ask("w-1", "project_shell", "use_tool") == "y");
+    CHECK(ask("w-1", "open_page", "use_tool") == "n");
     CHECK(ask("w-1", "nexus_project__other", "use_tool") == "n");
     CHECK(ask("w-1", "nexus_project__project_shell", "task") == "n");
     // A worker cannot start children (depth 1): its task tool is refused.
@@ -648,6 +707,8 @@ int main() {
     test_session_params_have_name_and_env();
     test_worker_session_new_is_the_parents();
     test_malformed_session_new_is_refused_with_the_harness_cause();
+    test_a_turn_grok_cancelled_is_no_result();
+    test_a_task_runs_at_its_effort();
     test_permission_only_served_tools_on_own_session();
     if (g_failed) {
         std::printf("FAILED %d of %d checks\n", g_failed, g_checks);

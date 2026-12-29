@@ -5,6 +5,7 @@
 #include "agent_requests.h"
 #include "claude_child_runs.h"
 #include "agy_reply.h"
+#include "image_fit.h"
 #include "json.h"
 #include "meter.h"
 #include "tool_link.h"
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <functional>
 #include <set>
@@ -139,8 +141,8 @@ public:
     // The admin AI's shell guards (hook_calls.h): with set_guard_hooks, Claude's initialize registers nexus's
     // PreToolUse callback. feed_vendor_line takes each hook_callback naming it, whatever was registered, before any
     // other reading of the line; the session manager takes them to be judged.
-    void set_guard_hooks(bool on) { guard_hooks_ = on; }
-    bool guard_hooks() const { return guard_hooks_; }
+    void set_guard_hooks(GuardHooks hooks) { guard_hooks_ = hooks; }
+    GuardHooks guard_hooks() const { return guard_hooks_; }
     std::vector<HookCall> take_hook_calls() { return std::exchange(hook_calls_, {}); }
     // Claude's init message's claude_code_version: nothing before the message, "" when it did not say.
     const std::optional<std::string>& claude_init_version() const { return claude_init_version_; }
@@ -151,6 +153,15 @@ public:
     std::string encode_turn_start(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid,
                                   std::string_view prompt, std::string_view model = {},
                                   std::string_view effort = {}) const;
+    // The pictures of a prompt or a steer, read and fitted already: what is encoded from now on and holds `prompt` is
+    // given them. With images_first they are read by the manager alone, never while a line is encoded.
+    void set_prompt_images(std::string prompt, std::shared_ptr<const PromptImages> images);
+    void set_images_first(bool v) { images_first_ = v; }
+    const std::string& image_cwd() const { return image_scope_.cwd; }
+    // Why each pasted picture of this prompt is not given as one: the person is told too.
+    std::vector<std::string> images_refused(std::string_view text) const;
+    // An ACP harness says so as it starts; one that was started by the server before this one said it to that one.
+    bool takes_images() const { return acp_takes_images_.value_or(true); }
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
@@ -174,6 +185,8 @@ public:
     proto::Error account_check_unanswered(std::optional<std::uint64_t> turn);
     // Whether a check failed since the last call: its driver is ended (sign_in.cpp end_unchecked_driver).
     bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
+    // Whether a check has failed, unconsumed: a turn-less error with a turn open is that turn's failure.
+    bool account_check_failed() const { return account_check_failed_; }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -360,6 +373,24 @@ public:
 
     void set_agent_parent_context(AgentParentContext ctx);
     void set_parent_model_effort(std::string model, std::string effort);
+    // The ACP session's listed model/effort options, for /model (session_settings.cpp): the configId v1's acp_select
+    // sends (drivers/rpc/nexus_rpc/backends.py:2342-2365), what it lists, and what the session runs now. None when the
+    // harness never listed that option.
+    struct AcpOption {
+        std::string id;
+        std::vector<std::string> offered;
+        std::string current;
+    };
+    std::optional<AcpOption> acp_model_option() const;
+    std::optional<AcpOption> acp_effort_option() const;
+    // session/set_config_option and v1's no-model-option fallback session/set_model (backends.py:2350).
+    std::string encode_acp_set_config(std::uint64_t req_id, std::string_view vendor_sid, std::string_view config_id,
+                                       std::string_view value) const;
+    std::string encode_acp_set_model(std::uint64_t req_id, std::string_view vendor_sid,
+                                      std::string_view model) const;
+    // What the live ACP session last listed (retained from its answers, above): what a set_config_option answer
+    // reports back (session_settings.cpp).
+    void apply_acp_config_options(const JsonValue& configs_arr);
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
@@ -422,6 +453,11 @@ private:
     void grok_wake_after_turn(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
     proto::Wake take_grok_wake();
+    std::shared_ptr<const PromptImages> images_for(std::string_view text) const;
+    std::string text_with_images(std::string_view text, std::shared_ptr<const PromptImages>& given) const;
+    void set_claude_content(JsonValue::Object& message, std::string_view text) const;
+    // codex_results: what Codex's sub-agents answered goes ahead of the text (with_codex_results).
+    JsonValue::Array prompt_parts(std::string_view text, bool codex_results = false) const;
     // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
     static bool acp_prompt_usage(const JsonValue& usage, proto::Usage& out);
     struct AgyManageOp {
@@ -481,7 +517,6 @@ private:
     std::pair<std::string, std::string> resolve_agy_spawn(std::string_view req_model,
                                                           std::string_view type_name) const;
     bool refresh_agy_transcript_run(const std::string& cid);
-    void apply_acp_config_options(const JsonValue& configs_arr);
     std::pair<std::string, std::string> resolve_muse_run(
         const JsonValue& item, const std::pair<std::string, std::string>& prev) const;
 
@@ -524,6 +559,10 @@ private:
     std::set<std::string> stopped_result_ids_; // Muse item ids or Grok child ids from a committed stop
     std::set<std::string> stopped_muse_parent_ids_;
     std::set<std::string> grok_pending_results_; // completed children whose own prompts have not begun
+    std::optional<bool> acp_takes_images_;                   // as initialize's answer said
+    std::string image_prompt_;                               // whose pictures images_ are
+    std::shared_ptr<const PromptImages> images_;
+    bool images_first_ = false;
     std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
     std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
     std::size_t grok_wake_count_ = 0;                        // and how many there were
@@ -586,6 +625,9 @@ private:
     // `model` answers now: its context's size, when a result has told it before (v1 driver.ts applyPrimaryModel).
     std::optional<std::uint64_t> claude_answers_as(const std::optional<std::string>& model);
     std::string session_effort_;
+    // The configIds the live ACP session last listed for model and effort (v1 selects with the listed id).
+    std::string acp_model_id_;
+    std::string acp_effort_id_;
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;
     std::map<std::string, std::string> default_efforts_;
@@ -697,7 +739,7 @@ private:
     CodexTurnImages codex_images_;
 
     // The admin AI's shell guards (hook_calls.h).
-    bool guard_hooks_ = false;
+    GuardHooks guard_hooks_ = GuardHooks::None;
     std::optional<std::string> claude_init_version_;
     std::vector<HookCall> hook_calls_;
     // Requests from the harness (swap row 2.4).
@@ -751,7 +793,7 @@ struct HarnessAdapter::TurnContextSnapshot {
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);
-// vendor harnesses allow up to 16 MiB for base64-encoded pasted images.
+// vendor harnesses allow up to 24 MiB (protocol.h) for base64-encoded pasted images.
 inline constexpr std::size_t max_write_line_bytes(Harness h) noexcept {
     return (h == Harness::Mock) ? proto::kMaxLineBytes : proto::kMaxWriteLineBytes;
 }

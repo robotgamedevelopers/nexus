@@ -51,19 +51,12 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
             return write_codex_goal(rt, command, clear);
         }
         // Not while the open turn's own prompt waits for a turn of Claude's own: it goes after that prompt, once, as what
-        // is queued does (take_queue).
-        if (in_turn && snap.config.harness == Harness::Claude && rt.unsent_prompt.empty()) {
+        // is queued does (take_queue). Nor while a message on its way into the turn waits for its pictures: it goes in
+        // after that one (goals_into_turn).
+        const bool behind = rt.images_job != 0 && (rt.take.reads_pictures || !snap.pending_steers.empty());
+        if (in_turn && snap.config.harness == Harness::Claude && rt.unsent_prompt.empty() && !behind) {
             bool written = false;
-            Status ss = Status::ok();
-            if (snap.goal_clear_owed && !clear && !(rt.settings.goal_turn == snap.open_turn && rt.settings.goal_clears)) {
-                // The clear is nexus's own: what the person sent is the goal after it.
-                const std::string persons = std::exchange(person_give_, {});
-                ss = goal_into_turn(rt, std::string(kGoalClear), now_ms, written);
-                person_give_ = persons;
-                if (written && ss.is_ok()) ss = goal_into_turn(rt, command, now_ms, written);
-            } else {
-                ss = goal_into_turn(rt, command, now_ms, written);
-            }
+            const Status ss = claude_goal_into_turn(rt, command, now_ms, written);
             if (written || store_.failed()) return ss;
             // Not taken there: it waits for the turn's end, as a prompt does.
         }
@@ -129,6 +122,37 @@ Status DriverSessionManager::remind_goal(const std::string& session_id, std::uin
         return ps;
     }
     return sends ? drain_queue_internal(rt, now_ms) : Status::ok();
+}
+
+Status DriverSessionManager::claude_goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms,
+                                                   bool& written) {
+    if (rt.snap.goal_clear_owed && command != kGoalClear &&
+        !(rt.settings.goal_turn == rt.snap.open_turn && rt.settings.goal_clears)) {
+        // The clear is nexus's own: what the person sent is the goal after it.
+        const std::string persons = std::exchange(person_give_, {});
+        const Status cs = goal_into_turn(rt, std::string(kGoalClear), now_ms, written);
+        person_give_ = persons;
+        if (!written || !cs.is_ok()) return cs;
+    }
+    return goal_into_turn(rt, command, now_ms, written);
+}
+
+Status DriverSessionManager::goals_into_turn(Runtime& rt, bool only_first, std::uint64_t now_ms) {
+    auto& queue = rt.snap.queue;
+    while (rt.snap.config.harness == Harness::Claude && rt.snap.open_turn != 0 && rt.proc && !rt.closing_since_ms &&
+           !rt.snap.stopped_by_person && !turn_stopping(rt) && rt.unsent_prompt.empty() && rt.images_job == 0 &&
+           rt.snap.pending_steers.empty()) {
+        const auto goal = std::find_if(queue.begin(), queue.end(), [](const auto& p) { return p.command; });
+        if (goal == queue.end() || (only_first && goal != queue.begin())) break;
+        const auto place = goal - queue.begin();
+        SessionSnapshot::QueuedPrompt taken = std::move(*goal);
+        queue.erase(goal);
+        bool written = false;
+        const Status ss = claude_goal_into_turn(rt, taken.text, now_ms, written);
+        if (!written) queue.insert(queue.begin() + place, std::move(taken));     // the turn's end sends it, as a prompt
+        if (!written || !ss.is_ok()) return ss;
+    }
+    return Status::ok();
 }
 
 Status DriverSessionManager::goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written) {

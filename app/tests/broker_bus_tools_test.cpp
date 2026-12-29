@@ -5,6 +5,7 @@
 #include "app/broker/policy.h"
 
 #include <cstdio>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -283,7 +284,15 @@ void test_native_bus_tools() {
     bare.directory.enable_host_nova_bridge = true;
     bare.peer_bus_host = &host;
     broker::McpServer missing(bare);
-    broker::BusSessionTools sessions(world.engine, {}, {}, {});
+    std::map<std::uint64_t, std::string> names;
+    std::string full;  // why a name is not kept
+    broker::BusSessionTools sessions(world.engine, {},
+                                     {[&](std::uint64_t id, const std::string& name) {
+                                          if (full.empty()) names[id] = name;
+                                          return full;
+                                      },
+                                      [&](std::uint64_t id) { return names[id]; }},
+                                     {}, {});
     broker::BrokerConfig cfg = bare;
     cfg.session_tools = &sessions;
     broker::McpServer srv(cfg);
@@ -364,7 +373,12 @@ void test_native_bus_tools() {
     CHECK(!bad.first && has(bad.second, std::string("No kind named ") + quote + "nope" + quote) &&
           has(bad.second, "working"));
 
-    CHECK(has(notes.second, "This server sends no friend note yet, and forgets this choice when it restarts."));
+    // The choice is kept in the store: it is there for whoever reads it next, and can be taken back.
+    CHECK(!has(notes.second, "no friend note") && has(call(srv, emma, "nexus_bus_status", obj1("action", "notify")).second, "Off: working."));
+    CHECK(has(call(srv, emma, "nexus_bus_status", obj2("action", "notify", "on", "working")).second, "Off: none."));
+    // No driver was read here, so nobody is online; each half says so in v1's words.
+    CHECK(call(srv, emma, "nexus_bus_status", obj2("action", "who", "name", "live")).second.find("No nexus AI is online.") != std::string::npos);
+    CHECK(has(call(srv, emma, "nexus_bus_status", obj2("action", "who", "name", "offline")).second, std::string("rowan") + tab + "offline" + tab + "never started"));
     // A broken byte never reaches the store or another AI's answer.
     const std::string broken = std::string("half ") + static_cast<char>(0xC3);
     CHECK(call(srv, emma, "nexus_bus_status", obj2("action", "status", "text", broken)).first);
@@ -386,13 +400,18 @@ void test_native_bus_tools() {
     auto menu = call(srv, emma, "nexus_bus_status", obj2("action", "name", "text", "Design Review"));
     const std::string menu_line =
         std::string("This session is named ") + quote + "design review" + quote +
-        ". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts.";
+        ": its AI's session menu shows it.";
     CHECK(!menu.first && menu.second == menu_line);
     auto shown = call(srv, emma, "nexus_bus_status", obj1("action", "show sessions"));
     const std::string header = std::string("ID") + tab + "AI" + tab + "Tab name" + tab + "Address" + tab + "Model" +
                                tab + "Effort";
     CHECK(!shown.first && has(shown.second, header));
     CHECK(has(shown.second, tab + "design review" + tab));
+    CHECK(has(shown.second, "rowan" + tab + "new session" + tab));  // one with no name and no prompt
+    full = "the disk is full";
+    CHECK(call(srv, emma, "nexus_bus_status", obj2("action", "name", "text", "other")).second == "The name was not kept: the disk is full");
+    CHECK(names[world.emma_sid] == "design review");
+    full.clear();
     CHECK(has(shown.second, tab + "not recorded" + tab + "not recorded"));
 
     const std::size_t before_admin = world.messages();

@@ -15,6 +15,8 @@
 #include "app/engine/prompt_file.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/friend_facts.h"
+#include "app/engine/friend_turns.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
@@ -25,6 +27,7 @@
 #include "app/engine/client_channel.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
+#include "app/engine/job_sweeps.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/git_grant.h"
 #include "app/engine/project_shell.h"
@@ -446,6 +449,8 @@ public:
     // The person's /update: `ask` marks every harness due, for the next driver of each to check (v1 Hub::
     // onHarnessUpdate). With none set, /update says that this server updates no harness.
     void on_harness_update(std::function<store::Status()> ask) { harness_update_ = std::move(ask); }
+    // nexus_bus_status who, as `caller` reads it: asked is "", "live", "offline" or an AI's name (engine_friends.cpp).
+    [[nodiscard]] std::string who(const std::string& caller, const std::string& asked);
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -533,7 +538,8 @@ public:
     };
     // How much longer than its own time a nexus_child_batch wait may stay open: past it the engine ends the call.
     static constexpr std::uint64_t kBatchWaitMarginMs = 5000;
-    void set_child_batch_hooks(ChildBatchHooks hooks);
+    void set_child_batch_hooks(ChildBatchHooks hooks);  // before open; else a Grok session's own batch answers
+    ChildBatchHooks grok_batch_hooks();
     bool complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result);
     [[nodiscard]] std::size_t pending_batch_wait_count() const;
 
@@ -553,6 +559,8 @@ public:
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> async_connection_session(
         std::uint64_t connection_id) const;
     void on_async_connection_closed(std::uint64_t connection_id);
+    // The sweeps of the AIs' nexus_ssh jobs, or null before open.
+    [[nodiscard]] JobSweeps* job_sweeps() noexcept { return job_sweeps_.get(); }
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);
     std::size_t check_async_deadlines();
@@ -683,6 +691,16 @@ private:
     drivers::Status close_session(const std::string& sid);
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
+    // admin_mend.cpp: nexus_bus_status start and restart. The answer is said at once, the act done by the next pass.
+    struct AdminAsk {
+        bool restart = false;
+        std::string by, name;
+    };
+    std::vector<std::string> open_sessions_of(const std::string& name) const;
+    broker::DutyAnswer ask_admin_start(const std::string& by, const std::string& name);
+    broker::DutyAnswer ask_admin_restart(const std::string& by, const std::string& name);
+    void serve_admin_asks(std::uint64_t now_ms);
+    std::vector<AdminAsk> admin_asks_;
     // limit_moves.cpp: what each session that a limit stopped goes on on. False: there is nothing for it.
     void settle_limits(std::uint64_t now_ms);
     bool go_to_account(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms);
@@ -767,6 +785,9 @@ private:
     [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
     // engine_status.cpp: what the running server tells its own tools of itself.
     void fill_caller_from_server(broker::CallerContext& caller) const;
+    // What an AI declared, its other conversations than `session`, and the person's prompts that wait for it (v1
+    // src/sync/hub.cpp:6146-6182, 6120-6143).
+    void fill_ledger(const std::string& ai, std::uint64_t session, broker::LedgerView& view) const;
     void configure_house(broker::BrokerConfig& config) const;
     std::size_t pass_house(std::uint64_t now_ms);
     void tell_house_turn_ended(const drivers::SessionSnapshot& snap);
@@ -801,6 +822,18 @@ private:
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
     std::unique_ptr<StoredOwnedWork> stored_owned_work_;  // nexus_own over owned_ledger_
+    std::unique_ptr<JobSweeps> job_sweeps_;               // the nexus_ssh jobs on it (app/engine/job_sweeps.h)
+    AsyncConnectionTag sweep_conn_;
+    [[nodiscard]] broker::CallerContext seat_caller(const std::string& ai) const;
+    void open_job_sweeps();
+    // Whether the person's prompt `row` waits for what the machines say of its AI's jobs (JobSweeps::turn_waits), and with
+    // it what the person sent its session after it. `held`: the sessions this pass of the outbox found waiting.
+    bool prompt_waits_for_jobs(const sync::PromptOutboxRecord& row, std::set<std::string>& held);
+    // What an AI declared goes with the person's stop, its nexus_ssh jobs' too, which run on (v1 hub.cpp blankSlate). What
+    // nexus declared for it (OwnedEntry::origin) goes when that work ends.
+    void drop_declarations(const std::string& ai);
+    // Ends the asks in flight (an upgrade does not wait for them); they start again a minute after the last try.
+    void pause_job_sweeps();
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;
@@ -841,6 +874,13 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::function<store::Status()> harness_update_;
     std::map<std::string, std::string> pronouns_;      // by AI, from its startup definition; for /info
+    std::unique_ptr<FriendFacts> friend_facts_;
+    bool friends_seeded_ = false;  // every session was looked at once: the poll takes a few at a tick
+    std::unique_ptr<FriendTurns> friend_turns_;
+    void open_muted();
+    void open_friend_facts(const migration::V1Registry& registry, const std::vector<RosterAiSettings>& settings);
+    void see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms);
+    bool read_friends(std::uint64_t now_ms);  // true when a reading was due
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;

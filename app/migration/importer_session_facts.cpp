@@ -1,5 +1,6 @@
 // The session facts kind (row 5.3): what v1 keeps of a session or an AI that v2 has nothing to read yet, kept in the v2
-// store (importer.h kV1SessionFactsKind, kV1NotesOffKind) so that it outlives v1's directory. v2 acts on none of it.
+// store (importer.h kV1SessionFactsKind, kV1NotesOffKind) so that it outlives v1's directory. v2 acts on none of it. With
+// them goes the name the person gave a session, which v2 does read.
 //
 // Where v1 keeps it (v1.0.80): the session's info in its store (src/store/store.h Info: goal, goal_next_ms, harness_name,
 // prompt_name, archived_ms, auto_account, clean) and the unfinished turn of its goal (Driver: goal_turn, continuation_prompt),
@@ -21,6 +22,7 @@ namespace nexus::app::migration {
 namespace {
 
 constexpr std::string_view kKind = "session_facts";
+constexpr const char* kV2SessionNameKind = "session_name";
 const store::SchemaVersion kSchema{1, 0, 1};
 
 class SessionFactsKind final : public ImportKind {
@@ -35,6 +37,9 @@ public:
         std::size_t names = 0, archived = 0, automatic = 0, clean = 0;
         for (const auto& [id, s] : store.sessions) {
             const V1SessionInfo& i = s.info;
+            // The person's /name, as v2's own keeps it (app/sync/prompt_outbox.h kKindSessionName): the session menu and
+            // nexus_bus_status show sessions read it.
+            if (!i.name.empty()) puts_.push_back(V2Put{kV2SessionNameKind, std::to_string(id), i.name, store::SchemaVersion{}});
             const bool goal_turn = s.driver.goal_turn && !s.driver.continuation_prompt.empty();
             const bool named = !i.harness_name.empty() || !i.prompt_name.empty();
             if (i.goal.empty() && !goal_turn && !named && i.archived_ms == 0 && !i.auto_account && !i.clean) continue;

@@ -9,6 +9,7 @@
 #include "app/engine/opening_notice.h"
 #include "app/window/draft_edit.h"
 #include "app/engine/outbound_tools.h"
+#include "app/engine/image_fitter.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/json.h"
 #include "app/broker/project_shell.h"
@@ -2433,6 +2434,14 @@ Status UnifiedServerEngine::open_components(
     drivers_->set_limit_chooser(true);
     look_at_import_hold(true);
     drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
+    drivers_->set_return_summary(
+        [this](const std::string& sid) {
+            const auto id = numeric_session_id(sid);
+            return bus_ && id != 0 ? bus_->return_summary(id) : std::string();
+        },
+        [this](const std::string& sid, const std::string& given) {
+            if (const auto id = numeric_session_id(sid); bus_ && id != 0) (void)bus_->return_summary_given(id, given);
+        });
     drivers_->set_live_session([this](const std::string& sid) {
         if (!bus_) return true;
         if (sid.empty() || sid.front() == '0') return true;
@@ -2523,6 +2532,14 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
+        std::set<std::string> added;
+        for (const std::string& ai_name : roster_ais_) {
+            const bus::AiEndpoint* known = bus::find_ai(before_roster, ai_name);
+            if (!before_roster.ais.empty() && (known == nullptr || known->removed)) added.insert(ai_name);
+        }
+        bus_->new_at_start(std::move(added));
+        open_muted();
         for (const std::string& ai_name : roster_ais_) {
             { auto _s = bus_->add_ai(ai_name); (void)_s; }
             if (!has_live(ai_name)) {
@@ -2585,6 +2602,7 @@ Status UnifiedServerEngine::open_components(
         std::fprintf(stderr, "nexus engine: could not keep imported session names\n");
     }
     {
+        open_friend_facts(loaded.registry, loaded.settings);
         AiFactsConfig facts;
         facts.registry = std::move(loaded.registry);
         facts.binaries = binaries;
@@ -2758,18 +2776,27 @@ Status UnifiedServerEngine::open_components(
         }
         return out;
     };
-    // A secret a call names for a play (nexus_fleet secrets): where nexus_secrets exec finds it, the server's seat and then
-    // the calling AI's own, and never an account's sign-in.
-    bcfg.directory.handed_secret = [this](const broker::CallerContext& caller, std::string_view name, std::string& out) {
+    // Where nexus_secrets exec and a play find a secret: the calling AI's own seat, then the server's. For the admin that is
+    // v1's order (tools/secrets/store_exec.go): its store's values are in the admin's seat, where the import puts them
+    // (app/migration/importer_secrets.cpp). An own seat that cannot be read is an error, not a seat without the name.
+    const auto own_then_server = [this](const std::string& ai, std::string_view name, vault::SecretBytes& out) {
+        vault::PqIdentity own;
+        auto st = vault_->load_local_identity(ai, own);
+        if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
+        if (st.code == vault::ErrorCode::secret_not_found || st.code == vault::ErrorCode::unknown_seat) {
+            st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+        }
+        return st;
+    };
+    bcfg.directory.own_secret_names = [this](const broker::CallerContext& caller, std::vector<std::string>& names) {
+        return secrets_ && secrets_->own_names(caller.ai_name, caller.account, names);
+    };
+    // A secret a call names for a play (nexus_fleet secrets), and never an account's sign-in.
+    bcfg.directory.handed_secret = [this, own_then_server](const broker::CallerContext& caller, std::string_view name,
+                                                           std::string& out) {
         if (!vault_ || vault::reserved_secret_name(name)) return false;
         vault::SecretBytes value;
-        auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, value);
-        if (st.code == vault::ErrorCode::secret_not_found) {
-            vault::PqIdentity own;
-            st = vault_->load_local_identity(caller.ai_name, own);
-            if (st.ok()) st = vault_->unwrap_secret(caller.ai_name, caller.ai_name, name, own, value);
-        }
-        if (!st.ok()) return false;
+        if (!own_then_server(caller.ai_name, name, value).ok()) return false;
         out = std::string(value.view_utf8());
         return true;
     };
@@ -2904,6 +2931,8 @@ Status UnifiedServerEngine::open_components(
         async_jobs_ = created_jobs;
     }
     default_async_conn_ = created_jobs->open_connection(0);
+    drivers_->set_image_fitter(make_image_fitter(created_jobs, host_image_fitter_config(*platform_wall_ptr, cfg_.state_dir),
+                                                 [this] { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; }));
     active_async_conn_ = default_async_conn_;
     open_sign_ins(binaries, platform_wall_ptr, engine_env_for_drivers(cfg_.driver_env_override));
 
@@ -3082,6 +3111,11 @@ Status UnifiedServerEngine::open_components(
             const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
             return seat.has_value() && seat->rw_roots.size() > 1u ? seat->rw_roots[1] + "/cairns" : std::string();
         };
+        bcfg.directory.resolve_harness_temp_dirs = [seat_lookup_fn, this](const broker::CallerContext& caller) {
+            const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+            const auto* snap = seat.has_value() && drivers_ != nullptr ? drivers_->session(seat->session_id) : nullptr;
+            return snap == nullptr ? std::vector<std::string>{} : harness_shell_temp_dirs(snap->config.harness, seat->account_home);
+        };
         bcfg.directory.resolve_ai_kept_out = [seat_lookup_fn, this](const broker::CallerContext& caller) {
             std::vector<std::string> kept;
             if (const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_); seat.has_value()) {
@@ -3142,6 +3176,7 @@ Status UnifiedServerEngine::open_components(
         bcfg.project_shell = project_shell_.get();
     }
 
+    if (!child_batch_hooks_.visible) set_child_batch_hooks(grok_batch_hooks());
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
     };
@@ -3270,29 +3305,23 @@ Status UnifiedServerEngine::open_components(
 
     // Row 1.12: nexus_ssh and nexus_github run through the walled runner, as the caller's seat, off the loop. The
     // GitHub token comes from the server seat's vault and reaches gh only through the runner (broker_walled_run.h).
-    bcfg.broker_run = [this](const broker::CallerContext& caller, const broker::BrokerRunPlan& plan,
-                             broker::BrokerRunDone done, std::string& why) -> bool {
+    bcfg.broker_run = [this, own_then_server](const broker::CallerContext& caller, const broker::BrokerRunPlan& plan,
+                                              broker::BrokerRunDone done, std::string& why) -> bool {
         if (!walled_runner_) {
             why = "walled runner not open";
             return false;
         }
-        // nexus_secrets exec, as v1's (tools/secrets/store_exec.go): the login's store, which is the server's seat here, then
-        // the calling AI's own vault, never another's.
+        // nexus_secrets exec: the calling AI's own seat, then the server's, never another AI's.
         const bool exec = plan.tool == "nexus_secrets";
-        const BrokerSecretLookup lookup = [this, exec, ai = caller.ai_name](std::string_view name, vault::SecretBytes& out,
-                                                                            std::string& lwhy) {
+        const BrokerSecretLookup lookup = [this, exec, own_then_server, ai = caller.ai_name](
+                                              std::string_view name, vault::SecretBytes& out, std::string& lwhy) {
             if (!vault_) return false;
             // Whichever seat holds one: v1's cutover left them with the AI that has the account (handover.cpp).
             if (exec && vault::reserved_secret_name(name)) {
                 lwhy = "a name beginning ACCT_ is an account's sign-in and one beginning ID_ an AI's own key, which no command is given";
                 return false;
             }
-            auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
-            if (exec && st.code == vault::ErrorCode::secret_not_found) {
-                vault::PqIdentity own;
-                st = vault_->load_local_identity(ai, own);
-                if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
-            }
+            const auto st = exec ? own_then_server(ai, name, out) : vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
             if (!st.ok()) lwhy = st.message;
             return st.ok();
         };
@@ -3444,14 +3473,26 @@ Status UnifiedServerEngine::open_components(
         if (snap == nullptr) return std::nullopt;
         return std::make_pair(snap->config.model, snap->config.effort);
     };
-    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
+    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings,
+        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
+    duty->set_ledger_fill([this](const std::string& ai, std::uint64_t session, broker::LedgerView& view) {
+        fill_ledger(ai, session, view);
+    });
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);
-    // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
-    // restart_driver, which do not keep the person's stop as v1's adminRestart does.
     session_tools_ = std::make_unique<broker::BusSessionTools>(
-        *bus_, tab_settings, broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
+        *bus_, tab_settings,
+        broker::BusSessionTools::Names{
+            [this](std::uint64_t session, const std::string& name) {
+                const auto kept = store_->transact([&](store::Transaction& tx) {
+                    return tx.put(sync::kKindSessionName, std::to_string(session), str_to_bytes(name));
+                });
+                return kept.is_ok() ? std::string() : kept.message();
+            },
+            [this](std::uint64_t session) { return sync::read_session_name(*store_, std::to_string(session)); }},
+        [this](const broker::CallerContext& caller, const std::string& name) { return ask_admin_start(caller.ai_name, name); },
+        [this](const broker::CallerContext& caller, const std::string& name) { return ask_admin_restart(caller.ai_name, name); });
     bcfg.session_tools = session_tools_.get();
     bcfg.async_nova_bridge = [this](const broker::CallerContext& caller,
                                     const std::string& tool_name,
@@ -3610,6 +3651,7 @@ Status UnifiedServerEngine::open_components(
     };
 
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
+    open_job_sweeps();
 
     if (const auto first = store_->first_snapshot(); !first.is_ok())
         std::fprintf(stderr, "nexus-server: the store's first snapshot was not taken: %s\n", first.message().c_str());
@@ -4296,6 +4338,7 @@ void UnifiedServerEngine::close() {
     secrets_.reset();
     terminals_.reset();     // ends every shell
     sign_ins_.reset();
+    job_sweeps_.reset();
     broker_.reset();
     ui_layer_host_.reset();
     session_tools_.reset();
@@ -4305,6 +4348,10 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    if (drivers_) drivers_->set_turn_rider({});
+    friend_turns_.reset();
+    friend_facts_.reset();
+    friends_seeded_ = false;
     ai_facts_.reset();
     attention_.reset();
     picker_facts_.reset();
@@ -4885,6 +4932,12 @@ std::string UnifiedServerEngine::session_name_answer(const std::string& sid) con
     return "**Name**\n" + name;
 }
 
+// Whether the AI has answered in the conversation as it is now.
+static bool has_answer(const drivers::SessionSnapshot& snap) {
+    using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
+    return std::any_of(snap.transcript.rbegin(), snap.transcript.rend(), [](const auto& item) { return item.kind == Kind::AiText; });
+}
+
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
         if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
@@ -4895,6 +4948,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         recover_prompts_ = false;
         prompts_from_before_ = false;
     }
+    std::set<std::string> wait_for_jobs;
     // The claim commits before any driver I/O. A failed completion must be
     // reconciled as uncertain before any later command can run.
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
@@ -4962,6 +5016,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             drivers_->person_gives({}, {});
             if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
+            // Before the calls under way end: a nexus_ssh job one of them had started is on the ledger after it, as v1.
+            if (stop_or_restart && !seat_name.empty()) drop_declarations(seat_name);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {
@@ -4997,13 +5053,14 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         return result;
     }, [this](const auto& row, const auto& result) {
         return row.action.empty() ? record_prompt_result(row, &result) : record_action_result(row, result);
-    }, nullptr, [this](const auto& row) {
+    }, nullptr, [this, &wait_for_jobs](const auto& row) {
         // Its AI is set aside, which is unknown and not removed: what the person sent it waits for the entry to be mended.
-        if (!roster_incomplete_) return false;
+        if (!roster_incomplete_) return prompt_waits_for_jobs(row, wait_for_jobs);
         const auto* session = drivers_->session(row.session_id);
         // An act on a session that is not here (one to be loaded) says itself whether it can be done.
         if (session == nullptr) return row.action.empty();
-        return std::find(roster_ais_.begin(), roster_ais_.end(), session->config.ai_name) == roster_ais_.end();
+        return std::find(roster_ais_.begin(), roster_ais_.end(), session->config.ai_name) == roster_ais_.end() ||
+               prompt_waits_for_jobs(row, wait_for_jobs);
     });
     if (!drained.is_ok()) recover_prompts_ = true;
     return drained;
@@ -5432,6 +5489,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
+        serve_admin_asks(now_ms);
         const auto local_routes = window_prompt_routes();
         // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
         // server.cpp:124); a test's clock is both.
@@ -5505,6 +5563,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (bus_sid == 0) return;
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                see_friend(*snap, bus_sid, now_ms);
                 if (shown && attention_) {
                     attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
                 }
@@ -5516,10 +5575,14 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 dstate.turn_open = snap->open_turn != 0;
                 dstate.not_ready = drivers_->driver_not_ready(sid_str);
                 dstate.active_children = snap->child_count;
+                dstate.person_queued = static_cast<std::size_t>(std::count_if(
+                    snap->queue.begin(), snap->queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; }));
+                dstate.replied = has_answer(*snap);
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
                 }
                 if (prior_open_turn != 0 && snap->open_turn == 0) tell_house_turn_ended(*snap);
+                if (job_sweeps_) job_sweeps_->turn_seen(snap->config.ai_name, sid_str, snap->open_turn, snap->next_turn);
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 // A restart that has become ready: the bus's stop becomes its hold for the person (AppRestart.tla TickHold).
                 if (snap->await_person && !snap->stopped_by_person && !snap->closed &&
@@ -5552,14 +5615,18 @@ std::size_t UnifiedServerEngine::tick_bus() {
         feed_driver_holds(*bus_, *drivers_, now_ms);
     }
     if (drivers_) tick_claude_renewals(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+    if (job_sweeps_) job_sweeps_->tick();
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     announce_store_log_damage();
     progressed += pump_seat_endpoints();
     progressed += pass_house(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+    const bool friends_read = read_friends(engine_now_ms());
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
+    // After the mail: what waits for an AI anyway opens its turn, and its friends' news rides on that one.
+    if (friends_read) progressed += friend_turns_->wake(roster_ais_.size() + drivers_->session_ids().size());
     return progressed;
 }
 
@@ -6123,6 +6190,51 @@ void UnifiedServerEngine::set_async_mcp_tool_planner(AsyncMcpToolPlanner planner
     async_mcp_planner_ = std::move(planner);
 }
 
+UnifiedServerEngine::ChildBatchHooks UnifiedServerEngine::grok_batch_hooks() {
+    // The batch of the session a call came from, and only its own AI's.
+    const auto batch_of = [this](const broker::CallerContext& caller) -> drivers::grok_batch::GrokBatchRunner* {
+        const auto* snap = drivers_ ? drivers_->session(caller.session_id) : nullptr;
+        if (snap == nullptr || snap->config.ai_name != caller.ai_name || caller.is_child) return nullptr;
+        return drivers_->grok_batch_runner(caller.session_id);
+    };
+    const auto args_of = [](const broker::JsonValue& args) {
+        drivers::JsonValue out;
+        (void)drivers::parse_json(broker::dump_json(args), out);
+        return out;
+    };
+    const auto result_of = [](const broker::CallerContext& caller, const broker::JsonValue& args,
+                              const drivers::grok_batch::ToolResult& said) {
+        broker::BrokerInfraResult r;
+        r.ok = !said.is_error;
+        r.text = said.text;
+        r.capability = "child.batch";
+        args.get_string("action", r.action);
+        if (!args.get_string("task_id", r.target)) args.get_string("batch_id", r.target);
+        r.domain = caller.access_domain();
+        return r;
+    };
+    ChildBatchHooks hooks;
+    hooks.visible = [batch_of](const broker::CallerContext& caller) { return batch_of(caller) != nullptr; };
+    hooks.tool = [=](const broker::CallerContext& caller, const broker::JsonValue& args) -> std::optional<broker::BrokerInfraResult> {
+        auto* batch = batch_of(caller);
+        if (batch == nullptr) return std::nullopt;
+        const auto said = batch->handle_tool(args_of(args));
+        return said ? std::optional(result_of(caller, args, *said)) : std::nullopt;
+    };
+    hooks.wait = [=](const broker::CallerContext& caller, const broker::JsonValue& args, std::uint64_t job,
+                           AsyncJobSpec::CancelFn&) {
+        auto* batch = batch_of(caller);
+        if (batch == nullptr) return false;
+        // A wait its caller has left still ends at its deadline here, to nobody.
+        auto done = [this, result_of, caller, args, job](const drivers::grok_batch::ToolResult& said) {
+            (void)complete_child_batch_wait(job, result_of(caller, args, said));
+        };
+        if (const auto said = batch->handle_tool_with_reply(args_of(args), done)) done(*said);
+        return true;
+    };
+    return hooks;
+}
+
 void UnifiedServerEngine::set_child_batch_hooks(ChildBatchHooks hooks) {
     child_batch_hooks_ = std::move(hooks);
 }
@@ -6336,6 +6448,112 @@ void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
     std::lock_guard<std::mutex> lock(async_conn_child_mu_);
     async_conn_child_.erase(connection_id);
+}
+
+bool UnifiedServerEngine::prompt_waits_for_jobs(const sync::PromptOutboxRecord& row, std::set<std::string>& held) {
+    const auto* session = drivers_ ? drivers_->session(row.session_id) : nullptr;
+    if (session == nullptr || !job_sweeps_) return false;
+    const auto route = row.action.empty() ? route_slash_command(starlark_.get(), row.prompt) : std::optional<SlashRoute>{};
+    if (held.count(row.session_id) != 0) {
+        // In their order: a stop or a close waits for nothing, so what it is behind goes at the next pass, and then it.
+        if (row.action == sync::kCmdSessionStop || row.action == sync::kCmdSessionClose ||
+            (route && (route->op == "stop" || route->op == "restart"))) {
+            job_sweeps_->stop_waiting(row.session_id);
+        }
+        return true;
+    }
+    if (!route || route->op != "prompt" || session->open_turn != 0) return false;
+    const auto id = numeric_session_id(row.session_id);
+    if (id == 0 || bus_->return_summary(id).empty() || !job_sweeps_->turn_waits(session->config.ai_name, row.session_id)) return false;
+    held.insert(row.session_id);
+    return true;
+}
+
+void UnifiedServerEngine::drop_declarations(const std::string& ai) {
+    for (const jobs::OwnedEntry& e : owned_ledger_->list(ai)) {
+        if (!e.origin.empty()) continue;
+        if (const Status st = owned_ledger_->release(ai, e.id); !st.ok()) {
+            std::fprintf(stderr, "nexus engine: %s of %s was not dropped with the stop: %s\n", e.id.c_str(), ai.c_str(), st.what.c_str());
+        }
+    }
+    if (job_sweeps_) job_sweeps_->forget(ai);
+}
+
+broker::CallerContext UnifiedServerEngine::seat_caller(const std::string& ai) const {
+    broker::CallerContext caller;
+    caller.ai_name = ai;
+    caller.owner = roster_owner_;
+    caller.account = seat_account(ai);
+    caller.workspace_org = roster_org_;
+    caller.is_admin = seat_is_admin(ai);
+    caller.session_id = "0";  // This authenticates the seat without an originating tab.
+    return caller;
+}
+
+// The sweeps' own connection: no client's id (they are counted up from 1).
+constexpr std::uint64_t kSweepConnectionId = ~std::uint64_t{0};
+
+void UnifiedServerEngine::open_job_sweeps() {
+    sweep_conn_ = open_async_connection(kSweepConnectionId);
+    job_sweeps_ = std::make_unique<JobSweeps>(
+        *owned_ledger_,
+        [this](const std::string& ai, const std::string& host, const std::string& job, JobSweeps::Answer answer) {
+            const broker::CallerContext caller = seat_caller(ai);
+            if (!broker_ || !caller.is_valid()) return false;
+            struct Restore {
+                AsyncConnectionTag& slot;
+                AsyncConnectionTag prev;
+                ~Restore() { slot = prev; }
+            } restore{active_async_conn_, active_async_conn_};
+            active_async_conn_ = sweep_conn_;
+            return broker_->look_at_ssh_job(caller, host, job, [answer = std::move(answer), job](const broker::CommandOutput* out) {
+                if (out == nullptr || out->timed_out || !out->spawn_error.empty()) {
+                    answer(broker::ssh_job::MachineAnswer{});  // the machine was not reached
+                    return;
+                }
+                answer(broker::ssh_job::read_machine_answer(out->exit_code, out->stdout_text, job));
+            });
+        },
+        [this] { return jobs_clock_->now_seconds(); }, load_ended_ssh_jobs(*store_),
+        [this](const std::string& ai, const std::vector<std::string>& lines) {
+            if (const Status st = save_ended_ssh_jobs(*store_, ai, lines); !st.ok()) {
+                std::fprintf(stderr, "nexus engine: the ended jobs of %s were not kept: %s\n", ai.c_str(), st.what.c_str());
+            }
+        });
+    bus_->set_left_running_fn([this](const std::string& ai) { return job_sweeps_ ? job_sweeps_->lines(ai) : std::vector<std::string>{}; },
+                              [this](const std::string& ai, const std::vector<std::string>& lines) {
+                                  if (job_sweeps_) job_sweeps_->told(ai, lines);
+                              });
+    bus_->set_due_declarations_fn(
+        [this](const std::string& ai) { return stored_owned_work_ ? stored_owned_work_->due(ai) : std::vector<std::string>{}; },
+        [this](const std::string& ai, const std::vector<std::string>& lines) {
+            if (stored_owned_work_) stored_owned_work_->asked(ai, lines);
+        });
+    bus_->set_summary_waits_fn([this](const std::string& ai, std::uint64_t session) {
+        return job_sweeps_ && job_sweeps_->turn_waits(ai, std::to_string(session));
+    });
+    // Every conversation is owed a summary once: the server started again (v1).
+    for (const std::string& sid : drivers_ ? drivers_->session_ids() : std::vector<std::string>{}) {
+        const auto bus_sid = numeric_session_id(sid);
+        const auto* snap = drivers_->session(sid);
+        if (bus_sid == 0 || snap == nullptr) continue;
+        bus::DriverSessionState state;
+        state.restarted_since_last_turn = true;
+        state.replied = has_answer(*snap);
+        bus_->on_driver_state(bus_sid, state);
+    }
+    // What became of each AI's jobs while the server was away: known by its next turn's summary. One the person stopped
+    // starts nothing.
+    for (const std::string& ai : roster_ais_) {
+        if (!bus_->stopped(ai)) job_sweeps_->turn_edge(ai);
+    }
+}
+
+void UnifiedServerEngine::pause_job_sweeps() {
+    if (!job_sweeps_) return;
+    job_sweeps_->pause(60);
+    if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(kSweepConnectionId);
+    sweep_conn_ = open_async_connection(kSweepConnectionId);
 }
 
 void UnifiedServerEngine::stop_ai_async_jobs(std::string_view ai_name) {
@@ -7563,6 +7781,7 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
 
 Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
     out.clear();
+    pause_job_sweeps();
     if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
     return save_handover(out);
 }

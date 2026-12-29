@@ -171,6 +171,23 @@ struct Server {
         a.account = account;
         return eng->secrets()->hub().act("window", a);
     }
+    // The switch alone, with no word to the AI to go on: for what stands between the two drivers and their logins.
+    void move(const std::string& id, const std::string& account) {
+        const auto& now = snap(id).config;
+        drv::DriverSessionManager::AccountChange change;
+        change.next = {account, now.harness, now.binary, home(account), {}, {}, now.limited, now.api_billed};
+        change.pinned = true;
+        const auto moved = eng->drivers().set_account(id, std::move(change), clock.now_ms());
+        CHECK_MSG(moved.is_ok(), moved.message());
+    }
+    // After the person's switch the idle AI goes on by itself (v1 src/server/supervisor.cpp:683-690), in a fresh
+    // conversation that is told what was said.
+    void goes_on(const std::string& id) {
+        run();
+        CHECK_MSG(snap(id).open_turn != 0, "the AI does not go on after the switch");
+        CHECK(host.line_with("Switched to another account. Please continue").find("The person: first-words") != std::string::npos);
+        answer(id);
+    }
     void prompt(const std::string& id, const std::string& words) {
         CHECK(eng->drivers().submit_prompt(id, words, nullptr, false, clock.now_ms()).is_ok());
         run();
@@ -205,13 +222,12 @@ void between_two_of_one_kind() {
 
     CHECK(s.choose(id, "two").empty());
     CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two"));
-    CHECK_MSG(s.host.running() == 1, "the old driver is asked to end: it may be storing a login it renewed");
+    CHECK_MSG(s.host.running() == 2, "the old driver is asked to end, not cut: it may be storing a login it renewed");
+    s.goes_on(id);
     s.prompt(id, "second-words");
     CHECK(s.host.spawned_specs().size() == started + 1);
     CHECK_MSG(s.host.home() == s.home("two"), s.host.home());
-    // A fresh conversation there, told what was said.
     CHECK(s.snap(id).vendor_session_id == "thread-2");
-    CHECK(s.host.line_with("second-words").find("The person: first-words") != std::string::npos);
     s.answer(id);
     s.logins_stay();
 
@@ -351,6 +367,7 @@ void between_kinds() {
     s.answer(id);
     for (const char* account : {"sun", "moon", "two"}) {
         CHECK_MSG(s.choose(id, account).empty(), account);
+        s.goes_on(id);
         s.prompt(id, std::string("words-for-") + account);
         CHECK_MSG(s.snap(id).config.account == account, s.snap(id).config.account);
         CHECK_MSG(s.host.home() == s.home(account), s.host.home());
@@ -371,7 +388,8 @@ void back_before_the_old_driver_has_gone() {
         s.prompt(id, "first-words");
         s.answer(id);
         const std::size_t started = s.host.spawned_specs().size();
-        CHECK(s.choose(id, "two").empty() && s.choose(id, "one").empty());
+        s.move(id, "two");
+        s.move(id, "one");
         CHECK(s.host.running() == 1);
         if (mail) CHECK(s.eng->drivers().start_for_message(id).is_ok());
         else CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
@@ -392,7 +410,7 @@ void the_old_driver_keeps_its_seconds() {
     s.prompt(id, "first-words");
     s.answer(id);
     s.host.ignore_term = true;
-    CHECK(s.choose(id, "two").empty());
+    s.move(id, "two");
     CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
     s.run(5);
     CHECK_MSG(s.host.running() == 2, "the driver of the account before was killed: " + std::to_string(s.host.running()) + " run");
@@ -401,12 +419,13 @@ void the_old_driver_keeps_its_seconds() {
     CHECK(s.host.running() == 1 && s.snap(id).open_turn != 0 && s.snap(id).driver_alive && s.snap(id).durable_live);
     // Another tab of the AI's on the account that was left waits for it too.
     s.answer(id);
-    CHECK(s.choose(id, "one").empty());
+    s.move(id, "one");
     std::uint64_t sid = 0;
     CHECK(s.eng->bus().open_session("bo", sid, {}, "local", true).ok);
     drv::SessionConfig cfg = s.snap(id).config;
     cfg.session_id = std::to_string(sid);
-    CHECK(s.eng->drivers().create_or_update_session(cfg).is_ok() && s.choose(cfg.session_id, "two").empty());
+    CHECK(s.eng->drivers().create_or_update_session(cfg).is_ok());
+    s.move(cfg.session_id, "two");
     const std::size_t started = s.host.spawned_specs().size();
     CHECK(s.eng->drivers().submit_prompt(cfg.session_id, "other-words", nullptr, false, s.clock.now_ms()).is_ok());
     s.run(5);
@@ -423,7 +442,9 @@ void the_persons_prompt_is_the_check() {
     s.prompt(id, "first-words");
     s.answer(id);
     CHECK(drv::CreditsBook::record_out(s.eng->store(), "one", s.clock.now_ms() / 1000 + 86'400).is_ok());
-    CHECK(s.choose(id, "two").empty() && s.choose(id, "one").empty() && s.host.running() == 1);
+    s.move(id, "two");
+    s.move(id, "one");
+    CHECK(s.host.running() == 1);
     CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
     s.run();
     CHECK_MSG(s.host.sent("second-words") == 1, "it waits for the reset");
