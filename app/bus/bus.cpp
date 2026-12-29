@@ -2126,15 +2126,22 @@ Status BusEngine::return_summary_given(std::uint64_t session_id, std::string_vie
     if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
     woke_from_off_.erase(session_id);
     if (const auto dit = drivers_.find(session_id); dit != drivers_.end()) dit->second.restarted_since_last_turn = false;
-    if (const auto* sess = find_session(st, session_id); sess != nullptr && !given.empty() && left_running_fn_) {
+    if (const auto* sess = find_session(st, session_id); sess != nullptr && !given.empty()) {
         // What it named then: a line that came since, while the prompt's own line waited, is still to be told.
-        std::set<std::string>& told = told_running_[session_id];
-        std::vector<std::string> named;
-        for (std::string& line : left_running_fn_(sess->ai_name)) {
-            if (given.find(line) != std::string_view::npos) named.push_back(std::move(line));
+        const auto named_of = [&](std::vector<std::string> lines) {
+            lines.erase(std::remove_if(lines.begin(), lines.end(),
+                                       [&](const std::string& line) { return given.find(line) == std::string_view::npos; }),
+                        lines.end());
+            return lines;
+        };
+        if (left_running_fn_) {
+            const auto named = named_of(left_running_fn_(sess->ai_name));
+            told_running_[session_id].insert(named.begin(), named.end());
+            if (!named.empty() && left_running_told_fn_) left_running_told_fn_(sess->ai_name, named);
         }
-        told.insert(named.begin(), named.end());
-        if (!named.empty() && left_running_told_fn_) left_running_told_fn_(sess->ai_name, named);
+        if (due_declarations_fn_ && due_told_fn_) {
+            if (const auto named = named_of(due_declarations_fn_(sess->ai_name)); !named.empty()) due_told_fn_(sess->ai_name, named);
+        }
     }
     if (st.interrupted_turns.count(session_id) == 0) return Status::Ok();
     return mutate_writable([&](BusState& now) {

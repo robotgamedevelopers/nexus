@@ -1059,7 +1059,7 @@ void test_a_declaration_past_its_time_is_asked_about() {
     give("first");
     bus.on_driver_state(r1, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
     give("second");
-    check(!has("[nexus: since you were last here]"), "nothing to say");
+    check(!has("What changed while you were away"), "nothing to say");
     due = {"own-1 (a run) is past."};
     sink.next_kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
     give("third");
@@ -1070,6 +1070,12 @@ void test_a_declaration_past_its_time_is_asked_about() {
     check(has("[nexus: since you were last here]\nWhat changed while you were away:\n- own-1 (a run) is past.") && due.empty(), "asked");
     give("fourth");
     check(!has("is past."), "once");
+    // The person's own prompt asks it too, and has asked once its turn was given the summary.
+    due = {"own-1 (a run) is past."};
+    const std::string summary = bus.return_summary(r1);
+    check(summary.find("- own-1 (a run) is past.") != std::string::npos && !due.empty(), "in the summary of the person's prompt");
+    check(bus.return_summary_given(r1, "").ok && !due.empty(), "a prompt without it has not asked");
+    check(bus.return_summary_given(r1, summary).ok && due.empty(), "given with it, it has");
 }
 
 void test_duty_availability_and_friend_notes() {

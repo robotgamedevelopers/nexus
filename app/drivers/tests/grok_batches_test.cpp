@@ -218,7 +218,7 @@ void test_the_drivers_end_ends_them_and_results_stay() {
     Rig r;
     r.answers = true;
     (void)r.submit(1);
-    r.poll(3);
+    r.poll(4);  // the session, the effort, the prompt, its answer
     CHECK(r.state("t1") == TaskState::Finished);
     r.answers = false;
     JsonValue more;

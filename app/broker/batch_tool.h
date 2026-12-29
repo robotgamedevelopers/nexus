@@ -13,8 +13,7 @@ inline ToolSpec child_batch_tool_spec() {
     // still advertise maxItems. Only concurrency is limited, so clients must be able to submit a queue.
     ToolSpec spec{
         "nexus_child_batch",
-        "Dispatch and track a flat batch of Grok nexus-worker child sessions (depth 1) with automatic refill, "
-        "per-child status, preserved results, and cancel.",
+        "Run independent Grok workers in parallel with automatic refill, results and cancel.",
         {},
     };
     constexpr auto schema = R"({

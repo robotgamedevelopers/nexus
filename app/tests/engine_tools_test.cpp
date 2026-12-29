@@ -689,6 +689,12 @@ bool says_and_takes_v1s(const broker::JsonValue& tool, const broker::JsonValue* 
     }
     std::string shape = broker::dump_json(*v1->find("inputSchema"));  // v1's served.py fills {default} in
     if (const auto at = shape.find("{default}"); at != std::string::npos) shape.replace(at, 9, "10800");
+    if (name == "nexus_child_batch") {  // v2 takes a submit of any length (v1 #2128)
+        const std::string most = "\"maxItems\":256,";
+        const auto at = shape.find(most);
+        if (at == std::string::npos) return false;
+        shape.erase(at, most.size());
+    }
     // nexus_ssh's vaultJob and secret come with their handler (row 5.4).
     return said == was && (name == "nexus_ssh" || broker::dump_json(*tool.find("inputSchema")) == shape);
 }
@@ -725,7 +731,7 @@ void test_each_harness_is_offered_v1s_tools() {
         const auto started = eng.drivers().start_driver(s.session_id);
         if (!started.is_ok()) std::fprintf(stderr, "%s did not start: %s\n", name.c_str(), started.message().c_str());
         CHECK(started.is_ok());
-        const std::string said = eng.seat_endpoints()->send_virtual_request("71", false, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+        const std::string said = eng.seat_endpoints()->send_virtual_request("71", false, R"({"jsonrpc":"2.0","id":9001,"method":"tools/list"})");
         broker::JsonValue list;
         CHECK(broker::parse_json(said, list, why, false, 4u << 20));
         std::set<std::string> offered;
@@ -743,12 +749,12 @@ void test_each_harness_is_offered_v1s_tools() {
         if (harness == H::Grok) {
             // Its batch, from the tool call to a worker and back (v1 driver.py grok_batch).
             CHECK(has(rig.call(eng, 71, "nexus_child_batch", {{"action", "status"}}), "Tasks: none"));
-            const std::string submit = R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"submit","tasks":[{"id":"one","prompt":"work"}]}}})";
+            const std::string submit = R"({"jsonrpc":"2.0","id":9002,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"submit","tasks":[{"id":"one","prompt":"work"}]}}})";
             CHECK(has(text_of(eng.seat_endpoints()->send_virtual_request("71", false, submit)), "1 accepted, 0 refused"));
             CHECK(rig.host.spawned_specs().size() == 2);
             CHECK(has(rig.call(eng, 71, "nexus_health", {}), "\nGrok batch: depth 1; batch 1/1024 active"));
             CHECK(has(rig.call(eng, 71, "nexus_board", {{"action", "board"}}), "No board action ran. Use nexus_project__nexus_bus_status"));
-            CHECK(!has(eng.seat_endpoints()->send_virtual_request("71", true, R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"),
+            CHECK(!has(eng.seat_endpoints()->send_virtual_request("71", true, R"({"jsonrpc":"2.0","id":9003,"method":"tools/list"})"),
                        "nexus_child_batch"));  // depth 1: a worker is not offered it
         }
         std::set<std::string> v1;
