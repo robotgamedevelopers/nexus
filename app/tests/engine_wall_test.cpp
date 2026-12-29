@@ -11,6 +11,7 @@
 #include "app/engine/engine.h"
 #include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
+#include "app/drivers/rooms.h"
 
 #include <algorithm>
 #include <chrono>
@@ -2373,6 +2374,10 @@ done
                         drv::HarnessLaunchOptions lo;
                         lo.harness = h;
                         lo.wall.read_dirs = lcfg.read_dirs;
+                        // Where its driver starts: the harness's private room, or the project.
+                        lo.wall.cwd = drv::driver_working_dir(h, lcfg.account_home, lcfg.project_dir);
+                        fs::create_directories(lo.wall.cwd, ec);
+                        ::chmod(lo.wall.cwd.c_str(), 0700);
                         std::vector<std::string> largv = {g_self_exe, "--listen-probe", std::to_string(held_port)};
                         std::map<std::string, std::string> lenv = {{"PATH", "/usr/bin:/bin"}};
                         std::vector<int> lfds;

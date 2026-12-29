@@ -760,18 +760,22 @@ void restart(const std::string& root) {
     require(stage().empty(), "and left nothing");
 }
 
-// A closed tab's hold, kept in the store: the next server asks nobody to sign its account in. An open one's it does.
+// The login of a tab that was closed in the middle of its turn is refused: nobody is asked to sign its account in. An open
+// tab's is asked for.
 void a_closed_tab_asks_for_nobody(const std::string& root) {
     for (const bool closed : {true, false}) {
         Rig r("engine-sign-in-closed", "codex", "exit 1", root);
-        r.refuse();
-        if (closed) require(r.server->bus().archive_session(std::stoull(r.session("alpha").config.session_id)).ok, "it is closed");
-        r.desktop.reset();
-        r.server->close();
-        r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
-        require(r.server->open().ok(), "the next server");
-        require(r.session("alpha").sign_in_held, "its hold is stored");
-        r.desktop = std::make_unique<Desktop>(*r.server, r.config);
+        const std::string sid = r.session("alpha").config.session_id;
+        std::uint64_t turn = 0;
+        require(r.server->drivers().submit_prompt(sid, "first", &turn, false, r.clock.now_ms()).is_ok() && turn != 0, "a turn");
+        if (closed) require(r.server->bus().archive_session(std::stoull(sid)).ok, "it is closed");
+        drivers::proto::Error e;
+        e.turn = turn;
+        e.code = drivers::proto::ErrorCode::NoCredential;
+        e.cause = "sign in required";
+        r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(e));
+        (void)r.server->drivers().poll_session(sid, 0, r.clock.now_ms());
+        r.until([&] { return r.session("alpha").sign_in_held; }, "the hold");
         for (int i = 0; i < 40; ++i) r.desktop->pump(1);
         require(r.server->secrets()->hub().sign_ins().live("acct-one") == !closed, closed ? "nobody is asked" : "the person is asked");
     }
