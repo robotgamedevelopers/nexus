@@ -2251,6 +2251,99 @@ void test_claude_steer_emits_stream_json() {
         CHECK(sent.back().find(stop ? "fresh after stop" : "untaken-second-result-steer") != std::string::npos);
     }
 
+    // Two steers about one boundary: the turn's own result at 2000 leaves A queued, and B is written at 2100, before
+    // nexus reads that A has started (2200). A runs on in this turn (claude-2.1.322-steer-boundary.jsonl, lines 26-37:
+    // started, its request, its result, completed), so A is done once however long it takes, its result ends no turn
+    // while B still has its time, and B's time counts from that result.
+    enum class Then { BRuns, BTooLate, SecondResult };
+    for (const bool completed_first : {false, true}) {   // as the fold fixture has it, lines 37-38
+        for (const bool start_seen : {true, false}) {
+            for (const Then then : {Then::BRuns, Then::BTooLate, Then::SecondResult}) {
+                if (completed_first && !start_seen) continue;
+                st::MemFs mem;
+                std::unique_ptr<st::Store> store;
+                CHECK(st::Store::open(mem, "/srv/claude-two-steers", st::OpenOptions{}, store).is_ok());
+                MockProcessHost host;
+                std::vector<std::string> sent;
+                host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+                    sent.emplace_back(line);
+                    return {};
+                });
+                std::unique_ptr<DriverSessionManager> mgr;
+                CHECK(open_test_mgr(*store, host, "g-cl-two", "/srv/claude-two-steers", mgr, {}, 1000).is_ok());
+                SessionConfig sc;
+                sc.session_id = "s-two";
+                sc.ai_name = "emma";
+                sc.harness = Harness::Claude;
+                sc.binary = "/bin/claude";
+                CHECK(mgr->create_or_update_session(sc).is_ok());
+                CHECK(mgr->submit_prompt("s-two", "initial prompt", nullptr, false).is_ok());
+                const auto times = [&](const char* words) {
+                    std::size_t n = 0;
+                    for (const auto& line : sent) n += line.find(words) != std::string::npos ? 1u : 0u;
+                    return n;
+                };
+                const auto uuid_of_last = [&] {
+                    JsonValue doc;
+                    CHECK(parse_json(sent.back(), doc).is_ok());
+                    return doc.get_str("uuid").value_or("");
+                };
+                const auto life = [&](const std::string& uuid, const char* state) {
+                    host.enqueue_stdout_all(R"({"type":"command_lifecycle","state":")" + std::string(state) +
+                                            R"(","command_uuid":")" + uuid + R"("})");
+                };
+                const auto result = [&](const std::string& uuid) {
+                    host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"r")" +
+                                            (uuid.empty() ? std::string() : R"(,"user_message_uuids":[")" + uuid + R"("])") + "}");
+                };
+                const auto poll = [&](std::uint64_t now) { CHECK(mgr->poll_session("s-two", 0, now).is_ok()); };
+                const auto turn = [&] { return mgr->session("s-two")->open_turn; };
+
+                CHECK(mgr->steer_open_turn("s-two", "steer-A", true, nullptr, 1500).is_ok());
+                const std::string a = uuid_of_last();
+                life(a, "queued");
+                result("");
+                poll(2000);
+                CHECK(turn() == 1);
+                if (start_seen) life(a, "started");     // on its way when B is written
+                CHECK(mgr->steer_open_turn("s-two", "steer-B", true, nullptr, 2100).is_ok());
+                const std::string b = uuid_of_last();
+                CHECK(!a.empty() && !b.empty() && a != b);
+                life(b, "queued");
+                poll(2200);
+                std::uint64_t end = 10000;
+                if (start_seen) {
+                    CHECK(mgr->session("s-two")->delivered_steers.size() == 1);
+                    for (const std::uint64_t now : {16999ULL, 17001ULL, 22000ULL, 60000ULL}) {
+                        poll(now);
+                        CHECK(turn() == 1 && times("steer-A") == 1 && times("steer-B") == 1);
+                    }
+                    end = 61000;
+                }
+                if (completed_first) life(a, "completed");
+                result(a);
+                if (!completed_first) life(a, "completed");
+                poll(end);
+                CHECK(turn() == 1 && times("steer-A") == 1 && times("steer-B") == 1);
+                poll(end + HarnessAdapter::kClaudeSteerAckTimeoutMs - 1);
+                CHECK(turn() == 1 && times("steer-B") == 1);
+                if (then == Then::BRuns) {
+                    life(b, "started");
+                    result(b);
+                    life(b, "completed");
+                    poll(end + HarnessAdapter::kClaudeSteerAckTimeoutMs - 1);
+                    CHECK(turn() == 0 && times("steer-B") == 1);
+                } else {
+                    // Claude took B in neither way: it goes back alone, once, as the next turn's prompt.
+                    if (then == Then::SecondResult) result("");
+                    poll(end + HarnessAdapter::kClaudeSteerAckTimeoutMs - (then == Then::SecondResult ? 1 : 0));
+                    CHECK(turn() == 2 && times("steer-B") == 2);
+                }
+                CHECK(times("steer-A") == 1 && mgr->session("s-two")->queue.empty());
+            }
+        }
+    }
+
     std::printf("  PASS test_claude_steer_emits_stream_json\n");
 }
 

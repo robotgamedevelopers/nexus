@@ -4,9 +4,9 @@
 // The model of the account is models/AppSessionAccount.tla, bound by tests/session_account_walk.cpp.
 //
 //   - A running turn is never cut for a change of account, and what it says of its account's credits is said of the
-//     account it runs on: the choice waits (SessionSnapshot::next_account, stored) until no turn is open and no child
-//     agent runs, then the driver is ended and the next starts on the chosen account. A limit ends the wait for a child
-//     agent: on an account that is out, neither it nor the session can go on.
+//     account it runs on: the choice waits (SessionSnapshot::next_account, stored) until no turn is open, then the driver
+//     is ended and the next starts on the chosen account. Child agents that still run end with it, and the AI is told (v1
+//     supervisor.cpp:2578-2596 retire, 1846-1860 exited): no turn after the choice runs on the account that was left.
 //   - Limits, a sign-in hold and the red they left were the old account's, and go with it.
 //   - A harness's conversation is the account's that began it (v1 supervisor.cpp:2183-2209): on another account the harness
 //     starts afresh, and its first prompt is preceded by the conversation's newest entries. Logged, and shown nowhere.
@@ -189,23 +189,19 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         rt.codex_boot_reaping) {
         return Status::ok();
     }
-    if (rt.proc && rt.snap.driver_alive && rt.snap.child_count != 0) {
-        // Out of credits, unless the account pays for more by itself: then nothing on it can go on.
-        const bool out = rt.snap.credits.out() &&
-                         !account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
-        if (!out) return Status::ok();
-    }
     // The old conversation knew what a wake that was kept is of; the next one is told, behind the request.
     if (rt.snap.limit.request && !rt.snap.held_wake.empty()) {
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::exchange(rt.snap.held_wake, {}), false, true});
         rt.snap.wake_pending = false;
     }
     if (rt.proc) {
-        const bool agents = rt.snap.child_count != 0;
+        // Out of credits, unless the account pays for more by itself.
+        const bool out_with_agents = rt.snap.child_count != 0 && rt.snap.credits.out() &&
+                                     !account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
         // Its input is closed and it has its seconds: it may be storing a login it renewed. Nothing starts on that account
         // before it has gone (account_driver_ends); the next account's driver need not wait.
         end_for_account_change(rt);
-        if (agents && rt.snap.limit.tried.empty())      // else the server moved it: what end_for_account_change says
+        if (out_with_agents && rt.snap.limit.tried.empty())     // else what end_for_account_change says
             rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: their account was out, "
                                                  "and the person switched to another.";
         release_runtime_seat_mcp(rt);
