@@ -565,6 +565,61 @@ void complete_resumed_turns(Rig& r) {
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
 }
 
+void imported_peer_waiting_for_the_model_survives_a_cut() {
+    Rig r("model-a");
+    const std::string peer = "imported peer with no v2 attempt";
+    const std::string later = "person queued behind imported peer";
+    auto saved = r.snap();
+    saved.transcript.push_back({SessionSnapshot::TranscriptItem::Kind::UserPrompt, 1, peer, true});
+    saved.next_turn = 2;
+    saved.queue.push_back({"start on the old model", false, false});
+    saved.queue.push_back({peer, true, false, true});
+    saved.queue.push_back({later, false, false});
+    CHECK(SessionRecords(*r.store).commit(saved).is_ok());
+    r.mgr.reset();
+    r.store.reset();
+    r.open(r.now);
+    r.polls(16);
+    CHECK(r.count("turn/start") == 1 && r.snap().queue.size() == 2);
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"before-imported-peer"})"));
+    r.choose("model-b");
+    r.answers = false;
+    r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"before-imported-peer","terminal":"completed"}})");
+    CHECK(r.count("turn/start") == 1 && r.written.back().get_str("method") == "session/setModel");
+    CHECK(r.snap().open_turn_is_peer && r.snap().queue.size() == 1);
+    CHECK(r.snap().unwritten_turn_gives.empty() && r.snap().turn_gives.empty());
+
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    r.open(r.now);
+    CHECK(r.snap().queue.size() == 2);
+    const auto& restored = r.snap().queue.front();
+    CHECK(restored.text == peer && restored.is_peer && restored.shown && restored.give == 0 && restored.replay_order == 0);
+    CHECK(r.snap().queue.back().text == later);
+    CHECK(r.mgr->cut_gives("s").empty() && r.mgr->unwritten_cut_gives("s").empty());
+    complete_resumed_turns(r);
+    std::vector<std::string> arrived;
+    for (const auto& request : r.written) {
+        if (request.get_str("method") != "turn/start") continue;
+        const auto text = request.get("params")->get_str("displayText").value_or("");
+        for (const auto& body : {peer, later}) {
+            if (text.size() >= body.size() && text.compare(text.size() - body.size(), body.size(), body) == 0)
+                arrived.push_back(body);
+        }
+    }
+    CHECK((arrived == std::vector<std::string>{peer, later}));
+    std::size_t displayed = 0;
+    for (const auto& item : r.snap().transcript) {
+        if (item.text == peer) {
+            CHECK(item.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && item.peer);
+            ++displayed;
+        }
+    }
+    CHECK(displayed == 1);
+}
+
 void check_person_prompts(Rig& r, const std::string& first, const std::string& later, bool expect_retry) {
     std::vector<std::string> accepted;
     for (const auto& request : r.written) {
@@ -976,6 +1031,7 @@ int main() {
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
     RUN(a_second_model_write_failure_returns_mail_without_a_go_on());
+    RUN(imported_peer_waiting_for_the_model_survives_a_cut());
     RUN(instructions_a_refused_model_kept_back_go_with_the_next_prompt());
     RUN(a_choice_put_back_during_a_start_gets_a_new_host());
     RUN(an_approvals_answer_during_the_start_is_read());
