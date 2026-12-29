@@ -114,7 +114,8 @@ Status DriverSessionManager::advance_muse_boot(Runtime& rt, const JsonValue& doc
 Status DriverSessionManager::settle_muse_boot(Runtime& rt, const JsonValue& open, std::uint64_t now_ms) {
     // Why the children of the last host have ended, where nexus saw it end (v1 Turn.host_ended; driver.py ENDED_EXITED).
     rt.muse_settle = MuseBoot(open, rt.snap.vendor_session_id, rt.snap.config.model,
-                              rt.snap.last_exit_status ? "its process had ended by itself" : "");
+                              rt.host_exited ? "its process had ended by itself" : "");
+    rt.host_exited = false;
     rt.muse_model = rt.snap.config.model;
     if (!rt.muse_model.empty()) rt.settings.model = rt.muse_model;  // none: what the open named is still there to be seen
     rt.codex_boot = Runtime::CodexBoot::Settle;
@@ -154,6 +155,8 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
     }
     if (rt.unsent_prompt.empty()) return end_unbegun_muse_turn(rt, {}, now_ms);
     rt.muse_model_req = 0;
+    // A turn Muse began itself meanwhile goes first, as with any prompt that crosses one (harness_own_turn.cpp).
+    if (Status rs = replay_own_lines(rt, rt.adapter->cross_own_turns(), now_ms); !rs.is_ok()) return rs;
     return push_pending_steers(rt, now_ms);
 }
 

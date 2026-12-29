@@ -307,6 +307,9 @@ public:
     using WallEnvWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                                 std::vector<std::string>&, std::vector<int>&,
                                                 std::map<std::string, std::string>&)>;
+    // What each start's git is given (GitSettings); not ok: the driver does not start.
+    using GitSettingsSource = std::function<Status(const SessionConfig&, bool admin, GitSettings&)>;
+    void set_git_settings_source(GitSettingsSource fn) { git_settings_source_ = std::move(fn); }
     void set_wall_wrapper(WallWrapper fn) {
         wall_wrapper_ = std::move(fn);
         wall_env_wrapper_ = nullptr;
@@ -359,6 +362,12 @@ public:
     void set_start_refusal(StartRefusal fn) { start_refusal_ = std::move(fn); }
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
+
+    // The names of the tools a session's own endpoint serves its harness (the engine: its broker's list for that AI).
+    // Grok, Antigravity and Muse ask before each tool call, and only a call to one of these is allowed (row 2.4): with
+    // none set, or for a session without project tools, none is.
+    using ServedTools = std::function<std::set<std::string>(const SessionConfig&)>;
+    void set_served_tools(ServedTools fn) { served_tools_ = std::move(fn); }
 
     // The engine sets the named environment lookup and the platform roots the driver wall already reads.
     // At each start the manager adds the session's roots and includes the selected Xcode root for Codex's PATH.
@@ -516,6 +525,12 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
     BusGiven bus_given(std::uint64_t bus_session) const;
+
+    // Whether a message of the person's waits behind the open turn of a harness that takes none while it works
+    // (Antigravity): a tool the turn waits on is then ended, so that the message runs (v1 driver.py
+    // has_pending_person_steer).
+    [[nodiscard]] bool person_waits_behind_turn(const std::string& session_id) const;
+
     // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
     // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
     // owed with no turn open, or one the turn refused, stays owed for the next turn on the same host.
@@ -555,6 +570,8 @@ public:
     // Whether a prompt given now would only wait in the session's queue for its driver: it is starting, or ending. The
     // bus keeps another AI's message meanwhile (EngineBusWakeSink), so a stop still finds it there.
     bool driver_not_ready(const std::string& session_id) const;
+    // What the AI is owed about its connection to the nexus tools (tool_link.h), for its next tool result; null for nothing.
+    std::shared_ptr<ToolNote> tool_note(const std::string& session_id) const;
     // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
     // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
     // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
@@ -726,6 +743,8 @@ private:
         std::string muse_model;
         std::uint64_t muse_model_req = 0;
         std::uint64_t muse_model_since_ms = 0;
+        std::shared_ptr<ToolNote> tool_note;  // for the AI on the host that took the place of one without its tools (tool_link.h)
+        bool host_exited = false;  // the last host's end was its own, by a status or a signal
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
         struct PendingRestart {
@@ -934,6 +953,8 @@ private:
     Status apply_settings(Runtime& rt);
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
+    // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
+    void replace_host_without_tools(Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
@@ -1159,6 +1180,7 @@ private:
     WallWrapper wall_wrapper_;
     SeatMcpProvider seat_mcp_provider_;
     WallEnvWrapper wall_env_wrapper_;
+    GitSettingsSource git_settings_source_;
     ClaudeTokenSource claude_token_source_;
     GuardJudge guard_judge_;
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
@@ -1169,6 +1191,7 @@ private:
     bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }
     DefinitionRequired definition_required_;
     LoginGate login_gate_;
+    ServedTools served_tools_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     std::vector<std::string> walled_codex_sdk_reach_;

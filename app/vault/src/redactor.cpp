@@ -131,6 +131,17 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
     }
+    add_rules(std::move(added));
+}
+
+void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
+    if (name.empty() || value.empty()) return;
+    std::vector<Candidate> added;
+    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">"});
+    add_rules(std::move(added));
+}
+
+void Redactor::add_rules(std::vector<Candidate> added) {
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
     next->rules = table_->rules;
@@ -456,7 +467,10 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             out.append("[REDACTED:TOKEN]");
             swallow_rest();
         }
-    } else if (forced && emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
+        // Without the structural patterns, only whole values go: what follows one is the program's own output, and the
+        // holdback already keeps a value split between two chunks whole.
+    } else if (redactor_.cfg_.scrub_structural_keys && forced && emit_len > 0 &&
+               is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
         swallow_rest();
     }
     cuts_.consume(emit_len, mapped, out.size());
