@@ -28,7 +28,6 @@
 #include <vector>
 
 #include <stdlib.h>
-#include <unistd.h>  // mkdtemp on macOS
 #include <unistd.h>
 
 namespace fs = std::filesystem;
