@@ -771,6 +771,24 @@ void a_cut_before_an_immediate_person_write_warns_once() {
     }
 }
 
+void a_tool_started_by_the_turn_confirms_delivery_across_a_cut() {
+    Rig r("model-a");
+    r.prompt("use a tool before replying");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    const auto turn = r.snap().open_turn;
+    CHECK(turn != 0 && r.snap().deferred_write_turn == turn);
+    r.say(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"turnId":"t1","itemId":"tool1","kind":"toolCall","tool":"project_shell","status":"inProgress"}}})");
+    CHECK(r.snap().open_turn == turn && r.snap().growing_text.empty());
+
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    r.open(r.now);
+    CHECK(r.snap().open_turn == 0 && delivery_warnings(r, turn) == 0);
+}
+
 void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     const std::string first = "acknowledged before the rejected write";
     const std::string later = "later prompt after rejected write";
@@ -1204,6 +1222,7 @@ int main() {
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_written_unanswered_prompt_warns_only_after_a_power_cut());
     RUN(a_cut_before_an_immediate_person_write_warns_once());
+    RUN(a_tool_started_by_the_turn_confirms_delivery_across_a_cut());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_retiring_host_gets_no_approval_reply());
     RUN(a_throw_after_the_deferred_prompt_write_retires_the_host());
