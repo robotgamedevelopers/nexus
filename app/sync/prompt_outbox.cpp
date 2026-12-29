@@ -3,6 +3,7 @@
 #include "session_info.h"
 #include "../store/schema.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <utility>
