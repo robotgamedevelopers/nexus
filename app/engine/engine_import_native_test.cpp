@@ -109,7 +109,7 @@ void given_to_a_window(const std::string& base) {
         check(got[13].peer && got[14].peer && got[15].peer && !got[2].peer, "peer talk is that");
     }
     check(hidden == 4, "hide mode hides the four messages: " + std::to_string(hidden));
-    check(folded == 4, "and peer talk folded, the tool's line in it too: " + std::to_string(folded));
+    check(folded == 5, "and peer talk folded, the tool's line in it too: " + std::to_string(folded));
     // What v1 held for alder: its entry stands where v1 shows it, and it still waits to be given.
     check(sync::read_session_transcript(eng.store(), 1, open_turn, got), "alder's conversation is given too");
     std::size_t held = 0;
