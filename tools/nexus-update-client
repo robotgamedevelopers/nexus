@@ -144,6 +144,10 @@ def install(source, destination, allow_resign=False, reset_tcc=True, beside=None
     if keep is not None:
         if keep.suffix != ".app" or keep.is_symlink():
             raise ValueError(f"--keep takes the path of an .app: {keep}")
+        if keep.exists():
+            if keep.samefile(destination):
+                raise ValueError(f"{keep} is the app that is replaced: name another place to keep it")
+            verify(keep)
         if keep.exists() and content_hash(destination) == new:
             return "Already installed, with the one before it kept:"
         if keep.exists() and content_hash(keep) == content_hash(destination):

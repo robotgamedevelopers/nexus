@@ -172,6 +172,16 @@ def main():
         # Said again, as after a cut that hid the end, it touches nothing.
         again = run(str(updater), "--keep", str(kept), str(s1_v1), str(v1), env=env)
         assert "Already installed" in again.stdout and marker(v1) == "s1-v1\n" and marker(kept) == "v1\n", again
+        # Its own place, under any spelling, is no place to keep it, whatever is there; and a damaged app there is no app kept.
+        for own in (v1, apps / "Nexus.app"):
+            for source in (s1_v2, adhoc_app):
+                fail = run(str(updater), "--keep", str(own), str(source), str(v1), env=env, check=False)
+                assert fail.returncode != 0 and "is replaced" in fail.stderr and marker(v1) == "s1-v1\n", fail
+        broken = tmp / "broken.app"
+        run("/usr/bin/ditto", str(v1), str(broken))
+        (broken / "Contents/Resources/client-module.txt").write_text("damaged\n")
+        fail = run(str(updater), "--keep", str(broken), str(s1_v2), str(v1), env=env, check=False)
+        assert fail.returncode != 0 and marker(v1) == "s1-v1\n" and marker(broken) == "damaged\n", fail
         # A kept app is never written over, and the way back is the same step.
         fail = run(str(updater), "--keep", str(kept), str(s1_v2), str(v1), env=env, check=False)
         assert fail.returncode != 0 and marker(v1) == "s1-v1\n" and marker(kept) == "v1\n", fail
