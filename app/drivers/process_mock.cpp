@@ -20,8 +20,12 @@ public:
         if (exited_) return Status::failed("mock process already exited");
         if (host_.fail_writes) return Status::failed("mock write failed (fail_writes)");
         if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
-        if (on_write_) {
-            for (auto& reply : on_write_(line)) {
+        // The host's CURRENT reply handler answers, not the one captured when this handle was spawned:
+        // a test that swaps the handler mid-session (set_reply_handler) means the swap to reach the live
+        // driver. Capturing it at spawn let the boot handler answer calls the test had taken over (a
+        // session/setModel auto-answered while the test waited to refuse it).
+        if (host_.on_write_) {
+            for (auto& reply : host_.on_write_(line)) {
                 pending_lines_.push_back(std::move(reply));
             }
         }
