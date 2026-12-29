@@ -331,6 +331,28 @@ void a_steer_antigravity_refuses_goes_back(bool end_first, const char* cause = "
     CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("MAIL-FROM-BO") == 2);
 }
 
+// v1 backends.py:2718, 2738: the prompt was cut (a token limit), and a message written into the turn runs on after it. The turn
+// ends when that one is answered, and as the cut it was, not as a success; the message was read and is not given again.
+void antigravitys_cut_prompt_fails_the_turn_after_its_steer() {
+    for (const bool cut : {true, false}) {
+        Rig r(Harness::Antigravity);
+        const std::uint64_t first = r.person("work");
+        const std::string parent = r.last("session/prompt").get("id")->dump();
+        r.peer_steer("MAIL-FROM-BO");
+        r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+        r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+        r.poll();
+        CHECK(r.count("MAIL-FROM-BO") == 1);
+        const std::string steer = r.last("session/prompt").get("id")->dump();
+        r.out(R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":")" + (cut ? "max_tokens" : "end_turn") + R"("}})");
+        CHECK(r.snap().open_turn == first && !r.snap().last_turn_errored);
+        r.out(R"({"jsonrpc":"2.0","id":)" + steer + R"(,"result":{"stopReason":"end_turn"}})");
+        CHECK(r.snap().open_turn != first && r.snap().last_turn_errored == cut);
+        CHECK((r.snap().last_error_message.find("before completion (max_tokens)") != std::string::npos) == cut);
+        CHECK(r.count("MAIL-FROM-BO") == 1 && r.snap().queue.empty());
+    }
+}
+
 // The old answer neither delivers anything to the fresh turn nor opens its gate for another steer.
 void antigravity_ignores_an_old_steer_success() {
     Rig r(Harness::Antigravity);
@@ -1059,6 +1081,7 @@ int main(int argc, char** argv) {
     RUN(a_steer_antigravity_refuses_goes_back(true));
     RUN(a_steer_antigravity_refuses_goes_back(true, "The driver failed the turn: late"));
     RUN(a_failed_turn_gives_back_what_grok_never_answered());
+    RUN(antigravitys_cut_prompt_fails_the_turn_after_its_steer());
     RUN(antigravity_ignores_an_old_steer_success());
     RUN(antigravity_ignores_an_old_prompt_end());
     RUN(a_message_claude_never_took_stays_another_ais());
