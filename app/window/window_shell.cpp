@@ -1787,6 +1787,15 @@ std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const
     return (static_cast<std::size_t>(through) << kAheadBits) | std::min<std::size_t>(count, (std::size_t{1} << kAheadBits) - 1);
 }
 
+std::size_t WindowShell::prompts_before(std::uint64_t session_id, std::size_t position) const {
+    std::size_t seen = 0;
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
+        const auto& numbers = synced->second.prompt_numbers;
+        seen = static_cast<std::size_t>(std::upper_bound(numbers.begin(), numbers.end(), position >> kAheadBits) - numbers.begin());
+    }
+    return seen + (position & ((std::size_t{1} << kAheadBits) - 1));
+}
+
 void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo) {
     slash_submissions_[session_id].push_back({position, std::move(text), std::move(echo)});
 }
@@ -1808,12 +1817,7 @@ std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) c
     const auto slash = slash_submissions_.find(session_id);
     if (slash != slash_submissions_.end()) {
         for (const auto& command : slash->second) {
-            std::size_t seen = 0;
-            if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
-                const auto& numbers = synced->second.prompt_numbers;
-                seen = static_cast<std::size_t>(std::upper_bound(numbers.begin(), numbers.end(), command.position >> kAheadBits) - numbers.begin());
-            }
-            const auto at = std::min(seen + (command.position & ((std::size_t{1} << kAheadBits) - 1)), prompts.size());
+            const auto at = std::min(prompts_before(session_id, command.position), prompts.size());
             commands.emplace(at, command.text);
             // A goal shows as its words alone: what is brought back is what was typed (v1 src/prompt_history.h).
             if (!command.echo.empty() && at < prompts.size() && prompts[at] == command.echo) prompts[at] = {};
