@@ -1048,7 +1048,9 @@ public:
             bool cut = false;
             // One it passed is still being closed: nothing more is taken from this AI till it is.
             // Nor while the server has no descriptor for what may come with it, or this AI has many still to be closed.
-            if (!m_.may_read(ep_)) return kWouldBlock;
+            // A client that has gone is still seen: closing its connection is what gives descriptors back. What it left
+            // unread is waited for while only its own closes hold it up, and dropped when there is no descriptor to spare.
+            if (!m_.may_read(ep_)) return at_end(s) || (!m_.has_room() && gone(s)) ? 0 : kWouldBlock;
             std::vector<int> passed;
             const ssize_t n = recv_with_fds(s.fd, buf, cap, passed, &cut);
             m_.hand_passed(ep_, passed);
@@ -1351,13 +1353,13 @@ std::size_t SeatEndpointManager::pump_pass() {
                 }
 #if defined(__linux__)
                 apply_nosigpipe(afd);
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd)) {
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd, fd_accept_more_) || !verify_same_uid_peer(afd)) {
                     hand_own(ep, afd);
                     ++progressed;
                     continue;
                 }
 #else
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd) ||
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd, fd_accept_more_) || !verify_same_uid_peer(afd) ||
                     !set_nonblock_cloexec(afd)) {
                     hand_own(ep, afd);
                     ++progressed;
@@ -1385,7 +1387,7 @@ std::size_t SeatEndpointManager::pump_pass() {
                     break;
                 }
                 if (ep.streams.size() >= kMaxClientsPerEndpoint || fds.size() != 1 ||
-                    cut || past_reserve(fds[0]) || !verify_unix_stream_fd(fds[0]) ||
+                    cut || past_reserve(fds[0], fd_accept_more_) || !verify_unix_stream_fd(fds[0]) ||
                     !set_nonblock_cloexec(fds[0])) {
                     hand_passed(ep, fds);
                     ++progressed;

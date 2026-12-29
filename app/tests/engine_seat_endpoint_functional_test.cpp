@@ -1075,7 +1075,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         const int probe = ::dup(STDERR_FILENO);  // the lowest free descriptor
         CHECK(probe >= 0);
         if (probe >= 0) ::close(probe);
-        seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u);  // three free above the reserve
+        seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u, 0u);  // three free above the reserve
         for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
         CHECK(clients_a() == 4u);  // the first, and three
         std::size_t ended = 0;
