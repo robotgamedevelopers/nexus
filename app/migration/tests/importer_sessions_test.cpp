@@ -623,6 +623,26 @@ void bad_store_refuses() {
                   kept.vendor_session_id.empty(),
               "with all that was said in it");
     }
+    // One of no AI, which nobody could be shown: named with how much was said in it, and every other one comes.
+    V1StoreState nobodys = fixture_store();
+    nobodys.sessions[2].info.ai_name.clear();
+    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(nobodys));
+    fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    st = import(v1, t.path + "/v2e", rep);
+    check(st.ok() && std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second.find(kCameWithout) == 0 && n.second.find("names no AI") != std::string::npos;
+          }),
+          "a session that names no AI is named, and the import goes on: " + st.message);
+    {
+        const auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> db;
+        store::OpenOptions ro;
+        ro.create_if_missing = false;
+        ro.read_only = true;
+        check(store::Store::open(*os, t.path + "/v2e/store", ro, db).is_ok() && drivers::whole_session_record(*db, "1") &&
+                  !drivers::whole_session_record(*db, "2"),
+              "the others are there");
+    }
     // All that is wrong is said at once.
     fixture_put(v1 + "/nexus-config/ais.json", "{");
     fs::remove(v1 + "/store/log");
