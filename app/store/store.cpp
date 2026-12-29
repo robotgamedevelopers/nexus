@@ -421,8 +421,10 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         return by_build(mr);
     }
 
-    for (const auto& b : rec.batches) {
+    for (auto& b : rec.batches) {
         Status ab = s->apply_batch_bytes(b.seq, b.payload, nullptr);
+        // Records and history own their values now. Keep the batch count for the report.
+        Bytes{}.swap(b.payload);
         if (!ab.is_ok()) {
             return by_build(ab);
         }
