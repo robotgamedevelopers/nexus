@@ -786,7 +786,7 @@ void run_functional_suite() {
             (void)::waitpid(child, &status, 0);
             return text;
         };
-        for (const fs::path& at : {state, home9 / ".nexus" / "server"})
+        for (const fs::path& at : {state, home9 / ".nexus"})
         for (const auto kind : {drv::Harness::Codex, drv::Harness::Antigravity, drv::Harness::Grok, drv::Harness::Muse}) {
             const std::string name(drv::harness_name(kind));
             CHECK_F(::chmod(at.c_str(), 0700) == 0);
