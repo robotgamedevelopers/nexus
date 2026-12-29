@@ -68,18 +68,6 @@ std::string file_bytes(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-bool has_line(const std::string& text, std::string_view sentence) {
-    std::size_t at = 0;
-    while (at <= text.size()) {
-        const auto cut = text.find('\n', at);
-        const auto n = cut == std::string::npos ? text.size() - at : cut - at;
-        if (std::string_view(text).substr(at, n) == sentence) return true;
-        if (cut == std::string::npos) return false;
-        at = cut + 1;
-    }
-    return false;
-}
-
 // v1.0.80 ui_text clipboard_size, for a directory and for a file over 32 MiB.
 constexpr const char kSizeSentence[] = "Paste individual files up to 32 MiB each.";
 // v1.0.80 src/frame_host.cpp, a send while an upload is in flight.

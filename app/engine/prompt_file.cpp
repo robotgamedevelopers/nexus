@@ -4,6 +4,7 @@
 #include "app/engine/prompt_file.h"
 #include "app/engine/prompt_shot.h"
 #include "app/engine/attachment_receive.h"
+#include "app/engine/composer_checkpoint.h"
 
 #include <algorithm>
 #include <cerrno>
