@@ -25,9 +25,10 @@ struct SessionInfoRecord {
     std::string account;
     std::string model;
     std::string effort;
+    bool pinned = false;        // on the account the person named: at its limit it stays there
     bool operator==(const SessionInfoRecord& o) const noexcept {
         return session_id == o.session_id && ai == o.ai && harness == o.harness && account == o.account &&
-               model == o.model && effort == o.effort;
+               model == o.model && effort == o.effort && pinned == o.pinned;
     }
 };
 

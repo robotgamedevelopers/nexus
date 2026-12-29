@@ -4460,7 +4460,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         { proto::Error le; le.turn = t_sib2; le.code = proto::ErrorCode::UsageLimit; le.resets_at = 9999; host.enqueue_stdout_all(proto::encode_driver_message(le)); }
         CHECK(mgr->poll_session("sib2", 0, 1000).is_ok());
         CHECK(mgr->session("sib2")->credits.out() && mgr->session("sib2")->driver_down &&
-              mgr->session("sib2")->wake_pending);
+              mgr->session("sib2")->queue.size() == 1);
 
         // Now sib1 on the SAME account answers cleanly -> clears sib2's OutOfCredits + driver_down + wakes sib2!
         std::uint64_t t_sib1 = 0;
@@ -4469,7 +4469,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->poll_session("sib1", 0, 2000).is_ok());
         CHECK(!mgr->session("sib2")->credits.out());
         CHECK(!mgr->session("sib2")->driver_down);
-        CHECK(mgr->session("sib2")->open_turn != 0); // held wake delivered immediately!
+        for (std::uint64_t at = 2001; at < 2004; ++at) CHECK(mgr->poll_session("sib2", 0, at).is_ok());
+        CHECK(mgr->session("sib2")->open_turn != 0);   // what the limit cut goes on at its next poll
 
         // Muse re-f1cfac82: settle crashed recoveryPending subagent before session/resume!
         TempDir mhome("muse-settle");
@@ -4979,9 +4980,9 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         }
         CHECK(mgr->poll_session("s-cred", 0, 1000000ULL).is_ok());
         CHECK(mgr->session("s-cred")->credits.out());
-        CHECK(mgr->session("s-cred")->wake_pending);
+        CHECK(mgr->session("s-cred")->queue.size() == 1);     // the request, for the reset
         CHECK(CreditsBook::until(*store, "pro-acct", 1000ULL) == 5000ULL);
-        // 453d6804: passive wake_pending behind credits.out() must NEVER report Busy or Working; shown_activity is Idle!
+        // 453d6804: what waits behind credits.out() must NEVER report Busy or Working; shown_activity is Idle!
         CHECK(mgr->session_activity("s-cred", 1000000ULL) == SessionActivity::Down);
         CHECK(mgr->shown_activity("s-cred", 1000000ULL) == SessionActivity::Idle);
 
@@ -5174,7 +5175,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
 
         std::uint64_t t2 = 0;
         CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).is_ok());
-        CHECK(t2 == 2 && mgr->session("s-ul0")->open_turn == 2);
+        // What the limit cut is the check, and the prompt goes behind it (28 December 2026).
+        CHECK(t2 == 0 && mgr->session("s-ul0")->open_turn == 2 && mgr->session("s-ul0")->queue.size() == 1);
         CHECK(mgr->session("s-ul0")->credits.out());   // sent, not answered: still out
     }
 
@@ -5278,7 +5280,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             {
                 std::uint64_t turn = 0;
                 CHECK(mgr->submit_prompt(cfg.session_id, "person-goes", &turn, false, 1000ULL).is_ok());
-                CHECK(turn != 0 && mgr->session(cfg.session_id)->open_turn == turn);
+                // What the limit cut opens first, and this waits behind it (28 December 2026).
+                CHECK(turn == 0 && mgr->session(cfg.session_id)->open_turn == 2);
                 CHECK(mgr->session(cfg.session_id)->credits.out());
                 CHECK(!mgr->session(cfg.session_id)->credits.can_auto_send(1000ULL, Harness::Mock, false));
             }
@@ -5566,8 +5569,8 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
             CHECK(snap->driver_down);
             if (kind == 0) CHECK(snap->sign_in_held);
             if (kind == 1) CHECK(snap->credits.out());
-            CHECK(snap->queue.size() == 1);
-            CHECK(snap->queue.front().text == "prompt-B");
+            CHECK(snap->queue.size() == (kind == 0 ? 1u : 2u));    // what the limit cut waits before it
+            CHECK(snap->queue.back().text == "prompt-B");
         }
     }
 

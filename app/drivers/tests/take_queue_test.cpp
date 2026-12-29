@@ -353,8 +353,7 @@ void test_take_queue_survives_power_loss_without_resuming_old_turn(bool late_chi
 }
 
 // A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
-// ahead it waits for that; a limit that names none holds nothing in v1 (supervisor.cpp:527-554), but the no-reset wait
-// holds the queue for a new prompt instead: the failed turn's prompt is parked, and goes when the person prompts.
+// ahead or without.
 void test_a_failed_turn_gives_it_back() {
     for (const bool reset_ahead : {true, false}) {
         Rig r;
@@ -368,15 +367,10 @@ void test_a_failed_turn_gives_it_back() {
         r.say(kFailed);     // a turn that failed takes nothing in: its first result ends it (v1 driver.ts:2477)
         if (reset_ahead) {
             CHECK(r.snap().open_turn == 0);
-            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
-            CHECK(r.count(R"(two\n\nthree)") == 1);
-        } else {
-            // Out with no reset ahead, the queue waits for a new prompt: nothing waiting is spent as its own check,
-            // so the failed turn's prompt is parked (sent once), not retried at once.
-            CHECK(r.snap().open_turn == 0);
-            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
-            CHECK(r.count(R"(two\n\nthree)") == 1);
         }
+        // Behind the request the limit cut, and with it: neither goes by itself (28 December 2026).
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 2 && r.snap().queue.front().unfinished);
+        CHECK(r.snap().queue.back().text == "two\n\nthree" && r.count(R"(two\n\nthree)") == 1);
         CHECK(r.shown() == "P:one|P:two\n\nthree|");
     }
 }
@@ -418,7 +412,8 @@ void test_a_later_turn_leaves_it_alone() {
             r.say(kFailed);
         }
         CHECK(r.snap().open_turn == 0);
-        CHECK(r.snap().queue.empty());
+        CHECK(r.snap().queue.size() == (exits ? 0u : 1u));     // the later turn's own request alone, when a limit cut it
+        CHECK(exits || r.snap().queue.front().text == "three");
         CHECK(r.count("\"two\"") == 1);
         CHECK(r.shown().find("may not have reached") == std::string::npos);
     }
@@ -437,7 +432,7 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(kFailed);
     r.say(kLimit);
     r.say(kFailed);       // once more, with no turn open
-    CHECK(r.snap().queue.empty());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two");     // the turn's request, once
     CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
 }

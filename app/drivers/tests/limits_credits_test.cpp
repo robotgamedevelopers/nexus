@@ -136,6 +136,12 @@ struct Rig {
         return false;
     }
 
+    std::size_t times(std::string_view text) const {
+        std::size_t n = 0;
+        for (const auto& w : written) n += w.find(text) != std::string::npos ? 1u : 0u;
+        return n;
+    }
+
     // The person's prompt: the turn it opened (0 when it waits in the queue), or nothing when it was refused.
     std::optional<std::uint64_t> person(const char* id, const char* text, std::uint64_t now_s) {
         std::uint64_t turn = 0;
@@ -269,10 +275,11 @@ void held_person_prompt_goes() {
     Rig r;
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
-    const auto turn = r.person("ada", "check", kT0 + 2);
-    V1_EXPECTED(turn.has_value() && *turn != 0);
-    V1(r.reached_driver("check"));
-    // Sent, the prompt lifts nothing: still out, still held for everyone else, until a turn answers.
+    // What the limit cut goes first (28 December 2026; v1 let it go), and the prompt behind it.
+    V1(r.person("ada", "check", kT0 + 2).has_value());
+    V1_EXPECTED(r.snap("ada").open_turn != 0);
+    V1(r.times("work") == 2 && !r.reached_driver("check"));
+    // Sent, the request lifts nothing: still out, still held for everyone else, until a turn answers.
     V1(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == kReset);
     V1(r.held("ada", kT0 + 3));
@@ -284,9 +291,9 @@ void reset_kept_by_check_without_time() {
     Rig r;
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
-    const auto turn = r.person("ada", "check", kT0 + 2);
-    V1_EXPECTED(turn.has_value() && *turn != 0);
-    r.limit("ada", *turn, std::nullopt, kT0 + 3);
+    V1(r.person("ada", "check", kT0 + 2).has_value());
+    V1_EXPECTED(r.snap("ada").open_turn != 0);
+    r.limit("ada", r.snap("ada").open_turn, std::nullopt, kT0 + 3);
     V1(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == kReset);
     V1(r.held("ada", kT0 + 4));
@@ -323,8 +330,9 @@ void kept_wake_goes_at_reset() {
     SETUP(!r.reached_driver("2 sub-agents finished."));
     (void)r.mgr->check_reset_auto_wakes(ms(kReset));
     r.poll("ada", kReset);
-    V1(r.snap("ada").open_turn != 0);
-    V1_EXPECTED(r.reached_driver("2 sub-agents finished."));
+    // The request the limit cut is the turn at the reset, and the harness gives it what it held (28 December 2026).
+    V1_EXPECTED(r.snap("ada").open_turn != 0);
+    V1(r.times("work") == 2 && !r.snap("ada").open_turn_is_wake);
 }
 
 // v1: hub.cpp:2108+ (deliverHeld) and supervisor.cpp:1959-1990 (tick): what waited goes once the reset has come.
@@ -354,9 +362,9 @@ void person_prompt_goes_past_held_wake() {
     r.say(proto::Wake{"kept sub-agent results"});
     r.poll("ada", kT0 + 2);
     SETUP(!r.reached_driver("kept sub-agent results"));
-    const auto turn = r.person("ada", "mine", kT0 + 3);
-    V1(turn.has_value());
+    V1(r.person("ada", "mine", kT0 + 3).has_value());
     V1(r.snap("ada").open_turn != 0);
+    r.answer("ada", kT0 + 3);
     V1(r.reached_driver("mine"));
     // The person's turn took the kept wake with it: it never goes after, nor at the reset.
     r.answer("ada", kT0 + 4);
@@ -380,7 +388,7 @@ void limit_wake_owed_only_with_a_reset() {
     Rig r;
     SessionConfig cfg = r.add("ada", "acct", /*fallback=*/true);
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
-    V1(r.snap("ada").wake_pending);
+    V1(r.snap("ada").queue.size() == 1 && r.snap("ada").queue.front().unfinished);     // the request itself is owed
     cfg.account_has_fallback = false;
     SETUP(r.mgr->create_or_update_session(cfg).is_ok());
     (void)r.mgr->check_reset_auto_wakes(ms(kReset));
@@ -396,17 +404,18 @@ void person_prompt_drops_the_limit_go_on() {
     Rig r;
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
-    SETUP(r.snap("ada").wake_pending);
-    const auto turn = r.person("ada", "mine", kT0 + 2);
-    V1(turn.has_value() && *turn != 0);
-    V1(!r.snap("ada").wake_pending);
-    // The person's turn ends in an error that is no limit: still out and held, and nothing is owed for the reset.
-    proto::Done failed;
-    failed.turn = *turn;
-    failed.outcome = proto::Outcome::Error;
-    r.say(failed);
-    r.poll("ada", kT0 + 3);
-    SETUP(r.snap("ada").open_turn == 0 && r.snap("ada").credits.out());
+    V1(r.person("ada", "mine", kT0 + 2).has_value());
+    V1(r.snap("ada").open_turn != 0 && !r.snap("ada").wake_pending && r.times("work") == 2);
+    // Both turns end in an error that is no limit: still out and held, and nothing is owed for the reset.
+    for (const std::uint64_t at : {kT0 + 3, kT0 + 4}) {
+        proto::Done failed;
+        failed.turn = r.snap("ada").open_turn;
+        SETUP(failed.turn != 0);
+        failed.outcome = proto::Outcome::Error;
+        r.say(failed);
+        r.poll("ada", at);
+    }
+    SETUP(r.snap("ada").open_turn == 0 && r.snap("ada").credits.out() && r.reached_driver("mine"));
     const std::size_t written = r.written.size();
     (void)r.mgr->check_reset_auto_wakes(ms(kReset));
     r.poll("ada", kReset);
@@ -422,8 +431,7 @@ void held_peer_steer_waits_for_reset() {
     Rig r;
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
-    const auto turn = r.person("ada", "check", kT0 + 2);
-    SETUP(turn.has_value() && *turn != 0);
+    SETUP(r.person("ada", "check", kT0 + 2).has_value() && r.snap("ada").open_turn != 0);
     V1(r.held("ada", kT0 + 3));
     V1(!r.mgr->steer_open_turn("ada", "from bo", /*person=*/false, nullptr, ms(kT0 + 3)).is_ok());
     V1(!r.bus_delivers("ada", "from bo", kT0 + 3, /*steer=*/true));
@@ -442,7 +450,7 @@ void account_switch_lifts_hold() {
     Rig r;
     SessionConfig cfg = r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
-    SETUP(r.snap("ada").driver_down && r.snap("ada").wake_pending);
+    SETUP(r.snap("ada").driver_down && r.snap("ada").queue.size() == 1);
     const std::size_t written = r.written.size();
     cfg.account = "other";
     SETUP(r.mgr->create_or_update_session(cfg).is_ok());
@@ -450,12 +458,16 @@ void account_switch_lifts_hold() {
     V1(!r.snap("ada").driver_down);
     V1(!r.snap("ada").wake_pending);
     V1(!r.held("ada", kT0 + 2));
-    V1(r.snap("ada").open_turn == 0);
-    // Nothing goes at the old account's reset time either.
+    V1(r.snap("ada").open_turn == 0 && r.written.size() == written);
+    // What the limit cut goes on there, once (28 December 2026), and nothing more at the old account's reset time.
+    r.poll("ada", kT0 + 3);
+    r.poll("ada", kT0 + 4);
+    V1(r.snap("ada").open_turn != 0 && r.times("work") >= 2);
+    r.answer("ada", kT0 + 5);
+    const std::size_t after = r.written.size();
     (void)r.mgr->check_reset_auto_wakes(ms(kReset));
     r.poll("ada", kReset);
-    V1(r.snap("ada").open_turn == 0);
-    V1(r.written.size() == written);
+    V1(r.snap("ada").open_turn == 0 && r.written.size() == after);
 }
 
 // v1: supervisor.cpp:549 and 1967-1978 (lastWokeResetAt_: a reset time wakes once; the same reset time reported again
@@ -514,7 +526,13 @@ void no_reset_peer_is_the_check() {
     V1(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == 0);
     V1(!r.held("ada", kT0 + 2));
-    V1_EXPECTED(r.bus_delivers("ada", "from bo", kT0 + 2));
+    // The message is what may have changed: what the limit cut is the check, and the message goes behind it.
+    std::uint64_t turn = 0;
+    V1(r.mgr->submit_prompt("ada", "from bo", &turn, true, ms(kT0 + 2)).is_ok());
+    V1_EXPECTED(r.snap("ada").open_turn != 0);
+    V1(r.times("work") == 2 && !r.reached_driver("from bo"));
+    r.answer("ada", kT0 + 3);
+    V1(r.reached_driver("from bo"));
 }
 
 // v1: supervisor.cpp:1489-1497 (a Wake is kept only while creditsHeld()), credits.h:18.
@@ -525,8 +543,8 @@ void no_reset_wake_is_the_check() {
     r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
     r.say(proto::Wake{"Sub-agents finished."});
     r.poll("ada", kT0 + 2);
-    V1_EXPECTED(r.snap("ada").open_turn != 0);
-    V1(r.reached_driver("Sub-agents finished."));
+    // Not a check since 28 December 2026: what the limit cut waits for the person, an account, the reset or new mail.
+    V1_EXPECTED(r.snap("ada").open_turn == 0 && r.times("work") == 1);
 }
 
 // v1: supervisor.cpp:867 and 927-932; drivers.cpp:1204-1206 (Drivers::send, person=true).
@@ -535,8 +553,9 @@ void no_reset_person_prompt_goes() {
     Rig r;
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
-    const auto turn = r.person("ada", "check", kT0 + 2);
-    V1_EXPECTED(turn.has_value() && *turn != 0);
+    V1(r.person("ada", "check", kT0 + 2).has_value());
+    V1_EXPECTED(r.snap("ada").open_turn != 0);
+    r.answer("ada", kT0 + 3);
     V1(r.reached_driver("check"));
 }
 
@@ -760,9 +779,10 @@ void down_out_fallback_person_prompt_goes() {
     SETUP(r.mgr->create_or_update_session(cfg).is_ok());
     SETUP(r.snap("ada").driver_down && r.snap("ada").credits.out());
     const std::size_t spawned = r.host.spawned_specs().size();
-    const auto turn = r.person("ada", "hello", kT0 + 2);
-    V1_EXPECTED(turn.has_value() && *turn != 0);
+    V1(r.person("ada", "hello", kT0 + 2).has_value());
+    V1_EXPECTED(r.snap("ada").open_turn != 0);
     V1(r.host.spawned_specs().size() == spawned + 1);
+    r.answer("ada", kT0 + 3);
     V1(r.reached_driver("hello"));
 }
 
