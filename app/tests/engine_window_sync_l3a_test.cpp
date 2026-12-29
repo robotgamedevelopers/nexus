@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include <nexus/vault/redactor.h>
 #include "app/drivers/session_record.h"
 #include "app/sync/transcript_log.h"
 
@@ -512,6 +513,10 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         const auto opened = server.open();
         CHECK(opened.ok());
         if (!opened.ok()) continue;
+        // A random vault value can share a prefix with the end of a delta. Force
+        // that case in every run so the window must show just the safe prefix.
+        const std::string held = "ply ";
+        server.shared_redactor()->add_secret_view("fixture", held + "fixture suffix");
         const auto primary = server.store().get("roster", "primary:alpha");
         CHECK(primary.has_value());
         if (!primary) continue;
@@ -539,7 +544,8 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         const auto numeric_sid = std::stoull(sid);
         std::uint64_t turn = 0;
         CHECK(server.drivers().submit_prompt(sid, "first", &turn).is_ok() && turn != 0);
-        const std::string reply = "existing partial reply ";
+        const std::string visible = "existing partial re";
+        const std::string reply = visible + held;
         host.enqueue_stdout_all(drivers::proto::encode_driver_message(drivers::proto::Text{turn, reply}));
         CHECK(server.drivers().poll_session(sid, 0, clock.now_ms()).is_ok());
         // Peer text is durable in the driver checkpoint but absent from the window's queue projection.
@@ -558,7 +564,9 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         std::uint64_t replica_turn = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
         CHECK(sync::read_session_transcript(window, numeric_sid, replica_turn, entries));
-        CHECK(replica_turn == turn && !entries.empty() && !entries.back().sealed && entries.back().text == reply);
+        const auto* live = server.drivers().session(sid);
+        CHECK(live && live->growing_text == visible);
+        CHECK(replica_turn == turn && !entries.empty() && !entries.back().sealed && entries.back().text == visible);
 
         // Refuse only the larger source checkpoint. The small sync transcript can still be written.
         server.store().set_max_payload_for_test(max_payload);

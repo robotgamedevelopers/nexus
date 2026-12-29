@@ -54,5 +54,76 @@ int main() {
         CHECK(!contains(out, "FFFFFFFFFFFFFFFF"));
         CHECK(contains(out, " tail\n"));
     }
+    // A letter that is not the secret, then the secret, after a long token.
+    {
+        Redactor pw;
+        pw.add_secret_view("PW", "p@ss:word1");
+        const std::string out = stream(pw, {std::string(16400, 'F'), "pp@ss:word1\n"});
+        CHECK(!contains(out, "p@ss:w"));
+        CHECK(!contains(out, "@ss:wo"));
+        CHECK(contains(out, "\n"));
+    }
+    // A longer start that fails still leaves a secret that begins on a later letter.
+    {
+        Redactor two;
+        two.add_secret_view("A", "abXXXXXX");
+        two.add_secret_view("B", "bYYYYYYY");
+        const std::string out = stream(two, {std::string(16400, 'F'), "abYYYYYYY\n"});
+        CHECK(!contains(out, "bYYYYY"));
+        CHECK(!contains(out, "YYYYYY"));
+        CHECK(contains(out, "\n"));
+    }
+    // A long credential ending on a secret's first letter, then a new line.
+    {
+        Redactor pw;
+        pw.add_secret_view("PW", "p@ss:word1");
+        const std::string tok = std::string(16399, 'C') + "p";
+        const std::string out = stream(pw, {"Bearer " + tok, "\nnext\n"});
+        CHECK(!contains(out, "p\n"));
+        CHECK(contains(out, "[REDACTED:AUTH_TOKEN]"));
+        CHECK(contains(out, "\nnext\n"));
+    }
+    // The same letter, when the secret really follows, stays hidden with it.
+    {
+        Redactor pw;
+        pw.add_secret_view("PW", "p@ss:word1");
+        const std::string out = stream(pw, {std::string(16399, 'F') + "p", "@ss:word1\n"});
+        CHECK(!contains(out, "p@ss:w"));
+        CHECK(!contains(out, "@ss:wo"));
+        CHECK(contains(out, "\n"));
+    }
+    // Many needles. A swallowed line still hides the one that is present.
+    {
+        Redactor many;
+        for (int i = 0; i < 60; ++i) {
+            const char first = static_cast<char>('A' + (i % 26));
+            many.add_secret_view("N", std::string(1, first) + "SEC" + std::to_string(1000 + i));
+        }
+        for (int i = 0; i < 30; ++i) {
+            many.add_secret_view("P", "pWORD" + std::to_string(100 + i));
+        }
+        many.add_secret_view("PW", "p@ss:word1");
+        const std::string out = stream(many, {std::string(16400, 'F'), "pp@ss:word1\nkeep\n"});
+        CHECK(!contains(out, "p@ss:w"));
+        CHECK(!contains(out, "@ss:wo"));
+        CHECK(contains(out, "keep\n"));
+        const std::string zed = "ZSEC1025";
+        const std::string hid = stream(many, {"keep " + zed + "\n"});
+        CHECK(!contains(hid, zed));
+        CHECK(contains(hid, "keep "));
+        const std::string word = "pWORD100";
+        const std::string hid_p = stream(many, {"keep " + word + "\n"});
+        CHECK(!contains(hid_p, word));
+    }
+    // A letter, then a secret that begins at a mark which is not a token character.
+    {
+        Redactor two;
+        two.add_secret_view("A", "abXXXXXX");
+        two.add_secret_view("B", "b@secret1");
+        const std::string out = stream(two, {std::string(16400, 'F'), "ab@secret1\n"});
+        CHECK(!contains(out, "b@secret"));
+        CHECK(!contains(out, "@secret"));
+        CHECK(contains(out, "\n"));
+    }
     return check::finish("redactor_stream_swallow_test");
 }
