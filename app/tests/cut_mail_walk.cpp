@@ -3,7 +3,7 @@
 // end, the person's /stop or prompt, or the server ending (what was not synced is lost) and the next one starting, now
 // and then with one more that ends between the bus's commit and the driver's. After each step the ticks run until
 // nothing more is given. The trace records each bus message's stage, actual driver writes, and the resend notice
-// on the last write. TLC checks the cold recovery path, including an ordinary first delivery of an unwritten steer.
+// on the last write. TLC checks both cold replay and the queued first delivery of a saved unwritten steer.
 // Orderly shutdown's durable session queue is exercised by the server's ordered-stop tests.
 //
 // Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
@@ -791,6 +791,7 @@ int main(int argc, char** argv) {
     std::map<std::uint64_t, std::vector<std::size_t>> attempts;
     std::uint64_t original = 0;
     bool injected = false;
+    std::vector<std::uint64_t> parked;  // original, still unwritten attempts before a stop or cut
     const auto record = [&](const std::string& op, std::size_t m) {
         const auto* s = w.mgr->session(w.sid);
         const bus::BusState bs = w.bus->snapshot();
@@ -803,7 +804,24 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cut_mail_walk: cannot read persisted ownership\n");
             std::exit(1);
         }
-        std::string claims, local, held_queue, batch;
+        // A stop or cut transfers the original attempt with the body. A
+        // bus replay under a fresh attempt would not preserve its owner.
+        bool retained = true;
+        if (op == "stop" || op == "restart") {
+            for (auto give : parked) {
+                const auto copies = std::count_if(saved.queue.begin(), saved.queue.end(),
+                                                  [give](const auto& q) { return give != 0 && q.give == give; });
+                if (copies != 1) retained = false;
+                // Observe the actual fault at the stop commit. Cold recovery
+                // independently removes stale claims before requeuing mail.
+                if (op == "stop" && w.faults.stop_keeps_gives && copies == 1 &&
+                    std::find(saved.unwritten_turn_gives.begin(), saved.unwritten_turn_gives.end(), give) !=
+                        saved.unwritten_turn_gives.end()) injected = true;
+            }
+        }
+        parked.clear();
+        for (const auto& p : saved.pending_steers) parked.push_back(p.give);
+        std::string claims, local, held_queue, durable_held, batch;
         const auto add = [](std::string& list, std::size_t id) {
             if (!list.empty()) list += ", ";
             list += std::to_string(id);
@@ -870,6 +888,7 @@ int main(int argc, char** argv) {
         };
         for (const auto& q : saved.queue) read_bundle(q, local);
         for (const auto& p : s->pending_steers) read_bundle(p, held_queue);
+        for (const auto& p : saved.pending_steers) read_bundle(p, durable_held);
         // Scan by byte offset, including repeated tokens in the same write.
         for (; observed < w.prompts.size(); ++observed) {
             const auto& line = w.prompts[observed];
@@ -927,7 +946,8 @@ int main(int argc, char** argv) {
         trace.push_back("[op |-> \"" + op + "\", m |-> " + std::to_string(m) + ", stage |-> <<" + stages +
                         ">>, writes |-> <<" + writes + ">>, marked |-> <<" + marked + ">>, batch |-> <<" + batch +
                         ">>, claims |-> {" + claims + "}, local |-> <<" + local + ">>, heldQ |-> <<" +
-                        held_queue + ">>, open |-> " +
+                        held_queue + ">>, durableHeld |-> <<" + durable_held + ">>, retained |-> " + tb(retained) +
+                        ", open |-> " +
                         tb(s->open_turn != 0) + ", nonPeer |-> " + tb(s->open_turn != 0 && !s->open_turn_is_peer) +
                         ", stopped |-> " + tb(s->stopped_by_person) + "]");
         ++kinds[op];
@@ -997,11 +1017,11 @@ int main(int argc, char** argv) {
             if (!w.restart(next_rand() % 3 == 0)) return 1;
             w.settle();
             record("restart", 0);
-            if (in_two_places_prefix && trace.back().find("\"twice\"") == std::string::npos) {
-                std::fprintf(stderr, "cut_mail_walk: duplicate-owner fault did not leave mail in both queues\n");
-                return 1;
-            }
         }
+    }
+    if (w.faults.stop_keeps_gives && !injected) {
+        std::fprintf(stderr, "cut_mail_walk: no shared attempt in the stopped queue and turn claims\n");
+        return 1;
     }
     if (held_order && !injected) {
         std::fprintf(stderr, "cut_mail_walk: no parked pair for held order witness\n");
