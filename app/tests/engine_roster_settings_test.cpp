@@ -202,6 +202,50 @@ struct Scratch {
     }
 };
 
+#if defined(__linux__)
+void roster_warns_about_ai_directories_in_system_roots() {
+    Scratch s;
+    write_file(s.state / "nexus-config/accounts.json",
+               R"({"version":3,"owner":"pat","accounts":[{"name":"work","provider":"claude","billing":"subscription"}]})");
+    write_file(s.state / "nexus-config/ais.json", R"({"version":2,"ais":[
+        {"name":"boss","accounts":["work"],"admin":true},
+        {"name":"worker","accounts":["work"],"memory":"/etc/nexus-roster-memory-fixture",
+         "instances":[{"name":"main","machine":"fixture","dir":"/usr/local/share/nexus-roster-fixture"},
+                      {"name":"tools","machine":"fixture","dir":"/run/systemd/resolve/nexus-roster-fixture"}]},
+        {"name":"neighbor","accounts":["work"],
+         "instances":[{"name":"main","machine":"fixture","dir":"/usr-roster-fixture/neighbor"}]}
+    ]})");
+
+    const fs::path log = s.root / "roster-stderr.txt";
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    const int capture = ::open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    const bool redirected = saved >= 0 && capture >= 0 && ::dup2(capture, STDERR_FILENO) >= 0;
+    if (capture >= 0) ::close(capture);
+    if (!redirected) {
+        if (saved >= 0) ::close(saved);
+        CHECK(redirected);
+        return;
+    }
+    engine::ConfiguredRoster roster;
+    const auto loaded = engine::load_configured_roster(s.state.string(), roster);
+    std::fflush(stderr);
+    const int restored = ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    CHECK(restored >= 0);
+    CHECK(loaded.ok() && roster.ais.size() == 3);
+
+    const std::string warnings = read_file(log);
+    CHECK(warnings.find("worker's project directory /usr/local/share/nexus-roster-fixture is inside Linux system root /usr") !=
+          std::string::npos);
+    CHECK(warnings.find("worker's memory directory /etc/nexus-roster-memory-fixture is inside Linux system root /etc") !=
+          std::string::npos);
+    CHECK(warnings.find("worker's project directory /run/systemd/resolve/nexus-roster-fixture is inside Linux system root "
+                        "/run/systemd/resolve") != std::string::npos);
+    CHECK(warnings.find("/usr-roster-fixture/neighbor") == std::string::npos);
+}
+#endif
+
 // This host's name up to its first dot (engine::server_machine with no machine configured).
 std::string short_host_name() {
     char host[256] = {};
@@ -1351,6 +1395,9 @@ int main(int argc, char** argv) {
         std::printf("app_engine_roster_settings_test real-wall: Linux only, nothing run\n");
 #endif
     } else {
+#if defined(__linux__)
+        roster_warns_about_ai_directories_in_system_roots();
+#endif
         every_setting_every_harness();
     }
     std::printf("app_engine_roster_settings_test %s: %d checks, %d failed\n", mode.c_str(), g_checks, g_fails);
