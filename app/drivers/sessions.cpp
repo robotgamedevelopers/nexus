@@ -167,6 +167,8 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     o["next_turn"] = JsonValue(s.next_turn);
     o["open_turn"] = JsonValue(s.open_turn);
     if (s.open_turn != 0 && s.stopped_open_turn == s.open_turn) o["stopped_open_turn"] = JsonValue(s.stopped_open_turn);
+    if (s.open_turn != 0 && s.take_queue_stopped_turn == s.open_turn)
+        o["take_queue_stopped_turn"] = JsonValue(s.take_queue_stopped_turn);
     if (s.open_turn != 0 && s.opening_give != 0) o["opening_give"] = JsonValue(s.opening_give);
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
@@ -396,6 +398,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.next_turn = next_turn_val;
     out.open_turn = doc.get_u64("open_turn").value_or(0);
     out.stopped_open_turn = doc.get_u64("stopped_open_turn").value_or(0);
+    out.take_queue_stopped_turn = doc.get_u64("take_queue_stopped_turn").value_or(0);
     if (out.open_turn != 0) out.opening_give = doc.get_u64("opening_give").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
@@ -1779,8 +1782,9 @@ Status DriverSessionManager::recover_from_store(
             }
             s.deferred_write_turn = 0;
             s.deferred_write_is_self_timer = false;
-            const bool cut_prompt = s.open_turn != 0 && !stopped_turn && !deferred && !replays_opener;
-            const bool cut_children = s.child_count != 0 && !stopped_turn && !s.stopped_children && !faults_.forget_children;
+            const bool interrupted = stopped_turn || (s.open_turn != 0 && s.take_queue_stopped_turn == s.open_turn);
+            const bool cut_prompt = s.open_turn != 0 && !interrupted && !deferred && !replays_opener;
+            const bool cut_children = s.child_count != 0 && !interrupted && !s.stopped_children && !faults_.forget_children;
             const bool login_cut = s.sign_in_go_on_owed &&
                 std::none_of(s.queue.begin(), s.queue.end(), [](const auto& prompt) {
                     return !prompt.is_peer && !prompt.is_wake;
@@ -1811,6 +1815,7 @@ Status DriverSessionManager::recover_from_store(
             s.unwritten_turn_gives.clear();
             s.open_turn = 0;
             s.stopped_open_turn = 0;
+            s.take_queue_stopped_turn = 0;
             s.opening_give = 0;
             s.open_turn_is_peer = false;
             s.mcp_wait_active = false;

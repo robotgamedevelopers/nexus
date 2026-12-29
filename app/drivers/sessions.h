@@ -156,6 +156,7 @@ struct SessionSnapshot {
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
+    std::uint64_t take_queue_stopped_turn = 0; // an empty Enter interrupted this turn without clearing its queue
     // An already shown person's prompt held behind Claude's own turn or Muse's model change.
     // At the first write boundary only its turn number remains, never an exact retry.
     std::optional<QueuedPrompt> deferred_person_prompt;

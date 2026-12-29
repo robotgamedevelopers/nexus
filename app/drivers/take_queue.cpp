@@ -111,8 +111,26 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     rt.take.join_next = true;
     rt.take.join = std::string(join);
     if (stopping || rt.snap.child_count != 0) return Status::ok();
+
+    // The interrupt can reach the driver before the server sees its answer.
+    // Remember the person's intent before that write, without a blank slate.
+    const auto previous_stopped_turn = rt.snap.take_queue_stopped_turn;
+    rt.snap.take_queue_stopped_turn = rt.snap.open_turn;
+    if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+        rt.snap.take_queue_stopped_turn = previous_stopped_turn;
+        return saved;
+    }
     Status ss = stop_open_turn(session_id);
-    if (ss.is_ok()) rt.take.stopped_turn = rt.snap.open_turn;
+    if (ss.is_ok()) {
+        rt.take.stopped_turn = rt.snap.open_turn;
+    } else {
+        const auto stopped_turn = rt.snap.take_queue_stopped_turn;
+        rt.snap.take_queue_stopped_turn = previous_stopped_turn;
+        if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+            rt.snap.take_queue_stopped_turn = stopped_turn;
+            return saved;
+        }
+    }
     return ss;
 }
 
