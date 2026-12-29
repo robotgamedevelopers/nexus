@@ -206,6 +206,10 @@ int main() {
     refused(at_home, home + "/.ssh/key.png", "denied", home + "/.ssh");
     refused(at_home, home + "/.nexus/server/x.png", "denied", home + "/.nexus");
     refused(at_home, home + "/Library/x.png", "denied", home + "/Library");
+    for (const char* own : {"/.nexus-v2", "/.nexus-vault-wrap", "/.nexus-v2-vault-wrap"}) {
+        write(home + own + "/x.png", png);
+        refused(at_home, home + own + "/x.png", "denied", home + own);
+    }
     shown(at_home, home + "/pictures/ok.png");
 
     // Not an image by its bytes, or past a bound.

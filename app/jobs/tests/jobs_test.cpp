@@ -984,6 +984,10 @@ void housekeeping_safe_posix_and_bug10() {
     CHECK(is_protected_root("/Users/person", "/Users/person"));
     CHECK(is_protected_root("/Users", "/Users/person"));
     CHECK(is_protected_root("/Users/person/.nexus/server", "/Users/person"));
+    for (const char* own : {".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"}) {
+        CHECK(is_protected_root(std::string("/Users/person/") + own, "/Users/person"));
+        CHECK(is_protected_root(std::string("/Users/person/") + own + "/work", "/Users/person"));
+    }
     CHECK(is_protected_root("/Users/person/Documents/work", "/Users/person"));
     CHECK(!is_protected_root("/Users/person/NexusWorkspaces/emma", "/Users/person"));
     CHECK(is_mdworker_program_path("/System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared"));
