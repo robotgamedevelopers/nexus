@@ -2051,6 +2051,7 @@ void HarnessAdapter::give_back_refused(std::uint64_t steer_id) {
 }
 
 void HarnessAdapter::quell_own_turn() {
+    if (harness_ == Harness::Muse && !claude_own_turn_lines_.empty()) muse_results_.clear();
     // The rest of the own turn the manager dropped goes nowhere, up to its result; a result already held ends it.
     claude_own_turn_quelled_ = claude_own_turn_quelled_ || (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
     claude_own_turn_lines_.clear();

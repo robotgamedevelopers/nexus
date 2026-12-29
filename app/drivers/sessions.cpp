@@ -4299,7 +4299,10 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
     }
     rt.recovery.work = false;  // a recovery still owed tells the AI nothing to go on (v1 blankSlate)
     rt.go_on_owed = false;  // cancel the sign-in retry only once the stop survives rollback
-    if (rt.adapter) rt.adapter->set_has_pending_steers(false);
+    if (rt.adapter) {
+        rt.adapter->set_has_pending_steers(false);
+        rt.adapter->stop_child_results(rt.snap.open_turn);
+    }
     rt.take = {};
     rt.discard_steers_for_turn = rt.snap.open_turn;
     // What runs: the open turn, and the sub-agents it started, are stopped at the harness (its interrupt). The

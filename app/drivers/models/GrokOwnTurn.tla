@@ -120,10 +120,14 @@ OwnBegins ==
     /\ run' = "own" /\ results' = results - 1 /\ n' = n + 1
     /\ UNCHANGED <<mineIn, ans, unsent, queued, ends, stopped, prompts, folded>>
     /\ IF Fault = "unread" THEN UNCHANGED <<open, held, heldRuns, quelled, shown, dropped>>
+       \* Cancelled results cannot enter the buffer replayed into a queued prompt.
+       ELSE IF (n + 1) \in cancelled /\ (Fault # "stoppedresult" \/ stopped)
+       THEN /\ dropped' = dropped \cup {n + 1} /\ quelled' = TRUE
+            /\ UNCHANGED <<open, shown, held, heldRuns>>
        ELSE IF open # "none"
        THEN held' = held \cup {n + 1} /\ heldRuns' = TRUE /\ UNCHANGED <<open, quelled, shown, dropped>>
        ELSE /\ UNCHANGED <<held, heldRuns>>
-            /\ IF stopped \/ ((n + 1) \in cancelled /\ Fault # "stoppedresult")
+            /\ IF stopped
                THEN dropped' = dropped \cup {n + 1} /\ quelled' = TRUE /\ UNCHANGED <<open, shown>>
                ELSE open' = "wake" /\ shown' = shown \cup {n + 1} /\ UNCHANGED <<quelled, dropped>>
 
@@ -171,7 +175,7 @@ TypeOK ==
     /\ held \subseteq 1..MaxOwn /\ shown \subseteq 1..MaxOwn /\ dropped \subseteq 1..MaxOwn
     /\ ends \in 0..1 /\ results \in 0..MaxOwn /\ n \in 0..MaxOwn
 
-StoppedResult == shown \cap cancelled = {}
+StoppedResult == (shown \cup held) \cap cancelled = {}
 NothingLost == 1..n \subseteq (shown \cup held \cup dropped)
 ShownOnce == shown \cap (held \cup dropped) = {}
 PromptNotFolded == ~folded

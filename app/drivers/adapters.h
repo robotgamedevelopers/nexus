@@ -246,6 +246,7 @@ public:
     }
     std::vector<std::string> take_own_turn_lines();
     const std::vector<std::string>& held_own_turn_lines() const { return claude_own_turn_lines_; }
+    void stop_child_results(std::uint64_t open_turn);
     void quell_own_turn();
     // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
     void drop_taken_own_turn(bool running);
@@ -369,7 +370,7 @@ private:
                            std::vector<proto::DriverMessage>& events_out);
     void grok_wake_after_turn(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
-    std::string take_grok_wake();
+    proto::Wake take_grok_wake();
     // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
     static bool acp_prompt_usage(const JsonValue& usage, proto::Usage& out);
     struct AgyManageOp {
@@ -448,6 +449,8 @@ private:
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
     std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
+    std::set<std::string> stopped_result_ids_; // Muse item ids or Grok child ids from a committed stop
+    std::set<std::string> grok_pending_results_; // completed children whose own prompts have not begun
     std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
     std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
     std::size_t grok_wake_count_ = 0;                        // and how many there were
@@ -563,6 +566,7 @@ private:
     // Codex: the prompt was written while a turn of Codex's own ran; its answer names the turn that took it.
     bool codex_joining_ = false;
     CodexAgents codex_agents_;
+    std::uint64_t codex_stopped_turn_ = 0;
     // Muse: the results of sub-agents that ended with no turn open, by item, for the wake's words.
     std::vector<std::pair<std::string, std::string>> muse_results_;
     void give_back_refused(std::uint64_t steer_id);
