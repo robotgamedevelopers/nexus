@@ -2472,6 +2472,32 @@ void test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base()
 }
 
 
+void test_failed_snapshot_waits_for_more_log_before_retry() {
+    struct SnapshotFs final : MemFs {
+        unsigned attempts = 0;
+        Status write_new(const std::string& path, ByteSpan data) override {
+            if (path == "retry/snapshot.tmp" && ++attempts == 1)
+                return Status::failed("ENOSPC writing snapshot.tmp");
+            return MemFs::write_new(path, data);
+        }
+    } fs;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 512;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(fs, "retry", opts, store).is_ok());
+    const auto put = [&](const Bytes& value) {
+        CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "a", value); }).is_ok());
+    };
+    put(Bytes(512, 'a'));
+    const auto failed_at = store->log_bytes();
+    CHECK(fs.attempts == 1 && !store->failed() && failed_at >= opts.auto_compact_bytes);
+    put(bytes_of("small"));
+    CHECK(fs.attempts == 1 && store->log_bytes() > failed_at && store->seq() == 2);
+    put(Bytes(512, 'b'));
+    CHECK(fs.attempts == 2 && store->log_bytes() == 0 && store->seq() == 3);
+    std::printf("  PASS test_failed_snapshot_waits_for_more_log_before_retry\n");
+}
+
 void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     // 1. Failed post-commit auto-compaction (e.g. ENOSPC on snapshot.tmp) must NOT poison the live Store:
     //    subsequent transactions must keep committing cleanly against the intact log.
@@ -2701,6 +2727,7 @@ int main(int argc, char** argv) {
         test_mixed_schema_reader_floor();
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
+        test_failed_snapshot_waits_for_more_log_before_retry();
         test_history_byte_cap_and_non_poisoning_compaction_h5();
     }
     if (run_func) {
