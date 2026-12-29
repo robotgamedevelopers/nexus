@@ -1315,13 +1315,13 @@ void a_copy_of_a_table_is_its_rows() {
     Rig r;
     // 48 bytes a row: the last piece begins with row 1126.
     std::string text = "| name | what |\n|---|---|\n| the widest name of them all | short |\n";
-    for (int i = 1002; i < 1132; ++i) text += "| row " + std::to_string(i) + " | " + std::string(40, 'x') + " |\n";
+    for (int i = 1002; i < 1129; ++i) text += "| row " + std::to_string(i) + " | " + std::string(40, 'x') + " |\n";
     r.add(Kind::Ai, text);
     r.look();
     r.frames(30);
-    const auto start = need("row 1124").at, end = need("row 1131").at;
+    const auto start = need("row 1124").at, end = need("row 1128").at;
     const std::string copied = dragged(r, {start.left + 1, start.top + 3}, {end.right - 1, end.bottom - 3});
-    check(copied.find("row 1125") != std::string::npos && copied.find("row 1131") != std::string::npos &&
+    check(copied.find("row 1125") != std::string::npos && copied.find("row 1128") != std::string::npos &&
               copied.find("widest") == std::string::npos,
           "copied: [" + copied + "]");
 }
