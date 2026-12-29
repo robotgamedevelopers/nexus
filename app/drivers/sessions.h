@@ -396,6 +396,8 @@ struct CorruptSessionRecord {
 // "2026-12-24T16:00:00Z", as nexus tells an AI a time (driver_jobs.cpp).
 std::string utc_of(std::uint64_t now_ms);
 
+struct GrokBatch;
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
@@ -449,6 +451,8 @@ public:
     void set_seat_mcp_provider(SeatMcpProvider provider) { seat_mcp_provider_ = std::move(provider); }
     const SeatMcpBinding* active_seat_mcp(const std::string& session_id) const;
     const SeatMcpBinding* active_child_seat_mcp(const std::string& session_id) const;
+    // The batch behind nexus_child_batch: a Grok session's with its project tools, null for any other (grok_batches.cpp).
+    grok_batch::GrokBatchRunner* grok_batch_runner(const std::string& session_id);
     Status acquire_child_seat_mcp(const std::string& session_id, SeatMcpBinding& out);
     void release_child_seat_mcp(const std::string& session_id);
 
@@ -978,6 +982,7 @@ private:
     friend struct DriverRecoveryWalkProbe;
     struct Runtime {
         SessionSnapshot snap;
+        std::shared_ptr<GrokBatch> batch;  // a Grok session's, once its AI may ask for one (grok_batches.h)
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
         std::unique_ptr<TurnStreamRedactor> turn_redactor;
@@ -1220,6 +1225,13 @@ private:
     Status mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false, bool release_account = true);
     // model_catalog.cpp: a driver that has started is asked; each line of its is read for the answer (true: it was only
     // that); and the name of a session's model as its harness is given it.
+    // grok_batches.cpp. The batch is the conversation's (its ledger), its workers the running driver's.
+    void bind_grok_batch(Runtime& rt);
+    void end_grok_batch(Runtime& rt, grok_batch::EndKind kind, std::string_view why);
+    Status poll_grok_batch(Runtime& rt, std::uint64_t now_ms);
+    Status spawn_grok_worker(const std::string& session_id, std::unique_ptr<ProcessHandle>& out);
+    // What runs now. `wake`: the harness's own children have all ended, and the AI is owed the word of it.
+    Status count_children(Runtime& rt, const proto::ChildAgents& ca, bool wake, std::uint64_t now_ms);
     void ask_catalog(Runtime& rt);
     bool catalog_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     void note_catalog(Runtime& rt, HarnessCatalog found);

@@ -844,13 +844,17 @@ Status load_ledger(std::string_view, std::string_view, JsonValue&, bool& found) 
 // The sweep
 
 std::vector<std::int64_t> orphaned_workers(const std::vector<ProcRow>& rows, std::string_view marker,
-                                           std::string_view driver_marker) {
+                                           std::string_view driver_marker, std::int64_t server) {
     std::map<std::int64_t, const std::string*> commands;
     for (const auto& r : rows) commands[r.pid] = &r.command;
     const std::string needle = "--agent-profile " + std::string(marker);
     std::vector<std::int64_t> groups;
     for (const auto& r : rows) {
         if (r.pid != r.pgid || r.command.find(needle) == std::string::npos) continue;
+        if (server != 0) {
+            if (r.ppid != server) groups.push_back(r.pgid);
+            continue;
+        }
         auto parent = commands.find(r.ppid);
         if (parent != commands.end() && parent->second->find(driver_marker) != std::string::npos) continue;
         groups.push_back(r.pgid);
@@ -858,10 +862,11 @@ std::vector<std::int64_t> orphaned_workers(const std::vector<ProcRow>& rows, std
     return groups;
 }
 
-int end_orphaned_workers(std::string_view home, std::string_view driver_marker) {
+int end_orphaned_workers(std::string_view home, std::string_view driver_marker, std::int64_t server) {
 #if defined(_WIN32)
     (void)home;
     (void)driver_marker;
+    (void)server;
     return 0;
 #else
     char real[4096];
@@ -887,7 +892,7 @@ int end_orphaned_workers(std::string_view home, std::string_view driver_marker) 
     }
     (void)::pclose(ps);
     int ended = 0;
-    for (std::int64_t g : orphaned_workers(rows, marker, driver_marker)) {
+    for (std::int64_t g : orphaned_workers(rows, marker, driver_marker, server)) {
         if (g > 1 && ::killpg(static_cast<pid_t>(g), SIGKILL) == 0) ++ended;
     }
     if (ended) {
@@ -1259,6 +1264,10 @@ void GrokBatchRunner::save() {
 }
 
 void GrokBatchRunner::notify() {
+    if (held_ != 0) {
+        owed_ = true;
+        return;
+    }
     save();
     answer_waits(false);
     if (on_change_) on_change_();
@@ -1307,7 +1316,8 @@ void GrokBatchRunner::terminate(const std::vector<std::string>& ids) {
 void GrokBatchRunner::worker_waiting(const std::string& id, std::string_view why) {
     if (!jobs_.count(id)) return;
     state_.mark_waiting(id, why);
-    notify();
+    // Not saved: a restart finds a running task lost, whatever it was at.
+    if (on_change_) on_change_();
 }
 
 void GrokBatchRunner::worker_finished(const std::string& id, std::string_view output) {
@@ -1467,31 +1477,51 @@ std::optional<ToolResult> GrokBatchRunner::dispatch_tool(const JsonValue& args_i
 ProcessGrokWorkerHost::ProcessGrokWorkerHost(ProcessHost& host, HarnessLaunchSpec worker_spec, std::string room,
                                              std::optional<McpCommand> mcp, std::set<std::string> served_tools,
                                              std::vector<int> preserve_fds)
-    : host_(host), spec_(std::move(worker_spec)), room_(std::move(room)), mcp_(std::move(mcp)),
-      served_tools_(std::move(served_tools)), preserve_fds_(std::move(preserve_fds)) {}
+    : room_(room), mcp_(std::move(mcp)), served_tools_([tools = std::move(served_tools)] { return tools; }) {
+    worker_spec.cwd = std::move(room);
+    if (!mcp_) preserve_fds.clear();
+    spawn_ = [&host, spec = std::move(worker_spec), fds = std::move(preserve_fds)](std::unique_ptr<ProcessHandle>& out) {
+        return host.spawn(spec, fds, out);
+    };
+}
+
+void ProcessGrokWorkerHost::set_session(std::string room, std::optional<McpCommand> mcp, std::string model) {
+    room_ = std::move(room);
+    mcp_ = std::move(mcp);
+    model_ = std::move(model);
+}
 
 void ProcessGrokWorkerHost::start(const BatchTask& task) {
+    Start asked{task.id, task.model, task.effort, task.prompt};
+    if (!starts_.empty() || started_ >= kStartsPerPump) {
+        starts_.push_back(std::move(asked));
+        return;
+    }
+    ++started_;
+    launch(asked);
+}
+
+void ProcessGrokWorkerHost::launch(const Start& task) {
     Worker w;
-    w.session = std::make_unique<GrokWorkerSession>(room_, mcp_, served_tools_, task.model, task.effort, task.prompt);
-    HarnessLaunchSpec spec = spec_;
-    spec.cwd = room_;
-    const Status s = host_.spawn(spec, mcp_ ? preserve_fds_ : std::vector<int>{}, w.proc);
+    w.session = std::make_unique<GrokWorkerSession>(room_, mcp_, served_tools_ ? served_tools_() : std::set<std::string>{},
+                                                    task.model.empty() ? model_ : task.model, task.effort, task.prompt);
+    const Status s = spawn_(w.proc);
     if (!s.is_ok() || !w.proc) {
         if (runner_) runner_->worker_failed(task.id, "the worker did not start: " + s.message());
         return;
     }
     const Status ws = w.proc->write_line(w.session->begin());
-    const std::string id = task.id;
-    workers_[id] = std::move(w);
-    if (!ws.is_ok()) finish(id, {GrokWorkerSession::Event::Kind::Failed, "the worker's stdin: " + ws.message()});
+    workers_[task.id] = std::move(w);
+    if (!ws.is_ok()) finish(task.id, {GrokWorkerSession::Event::Kind::Failed, "the worker's stdin: " + ws.message()});
 }
 
 void ProcessGrokWorkerHost::terminate(const std::string& task_id) {
+    starts_.erase(std::remove_if(starts_.begin(), starts_.end(), [&](const Start& s) { return s.id == task_id; }), starts_.end());
     auto it = workers_.find(task_id);
     if (it == workers_.end()) return;
     if (auto line = it->second.session->cancel_line()) (void)it->second.proc->write_line(*line);
     (void)it->second.proc->terminate(false);
-    (void)it->second.proc->terminate(true);
+    ending_.push_back({std::move(it->second.proc), std::nullopt});
     workers_.erase(it);
 }
 
@@ -1499,7 +1529,7 @@ void ProcessGrokWorkerHost::finish(const std::string& id, const GrokWorkerSessio
     auto it = workers_.find(id);
     if (it != workers_.end()) {
         (void)it->second.proc->terminate(false);
-        (void)it->second.proc->terminate(true);
+        ending_.push_back({std::move(it->second.proc), std::nullopt});
         workers_.erase(it);
     }
     if (!runner_) return;
@@ -1507,16 +1537,36 @@ void ProcessGrokWorkerHost::finish(const std::string& id, const GrokWorkerSessio
     else runner_->worker_failed(id, ev.text);
 }
 
-void ProcessGrokWorkerHost::pump(int timeout_ms) {
+void ProcessGrokWorkerHost::pump(std::uint64_t now_ms) {
+    const auto gone = std::remove_if(ending_.begin(), ending_.end(), [&](Ending& e) {
+        std::vector<std::string> unread;
+        bool eof = false;
+        (void)e.proc->read_lines(0, unread, eof);  // a full pipe can keep it from ending
+        if (e.proc->poll_exit().exited) return true;
+        if (!e.since_ms || now_ms < *e.since_ms) e.since_ms = now_ms;
+        if (now_ms - *e.since_ms < kEndGraceMs) return false;
+        (void)e.proc->terminate(true);
+        return true;
+    });
+    ending_.erase(gone, ending_.end());
+    for (started_ = 0; started_ < kStartsPerPump && !starts_.empty();) {
+        ++started_;
+        const Start task = std::move(starts_.front());
+        starts_.pop_front();
+        launch(task);
+    }
     std::vector<std::string> ids;
-    for (const auto& [id, _] : workers_) ids.push_back(id);
+    for (auto at = workers_.upper_bound(read_after_); ids.size() < std::min(kReadsPerPump, workers_.size()); ++at) {
+        if (at == workers_.end()) at = workers_.begin();
+        ids.push_back(at->first);
+    }
     for (const auto& id : ids) {
+        read_after_ = id;
         auto it = workers_.find(id);
         if (it == workers_.end()) continue;  // ended by an earlier worker's end (a stop, a cancel)
         std::vector<std::string> lines;
         bool eof = false;
-        const Status rs = it->second.proc->read_lines(timeout_ms, lines, eof);
-        timeout_ms = 0;
+        const Status rs = it->second.proc->read_lines(0, lines, eof);
         {
             // A worker's stderr is drained by its handle (row 2.12) and taken here so it is not held. This host has no
             // redactor to log its words through, so the log says only how much it wrote: never its bytes.

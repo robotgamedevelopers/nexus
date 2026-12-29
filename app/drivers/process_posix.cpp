@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "child_process.h"
+#include "grok_batch.h"
 #include "process_group.h"
 #include "stderr_tail.h"
 
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <chrono>
+#include <future>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -613,6 +615,12 @@ public:
     void reap_at_close() override { drain_remembered_children(); }
 
     std::vector<JobRow> processes() override { return user_processes(); }
+    int end_left_grok_workers(const std::string& home) override {
+        left_workers_.push_back(std::async(std::launch::async, [home, server = static_cast<std::int64_t>(::getpid())] {
+            return grok_batch::end_orphaned_workers(home, {}, server);
+        }));
+        return 0;
+    }
     void signal_job_group(std::int64_t pgid, bool force) override {
         if (pgid > 1 && pgid != ::getpgrp()) (void)::killpg(static_cast<pid_t>(pgid), force ? SIGKILL : SIGTERM);
     }
@@ -731,6 +739,9 @@ public:
         out = std::move(*state.held_process);
         return Status::ok();
     }
+
+private:
+    std::vector<std::future<int>> left_workers_;  // each one's end is waited for by this host's
 };
 
 } // namespace

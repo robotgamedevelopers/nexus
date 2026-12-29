@@ -3127,6 +3127,7 @@ Status UnifiedServerEngine::open_components(
         bcfg.project_shell = project_shell_.get();
     }
 
+    if (!child_batch_hooks_.visible) set_child_batch_hooks(grok_batch_hooks());
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
     };
@@ -6029,6 +6030,51 @@ bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::pl
 
 void UnifiedServerEngine::set_async_mcp_tool_planner(AsyncMcpToolPlanner planner) {
     async_mcp_planner_ = std::move(planner);
+}
+
+UnifiedServerEngine::ChildBatchHooks UnifiedServerEngine::grok_batch_hooks() {
+    // The batch of the session a call came from, and only its own AI's.
+    const auto batch_of = [this](const broker::CallerContext& caller) -> drivers::grok_batch::GrokBatchRunner* {
+        const auto* snap = drivers_ ? drivers_->session(caller.session_id) : nullptr;
+        if (snap == nullptr || snap->config.ai_name != caller.ai_name || caller.is_child) return nullptr;
+        return drivers_->grok_batch_runner(caller.session_id);
+    };
+    const auto args_of = [](const broker::JsonValue& args) {
+        drivers::JsonValue out;
+        (void)drivers::parse_json(broker::dump_json(args), out);
+        return out;
+    };
+    const auto result_of = [](const broker::CallerContext& caller, const broker::JsonValue& args,
+                              const drivers::grok_batch::ToolResult& said) {
+        broker::BrokerInfraResult r;
+        r.ok = !said.is_error;
+        r.text = said.text;
+        r.capability = "child.batch";
+        args.get_string("action", r.action);
+        if (!args.get_string("task_id", r.target)) args.get_string("batch_id", r.target);
+        r.domain = caller.access_domain();
+        return r;
+    };
+    ChildBatchHooks hooks;
+    hooks.visible = [batch_of](const broker::CallerContext& caller) { return batch_of(caller) != nullptr; };
+    hooks.tool = [=](const broker::CallerContext& caller, const broker::JsonValue& args) -> std::optional<broker::BrokerInfraResult> {
+        auto* batch = batch_of(caller);
+        if (batch == nullptr) return std::nullopt;
+        const auto said = batch->handle_tool(args_of(args));
+        return said ? std::optional(result_of(caller, args, *said)) : std::nullopt;
+    };
+    hooks.wait = [=](const broker::CallerContext& caller, const broker::JsonValue& args, std::uint64_t job,
+                           AsyncJobSpec::CancelFn&) {
+        auto* batch = batch_of(caller);
+        if (batch == nullptr) return false;
+        // A wait its caller has left still ends at its deadline here, to nobody.
+        auto done = [this, result_of, caller, args, job](const drivers::grok_batch::ToolResult& said) {
+            (void)complete_child_batch_wait(job, result_of(caller, args, said));
+        };
+        if (const auto said = batch->handle_tool_with_reply(args_of(args), done)) done(*said);
+        return true;
+    };
+    return hooks;
 }
 
 void UnifiedServerEngine::set_child_batch_hooks(ChildBatchHooks hooks) {

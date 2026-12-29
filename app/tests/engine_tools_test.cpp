@@ -589,13 +589,24 @@ void test_each_harness_is_offered_v1s_tools() {
                 CHECK(offered.insert(tool_name).second);
             }
         }
+        if (harness == H::Grok) {
+            // Its batch, from the tool call to a worker and back (v1 driver.py grok_batch).
+            CHECK(has(rig.call(eng, 71, "nexus_child_batch", {{"action", "status"}}), "Tasks: none"));
+            const std::string submit = R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"submit","tasks":[{"id":"one","prompt":"work"}]}}})";
+            CHECK(has(text_of(eng.seat_endpoints()->send_virtual_request("71", false, submit)), "1 accepted, 0 refused"));
+            CHECK(rig.host.spawned_specs().size() == 2);
+            CHECK(has(rig.call(eng, 71, "nexus_health", {}), "\nGrok batch: depth 1; batch 1/1024 active"));
+            CHECK(has(rig.call(eng, 71, "nexus_board", {{"action", "board"}}), "No board action ran. Use nexus_project__nexus_bus_status"));
+            CHECK(!has(eng.seat_endpoints()->send_virtual_request("71", true, R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"),
+                       "nexus_child_batch"));  // depth 1: a worker is not offered it
+        }
         std::set<std::string> v1;
         for (const auto& tool : had.object_val) v1.insert(tool.first);
         v1.erase("nexus_bus_send.peer");  // a form of nexus_bus_send in that file, never a tool
         if (!drivers::uses_project_shell(harness)) v1.erase("project_shell");
         if (harness != H::Grok) v1.erase("nexus_child_batch");
         if (harness != H::Grok) v1.erase("nexus_board");  // v1's words for a Grok that misspells nexus_bus_status
-        for (const char* missing : {"nexus_ask_secret", "nexus_child_batch", "nexus_board"}) {
+        for (const char* missing : {"nexus_ask_secret"}) {
             CHECK(offered.count(missing) == 0u);
             v1.erase(missing);
         }

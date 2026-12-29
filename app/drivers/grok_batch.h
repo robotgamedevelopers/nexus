@@ -218,11 +218,12 @@ struct ProcRow {
     std::string command;
 };
 // The process groups of nexus-worker children (`marker`: their agent profile's path) whose parent is no longer a
-// nexus driver (`driver_marker` on its command line); one whose parent is a live driver is that driver's.
+// nexus driver (`driver_marker` on its command line); one whose parent is a live driver is that driver's. With `server`,
+// the pid of the server that starts them itself: whose parent is not it.
 std::vector<std::int64_t> orphaned_workers(const std::vector<ProcRow>& rows, std::string_view marker,
-                                           std::string_view driver_marker);
+                                           std::string_view driver_marker, std::int64_t server = 0);
 // Ends (SIGKILL to the group) every worker of this account a previous driver left running; returns how many.
-int end_orphaned_workers(std::string_view home, std::string_view driver_marker);
+int end_orphaned_workers(std::string_view home, std::string_view driver_marker, std::int64_t server = 0);
 
 // ---- the shared session/new constructor and a worker's ACP conversation ----
 
@@ -333,6 +334,21 @@ public:
     void worker_finished(const std::string& id, std::string_view output);
     void worker_failed(const std::string& id, std::string_view cause);
 
+    // While one stands, changes are neither saved, answered nor told: all of them at once when it goes, saved first, so
+    // that nothing the AI sees is not in the ledger yet.
+    class Hold {
+    public:
+        explicit Hold(GrokBatchRunner& r) : r_(r) { ++r_.held_; }
+        ~Hold() {
+            if (--r_.held_ == 0 && std::exchange(r_.owed_, false)) r_.notify();
+        }
+        Hold(const Hold&) = delete;
+        Hold& operator=(const Hold&) = delete;
+
+    private:
+        GrokBatchRunner& r_;
+    };
+
     // The host's ends.
     void stop(std::string_view reason = kStoppedByUser);
     void reconcile_clear(std::string_view reason = kConversationCleared);
@@ -376,36 +392,60 @@ private:
     std::string conversation_;
     bool bound_ = false;
     int swept_ = 0;
+    int held_ = 0;
+    bool owed_ = false;
 };
 
-// Runs each task as a real Grok nexus-worker on an A8 ProcessHost (walled by the parent's launch spec), reaching the
-// parent's project tools as the parent does (`mcp`: the same command; `preserve_fds`: the parent's dial descriptor).
+// Runs each task as a real Grok nexus-worker, one process each, started by `spawn` in a wall of its own and reaching the
+// tools by `mcp`. Nothing here waits: at most kStartsPerPump start from one pump to the next (the others at the ones
+// after: every one starts), and a pump reads at most kReadsPerPump, in turn.
 class ProcessGrokWorkerHost : public GrokWorkerHost {
 public:
+    using Spawn = std::function<Status(std::unique_ptr<ProcessHandle>& out)>;
+    static constexpr std::size_t kStartsPerPump = 2;
+    static constexpr std::size_t kReadsPerPump = 64;
+    static constexpr std::uint64_t kEndGraceMs = 2000;  // from SIGTERM to SIGKILL, v1's (grok_batch.py)
+
+    explicit ProcessGrokWorkerHost(Spawn spawn) : spawn_(std::move(spawn)) {}
+    // Every worker by one launch, on `host`.
     ProcessGrokWorkerHost(ProcessHost& host, HarnessLaunchSpec worker_spec, std::string room,
                           std::optional<McpCommand> mcp, std::set<std::string> served_tools,
                           std::vector<int> preserve_fds = {});
 
     void bind(GrokBatchRunner* runner) { runner_ = runner; }
+    // The parent's, for the workers started from here on: its room, its command for the tools, and its model.
+    void set_session(std::string room, std::optional<McpCommand> mcp, std::string model);
+    void set_served_tools(std::function<std::set<std::string>()> tools) { served_tools_ = std::move(tools); }  // asked at each start
     void start(const BatchTask& task) override;
     void terminate(const std::string& task_id) override;
-    // Reads each worker's lines (at most timeout_ms in all) and hands their ends to the runner.
-    void pump(int timeout_ms = 0);
-    std::size_t live() const { return workers_.size(); }
+    // Starts workers, reads their lines and hands their ends to the runner, and ends those told to go.
+    void pump(std::uint64_t now_ms = 0);
+    std::size_t live() const { return workers_.size() + starts_.size(); }
 
 private:
     struct Worker {
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<GrokWorkerSession> session;
     };
+    struct Start {
+        std::string id, model, effort, prompt;
+    };
+    struct Ending {
+        std::unique_ptr<ProcessHandle> proc;
+        std::optional<std::uint64_t> since_ms;  // the first pump that saw it end
+    };
+    void launch(const Start& task);
     void finish(const std::string& id, const GrokWorkerSession::Event& ev);
 
-    ProcessHost& host_;
-    HarnessLaunchSpec spec_;
+    Spawn spawn_;
     std::string room_;
     std::optional<McpCommand> mcp_;
-    std::set<std::string> served_tools_;
-    std::vector<int> preserve_fds_;
+    std::string model_;
+    std::function<std::set<std::string>()> served_tools_;
+    std::deque<Start> starts_;
+    std::size_t started_ = 0;  // since the last pump
+    std::vector<Ending> ending_;
+    std::string read_after_;
     GrokBatchRunner* runner_ = nullptr;
     std::map<std::string, Worker> workers_;
 };

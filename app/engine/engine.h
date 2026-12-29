@@ -533,7 +533,8 @@ public:
     };
     // How much longer than its own time a nexus_child_batch wait may stay open: past it the engine ends the call.
     static constexpr std::uint64_t kBatchWaitMarginMs = 5000;
-    void set_child_batch_hooks(ChildBatchHooks hooks);
+    void set_child_batch_hooks(ChildBatchHooks hooks);  // before open; else a Grok session's own batch answers
+    ChildBatchHooks grok_batch_hooks();
     bool complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result);
     [[nodiscard]] std::size_t pending_batch_wait_count() const;
 

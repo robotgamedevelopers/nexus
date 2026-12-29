@@ -50,6 +50,7 @@ struct HealthSnapshot {
     std::vector<std::string> subagent_labels;
     std::size_t background_programs = 0;
     std::int64_t subagent_limit = 1024;  // max_subagents; < 0 for a harness with no setting for it (Antigravity)
+    std::string batch;  // a Grok session's child batch, in a line of its own (v1 driver.py capacity)
     SessionMeterSnapshot meter;
 };
 
