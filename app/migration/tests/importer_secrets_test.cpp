@@ -408,11 +408,26 @@ void refusals() {
               what + ": " + st.message);
         check(!fs::exists(to) && !fs::exists(to + "-vault-wrap"), what + ": --to is never made");
     };
+    // One AI's vault v1 cannot open either: said by whose it is, and everything else comes.
+    const auto without = [&](const std::function<void(const std::string&, const std::string&)>& change, const std::string& says,
+                             const std::string& what) {
+        const std::string home = t.path + "/home" + std::to_string(++n), v1 = home + "/v1", to = home + "/v2";
+        make_v1(v1);
+        make_login(home);
+        change(home, v1);
+        ImportReport rep;
+        const Status st = import(v1, home, to, rep);
+        const auto said = std::find_if(rep.notices.begin(), rep.notices.end(), [&](const auto& line) {
+            return line.second.find(std::string(kCameWithout) + "birch's secrets for codex-main") == 0 && line.second.find(says) != std::string::npos;
+        });
+        check(st.ok() && said != rep.notices.end() && !holds_a_needle(said->second), what + " is said: " + st.message);
+        check(st.ok() && !seat(to, "alder").empty(), what + ": the other secrets are there");
+    };
     const std::string slot = "/vault/birch/codex-main/.config/nova-secrets";
-    refused([&](const std::string&, const std::string& v1) { put(v1 + slot + "/owner.key", classic_key(fx::kOtherKeyHex)); },
+    without([&](const std::string&, const std::string& v1) { put(v1 + slot + "/owner.key", classic_key(fx::kOtherKeyHex)); },
             "vault/birch/codex-main/.config/nova-secrets/store/owner.yaml does not open", "another key");
-    refused([&](const std::string&, const std::string& v1) { fs::remove(v1 + slot + "/owner.key"); }, "its key", "no key");
-    refused([&](const std::string&, const std::string& v1) {
+    without([&](const std::string&, const std::string& v1) { fs::remove(v1 + slot + "/owner.key"); }, "its key", "no key");
+    without([&](const std::string&, const std::string& v1) {
                 std::string doc = fx::kClassicFile;
                 doc[doc.find("data:") + 6] = doc[doc.find("data:") + 6] == 'A' ? 'B' : 'A';
                 put(v1 + slot + "/store/owner.yaml", doc);
@@ -437,7 +452,7 @@ void refusals() {
     refused([&](const std::string&, const std::string&) { ::setenv("NEXUS_VAULT_WRAP", "keychain", 1); },
             "the vault's wrapping key", "the keychain");
     ::unsetenv("NEXUS_VAULT_WRAP");
-    refused([&](const std::string&, const std::string& v1) {
+    without([&](const std::string&, const std::string& v1) {
                 fs::remove(v1 + slot + "/owner.key");
                 fs::create_symlink(v1 + "/vault/alder/acct-north/.config/nova-secrets/owner.key", v1 + slot + "/owner.key");
             },

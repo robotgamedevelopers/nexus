@@ -359,10 +359,10 @@ void read_bounds() {
     check(::link(outside.c_str(), file.c_str()) == 0, "the planted link is made");
     ImportReport rep;
     Status st = import(v1, t.path + "/v2a", rep);
-    check(st.code == StatusCode::Refused && st.message.find("seeds.txt") != std::string::npos &&
-              st.message.find("links") != std::string::npos,
-          "a board file with a second link refuses: " + st.message);
-    check(!fs::exists(t.path + "/v2a"), "and --to is never made");
+    check(st.ok() && std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second.find(kCameWithout) == 0 && n.second.find("seeds.txt") != std::string::npos && n.second.find("links") != std::string::npos;
+          }),
+          "a board file with a second link is not read, and that is said: " + st.message);
     fs::remove(file);
     fixture_put(file, kSeedsFile);
     check(import(v1, t.path + "/v2b", rep).ok(), "with the file back as v1 wrote it, the import succeeds");

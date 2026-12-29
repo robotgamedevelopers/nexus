@@ -91,7 +91,7 @@ public:
         std::string summed;
         tally_ = KindTally{};
         notices_.clear();
-        for (const std::string& f : left_) notices_.push_back(f + ": the note comes without it");
+        for (const std::string& f : left_) notices_.push_back(kCameWithout + f + ": the note comes without it");
         if (!notes_.present) {
             tally_.sha256 = sha256_hex_str(summed);
             return Status::Ok();

@@ -410,6 +410,16 @@ def read(path):
         return None
 
 
+def cut(text):
+    """An entry as v2 has it: of one over 32 MiB its beginning (app/migration/importer_sessions.cpp cut_entry)."""
+    if len(text) <= 32 << 20:
+        return text
+    at = 1 << 20
+    while at and text[at] & 0xc0 == 0x80:
+        at -= 1
+    return text[:at] + b"\n[nexus: the rest of this entry is in v1's store only: it was %d bytes]" % len(text)
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -643,6 +653,12 @@ def main():
         sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]] [--quick]")
     v1 = sys.argv[1]
     sessions, following, applied = store(v1)
+    for sid in [n for n, s in sessions.items() if n == 0 or not s.ai]:
+        del sessions[sid]  # no AI can show it
+    for s in sessions.values():
+        if s.harness not in (b"claude", b"codex", b"grok", b"antigravity", b"muse", b"mock"):
+            s.info.kept = s.info.kept or not s.info.closed
+            s.info.closed = True  # nothing of v2's can go on with it: archived
     letter = {0: b"P", 5: b"B", 1: b"A"}
     kinds = {b"P": 0, b"B": 0, b"A": 0, b"N": 0}
     print("sessions", len(sessions), "next", following)
@@ -656,6 +672,7 @@ def main():
             seen = seen + [(4, "Not sent: these prompts were waiting when this session was archived; send again any you still want:".encode()
                             + b"".join(b"\n\xe2\x80\xa2 " + p for p in unsent), b"", s.info.archived)]
         for kind, text, _prompt, at in seen:
+            text = cut(text)
             k = letter.get(kind, b"N")
             kinds[k] += 1
             timed += at != 0

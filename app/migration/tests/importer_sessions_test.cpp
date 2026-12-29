@@ -14,7 +14,7 @@
 //   no_epoch_mints           a v1 with sessions and no notes file (no epoch) gets a minted id, different on each
 //                            import, recorded as a notice in the report and the receipt
 //   no_store                 a v1 with no session store: count 0 and no v2 store made
-//   bad_store_refuses        a torn snapshot, or a session whose harness v2 has no driver for, refuses before --to
+//   bad_store_refuses        a torn snapshot refuses before --to; a session whose harness v2 has no driver for is archived
 //                            exists
 //   stopped_stays_stopped    an AI the person stopped in v1 is stopped in v2, on the bus and in its session, also after
 //                            the gate gave the session what v1 owed it; one prompted since is not
@@ -507,10 +507,10 @@ void too_long_an_entry_refuses() {
     make_v1_from(v1, st);
     ImportReport rep;
     const Status got = import(v1, to, rep);
-    check(got.code == StatusCode::Refused && got.message.find("v1 session 3 of ") != std::string::npos &&
-              got.message.find(" is 6710") != std::string::npos && got.message.find("over the 67108864") != std::string::npos,
-          "it names the session, the entry and the size: " + got.message);
-    check(!fs::exists(to), "and --to is never made");
+    check(got.ok() && std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second.find(std::string(kCameWithout) + "session 3 of ") == 0 && n.second.find("is 67108864 bytes, and comes with its beginning") != std::string::npos;
+          }),
+          "an entry no record holds comes with its beginning, and that is said: " + got.message);
 
     TempDir t2;
     const std::string v1_waiting = t2.path + "/v1", to_waiting = t2.path + "/v2";
@@ -606,9 +606,29 @@ void bad_store_refuses() {
     const auto good = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(odd));
     fixture_put(v1 + "/store/snapshot", std::string(good.begin(), good.end()));
     st = import(v1, t.path + "/v2b", rep);
-    check(st.code == StatusCode::Refused && st.message.find("typewriter") != std::string::npos,
-          "a session whose harness v2 has no driver for refuses: " + st.message);
-    check(!fs::exists(t.path + "/v2b"), "and --to is never made");
+    check(st.ok() && std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second.find(kCameWithout) == 0 && n.second.find("typewriter") != std::string::npos;
+          }),
+          "a session whose harness v2 has no driver for comes to be read, archived: " + st.message);
+    {
+        const auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> db;
+        store::OpenOptions ro;
+        ro.create_if_missing = false;
+        ro.read_only = true;
+        check(store::Store::open(*os, t.path + "/v2b/store", ro, db).is_ok(), "the v2 store opens");
+        const auto rec = db ? drivers::whole_session_record(*db, "2") : std::nullopt;
+        drivers::SessionSnapshot kept;
+        check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), kept).is_ok() && !kept.transcript.empty() &&
+                  kept.vendor_session_id.empty(),
+              "with all that was said in it");
+    }
+    // All that is wrong is said at once.
+    fixture_put(v1 + "/nexus-config/ais.json", "{");
+    fs::remove(v1 + "/store/log");
+    st = import(v1, t.path + "/v2d", rep);
+    check(st.code == StatusCode::Refused && st.message.find("store/log") != std::string::npos && st.message.find("ais.json") != std::string::npos,
+          "two faults are both named: " + st.message);
 }
 
 }  // namespace

@@ -118,7 +118,7 @@ private:
 
     void leave(const std::string& rel, const std::string& why) {
         left_.insert(rel);
-        notices_.push_back(rel + " is not carried: " + why);
+        notices_.push_back(kCameWithout + rel + " is not carried: " + why);
     }
 
     // `rel`, a file or a directory with all under it, in name order. Missing: nothing.
@@ -164,8 +164,8 @@ private:
         const bool log = rel.size() > 10 && rel.compare(rel.size() - 10, 10, "/log.jsonl") == 0;
         const V1Growth growth = v1.stopped() ? V1Growth::Still : log ? V1Growth::Appends : V1Growth::Replaced;
         if (const Status rs = v1.stream_file(rel, piece, exists, kV1WholeFile, growth); !rs.ok()) {
-            if (rs.code != StatusCode::Refused || st.st_nlink == 1) return rs;
-            leave(rel, "it has two names");
+            if (rs.code != StatusCode::Refused) return rs;
+            leave(rel, st.st_nlink == 1 ? rs.message : "it has two names");
             return Status::Ok();
         }
         if (!exists) return Status::Ok();
