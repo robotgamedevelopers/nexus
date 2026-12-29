@@ -127,7 +127,7 @@ set_tests_properties(app_migration_v1_config_test PROPERTIES LABELS unit TIMEOUT
 
 # Row 5.3: the sessions kind, its records read back with v2's own readers.
 add_executable(app_migration_importer_sessions_test importer_sessions_test.cpp)
-target_link_libraries(app_migration_importer_sessions_test PRIVATE nexus_app_importer)
+target_link_libraries(app_migration_importer_sessions_test PRIVATE nexus_app_importer nexus_app_sync)
 target_compile_options(app_migration_importer_sessions_test PRIVATE ${app_migration_warnings})
 file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_sessions_test)
 add_test(NAME app_migration_importer_sessions_test COMMAND app_migration_importer_sessions_test
