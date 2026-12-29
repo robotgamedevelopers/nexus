@@ -129,6 +129,8 @@ inline std::string_view lead_view(std::string_view line) noexcept {
         b = skip_layout(line, b + 1);
     } else if (b < line.size() && line[b] == '-' && (b + 1 >= line.size() || line[b + 1] != '-')) {
         b = skip_layout(line, b + 1);
+    } else if (b + 1 < line.size() && line[b] == '+' && (line[b + 1] == ' ' || line[b + 1] == '\t')) {
+        b = skip_layout(line, b + 1);
     }
     return line.substr(b);
 }

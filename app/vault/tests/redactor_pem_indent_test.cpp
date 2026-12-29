@@ -33,6 +33,8 @@ int main() {
         "-----BEGIN RSA PRIVATE KEY-----\n|" + body + "\n|" + body + "\n-----END RSA PRIVATE KEY-----\nnext: 1\n",
         // A line number, then a dash, then the key. grep -n -A prints the dash.
         "1------BEGIN RSA PRIVATE KEY-----\n2-" + body + "\n3-" + body + "\n4------END RSA PRIVATE KEY-----\nnext: 1\n",
+        // A diff plus, then a blank, then an indented key.
+        "+ -----BEGIN RSA PRIVATE KEY-----\n+ " + body + "\n+\t" + body + "\n+ -----END RSA PRIVATE KEY-----\nnext: 1\n",
     };
     for (const auto& in : inputs) {
         const std::string one = red.scrub(in);
