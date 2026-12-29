@@ -44,6 +44,7 @@
 namespace nexus::app::store {
 class AppendFile;
 class Fs;
+class Store;
 }
 namespace nexus::app::vault {
 class SecretBytes;
@@ -422,7 +423,7 @@ public:
     [[nodiscard]] Status sync_all() const { return sync_ ? sync_() : Status::Ok(); }
 
     // The A2 store under <to>/store, open once for every kind (importer_v1_state.h open_v2_store): null until one needs it.
-    const std::shared_ptr<store::Store>& store() const noexcept { return store_; }
+    const std::shared_ptr<store::Store>& kept_store() const noexcept { return store_; }
     void keep_store(std::shared_ptr<store::Store> s) { store_ = std::move(s); }
     void set_placer(std::function<Status(const std::string& path, const Maker& make)> placer, std::function<Status()> sync) {
         placer_ = std::move(placer);

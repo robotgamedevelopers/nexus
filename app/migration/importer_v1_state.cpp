@@ -116,7 +116,7 @@ Status v2_server_of(const store::Store& st, std::string& out) {
 }
 
 Status open_v2_store(ImportSink& v2, std::string_view kind, std::shared_ptr<store::Store>& out) {
-    out = v2.store();
+    out = v2.kept_store();
     if (out) return Status::Ok();
     std::vector<std::string> names;
     if (const auto ls = v2.fs().list(v2.root(), names); !ls.is_ok()) {
