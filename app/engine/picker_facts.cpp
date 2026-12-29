@@ -31,24 +31,30 @@ store::Status make_records(store::Store& store, const char* kind, std::map<std::
     });
 }
 
-std::string name_of(const store::Store& store, const drivers::SessionSnapshot& snap, const std::string& sid) {
-    // The same order as the session menu (v1 sessionLabel): the person's name, else the harness's, else the prompt's.
-    if (const auto shown = sync::read_session_name(store, sid); !shown.empty()) return shown;
+}  // namespace
+
+
+std::string picker_session_name(const store::Store& store, const drivers::SessionSnapshot& snap,
+                                const std::string& session_id) {
+    if (const auto shown = sync::read_session_name(store, session_id); !shown.empty()) return shown;
+    sync::CalledNames names;
+    if (!sync::load_called_names(store, session_id, names)) names = {};
+    if (names.prompt_decided) return {};
     bool first = true;
     for (const auto& entry : snap.transcript) {
         if (entry.kind != drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt || entry.peer) continue;
+        const auto text = sync::trim_session_name(entry.text);
+        if (!snap.goal.empty() && text == snap.goal) continue;
         auto name = sync::session_name_of_prompt(entry.text);
         if (name.empty()) continue;
         if (first) {
             first = false;
-            if (sync::text_is_opening(entry.text, sync::kStockOpeningPrompt)) continue;
+            if (sync::text_is_opening(entry.text, sync::opening_of(names))) continue;
         }
         return name;
     }
     return {};
 }
-
-}  // namespace
 
 PickerFacts::PickerFacts(store::Store& store, const drivers::DriverSessionManager& drivers, Shown shown)
     : store_(store), drivers_(drivers), shown_(std::move(shown)) {}
@@ -96,7 +102,7 @@ store::Status PickerFacts::publish_archived(bool has_register) {
         const drivers::SessionSnapshot* snap = drivers_.session(sid);
         // With no driver record there is no conversation to load (one that never came to be, say).
         if (snap == nullptr || snap->config.ai_name != s.ai_name || !shown_(sid, s.ai_name)) continue;
-        want[sid] = sync::encode_archived_session_record({s.id, s.ai_name, name_of(store_, *snap, sid)});
+        want[sid] = sync::encode_archived_session_record({s.id, s.ai_name, picker_session_name(store_, *snap, sid)});
     }
     return make_records(store_, sync::kKindArchivedSession, std::move(want));
 }
