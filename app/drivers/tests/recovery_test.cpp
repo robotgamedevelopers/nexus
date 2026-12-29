@@ -337,6 +337,21 @@ void a_child_deadline_cannot_end_fresh_work() {
     }
 }
 
+void a_refused_turn_end_keeps_the_stop_deadline() {
+    for (bool error : {false, true}) {
+        ServerRig r(Harness::Mock);
+        prompt(r, "work", 10'000);
+        const auto turn = r.snap().open_turn;
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        r.mem.refuse_next_commit = true;
+        CHECK(!r.say(error ? failed(r) : done(r, proto::Outcome::Stopped), 15'000));
+        CHECK(!r.mem.refuse_next_commit && !r.mgr->store_failed() && r.snap().open_turn == turn);
+        CHECK(poll(r, 19'999) && r.snap().driver_alive);
+        CHECK(poll(r, 20'000) && !r.snap().driver_alive && r.snap().open_turn == 0);
+        CHECK(poll(r, 30'000) && r.count(kGoOn) == 0);
+    }
+}
+
 void a_stop_before_the_first_clock_sample_gets_the_full_grace() {
     ServerRig r(Harness::Mock);
     CHECK(r.start_server(0));
@@ -520,6 +535,7 @@ int main() {
     a_hung_stop_ends_the_driver();
     stopped_children_share_the_original_deadline();
     a_child_deadline_cannot_end_fresh_work();
+    a_refused_turn_end_keeps_the_stop_deadline();
     a_stop_before_the_first_clock_sample_gets_the_full_grace();
     a_boot_that_fails_is_tried_again();
     a_prompt_after_the_hold_is_tried_again();
