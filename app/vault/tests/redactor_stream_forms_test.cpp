@@ -172,11 +172,20 @@ void check_password(const std::string& mark) {
         Redactor red;
         red.add_secret_view("PW", "p@ss:word1");
         StreamRedactor stream(red);
-        std::string out = stream.feed(std::string(16400, 'F'));
-        out += stream.feed("pCCCCCC");
+        std::string out = stream.feed(std::string(16399, 'F') + "p");
+        out += stream.feed("CCCCCC");
         out += stream.finish();
         CHECK(!has(out, "pCCCCC"));
         CHECK(!has(out, "CCCCCC"));
+    }
+    {
+        Redactor red;
+        red.add_secret_view("PW", "p@ss:word1");
+        StreamRedactor stream(red);
+        std::string out = stream.feed(std::string(16400, 'F'));
+        out += stream.feed("pp@ss:word1\n" + mark);
+        out += stream.finish();
+        expect(out, std::string("\n") + mark, {pw});
     }
 }
 
