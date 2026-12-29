@@ -2875,7 +2875,9 @@ done
                     CHECK(contradicts(keep_out_start(prod_state, {}).message(), prod_state, "holds the AI's"));
                     CHECK(contradicts(keep_out_start(ada_work.parent_path(), {beside.string()}).message(), ada_work.parent_path(), "project"));
                     const auto named = keep_out_start(beside, {beside.string()});
-                    CHECK(!named.is_ok() && named.message().find("grant_inside_deny") != std::string::npos);
+                    if (named.is_ok() || named.message().find(beside.string()) == std::string::npos)
+                        std::fprintf(stderr, "a read directory that is kept out: %s\n", named.message().c_str());
+                    CHECK(!named.is_ok() && named.message().find(beside.string()) != std::string::npos);
 
                     // The same for a tool's run, with its memory and its private temporary directory.
                     engine::SeatWallRequest seat_req;
@@ -2919,7 +2921,8 @@ done
                     CHECK(fs::is_regular_file(ada_mem / "seat-keep-out"));
                     CHECK(fs::is_regular_file(own_tmp / "seat-keep-out"));
                     const auto bad_read = seat_keep_out(beside, {beside.string()}, false);
-                    CHECK(!bad_read.ok() && bad_read.what.find("grant_inside_deny") != std::string::npos);
+                    std::fprintf(stderr, "a read directory that is kept out, of a tool's run: %s\n", bad_read.what.c_str());
+                    CHECK(!bad_read.ok() && bad_read.what.find(beside.string()) != std::string::npos);
 
                     // Its own directory is open to it, and the kept-out place beside it is not.
                     write_file(beside / "secret.txt", "KEPT_OUT");
