@@ -414,7 +414,7 @@ void clear_restart_and_a_closed_tab() {
     CHECK(k.mgr->compact_session("s", 10'200, done).is_ok() && done == DriverSessionManager::Compacted::Done);
     const auto stored = whole_session_record(*k.store, "s");
     SessionSnapshot kept;
-    CHECK(stored && decode_session_record(st::ByteSpan(stored->value), kept).is_ok() && !kept.go_on_owed);
+    CHECK(stored && decode_session_record(nexus::app::store::ByteSpan(stored->value), kept).is_ok() && !kept.go_on_owed);
     ServerRig s(Harness::Mock);
     prompt(s, "work", 10'000);
     s.host.inject_crash_all(9);

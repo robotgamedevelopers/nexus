@@ -477,7 +477,7 @@ private:
         std::size_t prompts = 0;            // the person's among them
         bool older = false;                 // some older ones came and are not in it yet
         std::size_t older_prompts = 0;
-        std::vector<std::string> older_texts;   // the person's in them, for Up in the prompt meanwhile
+        std::vector<std::string> older_texts{};     // the person's in them, for Up in the prompt meanwhile
     };
     std::map<std::uint64_t, SyncedTranscript> synced_transcripts_;
 public:
