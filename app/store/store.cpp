@@ -705,7 +705,8 @@ Status Store::compact_internal(bool automatic) {
                                           });
     if (cs.is_ok()) {
         refused_at_log_bytes_ = 0;
-    } else if (automatic && cs.code() == Status::Code::Refused) {
+    } else if (automatic) {
+        // A failed snapshot write can leave the journal healthy. Space those retries too.
         refused_at_log_bytes_ = journal_.log_bytes();
     }
     if (!cs.is_ok() && journal_.failed()) {
