@@ -2276,8 +2276,12 @@ Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicy
         const std::string place = canonical_clean(raw);
         const auto holds = [&](const std::string& d) { return under(d, place); };
         const auto holds_write = [&](const std::string& d) { return holds(d) && !under(place, d); };
+        // Inside a directory the run is given, it is closed whatever lies in it: that grant would open all of it.
+        const auto given_whole = [&](const std::string& d) { return under(place, d); };
+        const bool covered = std::any_of(own.begin(), own.end(), given_whole) ||
+                             std::any_of(resolved_writes.begin(), resolved_writes.end(), given_whole);
         if (std::any_of(own.begin(), own.end(), holds) ||
-            std::any_of(resolved_writes.begin(), resolved_writes.end(), holds_write)) {
+            (!covered && std::any_of(resolved_writes.begin(), resolved_writes.end(), holds_write))) {
             for (const std::string& d : pspec.extra_read_dirs) {
                 const std::string named = canonical_clean(d);
                 if ((holds(named) || under(place, named)) && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return under(named, o); })) {
