@@ -2532,6 +2532,14 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
+        std::set<std::string> added;
+        for (const std::string& ai_name : roster_ais_) {
+            const bus::AiEndpoint* known = bus::find_ai(before_roster, ai_name);
+            if (!before_roster.ais.empty() && (known == nullptr || known->removed)) added.insert(ai_name);
+        }
+        bus_->new_at_start(std::move(added));
+        open_muted();
         for (const std::string& ai_name : roster_ais_) {
             { auto _s = bus_->add_ai(ai_name); (void)_s; }
             if (!has_live(ai_name)) {
@@ -2590,6 +2598,7 @@ Status UnifiedServerEngine::open_components(
         }
     }
     {
+        open_friend_facts(loaded.registry, loaded.settings);
         AiFactsConfig facts;
         facts.registry = std::move(loaded.registry);
         facts.binaries = binaries;
@@ -3460,7 +3469,8 @@ Status UnifiedServerEngine::open_components(
         if (snap == nullptr) return std::nullopt;
         return std::make_pair(snap->config.model, snap->config.effort);
     };
-    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
+    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings,
+        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
     duty->set_ledger_fill([this](const std::string& ai, std::uint64_t session, broker::LedgerView& view) {
         fill_ledger(ai, session, view);
     });
@@ -4334,6 +4344,10 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    if (drivers_) drivers_->set_turn_rider({});
+    friend_turns_.reset();
+    friend_facts_.reset();
+    friends_seeded_ = false;
     ai_facts_.reset();
     attention_.reset();
     picker_facts_.reset();
@@ -5502,6 +5516,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (bus_sid == 0) return;
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                see_friend(*snap, bus_sid, now_ms);
                 if (shown && attention_) {
                     attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
                 }
@@ -5513,6 +5528,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 dstate.turn_open = snap->open_turn != 0;
                 dstate.not_ready = drivers_->driver_not_ready(sid_str);
                 dstate.active_children = snap->child_count;
+                dstate.person_queued = static_cast<std::size_t>(std::count_if(
+                    snap->queue.begin(), snap->queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; }));
                 dstate.replied = has_answer(*snap);
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
@@ -5558,8 +5575,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
     announce_store_log_damage();
     progressed += pump_seat_endpoints();
     progressed += pass_house(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+    const bool friends_read = read_friends(engine_now_ms());
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
+    // After the mail: what waits for an AI anyway opens its turn, and its friends' news rides on that one.
+    if (friends_read) progressed += friend_turns_->wake(roster_ais_.size() + drivers_->session_ids().size());
     return progressed;
 }
 

@@ -1254,6 +1254,27 @@ void test_acp_peer_message_waits_out_driver_death() {
     CHECK(r.snap().queue.front().shown);
 }
 
+// What rides a turn's prompt does not ride one held for a setting: that prompt may never be written, and the notes would
+// be gone with it.
+void test_acp_notes_do_not_ride_a_held_prompt() {
+    for (const bool held : {true, false}) {
+        Rig r(Harness::Grok);
+        r.never_answer_settings = true;
+        int taken = 0;
+        r.mgr->set_turn_rider([&](const std::string&, const std::string&) { return TurnRider{"\n\nRIDING-NOTES", [&] { ++taken; }}; });
+        if (held) CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+        r.send("one");
+        for (int i = 0; i < 12; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.snap().open_turn == 1);
+        CHECK(r.count("\"session/prompt\"") == (held ? 0u : 1u));
+        CHECK(taken == (held ? 0 : 1) && r.count("RIDING-NOTES") == (held ? 0u : 1u));
+        if (!held) continue;
+        r.now += 46'000;  // the setting is given up, and its driver with it
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(taken == 0);
+    }
+}
+
 // A change made while the first is unanswered: the second model waits for the next turn, while the new effort is
 // picked up at the first model's answer and told before the held prompt.
 void test_acp_change_during_the_wait_waits_for_the_next_turn() {
@@ -1571,6 +1592,7 @@ int main(int argc, char** argv) {
     test_acp_stop_during_the_wait_drops_the_prompt();
     test_acp_clear_during_the_wait_drops_everything();
     test_acp_peer_message_waits_out_driver_death();
+    test_acp_notes_do_not_ride_a_held_prompt();
     test_acp_change_during_the_wait_waits_for_the_next_turn();
     test_acp_effort_is_resent_after_a_model_change();
     test_acp_unlisted_effort_under_the_new_model_goes_back();

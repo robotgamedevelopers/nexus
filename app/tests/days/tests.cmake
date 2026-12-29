@@ -9,6 +9,8 @@ if(TARGET app_engine_account_switch_test)
     target_compile_definitions(app_engine_days_test PRIVATE DAY_ACCOUNT_HOMES=1)
 endif()
 
+include(tests/days/friends.cmake)
+
 function(nexus_desktop_day name)
     add_test(NAME app_engine_days_${name} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/run.py" "$<TARGET_FILE:app_engine_days_test>"
