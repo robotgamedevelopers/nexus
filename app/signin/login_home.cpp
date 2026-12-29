@@ -25,6 +25,7 @@ constexpr const char* kRecordNew = "record.new";
 constexpr const char* kLock = "lock";
 constexpr std::string_view kStagePrefix = "stage-";
 constexpr std::string_view kHeader = "nexus sign-in 1";
+constexpr int kReads = 3;     // of a login that is being written, before the caller's next call looks again
 constexpr int kDirectory = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 
 struct Fd {
@@ -89,9 +90,22 @@ std::string stamp_of(const struct stat& st) {
            std::to_string(t.tv_nsec);
 }
 
+// What the disk says of an open file, as `what` for the tests (Env::look). False: it could not say just now (errno).
+bool told(const LoginHome::Env& env, const char* what, int fd, struct stat& st) {
+    if (const int err = env.look ? env.look(what) : 0; err != 0) {
+        errno = err;
+        return false;
+    }
+    return ::fstat(fd, &st) == 0;
+}
+
+bool own_directory(const struct stat& st, unsigned forbidden) {
+    return S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & forbidden) == 0;
+}
+
 bool own_directory(int fd, unsigned forbidden) {
     struct stat st{};
-    return ::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & forbidden) == 0;
+    return ::fstat(fd, &st) == 0 && own_directory(st, forbidden);
 }
 
 // Moves what is at `name` out of the way, under a name nothing else has: never removed, as it is the AI's.
@@ -117,7 +131,7 @@ bool clear_way(int dir, const std::string& name) {
 
 // The directory `dirs` under `home`, each step one of this user's that no other may write; made, and its way cleared,
 // when `make`.
-int open_dirs(int home, const std::vector<std::string>& dirs, bool make, std::vector<int>* steps = nullptr) {
+int open_dirs(const LoginHome::Env& env, int home, const std::vector<std::string>& dirs, bool make, std::vector<int>* steps = nullptr) {
     int at = ::fcntl(home, F_DUPFD_CLOEXEC, 3);
     for (const std::string& d : dirs) {
         if (at < 0) return -1;
@@ -136,11 +150,10 @@ int open_dirs(int home, const std::vector<std::string>& dirs, bool make, std::ve
             return -1;
         }
         struct stat st{};
-        const bool told = ::fstat(next, &st) == 0;
-        if (!told || !own_directory(next, 022)) {
-            const int untold = errno;
+        const int untold = told(env, "directory", next, st) ? 0 : errno;
+        if (untold != 0 || !own_directory(st, 022)) {
             ::close(next);
-            errno = told ? ENOTDIR : untold;    // no place for a login
+            errno = untold != 0 ? untold : ENOTDIR;     // no place for a login
             return -1;
         }
         at = next;
@@ -274,40 +287,44 @@ int LoginHome::fail(const char* what, int err) {
 bool LoginHome::stamp_under(int home_fd, std::string& out, int* accepted) {
     out.clear();
     if (file_.name.empty() || home_fd < 0) return true;
-    const Fd dir(open_dirs(home_fd, file_.dirs, false));
+    const Fd dir(open_dirs(env_, home_fd, file_.dirs, false));
     if (dir.fd < 0) return means_none(errno);
     const Fd f(::openat(dir.fd, file_.name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (f.fd < 0) return means_none(errno);
-    struct stat st{};
-    if (::fstat(f.fd, &st) != 0) return false;
-    if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 || (st.st_mode & file_.forbidden_mode) != 0 ||
-        st.st_size <= 0 || static_cast<std::size_t>(st.st_size) > kLoginFileBytes) {
-        return true;
+    // One that changed under the read, or gave fewer bytes than it has, is read again from its start.
+    for (int tries = 0; tries < kReads; ++tries) {
+        struct stat st{};
+        if (!told(env_, "login", f.fd, st)) return false;
+        if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 || (st.st_mode & file_.forbidden_mode) != 0 ||
+            st.st_size <= 0 || static_cast<std::size_t>(st.st_size) > kLoginFileBytes) {
+            return true;
+        }
+        std::string raw(static_cast<std::size_t>(st.st_size) + 1, '\0');
+        std::size_t have = 0;
+        int err = 0;
+        while (have < raw.size()) {
+            const ssize_t n = ::pread(f.fd, raw.data() + have, raw.size() - have, static_cast<off_t>(have));
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) err = errno;
+            if (n <= 0) break;
+            have += static_cast<std::size_t>(n);
+        }
+        struct stat after{};
+        if (err == 0 && !told(env_, "login read", f.fd, after)) err = errno;
+        const bool still = err == 0 && stamp_of(after) == stamp_of(st) && have == static_cast<std::size_t>(st.st_size);
+        const std::string_view text(raw.data(), have);
+        if (still && vendor_login_whole(provider_, text, env_.now_ms ? env_.now_ms() : 0)) {
+            out = stamp_of(st);
+            if (accepted != nullptr && env_.accept) *accepted = env_.accept(text);
+        }
+        wipeBytes(raw);
+        errno = err;
+        if (err != 0) return false;
+        if (still) return true;
     }
-    std::string raw(static_cast<std::size_t>(st.st_size) + 1, '\0');
-    std::size_t have = 0;
-    bool read_ok = true;
-    while (have < raw.size()) {
-        const ssize_t n = ::read(f.fd, raw.data() + have, raw.size() - have);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) read_ok = false;
-        if (n <= 0) break;
-        have += static_cast<std::size_t>(n);
-    }
-    const int read_err = errno;
-    struct stat after{};
-    const bool still = ::fstat(f.fd, &after) == 0 && stamp_of(after) == stamp_of(st);
-    const std::string_view text(raw.data(), have);
-    // A file being written, or written over just now, is no whole login: looked at again by the caller's next call.
-    const bool whole = read_ok && still && have == static_cast<std::size_t>(st.st_size) &&
-                       vendor_login_whole(provider_, text, env_.now_ms ? env_.now_ms() : 0);
-    if (whole) {
-        out = stamp_of(st);
-        if (accepted != nullptr && env_.accept) *accepted = env_.accept(text);
-    }
-    wipeBytes(raw);
-    errno = read_err;
-    return read_ok;
+    // Still being written: no word on whether there is a login, and none that there is not.
+    errno = EAGAIN;
+    return false;
 }
 
 bool LoginHome::stage_stamp(const std::string& name, std::string& out, int* accepted) {
@@ -409,10 +426,10 @@ int LoginHome::give_up(const Record& record, int status) {
 bool LoginHome::promote(const Record& record) {
     const Fd stage(::openat(fd_, record.stage.c_str(), kDirectory));
     if (stage.fd < 0) return false;
-    const Fd from(open_dirs(stage.fd, file_.dirs, false));
+    const Fd from(open_dirs(env_, stage.fd, file_.dirs, false));
     if (from.fd < 0) return false;
     std::vector<int> steps;
-    const Fd to(open_dirs(home_, file_.dirs, true, &steps));
+    const Fd to(open_dirs(env_, home_, file_.dirs, true, &steps));
     int err = to.fd < 0 ? errno : 0;
     if (err == 0) {
         const Fd login(::openat(from.fd, file_.name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
