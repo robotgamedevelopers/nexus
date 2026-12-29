@@ -4587,6 +4587,58 @@ void test_muse_instructions_name_the_staged_typed_models() {
     std::printf("  PASS test_muse_instructions_name_the_staged_typed_models\n");
 }
 
+void test_muse_startup_text_names_the_staged_typed_models() {
+    // The sessions.cpp wiring: compose_startup_text passes the account's catalog to muse_subagent_instructions,
+    // so a Muse session's startup text names the staged typed definitions, in v1's words. Red-by-construction:
+    // without that argument the startup context carries no typed sentence, and no written turn/start line names
+    // a typed model.
+    const TempDir tmp("muse-startup-models");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "muse-startup-models", st::OpenOptions{}, store).is_ok());
+    JsonValue muse_cat_doc;
+    CHECK(parse_json(
+        R"({"models":[{"modelId":"muse-wonder-1.0","isDefault":true,"defaultReasoningEffort":"max","variants":["minimal","low","medium","high","xhigh","max"]},{"modelId":"muse-ember-1.1","variants":["minimal","low","medium","high","xhigh","max"]}]})",
+        muse_cat_doc).is_ok());
+    HarnessCatalog mcat;
+    CHECK(parse_muse_catalog(muse_cat_doc, 1000, mcat).is_ok());
+    mcat.account = "muse-acct";
+    CHECK(ModelCatalogStore::save(*store, mcat).is_ok());
+
+    std::vector<std::string> written;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        written.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "muse-startup-models", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "muse-startup-models";
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Muse;
+    cfg.binary = "/bin/muse";
+    cfg.account = "muse-acct";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, cfg.session_id, "muse-session", 1000);
+
+    std::uint64_t turn = 0;
+    CHECK(mgr->submit_prompt(cfg.session_id, "begin a turn", &turn, false, 1100).is_ok());
+    CHECK(turn != 0);
+    bool named = false;
+    for (const auto& line : written) {
+        if (line.find("Or name a model as the agent type") != std::string::npos &&
+            line.find("muse-wonder-1-0") != std::string::npos &&
+            line.find("muse-ember-1-1") != std::string::npos) {
+            named = true;
+        }
+    }
+    CHECK(named);
+    std::printf("  PASS test_muse_startup_text_names_the_staged_typed_models\n");
+}
+
 void test_empty_user_submit_never_opens_or_queues_a_turn() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -10776,6 +10828,7 @@ int main(int argc, char** argv) {
         test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium();
         test_muse_typed_child_shows_its_own_model_and_effort();
         test_muse_instructions_name_the_staged_typed_models();
+        test_muse_startup_text_names_the_staged_typed_models();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
         test_terminal_notice_order_and_no_prompt_replay();
