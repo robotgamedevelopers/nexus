@@ -643,8 +643,9 @@ void Store::unwatch(WatcherId id) {
 
 bool Store::auto_compact_due_unlocked() const {
     const auto bytes = journal_.log_bytes();
-    return opts_.auto_compact_bytes != 0 && bytes >= journal_.snapshot_bytes() &&
-           bytes >= refused_at_log_bytes_ && bytes - refused_at_log_bytes_ >= opts_.auto_compact_bytes;
+    const auto threshold = opts_.auto_compact_threshold(journal_.snapshot_bytes());
+    return threshold != 0 && bytes >= threshold && bytes >= refused_at_log_bytes_ &&
+           bytes - refused_at_log_bytes_ >= opts_.auto_compact_bytes;
 }
 
 Status Store::compact() {

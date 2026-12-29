@@ -1494,6 +1494,24 @@ void test_auto_compaction_rechecks_after_watch() {
     mem.set_step_observer({});
 }
 
+void test_auto_compaction_snapshot_floor_is_capped() {
+    constexpr std::uint64_t mib = 1024u * 1024u;
+    constexpr auto cap = 256 * mib;
+    OpenOptions options;
+    CHECK(options.auto_compact_threshold(0) == 4 * mib);
+    CHECK(options.auto_compact_threshold(16 * mib) == 16 * mib);
+    CHECK(options.auto_compact_threshold(cap - 1) == cap - 1);
+    CHECK(options.auto_compact_threshold(cap) == cap);
+    CHECK(options.auto_compact_threshold(cap + 1) == cap);
+    CHECK(options.auto_compact_threshold(UINT64_MAX) == cap);
+
+    options.auto_compact_bytes = 512 * mib;
+    CHECK(options.auto_compact_threshold(16 * mib) == 512 * mib);
+    CHECK(options.auto_compact_threshold(UINT64_MAX) == 512 * mib);
+    options.auto_compact_bytes = 0;
+    CHECK(options.auto_compact_threshold(UINT64_MAX) == 0);
+}
+
 void test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot() {
     class LimitedFs final : public MemFs {
         class LimitedLog final : public AppendFile {
@@ -2673,6 +2691,7 @@ int main(int argc, char** argv) {
         test_auto_compaction_waits_for_the_snapshot_size();
         test_auto_compaction_default_and_disabled();
         test_auto_compaction_rechecks_after_watch();
+        test_auto_compaction_snapshot_floor_is_capped();
         test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();

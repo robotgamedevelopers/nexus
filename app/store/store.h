@@ -119,6 +119,11 @@ struct OpenOptions {
     std::size_t max_history_bytes = 16u * 1024u * 1024u;
     // Minimum journal size for automatic compaction. The last snapshot may raise it. Zero disables it.
     std::uint64_t auto_compact_bytes = 4u * 1024u * 1024u;
+    // The effective trigger may be higher than the configured minimum.
+    std::uint64_t auto_compact_threshold(std::uint64_t snapshot_bytes) const noexcept {
+        if (auto_compact_bytes == 0) return 0;
+        return snapshot_bytes > auto_compact_bytes ? snapshot_bytes : auto_compact_bytes;
+    }
     bool create_if_missing = true;
     bool read_only = false;
     int adopt_lock_fd = -1;
