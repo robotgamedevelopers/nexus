@@ -786,19 +786,22 @@ void muse_retasking_a_stopped_child_allows_its_result(bool retasked) {
     r.out(running);
     CHECK(r.snap().child_count == 1 && r.mgr->blank_slate("s").is_ok());
     r.ends("t1", "cancelled");
+    if (retasked) {
+        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":3,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"OLD-RESULT"}}}})");
+    }
     CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
 
     r.person(retasked ? "give the same child new work" : "check the stopped child's status");
     r.takes("t2");
     if (retasked) {
         r.out(R"({"method":"item/completed","params":{"sessionId":"root","item":{"itemId":"send","turnId":"t2","revision":2,"kind":"toolCall","status":"completed","tool":"subagent_send_message","callId":"call-send","args":"{\"command_id\":\"send-new\",\"subagent_id\":\"subagent-1\",\"message\":\"Do the new work\"}"}}})");
-        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":3,"kind":"subagent","status":"inProgress","controlStatus":"running","subagentId":"subagent-1","childSessionId":"child"}}})");
+        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":4,"kind":"subagent","status":"inProgress","controlStatus":"running","subagentId":"subagent-1","childSessionId":"child"}}})");
     } else {
         r.out(running);  // Reobserving the old assignment during a fresh turn is insufficient.
     }
     CHECK(r.snap().open_turn != 0 && r.snap().child_count == 1);
     r.ends("t2");
-    r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":4,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"WORK-RESULT"}}}})");
+    r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":5,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"WORK-RESULT"}}}})");
     CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
     const auto interrupts = r.count("turn/interrupt");
     r.begins("native-result");
