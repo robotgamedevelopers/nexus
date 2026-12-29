@@ -849,6 +849,8 @@ def main():
         found, top = {}, os.path.join(v1, kind)
         for path in [top] if os.path.isfile(top) else [os.path.join(at, f) for at, _dirs, fs in os.walk(top) for f in fs]:
             rel = os.path.relpath(path, v1)
+            if os.path.islink(path) or not os.path.isfile(path) or os.stat(path).st_nlink != 1:
+                continue  # no plain file of its own: the import leaves it, and says so
             if not rel.startswith("fleet-config/runs/") and not rel.endswith((".tmp", "/lock")):
                 found[rel] = read(path)
         if kind == "tool-grants":

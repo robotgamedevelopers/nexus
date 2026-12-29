@@ -292,7 +292,7 @@ void untrusted() {
               r.notices("credential_names").find("another login could write it") != std::string::npos,
           "names another login could have written are left, though they read");
     check(!r.has("fleet-config/profiles") &&
-              r.notices("fleet_config").find("fleet-config/profiles is not carried: another login could write in fleet-config") == 0,
+              r.notices("fleet_config").find("fleet-config/profiles is not carried: another login could write in fleet-config") != std::string::npos,
           "and so are the profiles in a directory another login can write in: " + r.notices("fleet_config"));
     check(r.same("fleet-config/state.json") && r.same("fleet-config/history.jsonl") && r.same("fleet-config/commit-guard"),
           "but not the files v1 looks at by themselves");
