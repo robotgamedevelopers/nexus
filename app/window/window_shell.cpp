@@ -868,6 +868,7 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double /*now_sec*/) {
         if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end())
             draft->second.caret = draft->second.selection_anchor = draft->second.text.size();
     }
+    if (previous != tab_id) chosen_since_frame_ = true;
     if (previous != tab_id && renderer_.prompt_widget_id() != kInvalidNode) {
         renderer_.set_focused_widget_id(kInvalidNode);
     }
@@ -1468,6 +1469,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
     rendered_tab_id_ = tabs_.active_tab_id();
+    chosen_since_frame_ = false;
     sync_active_draft_to_tree(active_tree);
     const TabState* tab = tabs_.active_tab();
     if (!tab || transcript_find_tab_ != tab->tab_id || transcript_find_session_ != tab->session_id) {

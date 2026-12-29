@@ -7,6 +7,7 @@
 #include "app/engine/claude_renewer.h"
 #include "core/boot/login_save_notice.h"
 #include "app/engine/opening_notice.h"
+#include "app/window/draft_edit.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
@@ -7967,6 +7968,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         }
     }
     if (tab_order_) tab_order_->seen(shell_.tab_strip());
+    roster_came_ = true;
     roster_visible_tab_count_ = shell_.tab_strip().tabs().size();
     for (const auto& tab : tabs) {
         if (shell_.tab_strip().find_tab(tab.tab_id) == nullptr) continue;
@@ -8212,6 +8214,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
                            std::max(1u, place(asked.caret_y + asked.caret_h, height_px) - y)};
         }
     }
+    secret_drawn_ = open_secret();
     return Status{};
 }
 
@@ -8423,6 +8426,69 @@ void UnifiedWindowEngine::follow_link(double now_sec) {
     if (shell_.disconnected_holds()) shell_.end_held_tab_input();
 }
 
+// The person types at once: into a window that has just come, before the server's tabs are in it, into a tab just chosen,
+// before its first frame, and on while a secret card opens that he has not seen yet. It is for the prompt, which cannot take it.
+bool UnifiedWindowEngine::prompt_is_coming() const {
+    if (!win_sync_ || !shell_.client_lock().draws_content()) return false;
+    if (shell_.secret_dialog_covers()) return secret_drawn_ != open_secret();
+    if (shell_.is_prompt_suppressed()) return false;
+    if (!roster_came_) return true;
+    const auto* tab = shell_.tab_strip().active_tab();
+    return tab != nullptr && tab->group == window::TabGroup::Ai && tab->session_id != 0 && !shell_.active_tab_drawn();
+}
+
+std::string UnifiedWindowEngine::open_secret() const {
+    if (!shell_.secret_dialog_covers()) return {};
+    const auto& card = shell_.secret_dialog().card();
+    return card.request_id + '\n' + card.account + '\n' + card.pill.key_name + '\n' + std::to_string(card.tab_id);
+}
+
+// The session it is for, 0 when that is not known.
+std::uint64_t UnifiedWindowEngine::early_target() const {
+    if (awaiting_window_handover_) return 0;        // the drafts are the other window's still
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab != nullptr && tab->group == window::TabGroup::Ai && tab->session_id != 0) return tab->session_id;
+    return !roster_came_ && roster_selection_ ? roster_selection_->session() : 0;
+}
+
+// The words are in the draft at once, and so on the disk, whatever becomes of this window; with no session they are
+// dropped, and nothing is kept anywhere else. Enter is not pressed for him: it would send, or accept, what he has not seen.
+bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double now_sec) {
+    using core::interface::InputKind;
+    namespace mod = core::interface::mod;
+    constexpr std::uint32_t kBackspace = 8, kEnter = 13;
+    const auto sym = input.key_sym;
+    // A key that writes comes with its text, and is nothing by itself. The two ranges are the keys that write none, X11's
+    // and AppKit's (arrows, function keys): those, and a chord, do what they do.
+    const bool writes = sym >= 32 && sym != 127 && (sym < 0xf700 || sym > 0xffff);
+    const bool chord = (input.modifiers & (mod::super | mod::control | mod::alt)) != 0;
+    const bool key = input.kind == InputKind::key_down && !chord && (sym == kEnter || sym == kBackspace || writes);
+    // A paste of files or an image, or one that could not be read, is not words, and goes its own way.
+    const bool words = !input.read_failed && input.files.empty() && input.image_bytes == 0;
+    const bool text = !input.composing && (input.kind == InputKind::text || (input.kind == InputKind::paste && words));
+    if (!(key || text)) return false;
+    // The rest of a secret, typed on as its card went: a moment, until he has seen that it is gone.
+    constexpr double kUnseen = 1;
+    if (secret_went_ && now_sec - *secret_went_ < kUnseen && !shell_.secret_dialog_covers()) return true;
+    secret_went_.reset();
+    if (!prompt_is_coming() || !shell_.record_user_input(now_sec)) return false;     // the lock may be due
+    const auto session = early_target();
+    if (session == 0 || (key && writes)) return true;
+    if (key && sym == kEnter) {
+        early_line_ = session;
+        return true;
+    }
+    auto& draft = shell_.draft_for_session(session);
+    const auto put = [&draft](std::string_view words) {
+        window::draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, words);
+    };
+    if (std::exchange(early_line_, 0) == session && text && !draft.text.empty()) put("\n");
+    if (text) put(input.text);
+    else window::draft_edit::erase(draft.text, draft.caret, draft.selection_anchor, false);
+    checkpoint_composers();
+    return true;
+}
+
 namespace {
 // Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them: X11's names, and on
 // Windows its own key codes.
@@ -8438,13 +8504,24 @@ bool modifier_key(std::uint32_t key_sym) {
 }  // namespace
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
-    using core::interface::InputKind;
     apply_prompt_file_inbox();
-    // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
-    // (frame_time_override), so a desktop test holds one time for paint and input alike.
-    const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
-                                                   : AnimationClock::Clock::now();
-    const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
+    const double now_sec = input_now();
+    if (take_early(input, now_sec)) return;
+    // The key's own release, or a Shift, is not what he did next.
+    if (input.kind == core::interface::InputKind::pointer_down ||
+        (input.kind == core::interface::InputKind::key_down && !modifier_key(input.key_sym))) early_line_ = 0;
+    route_now(input, now_sec);
+}
+
+// The clock frames are drawn on: the test's held time where one is injected (frame_time_override), so a desktop test holds
+// one time for paint and input alike.
+double UnifiedWindowEngine::input_now() const {
+    const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
+    return std::chrono::duration<double>(at.time_since_epoch()).count();
+}
+
+void UnifiedWindowEngine::route_now(const core::interface::Input& input, double now_sec) {
+    using core::interface::InputKind;
     shell_.archive_lit_session(0);
     // The window's own sentence goes at the person's next key in its conversation, a modifier alone being none.
     if ((input.kind == InputKind::key_down && !modifier_alone(input)) || input.kind == InputKind::paste ||
@@ -9471,6 +9548,8 @@ public:
             frame.handover.generation = last_gen_ + 1;
             auto& ho = frame.handover.payload;
             if (!ch.payload.empty()) ho = ch.payload;
+            // Core holds what is typed from here on for the next window, whose prompt would have it: it has no card yet.
+            else if (win_.card_takes_keys()) return refuse("a card is open that takes what is typed");
             else if (Status st = win_.save_handover(ho); !st.ok()) return refuse(st.what);
             std::vector<std::uint8_t> encoded;
             if (Status st = core::interface::encode_message(frame, host_.config().limits.max_frame_bytes, encoded);
