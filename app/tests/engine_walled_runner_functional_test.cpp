@@ -800,8 +800,9 @@ void run_functional_suite() {
             const fs::path second = drv::harness_home(at.string(), kind, "emma", "spare");
             const fs::path beside = second.parent_path() / ".signin-spare";
             std::vector<fs::path> others = {first, drv::harness_home(at.string(), kind, "emma", "third"),
-                                            drv::harness_home(at.string(), kind, "ada", "spare"), beside};
-            for (const fs::path& home : {others[0], others[1], others[2], others[3], second}) {
+                                            drv::harness_home(at.string(), kind, "ada", "spare"), beside,
+                                            drv::harness_home(at.string(), kind, "ada")};
+            for (const fs::path& home : {others[0], others[1], others[2], others[3], others[4], second}) {
                 write_text_file(home / login_file, "LOGIN\n", 0600);
                 for (fs::path p = (home / login_file).parent_path(); p != at; p = p.parent_path()) CHECK_F(::chmod(p.c_str(), 0700) == 0);
             }
@@ -837,7 +838,7 @@ void run_functional_suite() {
             const std::string ran = driver(second, "spare", others);
             if (ran != "LOGIN\nWROTE\n") std::fprintf(stderr, "9 %s, second account: %s\n", name.c_str(), ran.c_str());
             CHECK_F(ran == "LOGIN\nWROTE\n");
-            const std::string before = driver(first, "main", {second, others[1], others[2], beside});
+            const std::string before = driver(first, "main", {second, others[1], others[2], beside, others[4]});
             if (before != "LOGIN\nWROTE\n") std::fprintf(stderr, "9 %s, first account: %s\n", name.c_str(), before.c_str());
             CHECK_F(before == "LOGIN\nWROTE\n");
             CHECK_F(driver(others[1], "spare", {}).rfind("refused: ", 0) == 0);      // another account's
