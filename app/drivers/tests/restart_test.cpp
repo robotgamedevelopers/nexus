@@ -1314,7 +1314,7 @@ void test_grok_wakes_only_for_the_fresh_child_after_stop() {
 
 // Claude reports the last child and starts a turn to hand over its result in separate reads.
 // A sibling lifting the stop does not authorize that turn. The next independent turn still starts.
-void test_a_cancelled_child_cannot_start_claudes_own_turn() {
+void test_a_cancelled_child_cannot_start_claudes_own_turn(bool refuse_interrupt) {
     Rig r;
     r.add("cl", "cl", Harness::Claude);
     const auto out = [&](std::string_view line, std::uint64_t now) {
@@ -1338,8 +1338,24 @@ void test_a_cancelled_child_cannot_start_claudes_own_turn() {
     const auto before = interrupts();
     out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})", 1300);
     CHECK(snap().child_count == 0 && snap().open_turn == 0);
+    const auto first = r.mgr->driver_pid("cl");
+    if (refuse_interrupt) r.ends.refuse_substring = R"("interrupt")";
     out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"cancelled result"}]}})", 1400);
     CHECK(snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
+    if (refuse_interrupt) {
+        // The cancelled own turn never sends a result. The next prompt needs a fresh driver.
+        r.ends.refuse_substring.clear();
+        CHECK(r.ends.ended.count(first) == 1);
+        CHECK(r.mgr->submit_prompt("cl", "fresh after refusal", nullptr, false, 1500).is_ok());
+        CHECK(r.mgr->driver_pid("cl") != first && r.ends.beside == 0);
+        CHECK(snap().open_turn != 0 && !snap().open_turn_is_wake);
+        CHECK(std::count_if(r.written.begin(), r.written.end(), [](const Written& frame) {
+            return frame.spawned_then == 2 && frame.line.find("fresh after refusal") != std::string::npos;
+        }) == 1);
+        out(result, 1600);
+        CHECK(snap().open_turn == 0);
+        return;
+    }
     CHECK(interrupts() == before + 1);
     out(result, 1500);
     out(R"({"type":"assistant","message":{"id":"independent","content":[{"type":"text","text":"next result"}]}})", 1600);
@@ -1420,7 +1436,8 @@ int main() {
     test_server_stop_records_accepted_force_stop();
     test_refused_force_preserves_live_driver_on_both_shutdown_paths();
     test_grok_wakes_only_for_the_fresh_child_after_stop();
-    test_a_cancelled_child_cannot_start_claudes_own_turn();
+    test_a_cancelled_child_cannot_start_claudes_own_turn(false);
+    test_a_cancelled_child_cannot_start_claudes_own_turn(true);
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_clear_during_restart_cannot_report_both_tabs_ready();

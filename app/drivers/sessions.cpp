@@ -4487,8 +4487,15 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
     if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
         if (adopts && (stopped || !rt.adapter->keeps_own_turn_untaken())) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
-        if (adopts && stopped && rt.proc && !rt.closing_since_ms && rt.adapter->own_turn_running())
-            (void)rt.proc->write_line(rt.adapter->encode_stop(rt.next_req_id++, 0, rt.snap.vendor_session_id));
+        if (adopts && stopped && rt.proc && !rt.closing_since_ms && rt.adapter->own_turn_running()) {
+            const auto line = rt.adapter->encode_stop(rt.next_req_id++, 0, rt.snap.vendor_session_id);
+            if (!rt.proc->write_line(line).is_ok()) {
+                // A cancelled handover can otherwise wait forever for its result.
+                end_driver_by_person(rt, now_ms, "");
+                start_what_waits(rt);
+                return persist_session(rt.snap);
+            }
+        }
         return Status::ok();
     }
     // Kept through a credits hold (a usage limit's reset time, a stated wait): it goes once the hold ends.
