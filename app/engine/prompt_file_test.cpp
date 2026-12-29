@@ -1086,9 +1086,7 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
         if (from == nullptr) again.composer_checkpoint_path = config.composer_checkpoint_path;
         ae::UnifiedWindowEngine engine(again);
         CHECK(engine.open().ok());
-        // The window's own part of it: with no server there is no other (its first four bytes are read as another's by the
-        // engine).
-        if (from != nullptr) CHECK(engine.shell().restore_handover(nexus::app::store::ByteSpan(from->data(), from->size())).is_ok());
+        if (from != nullptr) CHECK(engine.restore_handover(*from).ok());
         const auto found = engine.shell().composer_drafts().find(101);
         CHECK(found != engine.shell().composer_drafts().end());
         if (found == engine.shell().composer_drafts().end()) return;
