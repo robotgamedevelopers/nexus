@@ -13,8 +13,7 @@
      "forget"  a restart of the server loses the clear that is owed
      "behind"  the owed clear goes behind the person's prompt
      "given"   the clear is owed no more once it was given, not carried out
-     "believe" a goal Claude speaks of after the stop is shown
-     "unasked" the "go on" goes ahead of the owed clear *)
+     "believe" a goal Claude speaks of after the stop is shown *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS MaxQueue, MaxStops, MaxExits, Fault
@@ -42,10 +41,12 @@ Init ==
     /\ q = <<>> /\ cutoff = FALSE /\ turn = "none" /\ wait = <<>> /\ told = FALSE /\ cut = FALSE /\ held = "" /\ shown = ""
     /\ stopped = FALSE /\ owed = FALSE /\ dead = "" /\ stops = 0 /\ exits = 0
 
-\* The oldest opens its turn when none is open and the person has not stopped the AI; an owed clear goes before it.
+\* The oldest opens its turn when none is open and the person has not stopped the AI; an owed clear goes before it, but
+\* before nexus's own "go on" it does not, as it does not before another AI's message (drain_queue_internal; v1 gives a
+\* clear once only): it is still owed then, and goes before the person's next.
 Drain(nq, was, st, ow) ==
     IF was = "none" /\ ~st /\ nq # <<>>
-    THEN LET first == ow /\ Head(nq) # "clear" /\ ~(Fault = "unasked" /\ Head(nq) = "go")
+    THEN LET first == ow /\ Head(nq) \notin {"clear", "go"}
              x == IF first /\ Fault # "behind" THEN "clear" ELSE Head(nq)
          IN /\ turn' = x
             /\ q' = IF ~first THEN Tail(nq) ELSE IF Fault = "behind" THEN <<"clear">> \o Tail(nq) ELSE nq
@@ -126,8 +127,7 @@ TypeOK ==
 \* No goal is shown that Claude does not hold.
 ShownIsHeld == shown # "" => shown = held
 
-\* A goal the person's stop ended shows nothing, and neither a prompt of theirs nor nexus's "go on" opens while Claude
-\* still works at it.
+\* A goal the person's stop ended shows nothing, and no prompt of theirs opens while Claude still works at it.
 StopEndsIt == /\ (stopped => shown = "")
-              /\ (turn \in {"p", "go"} /\ ~stopped /\ ~cut /\ dead # "" => held # dead)
+              /\ (turn = "p" /\ ~stopped /\ ~cut /\ dead # "" => held # dead)
 =============================================================================

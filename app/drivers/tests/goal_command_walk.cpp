@@ -184,7 +184,7 @@ private:
             }
         }
         for (const auto& w : written_) {
-            if (w.what != "p") wait_.push_back(w);
+            if (w.what != "p" && w.what != "go") wait_.push_back(w);
         }
         written_.clear();
         turn_ = s.open_turn;

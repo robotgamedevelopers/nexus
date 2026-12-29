@@ -112,7 +112,9 @@ private:
         const bool open_before = snap().open_turn != 0;
         const bool out_before = snap().credits.out();
         const std::size_t queued = snap().queue.size();
-        if (faulty_ && open_before) {
+        // While a turn is open the manager itself refuses this (create_or_update_session): an idle session is relabelled, and
+        // nothing goes on there.
+        if (faulty_ && !open_before && !out_before && queued == 0 && prompts_ > 0) {
             auto cfg = snap().config;
             cfg.account = account(to);
             ok(mgr_->create_or_update_session(cfg), "relabel");
