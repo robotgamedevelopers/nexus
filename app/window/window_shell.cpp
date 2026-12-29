@@ -306,7 +306,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         d.caret = static_cast<std::size_t>(r.u64());
         d.selection_anchor = static_cast<std::size_t>(r.u64());
         const std::uint32_t qcnt = r.u32();
-        if (!r.ok() || qcnt > 128) return Status::refused("window handover invalid quote count");
+        if (!r.ok() || qcnt > kHandoverImages) return Status::refused("window handover invalid quote count");
         for (std::uint32_t q = 0; q < qcnt; ++q) {
             QuotedImageRef img;
             (void)read_quoted_image(r, img);
@@ -2143,7 +2143,18 @@ store::Bytes WindowShell::save_handover() const {
     st.active_tab_id = tabs_.active_tab_id();
     st.tabs = tabs_.tabs();
     st.closed_tabs = tabs_.undo_tabs();
+    // The window that comes next has the files too, as v1's drawing code had when it was replaced in a window that went on
+    // (src/client_reload.h); where they are more than a handover takes, the words alone go: an update waits for that not to be
+    // (UnifiedWindowEngine::holds_an_update), and the person's own /restart does not.
     st.session_drafts = drafts_;
+    std::size_t image_bytes = 0;
+    bool fits = true;
+    for (const auto& [session, draft] : drafts_) {
+        fits = fits && draft.quoted_images.size() <= kHandoverImages;
+        for (const auto& image : draft.quoted_images) image_bytes += quoted_bytes(image).size();
+    }
+    fits = fits && image_bytes <= kHandoverImageBytes;
+    for (auto& [session, draft] : st.session_drafts) leave_out_files(draft, fits);
     st.session_selections = selections_;
     st.find_query = find_query_;
     st.phone_in_tab = phone_in_tab_;
@@ -2187,6 +2198,8 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         if (it->second == TabMenuKind::SessionMenu) it = tab_menus_.erase(it);
         else ++it;
     }
+    for (auto& [session, draft] : st.session_drafts)
+        for (auto& image : draft.quoted_images) take_as_file(image);
     restore_composer_drafts(std::move(st.session_drafts));
     selections_ = std::move(st.session_selections);
     find_query_ = std::move(st.find_query);

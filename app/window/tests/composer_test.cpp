@@ -151,6 +151,27 @@ void a_message_with_files_comes_back_as_it_was_written() {
 void clearing_clears_everything() {
     DraftState d;
     CHECK(!composer::clear(d));
+    // A file that is loading or failed goes with no message, and is the person's until he clears it.
+    {
+        DraftState waits;
+        const auto chip = [&](const char* name, QuotedFileState state) {
+            QuotedImageRef image;
+            image.path = name;
+            image.file_state = state;
+            waits.quoted_images.push_back(image);
+        };
+        chip("a", QuotedFileState::Loading);
+        CHECK(!composer::holds(waits) && composer::unsent(waits) && composer::take_images(waits).empty());
+        chip("b", QuotedFileState::Ready);
+        chip("c", QuotedFileState::Failed);
+        chip("d", QuotedFileState::Ready);
+        waits.returned = {{3, 0, 2}, {5, 0, 1}};
+        CHECK(composer::holds(waits));
+        const auto taken = composer::take_images(waits);
+        CHECK(taken.size() == 2 && taken[0].path == "b" && taken[1].path == "d");
+        CHECK(waits.quoted_images.size() == 2 && waits.quoted_images[0].path == "a" && waits.quoted_images[1].path == "c");
+        CHECK(waits.returned.size() == 2 && waits.returned[0].images == 1 && waits.returned[1].images == 1);
+    }
     d.quoted_images.push_back({});
     CHECK(composer::holds(d) && composer::clear(d) && d.quoted_images.empty());
     d.held_text = "x";

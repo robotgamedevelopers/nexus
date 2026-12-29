@@ -24,10 +24,17 @@ std::string prompt(const WindowStateInput& in) {
         if (const auto held = in.sync->get(sync::kKindSessionPromptQueue, std::to_string(tab->session_id)))
             (void)sync::decode_session_prompt_queue(held->value, queued);
     }
+    std::vector<std::string> failures;
+    if (draft != drafts.end()) {
+        for (const auto& image : draft->second.quoted_images) {
+            if (image.file_state != window::QuotedFileState::Failed) continue;
+            failures.push_back(image.file_error);
+        }
+    }
     return std::string("{\"empty\":") + (empty ? "true" : "false") + ",\"held\":" +
            starlark::detail::json_escape(draft != drafts.end() ? draft->second.held_text : std::string()) +
            ",\"sending\":" + list(in.sending) + ",\"queued\":" + list(queued) + ",\"images\":" +
-           std::to_string(draft != drafts.end() ? draft->second.quoted_images.size() : std::size_t{0}) + ",\"focused\":" +
+           std::to_string(draft != drafts.end() ? draft->second.quoted_images.size() : std::size_t{0}) + ",\"failures\":" + list(failures) + ",\"focused\":" +
            (in.shell.focused_composer_session() != 0 ? "true" : "false") + "}";
 }
 

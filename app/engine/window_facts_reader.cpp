@@ -118,8 +118,15 @@ bool WindowFactsReader::draft_image(std::uint64_t session_id, std::size_t index,
     const auto held = drafts.find(session_id);
     if (held == drafts.end() || index >= held->second.quoted_images.size()) return false;
     const auto& image = held->second.quoted_images[index];
-    if (!image.original_bytes.empty()) {
-        read(image.original_bytes.data(), image.original_bytes.size());
+    if (image.file_state == window::QuotedFileState::Failed) return false;
+    const auto& bytes = window::quoted_bytes(image);
+    if (!bytes.empty()) {
+        read(bytes.data(), bytes.size());
+        return true;
+    }
+    if (window::ready_image(image) && image.blob_id.empty()) {
+        static constexpr std::uint8_t kNoImage = 0;     // an empty file is all here, and is no image
+        read(&kNoImage, 1);
         return true;
     }
     const auto blob = sync_ != nullptr && !image.blob_id.empty() ? sync_->get_blob(image.blob_id) : std::nullopt;

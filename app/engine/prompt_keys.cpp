@@ -14,6 +14,7 @@
 #include "app/engine/window_state.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
+#include "app/window/quoted_image_codec.h"
 #include "app/sync/session_info.h"
 
 #include <cstdio>
@@ -96,7 +97,7 @@ bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
     if (name == "remove_image") {
         auto& draft = shell_.draft_for_session(sid);
         if (draft.quoted_images.empty() || draft.caret != 0 || draft.selection_anchor != 0) return false;
-        if (!input.repeated) composer::remove_newest_image(draft);
+        if (!input.repeated) dismiss_newest_prompt_file(sid);
         return true;
     }
     if (input.repeated && prompt_repeats_.count(name) == 0) return shell_.browsing_prompts();
@@ -245,7 +246,7 @@ void UnifiedWindowEngine::submit_active_draft(bool interrupt) {
     const auto sid = shown_session();
     if (sid == 0) return;
     auto& draft = shell_.draft_for_session(sid);
-    if (!draft.quoted_images.empty()) {
+    if (composer::has_ready_image(draft)) {
         if (begin_draft_send_with_images(sid, interrupt)) checkpoint_composers();
         return;
     }
@@ -279,7 +280,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         checkpoint_composers();
         return;
     }
-    const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
+    const bool with_images = composer::has_ready_image(draft) && !goal_set_text(text).empty();   // a goal takes its images with it
     if (after_files && !draft_uploads_.empty()) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt, entering_for_him_};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
@@ -406,7 +407,7 @@ void UnifiedWindowEngine::cancel_uploads() {
     if (dropped) prompt_notice(view_words(kPromptModule, "cancelled_text", "[" + jl::json_escape(tab->title) + "]"));
 }
 
-// What is kept of each session's prompt, on disk and in a handover: a message whose files are still going is not sent,
+// What is kept of each session's prompt on disk: a message whose files are still going is not sent,
 // so it is kept as it was before its press, held.
 std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() const {
     auto drafts = shell_.composer_drafts();
@@ -422,6 +423,7 @@ std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() c
         if (made.on_page && made.asked_from != 0)
             give_back_page(made, drafts[made.asked_from], page.empty() ? window::DraftState{} : std::move(page.mapped()));
     }
+    for (auto& [sid, draft] : drafts) window::leave_out_files(draft, false);
     return drafts;
 }
 

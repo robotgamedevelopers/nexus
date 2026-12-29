@@ -344,6 +344,8 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                        m.channel.name == interface::kOpeningChannel) {
                 // Its end with a reason is a refusal, which core takes from the exit and the line beside it (ended).
                 if (m.channel.op == interface::ChannelOp::data) push(pair, r, AppEvent::Kind::opening);
+            } else if (r == 1 && m.kind == interface::MessageKind::channel && m.channel.name == interface::kWindowHoldsChannel) {
+                side.holds_files = m.channel.payload.size() == 1 && m.channel.payload[0] == 1;
             } else if (m.kind == interface::MessageKind::heartbeat) {
                 push(pair, r, AppEvent::Kind::heartbeat);
             } else if (m.kind == interface::MessageKind::handover && side.drain_pending) {
@@ -477,6 +479,9 @@ Status ProcessPeer::request_pair_handover(PairId pair, std::vector<std::uint8_t>
             return Status{Code::busy, 0, "handover: previous drain still pending"};
         }
     }
+
+    // Asked before the server, which ends with its drain: a window's refusal would come too late.
+    if (p.sides[1].holds_files) return Status{Code::busy, 0, interface::kWindowHolds};
 
     // Drain the server first. A busy server keeps its window and drafts intact.
     const std::int64_t start = clock_.now_ms();

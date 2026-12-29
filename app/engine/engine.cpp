@@ -3,6 +3,7 @@
 #include "app/engine/server_guid.h"
 #include "app/engine/import_hold.h"
 #include "app/engine/imported_memory.h"
+#include "app/engine/prompt_file.h"
 #include "app/engine/claude_renewer.h"
 #include "core/boot/login_save_notice.h"
 #include "app/engine/opening_notice.h"
@@ -7503,6 +7504,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() {
+    if (prompt_file_pool_) prompt_file_pool_->shutdown();
     if (!terminals_handed_over_) save_terminals();      // else it is the next engine's, which may have written it since
 }
 
@@ -8033,6 +8035,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     float frame_scale,
     core::window::TextCaret* text_caret,
     bool follow_active_tab) {
+    apply_prompt_file_inbox();
     const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
     const float width_points = static_cast<float>(width_px) / scale;
     const float height_points = static_cast<float>(height_px) / scale;
@@ -8248,6 +8251,12 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     return true;
 }
 
+namespace {
+// The most of the sent messages' images the checkpoint has, half its file (the other half is the drafts'): past it a
+// message is kept as the server was sent it, its files' places in its text.
+constexpr std::size_t kSentImageBytes = ComposerCheckpoint::kMaxBytes / 2;
+}
+
 void UnifiedWindowEngine::checkpoint_composers() {
     if (!composer_checkpoint_ || awaiting_window_handover_) return;
     const auto commands = win_sync_ ? win_sync_->command_checkpoint_range() : sync::CommandCheckpointRange{};
@@ -8259,7 +8268,7 @@ void UnifiedWindowEngine::checkpoint_composers() {
     ComposerCheckpoint::Snapshot snapshot{kept_drafts(), {}, commands};
     // Commands that were let go unkept are in no file: a window that starts from it finds none, and takes a lineage of its own.
     if (commands.last_sequence != 0 && !commands_unkept_) {
-        if (const auto status = save_command_recovery(*win_sync_, snapshot.command_recovery); !status.ok()) {
+        if (const auto status = save_command_recovery(*win_sync_, kSentImageBytes, snapshot.command_recovery); !status.ok()) {
             std::fprintf(stderr, "nexus window: composer checkpoint: %s\n", status.what.c_str());
             return;
         }
@@ -8430,6 +8439,7 @@ bool modifier_key(std::uint32_t key_sym) {
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
+    apply_prompt_file_inbox();
     // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
     // (frame_time_override), so a desktop test holds one time for paint and input alike.
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
@@ -8453,6 +8463,19 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
         checkpoint_composers();
         return;
+    }
+    // Files or a picture, before the painter, which would insert the text that comes with them. A paste belongs to what has
+    // the keyboard, and its text goes there where that is not the prompt; a drop is the prompt's or nobody's.
+    if (input.kind == InputKind::paste || input.kind == InputKind::drop) {
+        const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0, !input.text.empty());
+        const bool takes = prompt_accepts_attachments(input);
+        if (takes && input.kind == InputKind::drop && step == PromptFileStep::Text) return drop_text(input);
+        if (takes && step != PromptFileStep::Text && step != PromptFileStep::Nothing) {
+            take_clipboard(input, core::platform::Handle{});
+            checkpoint_roster_selection();
+            return;
+        }
+        if (input.kind == InputKind::drop) return;
     }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_composers();
@@ -8520,7 +8543,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         shell_.cancel_transcript_drag();
         break;
     case InputKind::key_up:
-    case InputKind::drop:   // the composer takes a drop (row 4.4)
+    case InputKind::drop:
         break;
     }
     checkpoint_roster_selection();
@@ -8532,13 +8555,12 @@ constexpr std::uint32_t kWindowEngineHandover = 0x3145574eu;  // NWE1
 constexpr std::uint32_t kWindowHandoverOfHost = 0x3152574eu;  // NWR1: a server's host, and one of the above for it
 constexpr std::uint32_t kPositionsByCommand = 0xffffffffu;
 constexpr std::uint32_t kSentWithFiles = 0xfffffffeu;
-// The most of the images' bytes that record holds, half the checkpoint's file (the other half is the drafts'): past it a
-// message is kept as the server was sent it, its files' places in its text.
-constexpr std::size_t kSentImageBytes = ComposerCheckpoint::kMaxBytes / 2;
+// The most of the sent messages' images in a handover, a quarter of its one message: the prompts' own have half (window_shell.cpp).
+constexpr std::size_t kHandedSentImageBytes = core::interface::kMaxFrameBytes / 4;
 }
 
 Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer,
-                                                  store::Bytes& out) const {
+                                                  std::size_t most_image_bytes, store::Bytes& out) const {
     const auto unanswered = sent_prompts_.unanswered();
     if (unanswered.size() > 4096) return {Code::too_long, 0, "too many pending draft submissions"};
     store::Bytes sync_bytes;
@@ -8552,8 +8574,8 @@ Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer
     w.u32(static_cast<std::uint32_t>(unanswered.size()));
     for (const auto& sent : unanswered) {
         std::size_t bytes = 0;
-        for (const auto& image : sent.images) bytes += image.original_bytes.size();
-        const bool fits = bytes <= kSentImageBytes - image_bytes;
+        for (const auto& image : sent.images) bytes += window::quoted_bytes(image).size();
+        const bool fits = bytes <= most_image_bytes - image_bytes;
         w.u64(sent.session);
         w.u64(sent.id);
         w.str(sent.with_files() && !fits ? sent.placed : sent.text);
@@ -8637,6 +8659,7 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
                 window::QuotedImageRef image;
                 (void)window::read_quoted_image(r, image);
                 if (!r.ok()) return invalid;
+                window::take_as_file(image);
                 it->images.push_back(std::move(image));
             }
         }
@@ -8684,7 +8707,7 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
         return {};
     }
     store::Bytes command_recovery;
-    if (const auto status = save_command_recovery(*win_sync_, command_recovery); !status.ok()) return status;
+    if (const auto status = save_command_recovery(*win_sync_, kHandedSentImageBytes, command_recovery); !status.ok()) return status;
     store::Writer w;
     w.u32(kWindowEngineHandover);
     w.bytes(shell_bytes);
@@ -9257,6 +9280,20 @@ public:
         return say_overlay();
     }
 
+    Status on_clipboard(const core::interface::Input& input, Handle image) override {
+        // The same refusal as other input while locked (WindowHost::locked_input). Nothing is attached.
+        if (!win_.shell().client_lock().draws_content()) return say_overlay();
+        const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
+                                           !input.text.empty());
+        // Text stays on the input path, so the painter can still quote it or file a long paste.
+        // Files and a picture do too, unless the prompt has the keyboard (a drop: unless a card covers it).
+        if (step == PromptFileStep::Text || step == PromptFileStep::Nothing ||
+            !win_.prompt_accepts_attachments(input))
+            return on_input(input);
+        win_.take_clipboard(input, std::move(image));
+        return say_overlay();
+    }
+
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         // Before the answer, so that core has the overlay's settings when it hears the first one.
         win_.refresh_overlay(/*reload=*/true);
@@ -9488,6 +9525,9 @@ private:
         }
         for (const auto request : win_.take_client_requests()) {
             if (Status st = host_.send_channel(conn_, client_channel::encode(request)); !st.ok()) return st;
+        }
+        if (const auto hold = win_.take_update_hold()) {
+            if (Status st = host_.send_channel(conn_, *hold); !st.ok()) return st;
         }
         return Status{};
     }

@@ -78,6 +78,7 @@ private:
         std::uint64_t round = 0;
         std::vector<std::uint8_t> handover;
         bool drain_pending = false;
+        bool holds_files = false;   // the window's: interface::kWindowHoldsChannel
         bool handed_over = false;
         Status drain_result;
         std::vector<interface::Message> for_sibling;  // said to the other side before that one was ready, in order

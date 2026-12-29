@@ -70,6 +70,11 @@ struct SessionArchiveTarget {
     bool dirty = false;
 };
 
+// The most of images and files a handover has: half of its one message (core/interface/interface.h kMaxFrameBytes, 16 MB).
+inline constexpr std::size_t kHandoverImageBytes = std::size_t(8) << 20;
+// The most images one prompt has in it: a handover with more is refused whole.
+inline constexpr std::uint32_t kHandoverImages = 128u;
+
 struct WindowHandoverState {
     bool lock_enabled = true;
     bool locked = true;
@@ -227,6 +232,8 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
+    // The prompt that shows has the keyboard, as after a dialog.
+    void focus_composer() { if (!secrets_.is_open()) restore_composer_focus(); }
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -249,6 +256,7 @@ public:
     void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo = {});
 
     // Core L7 Engine swap handover:
+    // With the files above the prompts while they are no more than kHandoverImageBytes and kHandoverImages; else without any.
     [[nodiscard]] store::Bytes save_handover() const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
     void restore_handover_state(WindowHandoverState st);

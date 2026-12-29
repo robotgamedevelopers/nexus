@@ -73,6 +73,8 @@ set(PINNED_ALLOW_ENTRIES
     # that second open, before any loop, waiting for the byte or for the first to have quit (read_some_timeout, sleep_for).
     # Not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
+    # The paste readers' waits, on their own threads, never the window's loop.
+    "app/engine/prompt_file.cpp=3"
 )
 
 if(DEFINED EXTRA_ALLOW_FILE AND NOT "${EXTRA_ALLOW_FILE}" STREQUAL "")
