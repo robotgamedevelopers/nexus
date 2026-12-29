@@ -1,6 +1,7 @@
 #include "app/engine/sign_in_runner.h"
 
 #include "app/signin/vendor_login.h"
+#include "app/wall/wall.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -39,8 +40,28 @@ std::optional<VendorLogin> vendor_login(drivers::Harness harness, LoginJob::How 
     VendorLogin out;
     out.env = drivers::build_process_env(harness, stage, user, false, std::nullopt, {});
     // The stand-ins for a browser first; then what lies beside the vendor's program, as in v1 (signin_runner.cpp:427: a
-    // program that is a script finds its interpreter there), and the system's own.
-    out.env["PATH"] = stage + "/bin:" + std::filesystem::path(binary).parent_path().string() + ":/usr/bin:/bin:/usr/sbin:/sbin";
+    // program that is a script finds its interpreter there), the server's own places that its wall lets it read, and the
+    // system's.
+    std::string path = stage + "/bin:" + std::filesystem::path(binary).parent_path().string();
+    const auto servers = [&user](std::string_view name) -> std::optional<std::string> {
+        const auto it = user.find(std::string(name));
+        return it == user.end() ? std::nullopt : std::optional<std::string>(it->second);
+    };
+#if defined(__APPLE__)
+    const auto& reach = wall::darwin_system_roots();
+#else
+    const auto& reach = wall::linux_system_roots();
+#endif
+    for (const std::string& part : {drivers::driver_base_env(drivers::Harness::Claude, servers, false, reach)["PATH"],
+                                    std::string("/usr/bin:/bin:/usr/sbin:/sbin")}) {
+        for (std::size_t at = 0; at < part.size();) {
+            const std::size_t end = std::min(part.find(':', at), part.size());
+            const std::string dir = part.substr(at, end - at);
+            if ((path + ":").find(":" + dir + ":") == std::string::npos) path += ":" + dir;
+            at = end + 1;
+        }
+    }
+    out.env["PATH"] = path;
     out.env["TERM"] = "xterm-256color";
     const bool confirm = step == LoginJob::Step::Confirm;
     switch (harness) {
