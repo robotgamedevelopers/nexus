@@ -106,7 +106,7 @@ inline bool is_base64_line(std::string_view line) noexcept {
 }
 
 
-// Leading blanks, quote marks, a line number, and one diff mark are layout, stripped before the body checks.
+// Leading blanks, quote marks, a line number (tab, colon, dash, or arrow), and one diff mark are layout.
 inline std::string_view lead_view(std::string_view line) noexcept {
     auto skip_layout = [](std::string_view s, std::size_t b) noexcept {
         while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '>')) ++b;
@@ -117,7 +117,7 @@ inline std::string_view lead_view(std::string_view line) noexcept {
     while (d < line.size() && line[d] >= '0' && line[d] <= '9') ++d;
     if (d > b && d < line.size()) {
         const auto mark = static_cast<unsigned char>(line[d]);
-        if (line[d] == '\t' || line[d] == ':') {
+        if (line[d] == '\t' || line[d] == ':' || line[d] == '-') {
             b = skip_layout(line, d + 1);
         } else if (mark == 0xE2 && d + 2 < line.size() &&
                    static_cast<unsigned char>(line[d + 1]) == 0x86 &&
