@@ -1190,11 +1190,15 @@ void test_a_cut_turns_wake_is_not_given_again() {
     CHECK(saw_marked_replay(box, from, "MAIL-INTO-THE-WAKE"));
 }
 
-// A timer-only delivery waiting for Muse's first prompt write remains a timer after exit or /stop.
-void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_dies) {
+enum class MuseSelfTimerInterruption { PersonStop, DriverExit, ServerPowerCuts };
+
+// A timer waiting for Muse's first prompt write remains a timer across an interruption.
+void test_muse_timer_waiting_for_model(MuseSelfTimerInterruption interruption) {
     constexpr auto timer_body = "MUSE-MODEL-WAIT-SELF-TIMER";
     constexpr auto resume_body = "MUSE-PERSON-RESUMES";
-    Box box("muse-timer", false);
+    const bool cold = interruption == MuseSelfTimerInterruption::ServerPowerCuts;
+    store::MemFs mem;
+    Box box("muse-timer", false, cold ? &mem : nullptr);
     box.host.speak_muse();
     box.host.hold_muse_model(true);
     if (!box.open_engine() || !box.add_ai("wren")) { CHECK(false); return; }
@@ -1237,7 +1241,50 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_die
     CHECK(box.count_from(0, "session/setModel") == 1);
     CHECK(box.count_from(0, "turn/start") == 0);
 
-    if (driver_dies) {
+    if (cold) {
+        if (occurrence == bus_state.messages.end()) return;
+        CHECK(occurrence->attempt != 0 && !occurrence->given_again);
+        const auto check_original_receipt = [&] {
+            const auto after = box.eng->bus().snapshot();
+            CHECK(std::count_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+                return message.from_timer && message.from_session == bus_sid && message.body == timer_body;
+            }) == 1);
+            const auto same = std::find_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+                return message.id == occurrence->id;
+            });
+            CHECK(same != after.messages.end() && *same == *occurrence);
+        };
+        const auto cut_and_reopen = [&] {
+            mem.kill();
+            box.eng.reset();
+            mem.clean_reboot();
+            box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+            return box.eng->open(/*is_restart_recovery=*/true, /*live_drivers=*/nullptr).ok();
+        };
+
+        // The old Muse process has taken the model request but has not been sent the timer.
+        box.host.hold_muse_model(false);
+        if (!cut_and_reopen()) { CHECK(false); return; }
+        box.settle();
+        CHECK(box.count_from(0, "turn/start") == 1);
+        CHECK(box.count_from(0, "The session was interrupted. Please continue") == 0);
+        CHECK(box.count_from(0, "this message is given to you again") == 0);
+        check_original_receipt();
+        const auto sent = box.count_from(0, timer_body);
+        CHECK(sent == 1);
+        if (sent != 1) return;
+        const auto* reopened = box.eng->drivers().session(sid);
+        CHECK(reopened && reopened->open_turn != 0 && reopened->queue.empty());
+
+        // Cut again after the first prompt write but before the turn completes.
+        if (!cut_and_reopen()) { CHECK(false); return; }
+        box.settle();
+        CHECK(box.count_from(0, timer_body) == 1);
+        check_original_receipt();
+        return;
+    }
+
+    if (interruption == MuseSelfTimerInterruption::DriverExit) {
         box.host.inner().exit_all(1);
         CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
         const auto* cut = box.eng->drivers().session(sid);
@@ -1689,8 +1736,9 @@ int main() {
     test_idle_muse_exit_before_model_answer_keeps_the_peer_opener();
     test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts();
     test_a_cut_turns_wake_is_not_given_again();
-    test_muse_timer_waiting_for_model_does_not_become_peer_mail(false);
-    test_muse_timer_waiting_for_model_does_not_become_peer_mail(true);
+    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::PersonStop);
+    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::DriverExit);
+    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::ServerPowerCuts);
     test_unwritten_external_wake_survives(MuseWakeInterruption::StopWhileWaiting);
     test_unwritten_external_wake_survives(MuseWakeInterruption::ExitBeforeStop);
     test_unwritten_external_wake_survives(MuseWakeInterruption::ServerPowerCut);
