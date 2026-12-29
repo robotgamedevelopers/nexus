@@ -84,9 +84,11 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     // Version 8 has the text scale and the tabs' places, 7 the held text, 6 the quoted: each with all before it, and only
     // where there is some.
     const bool has_chosen = st.text_steps.has_value() || !st.tab_places.empty();
-    const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+    auto drafts = st.session_drafts;
+    for (auto& kv : drafts) kv.second = draft_as_saved(kv.second).draft;
+    const bool has_text_quotes = std::any_of(drafts.begin(), drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
-    const bool has_held = has_chosen || std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+    const bool has_held = has_chosen || std::any_of(drafts.begin(), drafts.end(),
         [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
     w.u32(kHandoverMagic);
     // The oldest version that holds it all, so that an older window takes it over.
@@ -122,7 +124,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     for (const TabState& t : st.closed_tabs) write_tab(t);
 
     w.u32(static_cast<std::uint32_t>(st.session_drafts.size()));
-    for (const auto& kv : st.session_drafts) {
+    for (const auto& kv : drafts) {
         w.u64(kv.first);
         w.str(kv.second.text);
         if (has_held) {

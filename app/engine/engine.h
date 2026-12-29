@@ -914,6 +914,7 @@ private:
     std::string sound_scope() const;
     std::string server_identity() const;
     void checkpoint_composers();
+    void say_unsaved_prompt_files();
     core::platform::Status flush_composer_checkpoint();
     bool start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer, bool start);
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
@@ -979,6 +980,7 @@ private:
     void say_window_notices();
     bool commands_unkept_ = false;     // commands go without the file, until it can be written (gate_commands)
     bool said_not_kept_ = false;
+    std::vector<std::string> unsaved_chips_said_;
     std::string notices_said_;
     std::vector<std::pair<std::string, std::string>> window_notices_;   // unsent_words.star's function, and its arguments
     bool awaiting_window_handover_ = false;

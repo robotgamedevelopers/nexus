@@ -168,7 +168,15 @@ private:
 
     [[nodiscard]] core::platform::Status write(const Snapshot& snapshot) {
         using core::platform::Code;
-        const bool held = std::any_of(snapshot.drafts.begin(), snapshot.drafts.end(),
+        // Loading and failed chips are left out. A later window would otherwise read them as ready and empty.
+        Drafts kept;
+        for (const auto& [id, draft] : snapshot.drafts) {
+            if (id == 0) continue;
+            auto saved = window::draft_as_saved(draft);
+            if (!window::composer::unsent(saved.draft)) continue;
+            kept.emplace(id, std::move(saved.draft));
+        }
+        const bool held = std::any_of(kept.begin(), kept.end(),
                                       [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
         // The oldest format that holds it all, so that a window put back to an older build still reads it.
         const auto format = held ? kFormatWithHeld : snapshot.command_recovery.empty() ? kFormat : kFormatWithCommands;
@@ -176,8 +184,7 @@ private:
         writer.u32(format);
         writer.u32(0);
         std::uint32_t count = 0;
-        for (const auto& [id, draft] : snapshot.drafts) {
-            if (id == 0 || !window::composer::unsent(draft)) continue;
+        for (const auto& [id, draft] : kept) {
             writer.u64(id);
             writer.str(draft.text);
             if (held) {
