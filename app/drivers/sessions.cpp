@@ -4153,7 +4153,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     }
     // The steer is in the driver (or waits behind the one in flight, as before). Its dispatch changes the record only
     // when a person's steer ends a peer's part of the turn (the reply sealed before it), or when it is another AI's
-    // message the person sees: that is committed, and a failed commit is a fail-stop, returned as it is.
+    // message the person sees. A refusal to save that display does not undo the bus take.
     const bool shows = bus_shown && !bus_shown->empty();
     if (!shows && rt.snap.open_turn_is_peer == peer_before_dispatch) return Status::ok();
     if (shows) {
@@ -4168,7 +4168,12 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         auto& pending = rt.snap.pending_steers;
         if (!pending.empty() && pending.back().steer_id == sid) pending.back().bus_shown->clear();
     }
-    return persist_session(rt.snap);
+    Status saved = persist_session(rt.snap);
+    if (!saved.is_ok() && !store_.failed() && shows && attempt != 0) {
+        rt.output_checkpoint_before = rt.snap.transcript.stored_as();
+        return Status::ok();
+    }
+    return saved;
 }
 
 bool DriverSessionManager::person_waits_behind_turn(const std::string& session_id) const {

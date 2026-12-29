@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -94,7 +95,13 @@ private:
 };
 
 struct Rig {
-    st::MemFs mem;
+    struct FixtureFs : st::MemFs {
+        bool refuse_next_commit = false;
+        st::Status ready_to_commit() override {
+            if (std::exchange(refuse_next_commit, false)) return st::Status::refused("no spare descriptors");
+            return st::Status::ok();
+        }
+    } mem;
     std::unique_ptr<st::Store> store;
     std::vector<std::string> written;
     MockProcessHost host;
@@ -548,6 +555,39 @@ void a_pending_bus_steer_keeps_its_display(bool cut_at_acceptance) {
     r.out(kResult, 2060);
     CHECK(r.count("WIRE-ONLY") == 1 && r.count(kLaterQueuedPrompt) == 1);
     check_display();
+}
+
+void a_refused_bus_display_checkpoint_has_one_owner_after_a_cut() {
+    Rig r(Harness::Claude);
+    submit_prompt_behind_claudes_own_turn(r);
+    constexpr BusGive give{17, 42};
+    constexpr auto wire = "WAITING-PEER-DISPLAY-REFUSED";
+    unsigned commits = 0;
+    const auto watcher = r.store->watch({}, [&](const st::WatchBatch&) {
+        if (++commits == 1) r.mem.refuse_next_commit = true;
+    });
+    using Failure = DriverSessionManager::SteerFailure;
+    auto failure = Failure::Other;
+    const auto result = r.mgr->steer_bus_turn("s", wire, give, std::vector<std::string>{"VISIBLE-MAIL"}, &failure);
+    r.store->unwatch(watcher);
+    CHECK(commits != 0 && !r.mem.refuse_next_commit && !r.store->failed());
+    CHECK(r.count(wire) == 0);
+
+    // This is the response split used by EngineBusWakeSink: failure other than
+    // Uncertain offers the delivery again. An already-owned frame must stay out of that retry.
+    const bool bus_will_retry = !result.is_ok() && failure != Failure::Uncertain;
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    CHECK(!bus_will_retry && r.mgr->has_queued_bus_attempt(give.attempt));
+    unsigned display_count = 0;
+    for (const auto& item : r.snap().transcript) {
+        if (item.kind == SessionSnapshot::TranscriptItem::Kind::Bus && item.text == "VISIBLE-MAIL") ++display_count;
+    }
+    CHECK(display_count == 1);
 }
 
 void a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer() {
@@ -1147,6 +1187,7 @@ int main() {
     an_unwritten_person_steer_survives_shutdown(false);
     an_unwritten_person_steer_survives_shutdown(true);
     an_unwritten_person_prompt_survives_driver_exit();
+    a_refused_bus_display_checkpoint_has_one_owner_after_a_cut();
     a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer();
     cold_open_distinguishes_held_output_from_a_persons_answer();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
