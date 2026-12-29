@@ -1,5 +1,6 @@
 #include "app/engine/wall_enforcer.h"
 #include "app/drivers/memory_loader.h"
+#include "app/wall/kept_out.h"
 
 #include "app/drivers/startup_text.h"
 
@@ -2244,59 +2245,23 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
 
 namespace {
 
-// ais.json's limit_keeps_out for one AI (v1 wall.ts limitOf: its own directory stays readable inside a kept-out place, and
-// a kept-out place inside its directory is denied). The wall reads only what it names, so a place that holds the AI's own
-// directories is not denied whole, which would refuse them: nothing else in it is granted, and a directory of the AI's
-// roster entry that is, is refused here by name.
-// `more`: another directory of its own. The seat runner's selected write roots, and what the server names for
-// the run to read, may also sit inside a kept-out ancestor. They do not exempt configured reads or override a keep-out
-// that names one of them itself.
-Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicySpec& pspec,
-                      const drivers::SessionConfig& scfg, const std::string& more = {},
-                      const std::vector<std::string>& seat_writes = {}) {
-    std::vector<std::string> own;
-    if (!more.empty()) own.push_back(more);
-    for (const std::string& d : {pspec.ai_home, scfg.project_dir, scfg.account_home, scfg.memory_dir, pspec.own_harness_home})
-        if (!d.empty()) own.push_back(canonical_clean(d));
-    std::vector<std::string> resolved_writes;
-    for (const std::string& d : seat_writes)
-        if (!d.empty()) resolved_writes.push_back(canonical_clean(d));
-    const auto under = [](std::string p, std::string dir) {
-#if defined(__APPLE__)
-        for (std::string* s : {&p, &dir})
-            for (char& c : *s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-#endif
-        return p == dir || (p.size() > dir.size() && p.compare(0, dir.size(), dir) == 0 && p[dir.size()] == '/');
-    };
-    const auto push = [](std::vector<std::string>& to, const std::string& d) {
-        if (std::find(to.begin(), to.end(), d) == to.end()) to.push_back(d);
-    };
+// ais.json's limit_keeps_out for one AI. An entry that is or holds a directory of the AI's own contradicts it, and nothing
+// is started (wall/kept_out.h). One inside a directory of its own is denied there, where the system can hold that; any
+// other is denied whole.
+Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicySpec& pspec, const drivers::SessionConfig& scfg) {
+    std::vector<wall::OwnDirectory> own = {{"project directory", scfg.project_dir}, {"memory directory", scfg.memory_dir},
+                                           {"account's home", scfg.account_home}, {"harness home", pspec.own_harness_home},
+                                           {"temporary directory", pspec.tmp_dir}, {"working directory", pspec.ai_home}};
+    for (const std::string& d : pspec.extra_write_dirs) own.emplace_back("directory to write in", d);
+    if (std::string why = wall::kept_out_refusal(kept_out, own); !why.empty()) return Status{Code::invalid, 0, std::move(why)};
     for (const std::string& raw : kept_out) {
         if (raw.empty()) continue;
-        const std::string place = canonical_clean(raw);
-        const auto holds = [&](const std::string& d) { return under(d, place); };
-        const auto holds_write = [&](const std::string& d) { return holds(d) && !under(place, d); };
-        // Inside a directory the run is given, it is closed whatever lies in it: that grant would open all of it.
-        const auto given_whole = [&](const std::string& d) { return under(place, d); };
-        const bool covered = std::any_of(own.begin(), own.end(), given_whole) ||
-                             std::any_of(resolved_writes.begin(), resolved_writes.end(), given_whole);
-        if (std::any_of(own.begin(), own.end(), holds) ||
-            (!covered && std::any_of(resolved_writes.begin(), resolved_writes.end(), holds_write))) {
-            for (const std::string& d : pspec.extra_read_dirs) {
-                const std::string named = canonical_clean(d);
-                if ((holds(named) || under(place, named)) && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return under(named, o); })) {
-                    return Status{Code::invalid, 0, "wall refused: grant_inside_deny: the directory " + d +
-                                                        " is inside, or holds, " + raw +
-                                                        ", which limit_keeps_out keeps out"};
-                }
-            }
-            continue;
-        }
-        if (std::any_of(own.begin(), own.end(), [&](const std::string& o) { return under(place, o); })) {
-            push(pspec.inner_deny_dirs, raw);
-        } else {
-            push(pspec.deny_dirs, raw);
-        }
+        const std::string place = wall::kept_out_form(raw, true);
+        const bool inside = std::any_of(own.begin(), own.end(), [&](const wall::OwnDirectory& d) {
+            return !d.second.empty() && is_same_or_under(place, wall::kept_out_form(d.second, true));
+        });
+        std::vector<std::string>& to = inside ? pspec.inner_deny_dirs : pspec.deny_dirs;
+        if (std::find(to.begin(), to.end(), raw) == to.end()) to.push_back(raw);
     }
     return Status{};
 }
@@ -2357,8 +2322,7 @@ Status claude_short_tmp(const std::string& tmp, bool look_only, std::string& out
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
                                                  const std::vector<std::string>& listed_siblings,
-                                                 wall::WallPolicySpec& pspec,
-                                                 const std::vector<std::string>& server_reads) const {
+                                                 wall::WallPolicySpec& pspec) const {
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
     pspec.seat_name = !scfg.ai_name.empty() ? scfg.ai_name : scfg.session_id;
@@ -2435,18 +2399,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     };
     std::vector<std::string> kept_out = scfg.keep_out;
     kept_out.insert(kept_out.end(), wopts.keep_out.begin(), wopts.keep_out.end());
-    if (!kept_out.empty()) {
-        auto seat_writes = pspec.extra_write_dirs;
-        seat_writes.push_back(pspec.tmp_dir);
-        seat_writes.insert(seat_writes.end(), server_reads.begin(), server_reads.end());
-        if (Status ks = place_keep_out(kept_out, pspec, scfg, {}, seat_writes); !ks.ok()) return ks;
-    }
-    // After the kept-out places, which judge what the AI's configuration names; the floor and the rest judge these below.
-    for (const std::string& d : server_reads) {
-        if (std::find(pspec.extra_read_dirs.begin(), pspec.extra_read_dirs.end(), d) == pspec.extra_read_dirs.end()) {
-            pspec.extra_read_dirs.push_back(d);
-        }
-    }
+    if (Status ks = place_keep_out(kept_out, pspec, scfg); !ks.ok()) return ks;
 
     auto add_home_cred_and_core_denies = [&](const std::string& raw_home) {
         if (raw_home.empty()) return;
@@ -2519,14 +2472,13 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     wopts.net_tcp = req.net_tcp;
 
     wall::WallPolicySpec pspec;
-    std::vector<std::string> server_reads = req.server_ro_paths;
     if (!req.own_harness_reads.empty()) {
         // Folders of the seat's own harness home (an Antigravity AI's answers that agy wrote to a file): the home is
         // named so that the checks know them for the seat's own, and only these folders are granted.
         pspec.own_harness_home = canonical_clean(req.account_home);
-        server_reads.insert(server_reads.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
+        wopts.read_dirs.insert(wopts.read_dirs.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
     }
-    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec, server_reads); !bs.ok()) {
+    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
         return bs;
     }
 #if defined(__APPLE__)
@@ -3324,7 +3276,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     {
         std::vector<std::string> kept_out = scfg.keep_out;
         kept_out.insert(kept_out.end(), lopts.wall.keep_out.begin(), lopts.wall.keep_out.end());
-        if (const Status ks = place_keep_out(kept_out, pspec, scfg, claude_tmp); !ks.ok()) return drivers::Status::refused(ks.what);
+        if (const Status ks = place_keep_out(kept_out, pspec, scfg); !ks.ok()) return drivers::Status::refused(ks.what);
     }
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
