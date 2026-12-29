@@ -1238,6 +1238,42 @@ void test_refused_force_preserves_live_driver_on_both_shutdown_paths() {
     }
 }
 
+// Claude reports the last child and starts a turn to hand over its result in separate reads.
+// A sibling lifting the stop does not authorize that turn. The next independent turn still starts.
+void test_a_cancelled_child_cannot_start_claudes_own_turn() {
+    Rig r;
+    r.add("cl", "cl", Harness::Claude);
+    const auto out = [&](std::string_view line, std::uint64_t now) {
+        r.host.enqueue_stdout_all(line);
+        CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+    };
+    const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("cl"); };
+    const auto interrupts = [&]() {
+        return std::count_if(r.written.begin(), r.written.end(), [](const Written& frame) {
+            return frame.line.find(R"("interrupt")") != std::string::npos;
+        });
+    };
+    constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
+    CHECK(r.mgr->submit_prompt("cl", "start an agent", nullptr, false, 1000).is_ok());
+    out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})", 1100);
+    out(result, 1200);
+    CHECK(snap().open_turn == 0 && snap().child_count == 1);
+    CHECK(r.mgr->blank_slate("cl").is_ok());
+    CHECK(r.mgr->end_stop_by_person("cl", 1250).is_ok());
+    CHECK(!snap().stopped_by_person && snap().stopped_children);
+    const auto before = interrupts();
+    out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})", 1300);
+    CHECK(snap().child_count == 0 && snap().open_turn == 0);
+    out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"cancelled result"}]}})", 1400);
+    CHECK(snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
+    CHECK(interrupts() == before + 1);
+    out(result, 1500);
+    out(R"({"type":"assistant","message":{"id":"independent","content":[{"type":"text","text":"next result"}]}})", 1600);
+    CHECK(snap().open_turn != 0 && snap().open_turn_is_wake);
+    CHECK(interrupts() == before + 1);
+    out(result, 1700);
+}
+
 void test_a_persons_stop_survives_ordered_server_stop() {
     constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
     constexpr auto person_steer = "discard-this-person-steer";
@@ -1309,6 +1345,7 @@ int main() {
     test_the_servers_stop_gives_each_driver_its_time();
     test_server_stop_records_accepted_force_stop();
     test_refused_force_preserves_live_driver_on_both_shutdown_paths();
+    test_a_cancelled_child_cannot_start_claudes_own_turn();
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_clear_during_restart_cannot_report_both_tabs_ready();
