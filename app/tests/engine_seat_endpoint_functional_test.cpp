@@ -1482,7 +1482,15 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         std::vector<std::string> lines_passed;
         pump_until_lines(eng, cfd, rx_passed, lines_passed, 1);  // answered: what came with it is taken
         CHECK(lines_passed.size() == 1u && lines_passed[0].find("\"id\":81") != std::string::npos);
+        // Closed, and its close waited for nothing: well before the linger's five minutes.
+        for (const auto by = t0 + std::chrono::seconds(5);
+             seps->passed_closing("51", false) != 0u && std::chrono::steady_clock::now() < by;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(seps->passed_closing("51", false) == 0u);
+#if !defined(__APPLE__)  // whose kernel may have dropped the inner one itself by then, and waits out its linger apart
         CHECK(reset_within(p, 5000));
+#endif
         CHECK(write_line_fd(other, batch_call(82)));
         std::string rx, rx_other;
         std::vector<std::string> lines, lines_other;
@@ -1492,11 +1500,19 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         ::close(cfd);
         eng.pump_seat_endpoints();
         const int late = connect_unix_stream(a2.mcp_socket);
-        int ll = -1, lp = -1, deep[2] = {-1, -1};
-        CHECK(late >= 0 && ::socketpair(AF_UNIX, SOCK_STREAM, 0, deep) == 0);
+        int ll = -1, lp = -1;
+        CHECK(late >= 0);
+#if defined(__APPLE__)
+        // Not a socket inside a socket here: macOS itself drops what is queued in one that only a connection nobody accepted
+        // holds, sometimes before the server closes, and has no program wait for that linger.
+        CHECK(send_with_fd(late, "x", lingering_tcp(ll, lp)));
+#else
+        int deep[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, deep) == 0);
         CHECK(send_with_fd(deep[1], "x", lingering_tcp(ll, lp)));
         CHECK(send_with_fd(late, "x", deep[0]));
         ::close(deep[1]);
+#endif
         seps->release("51", false);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (took >= 10.0) std::fprintf(stderr, "the loop waited %.1f s for a nested lingering socket\n", took);
