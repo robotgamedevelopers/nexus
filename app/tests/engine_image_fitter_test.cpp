@@ -6,11 +6,13 @@
 #include "app/engine/wall_enforcer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -159,7 +161,111 @@ void a_prompts_pictures_are_read_by_a_job() {
     std::printf("  PASS a_prompts_pictures_are_read_by_a_job\n");
 }
 
-int this_machines_tool() {
+#if defined(__APPLE__)
+drivers::ImageBytes bytes_of(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return drivers::ImageBytes(std::istreambuf_iterator<char>(in), {});
+}
+
+void write_bytes(const fs::path& file, const drivers::ImageBytes& bytes) {
+    std::ofstream(file, std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// What a JPEG says of the way it is held (Exif tag 0x0112, big-endian as sips and this test write it); 0 when nothing.
+int turned(const drivers::ImageBytes& jpeg) {
+    const std::uint8_t tag[] = {0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00};
+    const auto at = std::search(jpeg.begin(), jpeg.end(), std::begin(tag), std::end(tag));
+    return jpeg.end() - at > 9 ? at[9] : 0;
+}
+
+// What people paste on a Mac, each as a prompt of its own, the way the engine has it done: its workers, sips, the wall.
+// `keep`: a folder for what came out, to be looked at.
+void a_macs_pictures(ImageFitterConfig config, const fs::path& room, const char* keep) {
+    const fs::path in = room / "incoming/0123456789abcdef01234567";
+    fs::remove_all(room);
+    fs::create_directories(in);
+    drivers::Rgba shot;
+    shot.width = 3292;
+    shot.height = 1176;
+    shot.data.resize(std::size_t{4} * shot.width * shot.height);
+    for (std::size_t y = 0; y < shot.height; ++y)
+        for (std::size_t x = 0; x < shot.width; ++x)
+            for (std::size_t c = 0; c < 4; ++c)
+                shot.data[4 * (y * shot.width + x) + c] =
+                    c == 3 ? 255 : std::uint8_t((x / 7 * 31 + y / 11 * 17) % 5 == 0 ? 30 + 40 * c : 240 - y / 8);
+    write_bytes(in / "shot.png", drivers::encode_png(shot));
+    const std::string sips = "/usr/bin/sips -s format ", from = " '" + (in / "shot.png").string() + "' --out '";
+    CHECK(std::system((sips + "heic" + from + (in / "photo.heic").string() + "' >/dev/null 2>&1").c_str()) == 0);
+    CHECK(std::system((sips + "jpeg" + from + (in / "phone.jpg").string() + "' >/dev/null 2>&1").c_str()) == 0);
+    // As a phone held upright takes one: the picture on its side, and a word that says so.
+    auto phone = bytes_of(in / "phone.jpg");
+    const std::uint8_t exif[] = {0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8,
+                                 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0};
+    phone.insert(phone.begin() + 2, std::begin(exif), std::end(exif));
+    write_bytes(in / "phone.jpg", phone);
+    // Whole at its start, so of a known size, and nothing of a picture after it.
+    for (const char* name : {"shot.png", "phone.jpg"}) {
+        auto broken = bytes_of(in / name);
+        for (std::size_t i = name[0] == 's' ? 41 : 700; i < broken.size(); ++i) broken[i] = std::uint8_t(i * 7 + 1);
+        write_bytes(in / (std::string("broken-") + name), broken);
+    }
+
+    std::size_t walled = 0;
+    config.wall = [&walled, wall = config.wall](const std::string& dir, std::vector<std::string>& argv,
+                                                std::vector<std::string>& env, std::vector<int>& fds) {
+        const auto done = wall(dir, argv, env, fds);
+        CHECK(done.ok() && argv.front().find("sandbox-exec") != std::string::npos);
+        ++walled;
+        return done;
+    };
+    auto jobs = std::make_shared<AsyncJobCoordinator>();
+    const auto fit = make_image_fitter(jobs, config);
+    const auto give = [&](const std::string& name) {
+        const std::string relative = "incoming/0123456789abcdef01234567/" + name;
+        const auto original = bytes_of(room / relative);
+        const auto changed = fs::last_write_time(room / relative);
+        std::vector<drivers::PromptImages> got;
+        const std::size_t before = walled;
+        const auto began = image_fitter_steady_ms();
+        CHECK(fit({relative + "\nlook", room.string()}, [&got](drivers::PromptImages images) { got.push_back(std::move(images)); }));
+        while (got.empty() && image_fitter_steady_ms() - began < 55'000) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            (void)jobs->drain_completions();
+        }
+        const auto took = image_fitter_steady_ms() - began;
+        CHECK(got.size() == 1);
+        CHECK(bytes_of(room / relative) == original && fs::last_write_time(room / relative) == changed);
+        std::printf("%s (%zu bytes): %zu given, sips run %zu times, %llu ms, the original unchanged\n", name.c_str(),
+                    original.size(), got[0].images.size(), walled - before, static_cast<unsigned long long>(took));
+        for (const auto& said : got[0].scaled) std::printf("  %s\n", said.c_str());
+        for (const auto& why : got[0].refused) std::printf("  %s\n", why.c_str());
+        for (const auto& image : got[0].images)
+            if (keep != nullptr) write_bytes(fs::path(keep) / (name + "." + image.kind.substr(6)), image.bytes);
+        return std::move(got[0]);
+    };
+    const auto png = give("shot.png");
+    CHECK(png.images.size() == 1 && png.images[0].kind == "image/png" && png.images[0].width == 2000 &&
+          png.images[0].height == 714 && png.scaled.size() == 1 && png.refused.empty() && walled == 1);
+    // No harness takes one: the AI is given its path alone, and nothing is said, as in v1.
+    const auto heic = give("photo.heic");
+    CHECK(heic.images.empty() && heic.scaled.empty() && heic.refused.empty() && walled == 1);
+    // Smaller, and it still says which way up it is.
+    CHECK(turned(phone) == 6);
+    const auto jpeg = give("phone.jpg");
+    CHECK(jpeg.images.size() == 1 && jpeg.images[0].kind == "image/jpeg" && jpeg.images[0].width == 2000 &&
+          jpeg.images[0].height == 714 && turned(jpeg.images[0].bytes) == 6 && jpeg.scaled.size() == 1 && walled == 2);
+    for (const char* name : {"broken-shot.png", "broken-phone.jpg"}) {
+        const auto broken = give(name);
+        CHECK(broken.images.empty() && broken.refused.size() == 1 && walled > 2);
+    }
+    CHECK(fs::is_empty(config.work_dir));   // no copy left
+    jobs->shutdown();
+    fs::remove_all(room);
+}
+#endif
+
+int this_machines_tool([[maybe_unused]] const char* keep) {
     const fs::path state = fs::canonical(fs::current_path()) / "state";
     fs::create_directories(state);
     fs::permissions(state, fs::perms::owner_all);
@@ -211,13 +317,16 @@ int this_machines_tool() {
     std::printf("8000 x 6000 became %u x %u (%s, %zu bytes), a hostile PNG of 30 MB was %s, in %llu ms\n",
                 fitted.images[0].width, fitted.images[0].height, fitted.images[0].kind.c_str(), fitted.images[0].bytes.size(),
                 fitted.images.size() == 1 ? "refused" : "made smaller", static_cast<unsigned long long>(took));
+#if defined(__APPLE__)
+    a_macs_pictures(config, state.parent_path() / "macs-room", keep);
+#endif
     return 0;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc > 1 && std::string(argv[1]) == "tool") return this_machines_tool();
+    if (argc > 1 && std::string(argv[1]) == "tool") return this_machines_tool(argc > 2 ? argv[2] : nullptr);
     the_tools_arguments();
     the_tool_sees_a_copy_and_leaves_nothing();
     a_prompts_pictures_are_read_by_a_job();
