@@ -697,6 +697,19 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
 void UnifiedWindowEngine::attach_pasted_text(std::uint64_t session, const std::string& text) {
     window::QuotedImageRef file;
     file.path = window::kPastedName;
+    attach_bytes(session, std::move(file), text);
+}
+
+// A picture quoted from a reply is counted as a pasted one is (v1.0.80 src/view.cpp quoteImageIntoPrompt), and kept on disk
+// as a long paste is.
+void UnifiedWindowEngine::attach_quoted_image(std::uint64_t session, std::string path, std::string alt, const std::string& bytes) {
+    window::QuotedImageRef image;
+    image.path = std::move(path);
+    image.alt = std::move(alt);
+    attach_bytes(session, std::move(image), bytes);
+}
+
+void UnifiedWindowEngine::attach_bytes(std::uint64_t session, window::QuotedImageRef file, const std::string& text) {
     if (const auto staged = staged_attachment_bytes(); staged > kMaxStagedAttachmentBytes || text.size() > kMaxStagedAttachmentBytes - staged) {
         file.file_state = window::QuotedFileState::Failed;
         file.file_error = kBudgetSentence;
@@ -707,6 +720,7 @@ void UnifiedWindowEngine::attach_pasted_text(std::uint64_t session, const std::s
         });
         if (on_disk <= ComposerCheckpoint::kMaxBytes / 2) file.original_bytes.assign(text.begin(), text.end());
         else file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(text.begin(), text.end());
+        if (file.path != window::kPastedName) file.header = window::inspect_image_header(window::quoted_bytes(file));
     }
     shell_.end_prompt_history();
     shell_.draft_for_session(session).quoted_images.push_back(std::move(file));
