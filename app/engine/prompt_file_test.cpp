@@ -1207,8 +1207,8 @@ void a_find_bar_takes_no_file(const char* repo_root, ae::AnimationClock::Clock::
     CHECK(file_bytes(notes) == "find-bytes");
 }
 
-// A file dropped on a terminal is not the prompt's, and the terminal says so.
-void a_drop_away_from_the_prompt_says_so(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+// A file dropped on a terminal is not the prompt's, and nothing is said.
+void a_drop_away_from_the_prompt_says_nothing(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
     TempDir tmp("nexus-pf-away");
     CHECK(!tmp.path.empty());
     if (tmp.path.empty()) return;
@@ -1236,7 +1236,8 @@ void a_drop_away_from_the_prompt_says_so(const char* repo_root, ae::AnimationClo
     engine.route_input(drop);
     CHECK(draft.quoted_images.empty());
     CHECK(draft.text == "keep");
-    CHECK(engine.shell().problem_lines().of(8) == "A file was dropped away from the prompt.");
+    CHECK(engine.shell().problem_lines().of(8).empty());
+    CHECK(engine.shell().problem_lines().of(101).empty());
     CHECK(file_bytes(notes) == "away-bytes");
 }
 
@@ -1354,7 +1355,7 @@ int main(int argc, char** argv) {
     a_locked_frame_leaves_the_revision_still(argv[1], t0 + std::chrono::seconds(190));
     no_reader_fails_the_chip(argv[1], t0 + std::chrono::seconds(200));
     a_find_bar_takes_no_file(argv[1], t0 + std::chrono::seconds(210));
-    a_drop_away_from_the_prompt_says_so(argv[1], t0 + std::chrono::seconds(220));
+    a_drop_away_from_the_prompt_says_nothing(argv[1], t0 + std::chrono::seconds(220));
     a_later_stat_does_not_take_the_room(argv[1], t0 + std::chrono::seconds(230));
     a_late_stat_is_passed_after_a_second(argv[1], t0 + std::chrono::seconds(240));
     if (failures == 0) {
