@@ -174,6 +174,32 @@ void test_joined_next_turn() {
     CHECK(!g.mgr->joins_next_take("1"));
 }
 
+void test_a_stop_lifting_prompt_joins_up_to_ranked_replay() {
+    for (const bool with_replay : {false, true}) {
+        Rig r(Harness::Mock);
+        r.send("old turn");
+        CHECK(r.mgr->blank_slate("1").is_ok());
+        r.send("replacement");
+        CHECK(r.snap().queue.front().resumes_stopped_session);
+        if (with_replay) {
+            CHECK(r.mgr->submit_bus_prompt("1", "cut mail", BusGive{1, 42, true, 7, true}).is_ok());
+        }
+        r.send("later person");
+        CHECK(r.mgr->take_queue("1", " + ", ++r.now).is_ok());
+        proto::Done done;
+        done.turn = r.snap().open_turn;
+        done.outcome = proto::Outcome::Stopped;
+        r.say(proto::encode_driver_message(done));
+        if (with_replay) {
+            CHECK(r.count("replacement + later person") == 0 && r.count("replacement") == 1);
+            CHECK(r.snap().queue.size() == 2 && r.snap().queue.front().replay_order == 7);
+            CHECK(r.snap().queue.back().text == "later person");
+        } else {
+            CHECK(r.count("replacement + later person") == 1 && r.snap().queue.empty());
+        }
+    }
+}
+
 // A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
 // ahead it waits for that; a limit that names none holds nothing (v1 supervisor.cpp:527-554), so it is the next turn's
 // prompt at once, sent once more and never twice.
@@ -515,6 +541,7 @@ int main(int argc, char** argv) {
     test_written_into_the_turn();
     test_given_back_is_shown_once();
     test_joined_next_turn();
+    test_a_stop_lifting_prompt_joins_up_to_ranked_replay();
     test_a_join_past_the_line_limit();
     test_one_shown_already_is_not_shown_again();
     test_a_failed_commit_stops_nothing();
