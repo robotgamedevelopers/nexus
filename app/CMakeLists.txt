@@ -513,6 +513,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/overlay_channel.h
         engine/window_overlay.h
         engine/window_overlay.cpp
+        engine/window_notices.cpp
         engine/terminals_engine.cpp
         engine/awake_clock.h
         engine/app_keeper.h
@@ -608,8 +609,9 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(nexus_app_engine PUBLIC "-framework CoreServices")   # url_opener.cpp
     endif()
     if(APPLE)
-        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm)
-        set_source_files_properties(engine/window_comfort_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm engine/system_notices_mac.mm)
+        target_link_libraries(nexus_app_engine PUBLIC "-framework UserNotifications")
+        set_source_files_properties(engine/window_comfort_mac.mm engine/system_notices_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(nexus_app_engine PUBLIC "-framework AppKit" "-framework IOKit")
     else()
         target_sources(nexus_app_engine PRIVATE engine/window_comfort.cpp)

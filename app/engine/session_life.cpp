@@ -142,6 +142,7 @@ drivers::Status UnifiedServerEngine::finish_close(const std::string& sid, std::u
     const auto archived = bus_->archive_session(id);
     if (!archived.ok) return drivers::Status::failed(archived.message);
     published_activity_.erase(id);
+    if (attention_) attention_->closed(id);
     if (!cursor_->is_open(id)) return drivers::Status::ok();
     const auto gone = cursor_->close_session(id);
     return gone.is_ok() ? drivers::Status::ok() : drivers::Status::failed("session " + sid + ": " + gone.message);

@@ -11,6 +11,7 @@
 
 #include "app/engine/app_keeper.h"
 #include "app/engine/awake_clock.h"
+#include "app/engine/notice_channel.h"
 #include "app/engine/window_link.h"
 #include "core/interface/interface.h"
 #include "core/platform/platform.h"
@@ -78,6 +79,10 @@ public:
     std::function<void()> before_close;
     // The window ended, or is to be there again: the native one goes from the screen with its hotkey, and comes back.
     std::function<void(bool there)> native_window;
+    // The window wants a system notification posted, or one taken away.
+    std::function<void(const notice_channel::Notice& notice)> notice;
+    // The person clicked one: nexus shows, on that session.
+    void notice_clicked(std::uint64_t session);
 
     // For a check of the launch: each side's sync has reached the other.
     bool exchanged_sync() const { return window_synced_ && server_synced_; }
@@ -108,6 +113,9 @@ private:
     core::platform::Status greet(Child child);
     void to_server(core::interface::Message message);
     void send_to_server();
+    void pass_click();
+    bool focus_told_ = false;       // the window was told whether it has the keyboard
+    std::uint64_t clicked_ = 0;     // the session of a notification that was clicked, for the window that can show it
     void to_window(core::interface::Channel said);
     void beat_server();
     void beat_window(std::uint64_t round);
