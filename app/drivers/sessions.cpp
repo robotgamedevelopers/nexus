@@ -4048,6 +4048,10 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
 }
 
 Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBlankSlate* out) {
+    return blank_slate_internal(session_id, out, /*restarting=*/false);
+}
+
+Status DriverSessionManager::blank_slate_internal(const std::string& session_id, DriverBlankSlate* out, bool restarting) {
     if (out) *out = DriverBlankSlate{};
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -4099,7 +4103,9 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     rt.snap.wake_pending = false;
     rt.snap.held_wake.clear();
     Status ps = persist_session(rt.snap);
-    if (!ps.is_ok()) {
+    // A restart always ends this driver, even when its stop could not be recorded.
+    // Keep the stopped queue for that reset and the subsequent failure checkpoint.
+    if (!ps.is_ok() && !restarting) {
         rt.snap.stopped_by_person = was_stopped;
         rt.snap.await_person = was_await;
         rt.snap.stopped_open_turn = stopped_open_turn;
@@ -4123,6 +4129,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool own_turn = rt.adapter && rt.adapter->own_turn_running();
     if (rt.adapter && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
     drop_unsent_prompt(rt);
+    if (!ps.is_ok()) return ps;  // restart_driver ends it directly and reports the original failure
     if (rt.muse_model_req != 0 && rt.snap.child_count == 0) {
         rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
     } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&

@@ -1124,6 +1124,7 @@ private:
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
     void record_usage(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
+    Status blank_slate_internal(const std::string& session_id, DriverBlankSlate* out, bool restarting);
     // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
     // the transcript, and the AI is told at its next prompt what of its background work ended.
     void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);

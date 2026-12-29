@@ -104,7 +104,14 @@ private:
 };
 
 struct Rig {
-    st::MemFs mem;
+    struct FixtureFs : st::MemFs {
+        bool refuse_next_commit = false;
+        st::Status ready_to_commit() override {
+            // Like PosixFs when it cannot replenish its spare descriptors.
+            if (std::exchange(refuse_next_commit, false)) return st::Status::refused("no spare descriptors");
+            return st::Status::ok();
+        }
+    } mem;
     std::unique_ptr<st::Store> store;
     std::vector<JsonValue> written;
     std::string refuse;  // a method Muse refuses
@@ -419,6 +426,38 @@ void idle_with_a_new_model(Rig& r) {
     r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
     r.choose("model-b");
     r.answers = false;
+}
+
+// A person's /restart cancels the pending prompt even when the store refuses
+// its stop checkpoint. A later successful write must not revive that prompt.
+void refused_restart_checkpoint_drops_the_deferred_person_prompt() {
+    Rig r("model-a");
+    idle_with_a_new_model(r);
+    r.prompt("cancel this deferred opener");
+    CHECK(r.written.back().get_str("method") == "session/setModel");
+    CHECK(r.snap().deferred_person_prompt && r.snap().queue.empty() && r.count("turn/start") == 1);
+
+    r.mem.refuse_next_commit = true;
+    std::string answer;
+    CHECK(r.mgr->restart_driver("s", r.now += 10, &answer).is_ok());
+    CHECK(answer.find("no spare descriptors") != std::string::npos && !r.store->failed());
+    CHECK(r.snap().stopped_by_person && !r.snap().open_turn && !r.snap().deferred_person_prompt);
+    CHECK(r.snap().queue.empty());
+    const auto record = r.store->get(DriverSessionManager::kSessionKind, "s");
+    SessionSnapshot stored;
+    CHECK(record && decode_session_record(st::ByteSpan(record->value), stored).is_ok());
+    CHECK(stored.stopped_by_person && !stored.open_turn && !stored.deferred_person_prompt && stored.queue.empty());
+
+    r.polls(1);  // reap the stopped host
+    r.answers = true;
+    r.prompt("replacement only");
+    r.polls(16);
+    CHECK(r.count("turn/start") == 2);
+    CHECK(r.last("turn/start").dump().find("replacement only") != std::string::npos);
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"replacement"})"));
+    r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"replacement","terminal":"completed"}})");
+    r.polls();
+    CHECK(r.count("turn/start") == 2 && !r.snap().open_turn && r.snap().queue.empty());
 }
 
 // A driver-only exit while setModel is pending must return the original person prompt, not a recovery wake.
@@ -1056,6 +1095,7 @@ int main() {
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
     RUN(a_refused_model_keeps_the_prompt());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
+    RUN(refused_restart_checkpoint_drops_the_deferred_person_prompt());
     RUN(a_driver_exit_returns_the_person_prompt_waiting_for_the_model());
     RUN(a_model_timeout_returns_the_persons_prompt_once());
     RUN(restart_keeps_the_prompt_waiting_for_the_model(false));

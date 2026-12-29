@@ -376,7 +376,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
                       ? "This turn was ended by the restart: its driver exited before the turn's end."
                       : "This turn was ended by the restart: its driver was ended with its child agents before the turn's end.";
         }
-        const Status slate = blank_slate(sid);
+        const Status slate = blank_slate_internal(sid, nullptr, /*restarting=*/true);
         // blank_slate ends a driver that would not take its stop line, and says so in the session.
         if (rt.proc == nullptr) cut.clear();
         end_driver_by_person(rt, now, cut);
