@@ -18,6 +18,7 @@
 #include "app/migration/importer.h"
 #include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_v1_fixture.h"
+#include "app/tests/claude_token_fixture.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -101,6 +102,8 @@ done
     }
     check(::chmod(child.c_str(), 0700) == 0, "the driver program is made");
 
+    // Its accounts are signed in: a message for an AI whose account is signed out is held (driver_holds_feed.h).
+    nexus::app::test::store_claude_fixture_tokens(fs::path(to) / "nexus-config");
     bus::ManualClock clock(mig::testing::kT0 + 90'000);
     nexus::app::engine::EngineConfig cfg;
     std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start

@@ -325,6 +325,16 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/line_buffer.h
         engine/claude_token.h
         engine/claude_token.cpp
+        engine/claude_grant.h
+        engine/claude_grant.cpp
+        engine/claude_renewer.h
+        engine/claude_renewer.cpp
+        engine/claude_renewals.h
+        engine/claude_renewals.cpp
+        engine/claude_renewals_engine.cpp
+        engine/claude_usage.h
+        engine/claude_usage.cpp
+        engine/login_reach.cpp
         engine/engine_grants.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
@@ -350,6 +360,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/prompt_keys.cpp
         engine/secret_service.h
         engine/secret_service.cpp
+        engine/sign_in_runner.h
+        engine/sign_in_runner.cpp
+        engine/sign_in_engine.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/seat_endpoints.h
@@ -849,6 +862,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_domain_test COMMAND app_engine_import_domain_test
                  WORKING_DIRECTORY "${import_domain_dir}")
         set_tests_properties(app_engine_import_domain_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.4: a Claude sign-in as v1's own helper leaves it, imported, is the one v2's start takes its token from.
+        add_executable(app_engine_import_sign_in_test engine/engine_import_sign_in_test.cpp)
+        target_link_libraries(app_engine_import_sign_in_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_sign_in_test PRIVATE ${app_warnings})
+        set(import_sign_in_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_sign_in_test")
+        file(MAKE_DIRECTORY "${import_sign_in_dir}")
+        add_test(NAME app_engine_import_sign_in_test COMMAND app_engine_import_sign_in_test
+                 WORKING_DIRECTORY "${import_sign_in_dir}")
+        set_tests_properties(app_engine_import_sign_in_test PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
@@ -1525,6 +1547,22 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(app_broker_walled_run_functional_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
 
+        # The sign-in runs' trace walk (engine/models/SignInRunTrace.tla).
+        add_executable(app_engine_sign_in_run_walk tests/sign_in_run_walk.cpp)
+        target_link_libraries(app_engine_sign_in_run_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_sign_in_run_walk PRIVATE ${app_warnings})
+
+        # Signing an AI in from inside nexus: the real engines and the real wall, made-up vendor programs.
+        if(NOT WIN32)
+            add_executable(app_engine_sign_in_test tests/engine_sign_in_test.cpp)
+            target_link_libraries(app_engine_sign_in_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_sign_in_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_in_test)
+            add_test(NAME app_engine_sign_in_test COMMAND app_engine_sign_in_test ${CMAKE_CURRENT_SOURCE_DIR}/..
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_in_test)
+            set_tests_properties(app_engine_sign_in_test PROPERTIES LABELS functional TIMEOUT 120)
+        endif()
+
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep
             COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
@@ -1590,6 +1628,17 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
                        WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
 
+            # The providers' sign-in runs (app/engine/sign_in_runner.h).
+            engine_tlc(app_engine_tlc_sign_in_run SignInRun SignInRun.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_run_eager SignInRun witnesses/WSignInRunEager.cfg invariant PROPERTY OneProgram NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_run_forget SignInRun witnesses/WSignInRunForget.cfg invariant PROPERTY NeverStuck NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_run_deaf SignInRun witnesses/WSignInRunDeaf.cfg invariant PROPERTY LoginTold NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_sign_in_run_trace_${seed} SignInRunTrace SignInRunTrace.cfg pass
+                           WALK app_engine_sign_in_run_walk DATA SignInRunTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_sign_in_run_trace_faulty SignInRunTrace SignInRunTrace.cfg deadlock
+                       WALK app_engine_sign_in_run_walk DATA SignInRunTraceData SEED 1 STEPS 300 FAULTY deaf)
             # Row 1.3: a seat endpoint's connections (SeatStreams). On every pull request: the model at a budget of 2
             # with its deadlock check, nine reversed witnesses, and the trace walk with its reversed (faulty) walk.
             # Nightly (each takes minutes): the model at a budget of 4, its four-byte and carriage-return size, its
@@ -1744,6 +1793,77 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_queue_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY queue-order)
+
+            # Renewing a Claude account's verified sign-in (claude_renewer.h), and its trace walk.
+            engine_tlc(app_engine_tlc_claude_renewal ClaudeRenewal ClaudeRenewal.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_send_first ClaudeRenewal witnesses/WClaudeRenewalSendFirst.cfg
+                       invariant PROPERTY OneSendAfterUnknown NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_third_send ClaudeRenewal witnesses/WClaudeRenewalThirdSend.cfg
+                       invariant PROPERTY OneSendAfterUnknown NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_retry_lost ClaudeRenewal witnesses/WClaudeRenewalRetryLost.cfg
+                       invariant PROPERTY OneSendAfterUnknown NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_refused_again ClaudeRenewal witnesses/WClaudeRenewalRefusedAgain.cfg
+                       invariant PROPERTY OneSendAfterUnknown NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_under_turn ClaudeRenewal witnesses/WClaudeRenewalUnderTurn.cfg
+                       invariant PROPERTY NoWorkBroken NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_use_before_save ClaudeRenewal witnesses/WClaudeRenewalUseBeforeSave.cfg
+                       invariant PROPERTY StoredBeforeUse NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_no_lock ClaudeRenewal witnesses/WClaudeRenewalNoLock.cfg
+                       invariant PROPERTY RestIsLive NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewal_journal_first ClaudeRenewal witnesses/WClaudeRenewalJournalFirst.cfg
+                       invariant PROPERTY RestIsLive NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_claude_renewal_trace_${seed} ClaudeRenewalTrace ClaudeRenewalTrace.cfg pass
+                           WALK app_engine_claude_renewal_walk DATA ClaudeRenewalTraceData SEED ${seed} STEPS 400)
+            endforeach()
+            engine_tlc(app_engine_tlc_claude_renewal_trace_bad ClaudeRenewalTrace ClaudeRenewalTrace.cfg deadlock
+                       WALK app_engine_claude_renewal_walk DATA ClaudeRenewalTraceData SEED 1 STEPS 400
+                       FAULTY forget-journal)
+
+            # When they are renewed and who waits (claude_renewals.h), and its trace walk.
+            engine_tlc(app_engine_tlc_claude_renewals ClaudeRenewals ClaudeRenewals.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_answer ClaudeRenewals ClaudeRenewalsAnswer.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_hold_all ClaudeRenewals witnesses/WClaudeRenewalsHoldAll.cfg
+                       temporal NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_lost_catch ClaudeRenewals witnesses/WClaudeRenewalsLostCatch.cfg
+                       invariant PROPERTY OwedIsKept NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_drop_owed ClaudeRenewals witnesses/WClaudeRenewalsDropOwed.cfg
+                       invariant PROPERTY OwedIsKept NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_ask_early ClaudeRenewals witnesses/WClaudeRenewalsAskEarly.cfg
+                       invariant PROPERTY NeverAskedEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_stale ClaudeRenewals witnesses/WClaudeRenewalsStale.cfg
+                       invariant PROPERTY NeverAskedEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_no_wait ClaudeRenewals witnesses/WClaudeRenewalsNoWait.cfg
+                       invariant PROPERTY NeverOnAnEndingToken NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_claude_renewals_trace_${seed} ClaudeRenewalsTrace ClaudeRenewalsTrace.cfg pass
+                           WALK app_engine_claude_renewals_walk DATA ClaudeRenewalsTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_claude_renewals_trace_bad ClaudeRenewalsTrace ClaudeRenewalsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_claude_renewals_walk DATA ClaudeRenewalsTraceData SEED 1 STEPS 600
+                       FAULTY forget-refusal)
+
+            # What an account's sessions do meanwhile (app/drivers/sign_in.cpp under the book), and its trace walk.
+            engine_tlc(app_engine_tlc_claude_login_wait ClaudeLoginWait ClaudeLoginWait.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_open ClaudeLoginWait witnesses/WClaudeLoginWaitOpenWhileOut.cfg
+                       invariant PROPERTY NeverWhileOut NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_hold_all ClaudeLoginWait witnesses/WClaudeLoginWaitHoldAll.cfg
+                       invariant PROPERTY OthersGoOn NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_no_answer ClaudeLoginWait witnesses/WClaudeLoginWaitNoAnswer.cfg
+                       invariant PROPERTY NothingLeft NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_in_order ClaudeLoginWait witnesses/WClaudeLoginWaitInOrder.cfg
+                       invariant PROPERTY PersonGoes NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_forget ClaudeLoginWait witnesses/WClaudeLoginWaitForgetStart.cfg
+                       invariant PROPERTY NothingLeft NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_claude_login_wait_trace_${seed} ClaudeLoginWaitTrace ClaudeLoginWaitTrace.cfg pass
+                           WALK app_engine_claude_login_wait_walk DATA ClaudeLoginWaitTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_claude_login_wait_trace_bad ClaudeLoginWaitTrace ClaudeLoginWaitTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_claude_login_wait_walk DATA ClaudeLoginWaitTraceData SEED 1 STEPS 600
+                       FAULTY forget-queue)
 
             # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
             engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)
@@ -2130,7 +2250,82 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_claude_token_test COMMAND app_engine_claude_token_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_token_test)
             set_tests_properties(app_engine_claude_token_test PROPERTIES LABELS unit TIMEOUT 60)
+            # A Claude account with an email: from the imported record to a started turn, and its renewals between.
+            add_executable(app_engine_claude_renewal_engine_test tests/engine_claude_renewal_test.cpp)
+            target_link_libraries(app_engine_claude_renewal_engine_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_claude_renewal_engine_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_claude_renewal_engine_test PRIVATE
+                NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_engine_test)
+            add_test(NAME app_engine_claude_renewal_engine_test COMMAND app_engine_claude_renewal_engine_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_engine_test)
+            set_tests_properties(app_engine_claude_renewal_engine_test PROPERTIES LABELS unit TIMEOUT 60)
+            # A renewal and a usage lookup over the TLS library linked here, against a local server.
+            add_executable(app_engine_claude_login_tls_test tests/claude_login_tls_test.cpp)
+            target_link_libraries(app_engine_claude_login_tls_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_claude_login_tls_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_login_tls_test)
+            add_test(NAME app_engine_claude_login_tls_test COMMAND app_engine_claude_login_tls_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_login_tls_test)
+            set_tests_properties(app_engine_claude_login_tls_test PROPERTIES LABELS functional TIMEOUT 60)
+            if(NOT NEXUS_OUTBOUND_HAS_OPENSSL)
+                set_tests_properties(app_engine_claude_login_tls_test PROPERTIES
+                    PASS_REGULAR_EXPRESSION "claude_login_tls: EXPECTED TO FAIL: no TLS backend")
+            endif()
         endif()
+
+        # An AI's stored sessions when its accounts change between two starts of the server.
+        add_executable(app_engine_account_settle_test tests/engine_account_settle_test.cpp)
+        target_link_libraries(app_engine_account_settle_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_account_settle_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_settle_test)
+        add_test(NAME app_engine_account_settle_test COMMAND app_engine_account_settle_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_settle_test)
+        set_tests_properties(app_engine_account_settle_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # Renewing a Claude account's verified sign-in (app/engine/claude_renewer.h): v1's cases over a fake provider
+        # and a real vault on disk, and the trace walk of engine/models/ClaudeRenewal.tla, run here too.
+        add_executable(app_engine_claude_renewal_test tests/claude_renewal_test.cpp)
+        add_executable(app_engine_claude_renewal_walk tests/claude_renewal_walk.cpp)
+        add_executable(app_engine_claude_renewals_walk tests/claude_renewals_walk.cpp)
+        add_executable(app_engine_claude_renewal_scan_test tests/claude_renewal_scan_test.cpp)
+        add_executable(app_engine_claude_login_wait_walk tests/claude_login_wait_walk.cpp)
+        foreach(t app_engine_claude_login_wait_walk app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
+            target_link_libraries(${t} PRIVATE nexus_app_engine)
+            target_compile_options(${t} PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${t})
+        endforeach()
+        add_test(NAME app_engine_claude_renewal_test COMMAND app_engine_claude_renewal_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_test)
+        add_test(NAME app_engine_claude_renewal_walk_test
+                 COMMAND app_engine_claude_renewal_walk 1 300 ClaudeRenewalTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_walk)
+        add_test(NAME app_engine_claude_login_wait_walk_test
+                 COMMAND app_engine_claude_login_wait_walk 1 600 ClaudeLoginWaitTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_login_wait_walk)
+        set_tests_properties(app_engine_claude_login_wait_walk_test PROPERTIES LABELS unit TIMEOUT 60)
+        # Under a sanitizer the scan cannot run: 77, skipped, never passed.
+        add_test(NAME app_engine_claude_renewal_scan_test COMMAND app_engine_claude_renewal_scan_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_scan_test)
+        set_tests_properties(app_engine_claude_renewal_scan_test PROPERTIES LABELS unit TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME app_engine_claude_renewals_walk_test
+                 COMMAND app_engine_claude_renewals_walk 1 600 ClaudeRenewalsTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewals_walk)
+        set_tests_properties(app_engine_claude_renewal_test app_engine_claude_renewal_walk_test
+                             app_engine_claude_renewals_walk_test
+                             PROPERTIES LABELS unit TIMEOUT 60)
+
+        # A login refused while its provider cannot be reached, through the engine.
+        add_executable(app_engine_login_reach_test tests/engine_login_reach_test.cpp)
+        target_link_libraries(app_engine_login_reach_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_login_reach_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_reach_test)
+        add_test(NAME app_engine_login_reach_test COMMAND app_engine_login_reach_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_reach_test)
+        set_tests_properties(app_engine_login_reach_test PROPERTIES LABELS unit TIMEOUT 60)
 
         # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
         # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.

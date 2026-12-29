@@ -63,7 +63,7 @@ public:
 private:
     struct Side {
         platform::Handle conn;
-        platform::Handle said;      // its standard output: IFACE, then REFUSED <why> when its open was refused
+        platform::Handle said;      // its standard output: IFACE, then REFUSED on failure or a login save notice at stop
         std::string said_text;      // the end of what it said there
         platform::Process proc;
         std::unique_ptr<interface::Session> session;

@@ -30,6 +30,11 @@ add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
 target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk of a login the network cut (models/AppDriversLoginReachTrace.tla).
+add_executable(app_drivers_login_reach_walk login_reach_walk.cpp)
+target_link_libraries(app_drivers_login_reach_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_login_reach_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Codex boot walk (models/CodexBootTrace.tla; row 2.5 part 3: the account read before the thread).
 add_executable(app_drivers_codex_boot_walk codex_boot_walk.cpp)
 target_link_libraries(app_drivers_codex_boot_walk PRIVATE nexus_app_drivers)
@@ -340,6 +345,10 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_claude_renewal_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_claude_renewal COMMAND app_drivers_claude_renewal_test)
     set_tests_properties(app_drivers_claude_renewal PROPERTIES LABELS unit TIMEOUT 60)
+    # The same reader on a Claude program that is installed, by hand (claude_settings_check.cpp).
+    add_executable(app_drivers_claude_settings_check claude_settings_check.cpp)
+    target_link_libraries(app_drivers_claude_settings_check PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_claude_settings_check PRIVATE ${app_drivers_test_warnings})
 
     # Swap row 1.16 part 3 (rooms.cpp): the Grok profiles and the Antigravity room, each file v1.0.80's byte for byte,
     # written by start_driver inside the account home only, links refused. Files only in a directory of its own in the
@@ -404,6 +413,8 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_sign_in_test PRIVATE ${app_drivers_test_warnings})
     set(app_drivers_sign_in_cases
         hold_on_no_credential
+        what_the_network_cut_owes_no_recovery
+        a_restart_whose_account_check_is_cut_waits
         held_driver_is_ended
         person_prompt_after_hold_starts_again
         person_prompt_on_the_held_primary_is_refused
@@ -438,6 +449,10 @@ if(APP_DRIVERS_TESTS)
         rpc_refusal_other_words_is_not_sign_in
         rpc_prompt_refusal_is_not_sign_in
         rpc_refusal_without_network_is_unreachable
+        rpc_refusal_is_believed_once_the_provider_answers
+        rpc_refusal_the_network_explains_is_tried_again
+        a_restart_cut_by_the_network_ends_though_the_account_is_signed_out
+        rpc_refusal_whose_stderr_names_the_network
         codex_account_read_signed_out
         codex_chatgpt_account_is_signed_in
         muse_account_read_signed_out

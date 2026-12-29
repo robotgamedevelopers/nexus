@@ -4,12 +4,16 @@
 #include "app/engine/engine.h"
 
 #include "app/engine/window_secrets.h"
+#include "app/sync/ai_info.h"
 #include "app/sync/session_info.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/sync.h"
+#include "app/window/sound_events.h"
 
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -37,6 +41,38 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
         return {tab->session_id, info ? info->account : std::string()};
     };
+    // Claude's page is asked for the account by its email when another Claude account of the same AI is signed in: the
+    // browser very likely holds that one's session, and would hand its login over without a word (v1 chooseAccountFirst).
+    env.choose_email = [this](const std::string& account) {
+        const auto info = win_sync_ ? sync::read_replicated_session_info(*win_sync_, shown_session()) : std::nullopt;
+        std::string email;
+        bool another = false;
+        if (!info) return email;
+        for (const auto& ai : sync::read_replicated_ai_infos(*win_sync_)) {
+            if (ai.ai != info->ai) continue;
+            for (const auto& a : ai.accounts) {
+                if (a.name == account) email = a.email;
+                else another = another || (a.provider == "claude" && !a.needs_sign_in);
+            }
+        }
+        return another ? email : std::string();
+    };
+    env.account_of = [this](std::uint64_t session) {
+        const auto info = win_sync_ ? sync::read_replicated_session_info(*win_sync_, session) : std::nullopt;
+        return info ? info->account : std::string();
+    };
+    env.needs = [this](const std::string& account) {
+        for (const auto& ai : win_sync_ ? sync::read_replicated_ai_infos(*win_sync_) : std::vector<sync::AiInfoRecord>{}) {
+            for (const auto& a : ai.accounts) {
+                if (a.name == account) return a.needs_sign_in;      // one fact of the account, the same with every AI
+            }
+        }
+        return false;
+    };
+    env.connected = [this] { return win_sync_ && win_sync_->ready(); };
+    env.signed_in = [this] {
+        (void)shell_.sounds().raise(window::sound_event::kAccountSignedIn, shell_.client_lock().draws_content());
+    };
     secrets_ = std::make_unique<WindowSecrets>(transport, std::move(env));
     shell_.set_secret_save_handler([this](const std::string&, const std::string& name, const std::string& value) {
         const auto ask = secrets_ ? secrets_->ask() : std::nullopt;
@@ -50,6 +86,28 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         shown_secret_.clear();      // sent once, on this press; the dialog goes with it, as v1's did
         return window::Status::ok();
     });
+}
+
+// The account of the shown session, as its AI has it: one the AI is no longer given has no sign-in there (v1 activeChoice).
+std::optional<sync::LinkedAccount> UnifiedWindowEngine::shown_account() const {
+    const auto info = win_sync_ && secrets_ ? sync::read_replicated_session_info(*win_sync_, shown_session()) : std::nullopt;
+    if (!info) return std::nullopt;
+    for (const auto& ai : sync::read_replicated_ai_infos(*win_sync_)) {
+        if (ai.ai != info->ai) continue;
+        for (const auto& a : ai.accounts) {
+            if (a.name == info->account) return a;
+        }
+    }
+    return std::nullopt;
+}
+
+bool UnifiedWindowEngine::sign_in_takes_send() const {
+    const auto account = shown_account();
+    return account && secrets_->takes_send(account->name);
+}
+
+void UnifiedWindowEngine::sign_in_shown() {
+    if (const auto account = shown_account()) secrets_->sign_in(shown_session(), account->name, account->provider);
 }
 
 void UnifiedWindowEngine::show_secret_ask() {
