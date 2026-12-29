@@ -126,6 +126,11 @@ add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
 target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_usage_book_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk over a prompt Grok refuses (ported without models/GrokRefusalTrace.tla).
+add_executable(app_drivers_grok_refusal_walk grok_refusal_walk.cpp)
+target_link_libraries(app_drivers_grok_refusal_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_grok_refusal_walk PRIVATE ${app_drivers_test_warnings})
+
 # What a driver started and what became of it (ended_work.h, driver_jobs.cpp): its trace walk over the real manager
 # (models/AppEndedWorkTrace.tla).
 add_executable(app_drivers_ended_work_walk ended_work_walk.cpp)
@@ -148,6 +153,29 @@ if(APP_DRIVERS_TESTS)
 endif()
 
 if(APP_DRIVERS_TESTS)
+    # What Grok and Antigravity say when an account is out, throttled or not verified, and what is only a failed turn.
+    # Ported without groks_own_turn_can_be_refused_too (needs Grok's own turns, rowan/v2-tools-whole).
+    add_executable(app_drivers_acp_refusals_test acp_refusals_test.cpp)
+    target_link_libraries(app_drivers_acp_refusals_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_acp_refusals_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_acp_refusals_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_acp_refusals COMMAND app_drivers_acp_refusals_test)
+    set_tests_properties(app_drivers_acp_refusals PROPERTIES LABELS unit TIMEOUT 60)
+    # The walk over a prompt Grok refuses: no GrokRefusalTrace.tla checks its trace yet, so this is only the walk
+    # completing (seeded): every refusal-flow operation it tries must succeed, or it exits nonzero.
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/grok_refusal_walk)
+    add_test(NAME app_drivers_grok_refusal_walk COMMAND app_drivers_grok_refusal_walk 1 120 GrokRefusalTraceData.tla
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/grok_refusal_walk)
+    set_tests_properties(app_drivers_grok_refusal_walk PROPERTIES LABELS unit TIMEOUT 60)
+    # v1's read of the verification link from Cloud Code, not in v2 yet: expected to fail at that check alone.
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/acp_refusals_cloud_code_link)
+    add_test(NAME app_drivers_acp_refusals_cloud_code_link COMMAND app_drivers_acp_refusals_test cloud_code_link
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/acp_refusals_cloud_code_link)
+    set_tests_properties(app_drivers_acp_refusals_cloud_code_link PROPERTIES LABELS unit TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "ACP_REFUSALS cloud_code_link V1-NOT-MET"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
     # Muse's spawn calls (muse_spawns.h): a failed spawn's child, tied calls, the stuck line, through the adapter.
     add_executable(app_drivers_muse_spawns_test muse_spawns_test.cpp)
     target_link_libraries(app_drivers_muse_spawns_test PRIVATE nexus_app_drivers)
@@ -209,6 +237,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_muse_host COMMAND app_drivers_muse_host_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
     set_tests_properties(app_drivers_muse_host PROPERTIES LABELS unit TIMEOUT 60)
+
+    # What a harness says of a turn's end: an ACP prompt cut short is no finished turn.
+    add_executable(app_drivers_turn_accounting_test turn_accounting_test.cpp)
+    target_link_libraries(app_drivers_turn_accounting_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_turn_accounting_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_turn_accounting COMMAND app_drivers_turn_accounting_test)
+    set_tests_properties(app_drivers_turn_accounting PROPERTIES LABELS unit TIMEOUT 60)
 
     # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
     add_executable(muse_reply_test muse_reply_test.cpp)
