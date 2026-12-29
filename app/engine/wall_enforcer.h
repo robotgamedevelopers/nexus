@@ -146,6 +146,7 @@ public:
                                              std::vector<int>& preserve_fds) const;
 
     // Per-seat harness home (~/.nexus/server/harness/<driver>/<seat>), keyed by seat name (never session_id).
+    [[nodiscard]] std::string own_harness_home(drivers::Harness harness, const std::string& seat_name) const;
     [[nodiscard]] static std::string seat_harness_home(const std::string& login_home,
                                                        drivers::Harness harness,
                                                        const std::string& seat_name);
