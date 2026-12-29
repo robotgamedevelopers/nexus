@@ -1,5 +1,6 @@
 // A session on another account (v1.0.80 src/sync/hub.cpp Hub::set, src/server/supervisor.cpp setAccount, retire and
-// accountSwitched, src/server/drivers.cpp summaryOf), and a session set aside when it is closed or loaded (Hub::loadSession).
+// accountSwitched, src/server/drivers.cpp summaryOf), one set aside when it is closed or loaded (Hub::loadSession), and one
+// compacted (Hub::applyMessage, src/server/supervisor.cpp resetContext).
 // The model of the account is models/AppSessionAccount.tla, bound by tests/session_account_walk.cpp.
 //
 //   - A running turn is never cut for a change of account, and what it says of its account's credits is said of the
@@ -7,9 +8,9 @@
 //     agent runs, then the driver is ended and the next starts on the chosen account. A limit ends the wait for a child
 //     agent: on an account that is out, neither it nor the session can go on.
 //   - Limits, a sign-in hold and the red they left were the old account's, and go with it.
-//   - An account of the same harness goes on in the same harness session: one home holds an AI's sessions whatever
-//     account it uses. Another harness has none of them: it starts afresh, on its own default model and effort, and its
-//     first prompt is preceded by the conversation's newest entries.
+//   - A harness's conversation is the account's that began it (v1 supervisor.cpp:2183-2209): on another account the harness
+//     starts afresh, and its first prompt is preceded by the conversation's newest entries. Logged, and shown nowhere.
+//     Another harness starts on its own default model and effort besides.
 #include "sessions.h"
 
 #include "json.h"
@@ -80,6 +81,37 @@ std::string summary_of(const SessionSnapshot& snap) {
     return text + "[nexus: the prompt follows.]\n\n";
 }
 
+// The one place that says a summary is owed, before the harness's next prompt.
+void owe_summary(SessionSnapshot& snap, const std::string& heading = {}) {
+    snap.summary_text = summary_of(snap);
+    snap.summary_owed = !snap.summary_text.empty();
+    if (snap.summary_owed) snap.summary_text = heading + snap.summary_text;
+}
+
+// The one place that puts a session on another account: what held it on the old one, a sign-in, a limit, a driver that was
+// down or would not start, was that account's and goes with it.
+void account_is_now(SessionSnapshot& snap, const SessionSnapshot::NextAccount& next) {
+    const bool was_out = snap.credits.out();
+    snap.config.account = next.account;
+    snap.config.account_has_fallback = false;
+    snap.config.harness = next.harness;
+    snap.config.binary = next.binary;
+    snap.config.account_home = next.account_home;
+    snap.config.limited = next.limited;
+    snap.config.api_billed = next.api_billed;
+    snap.credits.account_changed();
+    snap.sign_in_held = false;
+    snap.driver_down = false;
+    if (!was_out) return;
+    snap.turn_errored = false;
+    snap.last_turn_errored = false;
+    snap.last_error_code.clear();
+    snap.last_error_message.clear();
+    snap.wake_pending = false;
+    snap.starts_held = false;       // v1 Supervisor::setAccount: held_ and failed_
+    snap.failed_starts = 0;
+}
+
 } // namespace
 
 Status DriverSessionManager::set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms) {
@@ -101,7 +133,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     } else {
         rt.snap.next_account = std::move(change.next);
     }
-    if (!change.notice.empty()) push_notice(rt, change.notice);
+    if (!change.notice.empty()) append_items_internal(rt, {account_switch_item(rt, change.notice, change.email_end)});
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         rt.snap.next_account = was;
         rt.snap.account_request = was_request;
@@ -143,13 +175,22 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         release_runtime_seat_mcp(rt);
     }
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
+    end_start_wait(rt);     // a start that waited did so for the old account's login, or the old harness's definition
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();
-    const bool was_out = snap.credits.out();
+    if (snap.config.harness == next.harness && !snap.vendor_session_id.empty()) {
+        if (!snap.summary_owed) owe_summary(snap);
+        snap.vendor_session_id.clear();
+        snap.meter.reset();
+        if (snap.goal_next_ms == 0) snap.goal.clear();      // the harness held it, in the conversation that ends
+        snap.goal_clear_owed = false;
+        log_line("nexus drivers[" + snap.config.session_id + "]: the harness session belongs to a different account: it starts "
+                 "afresh, given a summary with the next prompt");
+    }
     if (snap.config.harness != next.harness) {
         // One switched again before its first turn has said nothing there: the summary owed is still the whole of it.
-        if (snap.summary_owed.empty()) snap.summary_owed = summary_of(snap);
+        if (!snap.summary_owed) owe_summary(snap);
         snap.vendor_session_id.clear();
         snap.config.model = next.model;
         snap.config.effort = next.effort;
@@ -177,21 +218,7 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
             snap.queue = std::move(kept);
         }
     }
-    snap.config.account = next.account;
-    snap.config.account_has_fallback = false;
-    snap.config.harness = next.harness;
-    snap.config.binary = next.binary;
-    snap.config.account_home = next.account_home;
-    snap.credits.account_changed();
-    snap.sign_in_held = false;
-    snap.driver_down = false;
-    if (was_out) {
-        snap.turn_errored = false;
-        snap.last_turn_errored = false;
-        snap.last_error_code.clear();
-        snap.last_error_message.clear();
-        snap.wake_pending = false;
-    }
+    account_is_now(snap, next);
     (void)apply_credits_book_if_idle(snap, now_ms);
     rt.settings = {};
     rt.adapter = std::make_unique<HarnessAdapter>(snap.config.harness);
@@ -199,6 +226,61 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     if (!snap.config.binary.empty()) updater_.use(std::string(harness_name(snap.config.harness)), snap.config.binary);
     log_line("nexus drivers[" + snap.config.session_id + "]: account: " + snap.config.account);
     return persist_session(snap);
+}
+
+Status DriverSessionManager::compact_session(const std::string& session_id, std::uint64_t now_ms, Compacted& what) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    what = Compacted::AtWork;
+    if (rt.snap.open_turn != 0 || !rt.snap.queue.empty() || !rt.snap.pending_steers.empty()) return Status::ok();
+    what = Compacted::Starting;     // a /restart, whose fresh driver is still to be seen ready
+    if (rt.restart || rt.start_owed || rt.codex_boot_reaping) return Status::ok();
+
+    // Stored before the old driver is ended, as clear_session_context: a failed write leaves it all as it was.
+    SessionSnapshot next = rt.snap;
+    if (next.child_count != 0) {
+        if (next.return_owed == 0) next.return_owed = 1;
+        next.last_return_notice =
+            "RETURNED: your driver was ended with its child agents: the person compacted this conversation.";
+    }
+    next.return_carried = false;
+    next.owe_cut_instructions();
+    next.child_count = 0;
+    next.child_labels.clear();
+    next.child_models.clear();
+    next.child_efforts.clear();
+    next.driver_alive = false;
+    // As clear_session_context: what is owed of ended work goes with it, and so does the mark of the driver about to end.
+    if (next.ended.turn != 0) next.ended.resend(2);
+    next.durable_live = rt.proc != nullptr;
+    next.last_driver_pid = 0;
+    next.vendor_session_id.clear();
+    if (next.goal_next_ms == 0) next.goal.clear();      // held by the harness's own conversation, which ends; nexus's own goes on
+    next.goal_clear_owed = false;
+    // Compacted again before a turn, the whole conversation is still here to tell.
+    owe_summary(next, "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n");
+    if (Status ps = persist_session(next); !ps.is_ok()) return ps;
+    const bool had_driver = rt.proc != nullptr;
+    if (had_driver) {
+        end_driver_now(rt, now_ms);
+        rt.proc.reset();
+        next.ended = std::move(rt.snap.ended);
+    }
+    next.durable_live = false;
+    rt.started_key.clear();
+    ++rt.driver_number;     // what is left of the old driver's output is not the next one's
+    rt.settings = {};
+    end_start_wait(rt);
+    rt.snap = std::move(next);
+    reset_dead_driver(rt);
+    rt.recovery.settle();
+    if (had_driver) {
+        if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    }
+    what = Compacted::Done;
+    log_line("nexus drivers[" + session_id + "]: compacted by the person's /compact");
+    return Status::ok();
 }
 
 Status DriverSessionManager::take_chosen_account(const std::string& session_id) {
@@ -223,7 +305,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     auto& snap = rt.snap;
     const auto heir = carry_to == session_id ? sessions_.end() : sessions_.find(carry_to);
     if (rt.proc) {
-        (void)rt.proc->terminate(true);
+        end_driver_now(rt, last_now_ms_);
         rt.proc.reset();
         release_runtime_seat_mcp(rt);
     }
@@ -234,17 +316,23 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         if (persons || heir == sessions_.end()) {
             unsent.push_back(std::move(text));
         } else {
-            heir->second.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(text), true, false, false, std::move(shows)});
+            SessionSnapshot::QueuedPrompt mail;
+            mail.text = std::move(text);
+            mail.is_peer = true;
+            mail.bus_shown = std::move(shows);
+            heir->second.snap.queue.push_back(std::move(mail));
             ++carried;
         }
     };
     const bool person_said = std::any_of(snap.transcript.begin(), snap.transcript.end(),
                                          [](const Item& i) { return i.kind == Item::Kind::UserPrompt; });
+    // Another AI's message whose turn is open and was never written to the harness goes first, as it came.
+    if (!rt.unsent_peer_text.empty()) leave(std::exchange(rt.unsent_peer_text, {}), false, std::nullopt);
     for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person, std::move(steer.bus_shown));
     for (auto& prompt : snap.queue) {
         // nexus's own words are nobody's to send again: a goal's clear, and what a new session opens with, which has no
         // entry (an import's prompt that is shown already has one, and is the person's).
-        const bool nexus_own = (prompt.command && prompt.text == kGoalClear) || (prompt.shown && !prompt.command && !person_said);
+        const bool nexus_own = (prompt.command && prompt.text == kGoalClear) || (prompt.shown && !prompt.command && !prompt.is_peer && !person_said);
         if (!prompt.is_wake && !nexus_own) leave(std::move(prompt.text), !prompt.is_peer, std::move(prompt.bus_shown));
     }
     snap.pending_steers.clear();
@@ -255,6 +343,11 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.restart.reset();
     rt.start_owed = false;
     rt.start_owed_since_ms.reset();
+    rt.work_owed = false;
+    end_start_wait(rt);
+    rt.recovery.settle();
+    snap.go_on_owed = false;
+    rt.go_on_owed = false;      // a login that lands sends a closed session nothing, loaded again or not
     snap.closed = true;
     snap.await_person = false;
     snap.wake_pending = false;
@@ -282,13 +375,9 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         const Status kept = persist_session(snap);
         return kept.is_ok() ? hand_on() : kept;
     }
-    const Status moved = store_.transact([&](store::Transaction& tx) {
-        const auto put = [&](const SessionSnapshot& s) {
-            return tx.put(std::string(kSessionKind), s.config.session_id, encode_session_record(s), store::SchemaVersion{1, 1, 1});
-        };
-        const auto first = put(snap);
-        return first.is_ok() ? put(heir->second.snap) : first;
-    });
+    ++snap.revision;
+    ++heir->second.snap.revision;
+    const Status moved = records_.commit(std::vector<const SessionSnapshot*>{&snap, &heir->second.snap});
     if (!moved.is_ok()) return moved;       // the store is done for: the server ends, and the next has it as it was
     return hand_on();
 }

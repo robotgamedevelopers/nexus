@@ -376,7 +376,10 @@ void test_the_next_launch() {
     next.window("w3");
     kept.pop_back();
     next.tabs->restore(kept);
+    std::string heard;
+    next.shell.sounds().set_sink([&](const char* event) { heard += event; });
     next.pump();
+    CHECK(heard.empty());       // a selection put back is no press
     CHECK(next.shells.views.size() == 2 && next.active() == a && next.tabs->find(a) != nullptr && next.tabs->find(c) != nullptr);
     CHECK(next.tabs->find(a)->view && next.tabs->find(a)->view->directory == kept[0].directory);
     CHECK(next.tabs->find(a)->problem.empty() && next.open() > c);

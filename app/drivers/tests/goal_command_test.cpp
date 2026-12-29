@@ -3,6 +3,8 @@
 // (drivers/rpc/fixtures). Mock processes only: no real time, sockets or network.
 #include "sessions.h"
 
+#include <functional>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -38,10 +40,12 @@ struct Rig {
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
     std::uint64_t now = 1000;
+    std::function<void(std::string_view)> on_line;      // as the driver is given it
 
     explicit Rig(Harness harness, const char* home = nullptr) {
         host.set_reply_handler([this, harness](std::string_view line) -> std::vector<std::string> {
             lines.emplace_back(line);
+            if (on_line) on_line(line);
             // Grok opens its session.
             if (harness == Harness::Grok && line.find("\"session/new\"") != std::string_view::npos)
                 return {R"({"jsonrpc":"2.0","id":)" + id_of(line) + R"(,"result":{"sessionId":"s1"}})"};
@@ -49,6 +53,8 @@ struct Rig {
             // Codex opens its thread.
             if (line.find("\"initialize\"") != std::string_view::npos && line.find("\"id\"") != std::string_view::npos)
                 return {R"({"id":)" + id_of(line) + R"(,"result":{"userAgent":"codex"}})"};
+            if (line.find("\"account/read\"") != std::string_view::npos)
+                return {R"({"id":)" + id_of(std::string(line)) + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})"};
             if (line.find("\"thread/start\"") != std::string_view::npos)
                 return {R"({"id":)" + id_of(line) + R"(,"result":{"thread":{"id":"th"}}})"};
             return {};
@@ -274,8 +280,11 @@ void test_a_goal_in_a_turn_that_fails() {
     Rig r(Harness::Claude);
     r.send("one");
     r.goal("win");
-    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
-    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.snap().queue.front().command);
+    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})");
+    r.say(R"({"type":"result","subtype":"error_during_execution","is_error":true})");
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.out());      // its one failed result ends it, and says the limit
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().command && r.snap().queue.front().text == "/goal win");
     CHECK(r.shown() == "one|/goal win|");
     Rig g(Harness::Claude);
     g.send("one");
@@ -289,7 +298,7 @@ void test_a_goal_in_a_turn_that_fails() {
 void test_a_waiting_goal_and_another_harness() {
     Rig r(Harness::Grok, "goal-command-home");
     r.send("one");
-    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) r.poll();
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
     r.goal("win");
     CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().command);
     CHECK(r.mgr->set_account("1", {{"m", Harness::Mock, "/bin/mock", "", {}, {}}, "", "", {}, false}, ++r.now).is_ok());
@@ -309,11 +318,29 @@ void test_a_stop_while_it_is_set() {
     CHECK(r.snap().goal_clear_owed);
 }
 
+// A goal that waited is in the store until Codex has been given it: a server that dies before has it still.
+void test_codex_has_it_before_the_store_forgets() {
+    Rig r(Harness::Codex);
+    bool given = false, kept = false;
+    r.on_line = [&](std::string_view line) {
+        if (line.find("find the bug") == std::string_view::npos) return;
+        given = true;
+        const auto record = whole_session_record(*r.store, "1");
+        SessionSnapshot stored;
+        CHECK(record && decode_session_record(st::ByteSpan(record->value), stored).is_ok());
+        kept = std::any_of(stored.queue.begin(), stored.queue.end(), [](const auto& q) { return q.command && q.text == "/goal find the bug"; });
+    };
+    r.goal("find the bug");
+    for (int i = 0; i < 6 && !given; ++i) r.poll();
+    CHECK(given && kept);
+    CHECK(r.snap().queue.empty());
+}
+
 // Codex: a request on the thread, in its place, outside any turn; the answer is read by its id.
 void test_codex_is_asked_on_its_thread() {
     Rig r(Harness::Codex);
     r.goal("win");
-    for (int i = 0; i < 4 && r.count("thread/goal/set") == 0; ++i) r.poll();
+    for (int i = 0; i < 8 && r.count("thread/goal/set") == 0; ++i) r.poll();
     CHECK(r.count("thread/goal/set") == 1 && r.count("turn/start") == 0);
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.snap().goal.empty());
     CHECK(r.lines.back().find(R"("objective":"win")") != std::string::npos);
@@ -397,7 +424,7 @@ void test_a_clear_is_no_prompt() {
     r.send("one");
     r.say(kResult);
     CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
-    for (int i = 0; i < 4 && !r.snap().await_person; ++i)
+    for (int i = 0; i < 8 && !r.snap().await_person; ++i)
         r.say(R"({"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}})");
     CHECK(r.snap().await_person && !r.snap().stopped_by_person);
     CHECK(r.mgr->submit_prompt("1", "bob's message", nullptr, true, ++r.now).is_ok());
@@ -409,6 +436,7 @@ void test_a_clear_is_no_prompt() {
 }
 
 int main() {
+    test_codex_has_it_before_the_store_forgets();
     test_a_clear_is_no_prompt();
     test_claude_is_given_the_command();
     test_nothing_goes_before_a_command();

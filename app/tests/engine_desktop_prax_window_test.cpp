@@ -683,6 +683,48 @@ void test_live_edits(const char* repo_root) {
             require(whole && whole->entries->size() == 40 && whole->entries->front().text == "line 0" &&
                         whole->revision != revision,
                     "and the older ones are read once they came");
+            // However many pages it comes in, and whatever is said meanwhile, each entry is decoded once.
+            for (int i = 40; i < 3000; ++i) {
+                sync::SyncedTranscriptEntry entry;
+                entry.turn_id = 1;
+                entry.sealed = true;
+                entry.text = "line " + std::to_string(i) + std::string(400, 'x');
+                in.transcript_entries.push_back(std::move(entry));
+            }
+            in.session_id = 4244;
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a longer one is stored");
+            // To a window that comes after it was said: the one above heard each as it was.
+            sync::MemoryChannelPair later;
+            sync::ServerSync serving_later(server.store(), later.server_side());
+            require(serving_later.start().is_ok(), "a server's end for it");
+            sync::WindowSync latest(later.window_side(), options);
+            const auto pump_later = [&](int rounds) {
+                while (rounds-- > 0) require(latest.tick().is_ok() && serving_later.tick().is_ok() && latest.tick().is_ok(), "its link");
+            };
+            pump_later(4);
+            reader.set_source(&latest, desktop.shell());
+            require(reader.transcript(4244).has_value(), "its newest are there");
+            latest.want_history(4244);
+            const auto before = reader.entries_decoded(4244);
+            std::size_t at_first = reader.transcript(4244)->entries->size(), pages = 0;
+            for (int i = 0; i < 400 && reader.transcript(4244)->entries->size() < 3000; ++i) {
+                pump_later(1);
+                if (const auto now = reader.transcript(4244)->entries->size(); now != at_first) {
+                    at_first = now;
+                    ++pages;
+                }
+            }
+            require(reader.transcript(4244)->entries->size() == 3000 && pages > 5, "it came in pages");
+            require(reader.entries_decoded(4244) - before < 3000, "and each entry was decoded once");
+            in.transcript_entries.push_back(in.transcript_entries.back());
+            in.transcript_entries.back().text = "one more";
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one more is said");
+            const auto said_before = reader.entries_decoded(4244);
+            pump_later(4);
+            const auto after = reader.transcript(4244);
+            require(after && after->entries->size() == 3001 && after->entries->back().text == "one more" &&
+                        after->entries->front().text.rfind("line 0", 0) == 0, "it is there");
+            require(reader.entries_decoded(4244) - said_before == 1, "and it alone was decoded");
         }
         require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
                 "and a record's version");

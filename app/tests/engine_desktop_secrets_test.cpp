@@ -166,6 +166,34 @@ int run(const std::string& repo_root) {
                     server.secrets()->ask_vault(beta_id, "OAUTH_token", answered) == signin::refusal::kNameTaken,
                 "an entry never takes a login's or a key's place, nor its looks");
 
+        // The vault's pages: only of the session, AI and account that belong together now, whatever a window names.
+        {
+            signin::SecretValue reply;
+            signin::PrivateAction show;
+            show.kind = signin::PrivateActionKind::VaultShow;
+            show.session = beta_id;
+            show.ai = "beta";
+            show.account = "fixture";
+            show.name = "EXAMPLE_KEY";
+            require(server.secrets()->vault_page(show, reply).empty() && reply.bytes() == kValue, "beta's own");
+            reply.clear();
+            auto other = show;
+            other.session = alpha_id;
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "not through alpha's session");
+            other = show;
+            other.ai = "alpha";
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "nor as another AI");
+            other = show;
+            other.account = "another";
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "nor on another account");
+            other = show;
+            other.name = entry;
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "never an account's login");
+            other.kind = signin::PrivateActionKind::VaultSet;
+            other.secret = signin::SecretValue("fake-other-value");
+            require(!server.secrets()->vault_page(other, reply).empty() && vault_value(server, "alpha", entry) == kValue, "nor over one");
+        }
+
         // A request left open when its window goes is shown by the next one.
         require(server.secrets()->ask(alpha_id, "fixture", "oauth-token", "", answered).empty(), "alpha asks once more");
         desktop.pump();

@@ -33,6 +33,10 @@ enum class MessageKind : std::uint8_t {
     hello = 1, hello_reply, ready, heartbeat, handover, channel, process_request, process_notice, frame_tick, surface, input
 };
 enum class ChannelOp : std::uint8_t { open = 1, data, close };
+// A server's refusal of a drain (the close on "nexus.runtime.drain") whose reason begins with this says the drain was
+// withdrawn: work outlasted the drain's deadline, nothing was cut, and the build serves on (swap row 3.10, as v1.0.80
+// src/server/drain.h). A supervisor gives up the swap that asked rather than ask again.
+inline constexpr char kDrainWithdrawn[] = "drain withdrawn";
 enum class ProcessOp : std::uint8_t { spawn = 1, hold, lend, stop };
 enum class ProcessNoticeOp : std::uint8_t { spawned = 1, held, lent, stopped, exited, failed };
 enum class SurfaceKind : std::uint8_t { iosurface = 1, dma_buf, shm, dxgi };
@@ -200,6 +204,15 @@ struct Limits {
 };
 
 const char* kind_name(MessageKind kind);
+// The exit status of an application side whose open was refused by what a person can mend (its configuration does not
+// read, another process holds its lock): the build is not at fault. `core app` then says REFUSED and the reason on its
+// standard output, and the supervisor neither counts a crash nor shuns the build (core/supervisor/supervisor.h).
+inline constexpr int kOpenRefusedExit = 78;
+
+// What an application's server says between its hello and its ready while it opens its store: once a second, on a channel
+// message of this name. Core waits for the ready as long as it goes on saying so (core/supervisor/supervisor.h).
+inline constexpr char kOpeningChannel[] = "nexus.runtime.opening";
+
 const char* phase_name(Phase phase);
 bool valid_rescue_chord(const RescueChord& rescue);
 bool is_rescue_chord(const Input& input, const RescueChord& rescue = RescueChord{});

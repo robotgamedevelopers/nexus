@@ -142,7 +142,8 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
         // 2. Inject UsageLimit error on Turn 1 -> credits_out + driver_down + banner, zero auto-drain.
         host.enqueue_stdout(
             "alpha",
-            R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h usage limit reached","resetsAt":1900000000}})");
+            R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h usage limit reached","resetsAt":1900000000}})");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
         require(desktop->pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);

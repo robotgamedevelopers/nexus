@@ -30,16 +30,16 @@ DEFAULT_WINDOW_COMMANDS = [
 # These verbs belong to Nexus even when the current engine has no handler.
 # Unknown slash-leading input stays a prompt (for example, /tmp or /review).
 _SLASH_COMMANDS = {
-    "/info": ("info", 0),
-    "/usage": ("usage", 0),
+    "/info": ("info", -1),
+    "/usage": ("usage", -1),
     "/model": ("model", 2),
     "/effort": ("effort", 1),
     "/stop": ("stop", 0),
     "/account": ("unavailable", 1),
-    "/agents": ("unavailable", 0),
+    "/agents": ("agents", -1),
     "/clear": ("clear", 0),
     "/close": ("unavailable", 1),
-    "/compact": ("unavailable", 0),
+    "/compact": ("compact", 0),
     "/goal": ("goal", -1),
     "/help": ("unavailable", 0),
     "/load": ("unavailable", 0),
@@ -55,8 +55,10 @@ _SLASH_COMMANDS = {
     "/restart": ("restart", 0),
     "/secrets": ("unavailable", 2),
     "/terminal": ("unavailable", 0),
-    "/update": ("unavailable", 0),
+    "/update": ("update", 0),
     "/login": ("account_hint", -1),
+    # v2 runs no sign-in yet (row 2.5 part 4). Never sent as a prompt: a harness has a command of its own by that name.
+    "/signin": ("sign_in_hint", -1),
     "/select": ("account_hint", -1),
     "/switch": ("account_hint", -1),
 }
@@ -79,15 +81,21 @@ def route_slash_command(text):
     args = words[1:]
     if op == "account_hint":
         return {"op": "notice", "args": ["Use /account"]}
+    if op == "sign_in_hint":
+        return {"op": "notice", "args": ["nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again"]}
     if op == "unavailable":
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
-    if op == "usage":
-        return {"op": "usage", "args": []}
+    # They ask for nothing else, so words after them change nothing.
+    if op in ["info", "usage", "agents"]:
+        return {"op": op, "args": []}
     if op == "goal":
         # The goal as it was typed, its lines and spaces kept.
         return {"op": "goal", "args": [text.strip()[len(verb):].strip()]}
     if op == "name":
         return {"op": "name", "args": []}
+    if op == "stop":
+        # "/stop all" and a stop with anything after it are the same stop: every session of the AI (v1 hub.cpp:586-596).
+        return {"op": "stop", "args": []}
     if op == "restart" and args == ["window"]:
         return {"op": "restart_window", "args": []}
     if op == "restart" and args:
@@ -95,7 +103,13 @@ def route_slash_command(text):
     if op == "quit_window" and args:
         return {"op": "notice", "args": [COMMAND_PROBLEMS[verb]]}
     if len(args) > max_args:
-        usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]"}
+        usage = {
+            "model": "/model [model [effort]]",
+            "effort": "/effort [effort]",
+            "clear": "/clear on its own.",
+            "compact": "/compact on its own.",
+            "update": "/update on its own to refresh all harnesses.",
+        }
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
     return {"op": op, "args": args}
 
@@ -111,8 +125,16 @@ def test_route_slash_command():
         ("  /Extra-Usage\nmore", "notice", [_PURCHASE_NOTICE]),
         ("/buyout", "prompt", []),
         ("/stop", "stop", []),
+        ("/stop all", "stop", []),
+        ("  /stop now please", "stop", []),
         ("  /clear  ", "clear", []),
-        ("/clear extra", "notice", ["Use /clear"]),
+        ("/clear extra", "notice", ["Use /clear on its own."]),
+        ("/compact", "compact", []),
+        ("/compact now", "notice", ["Use /compact on its own."]),
+        ("/update", "update", []),
+        ("/update all", "notice", ["Use /update on its own to refresh all harnesses."]),
+        ("/agents", "agents", []),
+        ("/agents all", "agents", []),
         ("/restart", "restart", []),
         ("/restart now", "notice", [_RESTART_USAGE]),
         (" /restart  window ", "restart_window", []),
@@ -122,9 +144,10 @@ def test_route_slash_command():
         ("/info", "info", []),
         ("/name", "name", []),
         ("  /name Store survey of the sync", "name", []),
-        ("/info extra", "notice", ["Use /info"]),
+        ("/info please", "info", []),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
         ("/select example", "notice", ["Use /account"]),
+        ("/signin", "notice", ["nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again"]),
         ("/help", "notice", ["/help is unavailable in this client"]),
         ("/tmp/example", "prompt", []),
         ("/model_card", "prompt", []),

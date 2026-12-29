@@ -89,6 +89,13 @@ public:
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
+    // Whether send() would take the message now, and what it would send (subject and body as the secret scan leaves
+    // them). Nothing is stored and nothing is sent: for a caller that must commit work of its own first.
+    Status check_send(SendRequest& req);
+    // Forgets the upstream ids with this prefix, for a sender that will never use them again. kOwnUpstreamPrefix is this
+    // server's own: a bridge message that carries it is refused, so no peer can spend an id before we use it.
+    static constexpr const char* kOwnUpstreamPrefix = "script/";
+    Status forget_upstream_ids(std::string_view prefix);
     SendReceipt receive_bridge(const BridgeReceiveRequest& req);
     // A notice from nexus to an AI (its continuing session, or held until one opens): the bridge's word that a message
     // it relayed may or may not have reached its addressee.
@@ -120,6 +127,10 @@ public:
     /* Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess). */
     bool stopped(std::string_view ai_name) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
+    // The driver-fed holds of an AI (row 2.6), from DriverSessionManager state: a change is written into its
+    // availability, held mail is released or held again, and every session's retry time is cleared. No change, no
+    // write. Returns whether it changed.
+    bool set_driver_holds(std::string ai_name, const DriverHolds& holds);
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
     // Bus-side only; the engine-side checker that calls this is wired separately.
     void set_health_unknown(std::string ai_name, bool unknown);
@@ -188,7 +199,7 @@ public:
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
     // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
-    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to);
+    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only = nullptr);
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;
@@ -211,6 +222,9 @@ private:
     Status record_unrecorded_finish_locked(std::uint64_t session_id);
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
     ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
+    // Row 2.10: every message whose stage is unknown and whose recipient has not been told is told, as a notice with
+    // no content, through WakeSink::tell; told ones are marked. Returns how many were told.
+    std::size_t tell_unknowns();
 
     // Swap row 3.1: the bus as the store last held it, decoded, kept while the store's meta version says nothing
     // else wrote since; an operation then decodes no record and encodes only the records it changed.
@@ -236,7 +250,10 @@ private:
     mutable std::mutex mu_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
+    std::map<std::string, DriverHolds> driver_holds_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
+    // Session -> the clock millisecond before which dispatch_session does not try it (WakeDeliveryOutcome::retry_at_ms).
+    std::map<std::uint64_t, std::uint64_t> retry_at_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().
     struct PipState {
         std::string colour;

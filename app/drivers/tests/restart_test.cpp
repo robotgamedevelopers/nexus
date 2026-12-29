@@ -2,12 +2,14 @@
 // vendor session; never refused; a sign-in hold is lifted; only that AI. There is no admin restart verb yet.
 // Mock processes only: no real time, sockets or network. Linked against nexus_app_drivers as shipped.
 #include "sessions.h"
+#include "muse_answers.h"
 #include "json.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -76,6 +78,11 @@ public:
     std::set<std::int64_t> ended;
     // A driver that outlives its TERM and ends only by KILL.
     bool ignore_term = false;
+    bool delay_force_exit = false;
+    bool refuse_force = false;
+    // A driver that ends by itself once its input is closed, as a harness does; and how it was signalled.
+    bool ends_on_close = false;
+    int terms = 0, kills = 0;
     // Spawns made while an earlier driver this host started still ran.
     int beside = 0;
     std::set<std::int64_t> running;
@@ -89,11 +96,24 @@ private:
                 return Status::failed("held line refused");
             return h_->write_line(line);
         }
-        Status close_stdin() override { return h_->close_stdin(); }
+        Status close_stdin() override {
+            if (host_.ends_on_close) {
+                gone_ = true;
+                host_.ended.insert(h_->pid());
+                host_.running.erase(h_->pid());
+            }
+            return h_->close_stdin();
+        }
         Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
-        ProcessExit poll_exit() override { return h_->poll_exit(); }
+        ProcessExit poll_exit() override {
+            if (std::exchange(delay_exit_, false)) return {};
+            return gone_ ? ProcessExit{true, 0, std::nullopt} : h_->poll_exit();
+        }
         Status terminate(bool force) override {
+            ++(force ? host_.kills : host_.terms);
             if (host_.ignore_term && !force) return Status::ok();
+            if (force && host_.refuse_force) return Status::failed("force stop refused");
+            if (force) delay_exit_ = host_.delay_force_exit;
             host_.ended.insert(h_->pid());
             host_.running.erase(h_->pid());
             return h_->terminate(force);
@@ -103,6 +123,8 @@ private:
     private:
         std::unique_ptr<ProcessHandle> h_;
         EndsRecordingHost& host_;
+        bool gone_ = false;
+        bool delay_exit_ = false;
     };
     MockProcessHost& inner_;
 };
@@ -411,10 +433,10 @@ void test_restart_reaches_every_session_of_the_ai() {
                     "files as they are now, resuming this conversation. As /stop does, everything else goes: what was queued, the wakes "
                     "and timers it set, its declarations. It is ready for your next prompt.");
     CHECK(r.mgr->session("a1")->child_count == 0);
-    CHECK(r.mgr->session("a1")->return_owed == 1);
-    CHECK(r.mgr->session("a1")->last_return_notice.rfind("nexus: notice ended-work-", 0) == 0);
-    CHECK(r.mgr->session("a1")->last_return_notice.find("- sub-agent or task \"bench\" of your harness: nexus ended its driver at ") != std::string::npos);
-    CHECK(r.mgr->session("a2")->return_owed == 0);
+    CHECK(r.mgr->session("a1")->return_owed == 0);
+    CHECK(r.mgr->session("a1")->ended.block().rfind("[nexus: notice ended-work-", 0) == 0);
+    CHECK(r.mgr->session("a1")->ended.block().find("- sub-agent or task \"bench\" of your harness: nexus ended its driver at ") != std::string::npos);
+    CHECK(r.mgr->session("a2")->return_owed == 0 && r.mgr->session("a2")->ended.empty());
     CHECK(r.stops_written() == 1);
     CHECK(r.stop_written_while(3));
     for (const auto& write : r.written) {
@@ -424,7 +446,7 @@ void test_restart_reaches_every_session_of_the_ai() {
         const auto* stop = std::get_if<proto::Stop>(&msg);
         CHECK(stop && stop->turn == previous_turn);
     }
-    CHECK(r.mgr->session("a1")->last_return_notice.find("2 unnamed sub-agents or tasks") != std::string::npos);
+    CHECK(r.mgr->session("a1")->ended.block().find("2 unnamed sub-agents or tasks") != std::string::npos);
 
     std::uint64_t turn = 0;
     CHECK(r.mgr->submit_prompt("a1", "first replacement prompt", &turn).is_ok());
@@ -432,19 +454,13 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.written.back().line.find("notice ended-work-") != std::string::npos);
     CHECK(r.written.back().line.find("first replacement prompt") != std::string::npos);
     proto::Done done;
+    CHECK(r.mgr->session("a1")->ended.turn == turn);
     done.turn = turn;
     done.outcome = proto::Outcome::Stopped;
     r.host.enqueue_stdout_all(proto::encode_driver_message(done));
     CHECK(r.mgr->poll_session("a1", 0, 2000).is_ok());
-    CHECK(r.mgr->session("a1")->return_owed == 1);
-
-    CHECK(r.mgr->submit_prompt("a1", "second replacement prompt", &turn).is_ok());
-    CHECK(r.written.back().line.find("possibly repeated") != std::string::npos);
-    done.turn = turn;
-    done.outcome = proto::Outcome::Ok;
-    r.host.enqueue_stdout_all(proto::encode_driver_message(done));
-    CHECK(r.mgr->poll_session("a1", 0, 3000).is_ok());
-    CHECK(r.mgr->session("a1")->return_owed == 0);
+    // The driver spoke of the turn that carried it: the AI has it, however the turn ended (v1).
+    CHECK(r.mgr->session("a1")->ended.empty());
     CHECK(r.mgr->submit_prompt("a1", "third replacement prompt").is_ok());
     CHECK(r.written.back().line.find("notice ended-work-") == std::string::npos);
     CHECK(r.mgr->submit_prompt("a2", "sibling replacement prompt").is_ok());
@@ -730,6 +746,17 @@ std::string open_id(const Rig& r, const char* method) {
 void test_restart_of_the_harnesses_that_open_a_session() {
     for (const Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
         const char* fresh = h == Harness::Muse ? "session/start" : "session/new";
+        // Muse asks before its open and after it, one thing after another (muse_host.cpp): answered as they come.
+        const auto settle = [&](Rig& r, std::uint64_t now) {
+            for (int i = 0; h == Harness::Muse && i < muse_answers::kStartPolls; ++i) {
+                JsonValue v;
+                CHECK(parse_json(r.written.back().line, v).is_ok());
+                const auto method = v.get_str("method").value_or("");
+                if (method == "session/start" || method == "session/resume") return;
+                for (const auto& l : muse_answers::at_start(r.written.back().line, "s-1")) r.host.enqueue_stdout_all(l);
+                CHECK(r.mgr->poll_session("ai", 0, now).is_ok());
+            }
+        };
         const auto answer = [&](Rig& r, const std::string& id) {
             r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + id +
                                       R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})");
@@ -737,14 +764,17 @@ void test_restart_of_the_harnesses_that_open_a_session() {
         Rig r;
         r.add("ai", "ai", h);
         CHECK(r.mgr->start_driver("ai").is_ok());
+        settle(r, 890);
         answer(r, open_id(r, fresh));
         CHECK(r.mgr->poll_session("ai", 0, 900).is_ok());
+        settle(r, 901);
         CHECK(r.mgr->session("ai")->vendor_session_id == "s-1");
         CHECK(r.mgr->restart_driver("ai", 1000).is_ok());
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"walk/noise","params":{}})");
         CHECK(r.mgr->poll_session("ai", 0, 1001).is_ok());
         CHECK(r.mgr->session("ai")->stopped_by_person);
         const char* reopen = h == Harness::Muse ? "session/resume" : "session/load";
+        settle(r, 1001);
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id(r, reopen) +
                                   R"(,"error":{"code":-32602,"message":"Session not found: s-1"}})");
         CHECK(r.mgr->poll_session("ai", 0, 1002).is_ok());
@@ -754,10 +784,12 @@ void test_restart_of_the_harnesses_that_open_a_session() {
         CHECK(r.mgr->session("ai")->instructions_owed == (h != Harness::Antigravity));
         answer(r, open_id(r, fresh));
         CHECK(r.mgr->poll_session("ai", 0, 1003).is_ok());
+        settle(r, 1004);
         CHECK(r.last_notice("ai").find("It is ready for your next prompt.") != std::string::npos);
         CHECK(r.mgr->session("ai")->await_person);
 
         CHECK(r.mgr->restart_driver("ai", 2000).is_ok());
+        settle(r, 2000);
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id(r, reopen) +
                                   R"(,"error":{"code":-32000,"message":"Authentication required."}})");
         (void)r.mgr->poll_session("ai", 0, 2001);
@@ -794,9 +826,325 @@ void test_a_claude_that_refuses_initialize_is_not_ready() {
     std::printf("  PASS test_a_claude_that_refuses_initialize_is_not_ready\n");
 }
 
+// The starts of an AI that waits for its definition and its account's login (start_gate.cpp). Claude, two tabs; what the
+// engine and the login's holder answer is given by hand.
+struct Gated : Rig {
+    std::map<std::string, DriverSessionManager::StartAnswer> login;  // by account; Waits when not there
+    int asked = 0;
+
+    Gated() {
+        for (const char* id : {"w1", "w2"}) {
+            add(id, "wren", Harness::Claude);
+            SessionConfig cfg = mgr->session(id)->config;
+            cfg.account = std::string("account-") + id;
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+        }
+        mgr->set_definition_required([](const std::string& ai) { return ai == "wren"; });
+        mgr->set_login_gate([this](const SessionConfig& cfg, std::string& why) {
+            ++asked;
+            why = "the login of " + cfg.account + " is refused";
+            const auto at = login.find(cfg.account);
+            return at == login.end() ? DriverSessionManager::StartAnswer::Waits : at->second;
+        });
+    }
+    std::size_t spawns() const { return host.spawned_specs().size(); }
+    Status land(const char* id, const Status& read = Status::ok()) {
+        (void)mgr->take_wanted_definitions();
+        CommittedInstructionsResult def;
+        def.prompt_text = "You are a made-up AI.";
+        def.commit_sha = std::string(40, 'a');
+        return mgr->definition_landed(id, read, def, 1000);
+    }
+    Status answer(const char* id, DriverSessionManager::StartAnswer a) {
+        const std::string account = std::string("account-") + id;
+        login[account] = a;
+        return mgr->login_answered(account, 1000);
+    }
+    void up(std::uint64_t now) {
+        host.enqueue_stdout_all(
+            R"({"type":"control_response","response":{"subtype":"success","request_id":"1","response":{}}})");
+        for (const char* id : {"w1", "w2"}) CHECK(mgr->poll_session(id, 0, now).is_ok());
+    }
+};
+
+void test_a_restart_waits_for_what_its_starts_need() {
+    using Answer = DriverSessionManager::StartAnswer;
+    Gated r;
+    std::string said;
+    CHECK(r.mgr->restart_driver("w1", 1000, &said).is_ok());
+    CHECK(said.find("fresh drivers are starting") != std::string::npos);
+    CHECK(r.spawns() == 0 && r.asked == 0 && r.mgr->start_waits("w1") && r.mgr->start_waits("w2"));
+    // The definition first, then the login, each tab by itself; the wait has no driver to be silent, however long.
+    CHECK(r.land("w1").is_ok());
+    CHECK(r.asked == 1 && r.spawns() == 0 && r.mgr->start_waits("w1"));
+    r.up(100'000);
+    CHECK(r.mgr->start_waits("w1") && r.mgr->start_waits("w2") && r.mgr->session("w1")->stopped_by_person);
+    CHECK(r.answer("w1", Answer::Ready).is_ok());
+    CHECK(r.spawns() == 1 && !r.mgr->start_waits("w1") && r.mgr->start_waits("w2"));
+    r.up(100'001);
+    CHECK(r.mgr->session("w1")->stopped_by_person);  // the other one is not there yet
+    r.login["account-w2"] = Answer::Ready;
+    CHECK(r.land("w2").is_ok());
+    CHECK(r.spawns() == 2);
+    r.up(100'002);
+    for (const char* id : {"w1", "w2"}) CHECK(r.mgr->session(id)->await_person && !r.mgr->session(id)->stopped_by_person);
+    std::printf("  PASS test_a_restart_waits_for_what_its_starts_need\n");
+}
+
+void test_a_refused_need_fails_the_whole_restart() {
+    using Answer = DriverSessionManager::StartAnswer;
+    Gated r;
+    CHECK(r.mgr->restart_driver("w1", 1000).is_ok());
+    CHECK(!r.land("w2", Status::refused("no definition for wren")).is_ok());
+    for (const char* id : {"w1", "w2"}) {
+        CHECK(r.mgr->session(id)->stopped_by_person && !r.mgr->start_waits(id));
+        CHECK(r.mgr->session(id)->last_error_message == "no definition for wren");
+    }
+    CHECK(r.last_notice("w1").find("the start failed: no definition for wren.") != std::string::npos);
+    // What the other tab waited for comes after all: it starts nothing.
+    r.login["account-w1"] = Answer::Ready;
+    CHECK(r.land("w1").is_ok());
+    CHECK(r.mgr->login_answered("account-w1", 1001).is_ok());
+    r.up(1002);
+    CHECK(r.spawns() == 0 && r.mgr->session("w1")->stopped_by_person);
+
+    // The login's refusal is one as well.
+    CHECK(r.mgr->restart_driver("w1", 2000).is_ok());
+    CHECK(r.land("w1").is_ok());
+    r.login["account-w2"] = Answer::Refused;
+    CHECK(r.spawns() == 1);
+    CHECK(!r.land("w2").is_ok());
+    CHECK(r.last_notice("w1").find("the start failed: the login of account-w2 is refused.") != std::string::npos);
+    CHECK(r.mgr->session("w1")->stopped_by_person && r.mgr->session("w2")->stopped_by_person);
+    std::printf("  PASS test_a_refused_need_fails_the_whole_restart\n");
+}
+
+void test_a_prompt_waits_with_its_start() {
+    using Answer = DriverSessionManager::StartAnswer;
+    Gated r;
+    std::uint64_t turn = 9;
+    CHECK(r.mgr->submit_prompt("w1", "first", &turn).is_ok());
+    CHECK(turn == 0 && r.spawns() == 0 && r.mgr->session("w1")->queue.size() == 1);
+    CHECK(r.land("w1").is_ok());
+    // Another account's answer is not this one's. This one's refusal keeps the prompt and says why.
+    CHECK(r.answer("w2", Answer::Ready).is_ok());
+    CHECK(r.mgr->start_waits("w1") && r.spawns() == 0);
+    CHECK(!r.answer("w1", Answer::Refused).is_ok());
+    CHECK(!r.mgr->start_waits("w1") && r.mgr->session("w1")->queue.size() == 1);
+    CHECK(r.last_notice("w1").find("the login of account-w1 is refused") != std::string::npos);
+    CHECK(r.mgr->session("w1")->failed_starts == 0 && r.mgr->session("w1")->driver_down);  // refused: no failure
+
+    // The next prompt tries again; a definition is read again for it, and the prompts go in order.
+    r.login.erase("account-w1");
+    CHECK(r.mgr->submit_prompt("w1", "second").is_ok());
+    CHECK(r.mgr->start_waits("w1") && r.mgr->session("w1")->queue.size() == 2);
+    CHECK(r.land("w1").is_ok());
+    CHECK(r.answer("w1", Answer::Ready).is_ok());
+    CHECK(r.spawns() == 1 && r.mgr->session("w1")->open_turn != 0 && r.mgr->session("w1")->queue.size() == 1);
+    CHECK(r.mgr->session("w1")->queue.front().text == "second");
+
+    // A stop ends the wait: the answers that come after it start nothing.
+    CHECK(r.mgr->submit_prompt("w2", "never sent").is_ok());
+    CHECK(r.mgr->start_waits("w2"));
+    CHECK(r.mgr->blank_slate("w2").is_ok());
+    CHECK(!r.mgr->start_waits("w2"));
+    CHECK(r.land("w2").is_ok());
+    CHECK(r.mgr->login_answered("account-w2", 1001).is_ok());
+    CHECK(r.spawns() == 1 && r.mgr->session("w2")->queue.empty() && r.mgr->session("w2")->stopped_by_person);
+    std::printf("  PASS test_a_prompt_waits_with_its_start\n");
+}
+
+// One tab's old driver has gone and its start is refused while the other's is still going: that one's start is not owed
+// any more either, and the AI stays stopped.
+void test_a_refusal_ends_the_start_the_other_tab_is_owed() {
+    using Answer = DriverSessionManager::StartAnswer;
+    Gated r;
+    for (const char* id : {"w1", "w2"}) {
+        r.login[std::string("account-") + id] = Answer::Ready;
+        CHECK(r.mgr->start_driver(id).is_ok());
+        CHECK(r.land(id).is_ok());
+    }
+    CHECK(r.spawns() == 2);
+    r.ends.ignore_term = true;
+    CHECK(r.mgr->restart_driver("w1", 2000).is_ok());
+    CHECK(!r.mgr->start_waits("w1") && !r.mgr->start_waits("w2"));
+    CHECK(r.mgr->poll_session("w1", 0, 2300).is_ok());  // both are KILLed; only w1's poll sees it
+    CHECK(r.mgr->start_waits("w1") && !r.mgr->start_waits("w2"));
+    CHECK(!r.land("w1", Status::refused("no definition for wren")).is_ok());
+    for (std::uint64_t now = 2301; now < 2306; ++now) {
+        for (const char* id : {"w1", "w2"}) CHECK(r.mgr->poll_session(id, 0, now).is_ok());
+    }
+    CHECK(r.spawns() == 2 && !r.mgr->start_waits("w2"));
+    CHECK(r.mgr->session("w2")->stopped_by_person && r.mgr->session("w2")->failed_starts == 0);
+    std::printf("  PASS test_a_refusal_ends_the_start_the_other_tab_is_owed\n");
+}
+
+// A start refused at once ends as one that waited does: said once, no failure, and not tried again at every poll.
+void test_a_start_refused_at_once_is_tried_once() {
+    Gated r;
+    r.mgr->set_start_refusal([](const SessionConfig&) { return std::string("it belongs on another machine"); });
+    CHECK(r.mgr->submit_prompt("w1", "first").is_ok());
+    const auto notices = [&] {
+        std::size_t n = 0;
+        for (const auto& t : r.mgr->session("w1")->transcript) n += t.text.find("another machine") != std::string::npos ? 1 : 0;
+        return n;
+    };
+    for (std::uint64_t now = 1001; now < 1010; ++now) CHECK(r.mgr->poll_session("w1", 0, now).is_ok());
+    CHECK(notices() == 1 && r.mgr->session("w1")->failed_starts == 0 && !r.mgr->session("w1")->starts_held);
+    CHECK(r.mgr->session("w1")->queue.size() == 1 && r.mgr->session("w1")->driver_down);
+    // The next prompt tries again, and what waited goes first.
+    r.mgr->set_start_refusal(nullptr);
+    r.login["account-w1"] = DriverSessionManager::StartAnswer::Ready;
+    CHECK(r.mgr->submit_prompt("w1", "second").is_ok());
+    CHECK(r.land("w1").is_ok());
+    CHECK(r.spawns() == 1 && r.mgr->session("w1")->open_turn != 0 && r.mgr->session("w1")->queue.size() == 1);
+    CHECK(r.mgr->session("w1")->queue.front().text == "second");
+    std::printf("  PASS test_a_start_refused_at_once_is_tried_once\n");
+}
+
+// The same for a queue that no prompt tries: the driver exits after its turn and the next one is refused. Said once,
+// and a login that lands on the account tries what waited again.
+void test_a_queue_refused_after_an_exit_says_so() {
+    Gated r;
+    r.mgr->set_definition_required(nullptr);
+    r.login["account-w1"] = DriverSessionManager::StartAnswer::Ready;
+    CHECK(r.mgr->submit_prompt("w1", "first").is_ok());
+    CHECK(r.spawns() == 1 && r.mgr->session("w1")->open_turn != 0);
+    CHECK(r.mgr->submit_prompt("w1", "second").is_ok());
+    r.mgr->set_start_refusal([](const SessionConfig&) { return std::string("not logged in, made up"); });
+    r.host.enqueue_stdout_all(R"({"type":"result","is_error":false,"result":"done"})");
+    r.host.exit_all(0);
+    for (std::uint64_t now = 1001; now < 1012; ++now) (void)r.mgr->poll_session("w1", 0, now);
+    std::size_t said = 0;
+    for (const auto& t : r.mgr->session("w1")->transcript) said += t.text.find("made up") != std::string::npos ? 1 : 0;
+    // A login refusal after a clean turn parks the queue without spending a failed-start attempt.
+    CHECK(said == 1 && r.mgr->session("w1")->driver_down);
+    CHECK(r.mgr->session("w1")->failed_starts == 0 && !r.mgr->session("w1")->starts_held);
+    CHECK(r.mgr->session("w1")->queue.size() == 1);
+    r.mgr->set_start_refusal(nullptr);
+    (void)r.mgr->clear_account_sign_in_hold("account-w1", 1020);
+    CHECK(r.spawns() == 2 && r.mgr->session("w1")->open_turn != 0 && r.mgr->session("w1")->queue.empty());
+    std::printf("  PASS test_a_queue_refused_after_an_exit_says_so\n");
+}
+
+// A tab closed while its start waits has no driver from it, and its refusal is not its AI's.
+void test_a_closed_tab_waits_for_nothing() {
+    Gated r;
+    std::set<std::string> closed;
+    r.mgr->set_live_session([&](const std::string& id) { return closed.count(id) == 0; });
+    CHECK(r.mgr->restart_driver("w1", 1000).is_ok());
+    closed.insert("w2");
+    (void)r.land("w2", Status::refused("no definition for wren"));
+    CHECK(r.mgr->start_waits("w1") && !r.mgr->start_waits("w2"));
+    r.login["account-w1"] = DriverSessionManager::StartAnswer::Ready;
+    CHECK(r.land("w1").is_ok());
+    CHECK(r.spawns() == 1);
+    std::printf("  PASS test_a_closed_tab_waits_for_nothing\n");
+}
+
+// Every session's record in one commit; a start in the middle of it stores what came before it first.
+void test_one_commit_for_many_sessions() {
+    Rig r;
+    const auto seq = [&] {
+        std::uint64_t at = 0;
+        CHECK(r.store->transact([](st::Transaction& tx) { return tx.put("test.mark", "m", st::Bytes{}, st::SchemaVersion{1, 0, 1}); }, &at).is_ok());
+        return at;
+    };
+    const auto before = seq();
+    CHECK(r.mgr->in_one_commit([&] {
+        for (const char* id : {"a", "b", "c"}) r.add(id, "ada");
+        return Status::ok();
+    }).is_ok());
+    CHECK(seq() == before + 2);
+    CHECK(r.mgr->in_one_commit([&] {
+        r.add("d", "ada");
+        CHECK(r.mgr->start_driver("a").is_ok());
+        CHECK(r.store->get(std::string(DriverSessionManager::kSessionKind), "d").has_value());
+        r.add("e", "ada");
+        CHECK(!r.store->get(std::string(DriverSessionManager::kSessionKind), "e").has_value());
+        return Status::ok();
+    }).is_ok());
+    CHECK(r.store->get(std::string(DriverSessionManager::kSessionKind), "e").has_value());
+    std::printf("  PASS test_one_commit_for_many_sessions\n");
+}
+
 } // namespace
 
+// The server stops: its drivers get v1's time, all at once, by a clock the test holds (driver_ending.h).
+void test_the_servers_stop_gives_each_driver_its_time() {
+    enum class Kind { polite, slow, deaf };
+    for (const Kind kind : {Kind::polite, Kind::slow, Kind::deaf}) {
+        const bool deaf = kind == Kind::deaf;
+        Rig r;
+        r.add("ada", "ada");
+        r.add("bob", "bob");
+        CHECK(r.mgr->submit_prompt("ada", "work", nullptr, false, 1).is_ok());
+        CHECK(r.mgr->submit_prompt("bob", "work", nullptr, false, 1).is_ok());
+        CHECK(r.ends.running.size() == 2);
+        r.ends.ignore_term = deaf;
+        r.ends.ends_on_close = kind == Kind::polite;
+        r.ends.ended.clear();
+        r.ends.terms = r.ends.kills = 0;
+        std::uint64_t now = 50000, ended_at = 0;
+        r.mgr->end_drivers([&] { return now; }, [&](int ms) {
+            now += static_cast<std::uint64_t>(ms);
+            if (ended_at == 0 && r.ends.running.empty()) ended_at = now;
+        });
+        if (ended_at == 0) ended_at = now;
+        CHECK(r.ends.running.empty() && r.ends.ended.size() == 2);
+        // SIGTERM after 2 s, and SIGKILL 2 s after that for one that is deaf to it; both together, not one by one.
+        const std::uint64_t took = ended_at - 50000;
+        if (kind == Kind::polite) CHECK(took <= 20 && r.ends.terms == 0);      // it needed no signal
+        if (kind == Kind::slow) CHECK(took >= 2000 && took <= 2050 && r.ends.terms == 2);
+        if (deaf) CHECK(took >= 4000 && took <= 4050 && r.ends.terms == 2);
+        // Once it is over nothing is signalled any more: its process id may be another's by then.
+        CHECK(r.ends.kills == (deaf ? 2 : 0));
+        const int signals = r.ends.terms + r.ends.kills;
+        r.mgr->shutdown();
+        CHECK(r.ends.terms + r.ends.kills == signals);
+    }
+}
+
+void test_server_stop_records_accepted_force_stop() {
+    for (bool force_accepted : {true, false}) {
+        Rig r;
+        r.add("idle", "ada");
+        r.add("active", "ada");
+        std::uint64_t turn = 0;
+        CHECK(r.mgr->submit_prompt("idle", "finish this", &turn, false, 1).is_ok());
+        proto::Done done;
+        done.turn = turn;
+        done.outcome = proto::Outcome::Ok;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(r.mgr->poll_session("idle", 0, 2).is_ok());
+        CHECK(r.mgr->session("idle")->open_turn == 0);
+        CHECK(r.mgr->submit_prompt("active", "still working", &turn, false, 3).is_ok());
+        r.ends.ignore_term = true;
+        r.ends.delay_force_exit = true;
+        r.ends.refuse_force = !force_accepted;
+        std::uint64_t now = 50000;
+        r.mgr->end_drivers([&] { return now; }, [&](int ms) { now += static_cast<std::uint64_t>(ms); });
+        CHECK(r.ends.terms == 2 && r.ends.kills == 2);
+
+        for (const char* id : {"idle", "active"}) {
+            st::Bytes raw;
+            SessionSnapshot saved;
+            CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, id, raw));
+            CHECK(decode_session_record(st::ByteSpan(raw), saved).is_ok());
+            CHECK(saved.durable_live == !force_accepted);
+            CHECK((saved.last_driver_pid == 0) == force_accepted);
+            CHECK(saved.open_turn == (std::string_view(id) == "active" ? turn : 0));
+        }
+        r.mgr.reset();
+        CHECK(DriverSessionManager::open(*r.store, r.ends, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(r.mgr->session("idle")->return_owed == (force_accepted ? 0 : 1));
+        CHECK(r.mgr->session("active")->return_owed == 1);
+    }
+}
+
 int main() {
+    test_the_servers_stop_gives_each_driver_its_time();
+    test_server_stop_records_accepted_force_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_restart_queues_person_prompt_for_replacement();
     test_restart_stops_then_starts_only_its_ai();
@@ -817,6 +1165,14 @@ int main() {
     test_the_fresh_driver_waits_for_the_old_one_to_go();
     test_restart_of_the_harnesses_that_open_a_session();
     test_a_claude_that_refuses_initialize_is_not_ready();
+    test_a_restart_waits_for_what_its_starts_need();
+    test_a_refused_need_fails_the_whole_restart();
+    test_a_prompt_waits_with_its_start();
+    test_a_refusal_ends_the_start_the_other_tab_is_owed();
+    test_a_start_refused_at_once_is_tried_once();
+    test_a_queue_refused_after_an_exit_says_so();
+    test_a_closed_tab_waits_for_nothing();
+    test_one_commit_for_many_sessions();
     std::printf("app_drivers_restart: %d checks passed\n", g_checks);
     return 0;
 }

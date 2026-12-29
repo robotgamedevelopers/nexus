@@ -210,6 +210,7 @@ void test_none_chosen_is_the_first() {
 void test_codex() {
     Rig r(Harness::Codex);
     r.say("{\"id\":" + r.id_of("initialize") + ",\"result\":{}}");
+    r.say("{\"id\":" + r.id_of("account/read") + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
     r.say("{\"id\":" + r.id_of("thread/start") + ",\"result\":{\"thread\":{\"id\":\"t\"}}}");
     CHECK(r.id_of("model/list") != "none");
     const auto turn = [&] { return r.mgr->session("1")->open_turn; };
@@ -229,6 +230,7 @@ void test_codex() {
     CHECK(r.mgr->handle_driver_crash("1", "ended").is_ok());
     CHECK(r.mgr->start_driver("1").is_ok());
     r.say("{\"id\":" + r.id_of("initialize") + ",\"result\":{}}");
+    r.say("{\"id\":" + r.id_of("account/read") + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
     r.say("{\"id\":" + r.id_of("thread/resume") + ",\"result\":{\"thread\":{\"id\":\"t\"}}}");
     CHECK(r.mgr->submit_prompt("1", "again", nullptr, false, ++r.now).is_ok());
     const auto open = turn();
@@ -270,6 +272,7 @@ void test_antigravity() {
 // Muse is asked as Codex is, in one page; and a running Grok model that has no levels any more keeps none.
 void test_muse_and_grok() {
     Rig m(Harness::Muse);
+    m.say("{\"id\":" + m.id_of("initialize") + ",\"result\":{}}");     // it is asked once it runs, as v1 asks
     m.say("{\"id\":" + m.id_of("model/list") + R"(,"result":{"models":[{"modelId":"muse-spark","defaultReasoningEffort":"high",)"
           R"("variants":["low","high"]},{"modelId":"muse-wonder"}]}})");
     CHECK(m.known(Harness::Muse) == "muse-spark!high[low,high] muse-wonder[]");

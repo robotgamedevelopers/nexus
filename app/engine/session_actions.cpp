@@ -71,7 +71,7 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
     const bool model = row.action == sync::kCmdSessionSetModel;
     if (!model && row.action != sync::kCmdSessionSetEffort)
         return drivers::Status::refused("unknown act on a session: " + row.action);
-    if (const auto words = setting_refusal(sid, model, row.prompt)) return drivers_->append_mid_turn_notice(sid, *words);
+    if (const auto words = setting_refusal(sid, model, row.prompt)) return drivers_->append_answer(sid, *words);
     return drivers_->set_model_or_effort(sid, model, row.prompt);
 }
 
@@ -95,7 +95,7 @@ std::optional<drivers::Status> UnifiedServerEngine::typed_setting(const std::str
         const auto it = fields->find(name);
         return it == fields->end() ? nullptr : it->second.as_string();
     };
-    if (const auto* notice = text("notice")) return drivers_->append_mid_turn_notice(sid, *notice);
+    if (const auto* notice = text("notice")) return drivers_->append_answer(sid, *notice);
     const auto given = [&](const char* name) {
         const auto* value = text(name);
         return value ? std::make_optional<std::string_view>(*value) : std::nullopt;
@@ -135,6 +135,13 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
                                                       const std::string& text) {
     if (!open_ || !win_sync_ || awaiting_window_handover_)
         return sync::Status::make(sync::Code::Closed, "window disconnected");
+    if (auto* page = new_page(session_id)) {    // on its way: the act waits for it (session_life.cpp)
+        NewSession::Entered one;
+        one.text = text;
+        one.act = command;
+        page->entered.push_back(std::move(one));
+        return sync::Status::ok();
+    }
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);

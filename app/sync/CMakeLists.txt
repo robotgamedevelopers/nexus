@@ -50,6 +50,8 @@ add_library(nexus_app_sync STATIC
     session_info.cpp
     transcript_log.h
     transcript_log.cpp
+    transcript_follower.h
+    transcript_follower.cpp
 
     picker_info.h
     picker_info.cpp

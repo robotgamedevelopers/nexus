@@ -26,6 +26,8 @@ Step(r) ==
       [] r.op = "agent+" -> M!AgentStarts
       [] r.op = "agent-" -> M!AgentEnds
       [] r.op = "done"   -> M!Done
+      [] r.op = "own+"   -> M!OwnBegins
+      [] r.op = "own-"   -> M!OwnEnds
       [] r.op = "error"  -> M!Error
       [] r.op = "nologin" -> M!NoLogin
       [] r.op = "signedin" -> M!SignedIn
@@ -34,7 +36,7 @@ Step(r) ==
 
 Is(x, r) ==
     /\ x.phase = r.phase /\ x.turn = r.turn /\ x.join = r.join /\ x.held = r.held
-    /\ x.agents = r.agents /\ x.into = r.into
+    /\ x.agents = r.agents /\ x.into = r.into /\ x.unsent = r.unsent
     /\ [k \in 1..Len(x.q) |-> [ids |-> x.q[k].ids, peer |-> x.q[k].peer]] = r.q
 
 traceVars == <<s, ids, mine, dropped, written, killed, asked, split, i>>
@@ -48,6 +50,7 @@ TraceTypeOK == M!TypeOK
 TraceOnceInOrder == M!OnceInOrder
 TracePeersOnce == M!PeersOnce
 TraceIntoOpenTurn == M!IntoOpenTurn
+TraceUnsentIsOpen == M!UnsentIsOpen
 TraceKeepsAgents == M!KeepsAgents
 TraceJoinTakesAll == M!JoinTakesAll
 TraceJoinOnlyIfAsked == M!JoinOnlyIfAsked

@@ -1,0 +1,63 @@
+#include "app/engine/tab_start.h"
+
+#include <algorithm>
+
+namespace nexus::app::engine {
+
+std::string home_key(drivers::Harness harness, const std::string& ai) {
+    return std::string(drivers::harness_name(harness)) + "/" + ai;
+}
+
+bool login_in_home(drivers::Harness harness) {
+    return harness != drivers::Harness::Claude && harness != drivers::Harness::Mock;
+}
+
+std::string tab_start_refusal(const LaunchRoster& roster, const drivers::SessionConfig& tab) {
+    if (tab.harness == drivers::Harness::Mock) return {};
+    const auto found = roster.ais.find(tab.ai_name);
+    if (found == roster.ais.end()) return {};
+    const LaunchRoster::Ai& ai = found->second;
+    const std::string session = "Session " + tab.session_id;
+    const std::string harness(drivers::harness_name(tab.harness));
+
+    if (const migration::V1Instance* in = instance_of(ai.settings, tab.instance);
+        in != nullptr && !same_machine(in->machine, roster.machine, roster.host_name)) {
+        return session + " belongs to " + tab.ai_name + "'s instance " + in->name + ", on the machine " + in->machine +
+               ", and this server runs on " +
+               (roster.machine.empty() ? std::string("a machine with no name") : roster.machine) +
+               "; nexus-server does not yet start a driver on another machine, so the prompt was not sent. Make a "
+               "session of an instance of " + tab.ai_name + " on this machine, or add one in ais.json.";
+    }
+    if (tab.account.empty()) {
+        return session + " with " + tab.ai_name + " runs on no account, and " + tab.ai_name +
+               "'s driver needs one, so the prompt was not sent. Link an account to " + tab.ai_name +
+               " in ais.json (its \"accounts\", and its \"default\"), then set this session to it.";
+    }
+    if (std::find(ai.accounts.begin(), ai.accounts.end(), tab.account) == ai.accounts.end()) {
+        return session + " runs on the account " + tab.account + ", which is no longer one of " + tab.ai_name +
+               "'s accounts, so the prompt was not sent. Link it to " + tab.ai_name + " in ais.json again, or set the "
+               "session to another of " + tab.ai_name + "'s accounts.";
+    }
+    const auto provider = roster.provider_of.find(tab.account);
+    if (provider == roster.provider_of.end() || provider->second != harness) {
+        return session + " runs on the account " + tab.account + ", whose provider is " +
+               (provider == roster.provider_of.end() ? std::string("not known") : provider->second) + ", but the session's "
+               "driver is " + harness + "'s, so the prompt was not sent. Set the session to one of " + tab.ai_name + "'s " +
+               harness + " accounts.";
+    }
+    if (!roster.programs.empty() && roster.programs.count(harness) == 0) {
+        return session + "'s driver is " + harness + "'s, and driver-launch.json names no program for it, so the prompt "
+               "was not sent. Add " + harness + "'s program there.";
+    }
+    if (login_in_home(tab.harness)) {
+        const auto home = roster.home_account.find(home_key(tab.harness, tab.ai_name));
+        if (home != roster.home_account.end() && home->second != tab.account) {
+            return session + " runs on the account " + tab.account + ", and " + tab.ai_name + "'s " + harness +
+                   " login is the account " + home->second + "'s, so the prompt was not sent. nexus-server does not yet "
+                   "keep a login for each of an AI's " + harness + " accounts. Set the session to " + home->second + ".";
+        }
+    }
+    return {};
+}
+
+}  // namespace nexus::app::engine

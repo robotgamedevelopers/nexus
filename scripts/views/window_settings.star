@@ -715,7 +715,7 @@ NOT_YET = {
         "ui_text.sign_in_another", "ui_text.sign_out_title",
     ],
     "sign-in and the vault (W7, D5)": [
-        "ui_text.secrets_needs_account", "ui_text.secrets_usage", "ui_text.sign_in_action",
+        "ui_text.secrets_needs_account", "ui_text.sign_in_action",
         "ui_text.sign_in_bad_address", "ui_text.sign_in_callback_gone", "ui_text.sign_in_code_name",
         "ui_text.sign_in_hint", "ui_text.sign_in_locked", "ui_text.sign_in_opening", "ui_text.sign_in_other_tab",
         "ui_text.sign_in_other_window", "ui_text.sign_in_server_machine", "ui_text.sign_in_title",

@@ -6,6 +6,7 @@
 
 #include <poll.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -57,18 +58,24 @@ ci::Limits limits() {
     return l;
 }
 
+bool is_typed(ci::InputKind kind) {
+    return kind == ci::InputKind::key_down || kind == ci::InputKind::text || kind == ci::InputKind::paste;
+}
+
 }  // namespace
 
 struct ApplicationPair::Process {
     explicit Process(ci::Side s, bool gives) : side(s), expects_handover(gives) {}
 
-    // Hello was taken, and the handover, where it waits for one, was sent: what is sent now it reads once it is ready.
-    bool can_take() const { return greeted && !expects_handover; }
+    // Hello was taken, and the handover, where it waits for one, was sent. A server is given nothing more until it is ready:
+    // it says hello before it opens its store, and reads nothing meanwhile.
+    bool can_take() const { return greeted && !expects_handover && (ready || side == ci::Side::window); }
     cp::Status send(const ci::Message& m) { return session.send(connection, m); }
 
     ci::Side side;
     bool expects_handover;
     bool greeted = false;
+    bool ready = false;
     ci::Session session{ci::Role::core, limits()};
     cp::Handle connection;
     cp::Process process;    // destroyed first: it ends the child, whatever it still does
@@ -134,6 +141,14 @@ void ApplicationPair::lose(Child child, const std::string& why) {
         std::fprintf(stderr, "nexus: %s\n", why_.c_str());
     }
     if (child == Child::next) restart_why_ = "ended";
+    // The rest of a secret whose card went with the window is for nobody: the next one's prompt would take it.
+    // So is what was taken for it and not sent.
+    if (child == Child::window && was != Life::leaving && secret_input_) {
+        drop_typed_ = true;
+        held_input_.erase(std::remove_if(held_input_.begin(), held_input_.end(),
+                                         [](const ci::Message& m) { return is_typed(m.input.kind); }),
+                          held_input_.end());
+    }
     close(child);
     at(child).reset();
     keeper_.lost(child, AwakeClock::seconds());
@@ -320,9 +335,6 @@ cp::Status ApplicationPair::greet(Child child) {
         p.expects_handover = false;
         if (auto st = p.send(m); !st.ok()) return st;
     }
-    if (child == Child::server) {
-        for (auto& m : std::exchange(held_, {})) if (auto st = p.send(m); !st.ok()) return st;
-    }
     keeper_.hello(child, AwakeClock::seconds());
     return {};
 }
@@ -343,6 +355,10 @@ cp::Status ApplicationPair::read(Child child) {
     if (m.kind == ci::MessageKind::ready) {
         if (m.ready.side != p.side) return {cp::Code::invalid, 0, "ready named the other side"};
         keeper_.ready(child, AwakeClock::seconds());
+        p.ready = true;
+        if (child == Child::server) {
+            for (auto& held : std::exchange(held_, {})) if (auto st = p.send(held); !st.ok()) return st;
+        }
         return {};
     }
     if (child == Child::server) return from_server(m);
@@ -351,7 +367,9 @@ cp::Status ApplicationPair::read(Child child) {
 }
 
 cp::Status ApplicationPair::from_server(ci::Message& m) {
-    if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
+    if (m.kind == ci::MessageKind::channel && m.channel.name == ci::kOpeningChannel) {
+        keeper_.opening(Child::server, AwakeClock::seconds());
+    } else if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
         link_.answered();
     } else if (pair_channel(m)) {
         // What it still says to a window that is gone is nobody's.
@@ -456,6 +474,8 @@ cp::Status ApplicationPair::frame(ci::Message& m) {
                                s.secret_input, s.text_epoch};
     if (auto st = presenter.submit_surface(owner_, desc, nullptr, std::move(m.handle)); !st.ok()) return st;
     if (!pacer_.answered(s.frame_number, Answer::surface)) return {cp::Code::invalid, 0, "it answered a frame it was not asked for"};
+    secret_input_ = s.secret_input;
+    drop_typed_ = false;
     if (recovering_) {
         // The window is back: the rescue view goes with its first frame.
         recovering_ = false;
@@ -521,7 +541,9 @@ void ApplicationPair::take_input() {
         }
         if (!received) return;
         if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) continue;
-        const bool moves = input.input.kind == ci::InputKind::pointer_move;
+        const auto kind = input.input.kind;
+        if (drop_typed_ && is_typed(kind)) continue;
+        const bool moves = kind == ci::InputKind::pointer_move;
         if (moves && !held_input_.empty() && held_input_.back().input.kind == ci::InputKind::pointer_move) held_input_.pop_back();
         held_input_.push_back(std::move(input));
     }

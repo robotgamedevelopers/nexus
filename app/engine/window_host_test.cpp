@@ -658,6 +658,8 @@ void cards() {
     rig.painter->fails = true;
     check(!rig.paint() && !rig.shell.painter_cards(), "not drawn: it is the hand-drawn window's");
     check(!rig.key(13) && rig.host.event_calls() == told + 1, "and so is Return");
+    rig.shell.set_vault_card(true);
+    check(!rig.paint() && !rig.shell.vault_card(), "a page of the vault that was not drawn is put away, as a picker is");
     rig.painter->fails = false;
     check(rig.paint() && rig.shell.painter_cards(), "drawn again, it is the game's again");
     // A script that fails on a card's key would leave it standing for good: the hand-drawn window has it from that key on.
@@ -921,6 +923,11 @@ void targets() {
     check(paint(true) == Drawn::Unchanged, "and then no more");
     rig.said.reduced_motion = true;
     check(paint(true) == Drawn::Pixels && paint(true) == Drawn::Unchanged, "a system setting that changes is drawn, once");
+    rig.shell.prompt_was_cut(10, 40000, 32768);
+    check(paint(true) == Drawn::Pixels, "how much of a paste was cut is said");
+    const auto drafts = rig.shell.composer_revision();
+    check(paint(true) == Drawn::Unchanged && paint(true) == Drawn::Unchanged && rig.shell.composer_revision() == drafts,
+          "and while it stands nothing is drawn or written again");
     rig.painter->gpu = true;
     (void)rig.press();
     check(paint(true) == Drawn::Surface && rig.painter->drawn_into == 2 && rig.rgba[0] == 0,

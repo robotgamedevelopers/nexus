@@ -18,6 +18,7 @@
 #include "problem_lines.h"
 #include "transcript_control.h"
 #include "transcript.h"
+#include "transcript_follower.h"
 #include "widget_renderer.h"
 #include "window_picker.h"
 
@@ -138,7 +139,8 @@ public:
                                               std::string account,
                                               std::string key_name,
                                               std::string request_id,
-                                              std::string line = {});
+                                              std::string line = {},
+                                              std::size_t most_bytes = 16384);
     [[nodiscard]] Status paste_into_secret_dialog(std::string_view text);
     SecretPromptOutcome submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn = {});
     SecretResultNotice cancel_secret_dialog(bool refused = false);
@@ -157,6 +159,11 @@ public:
     // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
     void set_help(bool open) noexcept { help_ = open; }
     bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
+    // One of the vault's pages that takes no typing (/secrets): the names, an entry, a line. As with help, only a painter
+    // that draws the cards shows one.
+    void set_vault_card(bool open) noexcept { vault_card_ = open; }
+    bool vault_card() const noexcept { return vault_card_; }
+    bool vault_card_open() const noexcept { return vault_card_ && painter_cards_ && lock_.draws_content(); }
     // The open picker, over the page of the tab in front. As with help, only a painter that draws the cards shows one, so
     // none opens under another. It goes with its tab, and when a value is asked for (settle_picker, once each round:
     // v1.0.80 src/view.cpp describeWindow).
@@ -418,6 +425,7 @@ private:
         std::uint64_t mark = 0;     // WindowSync::catch_up_mark then
     };
     std::map<std::uint64_t, ShownPrompts> shown_prompts_;
+    void hear_transcript(const sync::WindowSync& win, std::uint64_t session_id, ShownPrompts& shown, bool news);
     std::uint64_t sync_pass_ = 1;
     WidgetRenderer renderer_;
     std::uint64_t rendered_tab_id_ = 0;
@@ -461,7 +469,16 @@ private:
     const SessionStatusBanner* status_banner_for_session(std::uint64_t session_id) const noexcept;
     const SessionStatusBanner* status_banner_for_tab(std::uint64_t tab_id) const noexcept;
     std::map<std::uint64_t, SessionStatusSurface> session_statuses_;
-    std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
+    struct SyncedTranscript {
+        sync::TranscriptFollower follower{};
+        bool held = false;
+        std::size_t entries = 0;            // the committed entries that are the sealed ones', and the number after them
+        std::uint64_t next_id = 1;
+        std::size_t prompts = 0;            // the person's among them
+        bool older = false;                 // some older ones came and are not in it yet
+        std::size_t older_prompts = 0;
+    };
+    std::map<std::uint64_t, SyncedTranscript> synced_transcripts_;
 
     UiAction request_session_archive(const TabState& tab);
     UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id, const char* event);
@@ -479,6 +496,7 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    bool vault_card_ = false;
     WindowPicker picker_;
     DisconnectNotice disconnect_;
     std::string link_refusal_;

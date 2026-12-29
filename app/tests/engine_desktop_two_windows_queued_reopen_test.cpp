@@ -286,15 +286,8 @@ void test_desktop_two_windows_queued_reopen(const char* repo_root) {
 
         // Crash alpha mid-Turn-1 before server shutdown.
         host1.inject_exit("alpha", 137);
-        for (unsigned i = 0; i < 64; ++i) {
-            pump_all(1);
-            const auto* sta = win_a.session_status(alpha_id);
-            const auto* stb = win_b.session_status(alpha_id);
-            if (sta && stb && sta->driver_down && sta->has_terminal_error &&
-                stb->driver_down && stb->has_terminal_error) {
-                break;
-            }
-        }
+        // The server ends right after it saw the driver go, before the poll that starts what waits.
+        for (unsigned i = 0; i < 8 && server.drivers().session(alpha_sid)->open_turn != 0; ++i) (void)server.tick_bus();
         test::require(turn1_sends == 1u && turn2_sends == 0u &&
                           server.drivers().session(alpha_sid)->queue.size() == 1u &&
                           count_pending_outbox_rows(server.store()) == 0u,
@@ -306,14 +299,19 @@ void test_desktop_two_windows_queued_reopen(const char* repo_root) {
         server.stop_sync_channel();
     }
 
-    // Phases 3 & 4: Reopen Server #2 + both windows -> zero auto-spawn on reopen -> explicit Turn 3 drains FIFO.
+    // Phases 3 & 4: Reopen Server #2 + both windows -> queued Turn 2 goes by itself -> explicit Turn 3 goes after it.
     {
         unsigned turn1_replays = 0;
+        unsigned go_ons = 0;
         unsigned turn2_sends = 0;
         unsigned recovery_sends = 0;
         test::PerSessionMockHost reopened_host(
             [&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
                 if (seat != "alpha") return {};
+                if (line.find("The session was interrupted. Please continue") != std::string_view::npos) {
+                    ++go_ons;
+                    return {R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})"};
+                }
                 if (line.find(kTurn1Prompt) != std::string_view::npos) {
                     ++turn1_replays;
                     return {};
@@ -383,7 +381,8 @@ void test_desktop_two_windows_queued_reopen(const char* repo_root) {
         win_a.select(alpha_a, [&] { pump_all(); });
         win_b.select(alpha_b, [&] { pump_all(); });
 
-        // Pump extra rounds to prove zero silent auto-spawn or replay on reopen.
+        // The reopened server tells the AI to go on with the cut turn, then gives what waited (v1 supervisor.cpp:171-192,
+        // drivers.cpp:1099-1114), each once.
         pump_all(12);
         {
             const auto* drv = server.drivers().session(alpha_sid);
@@ -391,16 +390,14 @@ void test_desktop_two_windows_queued_reopen(const char* repo_root) {
             const auto* stb = win_b.session_status(alpha_id);
             const auto ba = win_a.status_banner(alpha_id);
             const auto bb = win_b.status_banner(alpha_id);
-            test::require(reopened_host.spawned_specs().empty() &&
-                              turn1_replays == 0u && turn2_sends == 0u && recovery_sends == 0u &&
-                              drv && drv->open_turn == 0 && drv->driver_down && drv->queue.size() == 1u &&
-                              sta && stb && sta->driver_down && sta->has_terminal_error &&
-                              stb->driver_down && stb->has_terminal_error &&
-                              sta->last_exit_status.value_or(0) == 137 &&
-                              stb->last_exit_status.value_or(0) == 137 &&
-                              ba.has_value() && ba->active && bb.has_value() && bb->active &&
+            test::require(reopened_host.spawned_specs().size() == 1u &&
+                              turn1_replays == 0u && go_ons == 1u && turn2_sends == 1u && recovery_sends == 0u &&
+                              drv && drv->open_turn == 3 && !drv->driver_down && drv->queue.empty() &&
+                              sta && stb && !sta->driver_down && !sta->has_terminal_error &&
+                              !stb->driver_down && !stb->has_terminal_error &&
+                              (!ba.has_value() || !ba->active) && (!bb.has_value() || !bb->active) &&
                               count_pending_outbox_rows(server.store()) == 0u,
-                          "Phase 3: reopen persisted queued Turn 2 + exit-137 banner with zero auto-spawn");
+                          "Phase 3: reopen gave queued Turn 2 by itself, once, shown in both windows");
         }
         win_a.verify_render_clean();
         win_b.verify_render_clean();

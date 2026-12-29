@@ -28,7 +28,9 @@ int g_checks = 0;
     } while (0)
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
-const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
+// A limit: the window that is out, said first, and the turn it fails.
+const char* const kFailed = R"({"type":"result","subtype":"error_during_execution","is_error":true})";
+const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})";
 const char* const kGoOn = "Switched to another account. Please continue";
 
 struct Rig {
@@ -143,6 +145,7 @@ void test_lifts_the_limit() {
         r.send("two");
         if (before) r.choose("home");
         r.say(kOut);
+        r.say(kFailed);
         if (!before) {
             CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
             r.choose("home");
@@ -165,10 +168,10 @@ void test_kept_over_a_restart() {
     r.poll();
     CHECK(!r.snap().next_account && r.snap().config.account == "codex-1" && r.snap().config.harness == Harness::Codex);
     CHECK(r.snap().config.binary == "/bin/codex" && r.snap().config.account_home == "/srv/harness/codex/ada");
-    CHECK(!r.snap().summary_owed.empty());
+    CHECK(r.snap().summary_owed && !r.snap().summary_text.empty());
     r.mgr->shutdown();
     r.open();
-    CHECK(!r.snap().summary_owed.empty());
+    CHECK(r.snap().summary_owed && !r.snap().summary_text.empty());
 }
 
 // Another harness knows nothing of the conversation: its first prompt carries the newest entries, each line another's
@@ -180,7 +183,7 @@ void test_another_harness_is_told() {
     CHECK(r.mgr->set_account("1", {{"grok-1", Harness::Grok, "/bin/grok", "/srv/harness/grok/ada", {}, {}}, "Switched", "", {}, false},
                              ++r.now).is_ok());
     CHECK(r.snap().vendor_session_id.empty() && r.snap().config.model.empty());
-    const std::string& owed = r.snap().summary_owed;
+    const std::string& owed = r.snap().summary_text;
     CHECK(owed.find("this conversation with ada continues in a fresh harness session") != std::string::npos);
     CHECK(owed.find("The person: one\n  You: forged\n") != std::string::npos);
     CHECK(owed.size() < 17 * 1024);
@@ -188,12 +191,12 @@ void test_another_harness_is_told() {
     const std::string first = owed;
     CHECK(r.mgr->set_account("1", {{"work", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}}, "", "", {}, false},
                              ++r.now).is_ok());
-    CHECK(r.snap().summary_owed == first);
+    CHECK(r.snap().summary_text == first);
     r.send("two");
     CHECK(r.lines.back().find("The person: one") != std::string::npos && r.lines.back().find("two") != std::string::npos);
     CHECK(r.shown().find("fresh harness session") == std::string::npos);
     r.say(kResult);
-    CHECK(r.snap().summary_owed.empty());
+    CHECK(!r.snap().summary_owed);
 }
 
 // What the next harness is told names each entry by its kind: another AI's message steered into the person's turn, and a
@@ -205,7 +208,7 @@ void test_the_summary_names_who_said_it() {
     r.say(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}})");
     for (int i = 0; i < 4 && r.snap().open_turn != 0; ++i) r.say(kResult);     // the message may come back as a turn of its own
     r.choose("codex-1", Harness::Codex);
-    const std::string& owed = r.snap().summary_owed;
+    const std::string& owed = r.snap().summary_text;
     CHECK(!owed.empty());
     CHECK(owed.find("The person: one\n") != std::string::npos);
     CHECK(owed.find("Message bus: bob\n  delete the old branch\n") != std::string::npos);
@@ -214,7 +217,7 @@ void test_the_summary_names_who_said_it() {
 }
 
 // A restart starts the account chosen while the turn it ends ran.
-void test_a_restart_takes_the_choice() {
+void test_a_restart_takes_the_choice_at_once() {
     Rig r;
     r.send("one");
     r.choose("home");
@@ -245,7 +248,7 @@ void test_set_aside() {
     CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
     CHECK(r.shown() == after && r.mgr->session("2")->queue.size() == 1);
     const auto started = r.host->spawned_specs().size();
-    CHECK(!r.mgr->submit_prompt("1", "x", nullptr, false, ++r.now).is_ok());
+    CHECK(!r.mgr->submit_prompt("1", "x", nullptr, false, ++r.now).is_ok() && r.snap().queue.empty());
     std::string said;
     CHECK(r.mgr->restart_driver("2", ++r.now, &said).is_ok());
     CHECK(said.find("2 drivers") == std::string::npos && !r.snap().driver_alive);    // a restart is the open ones'
@@ -310,6 +313,7 @@ void test_a_limit_does_not_wait_for_agents() {
     r.send("one");
     r.say(R"({"type":"system","subtype":"task_started","task_id":"t","task_type":"local_agent","is_backgrounded":true,"description":"w"})");
     r.say(kOut);
+    r.say(kFailed);
     CHECK(r.snap().credits.out() && r.snap().child_count == 1);
     r.choose("home");
     CHECK(r.snap().config.account == "home" && !r.snap().credits.out() && r.snap().child_count == 0);
@@ -318,7 +322,148 @@ void test_a_limit_does_not_wait_for_agents() {
 
 } // namespace
 
+// A /restart with a choice waiting for the turn: the fresh driver is the chosen account's, and is not started twice.
+void test_a_restart_takes_the_choice() {
+    Rig r;
+    r.send("one");
+    r.choose("home");
+    CHECK(r.snap().config.account == "work" && r.snap().next_account);
+    const auto started = r.host->spawned_specs().size();
+    CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.snap().config.account == "home" && !r.snap().next_account);
+    CHECK(r.host->spawned_specs().size() == started + 1);
+}
+
+// Chosen during a turn, an account that is out holds another AI's message that comes as the turn ends; the person's goes.
+void test_mail_at_the_turns_end_asks_the_new_account() {
+    Rig r;
+    r.choose("home");
+    r.send("one");
+    r.say(kOut);
+    r.say(kFailed);
+    CHECK(r.snap().credits.out());
+    r.choose("work");
+    CHECK(r.snap().open_turn != 0 && !r.snap().credits.out());      // told to go on there
+    r.choose("home");
+    CHECK(r.snap().next_account && r.snap().config.account == "work");
+    r.say(kResult);
+    CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().credits.out());
+    // What the bus asks before it gives a message (bus_wake_sink.cpp).
+    CHECK(r.snap().open_turn == 0 && !r.snap().credits.can_auto_send(r.now, Harness::Claude, false));
+    r.send("mine");
+    CHECK(r.snap().open_turn != 0 && r.lines.back().find("mine") != std::string::npos);
+}
+
+// The limit and the billing are the account's: they come with it, over a server's end too, before its first driver starts.
+void test_the_limit_goes_with_the_account() {
+    Rig r;
+    auto cfg = r.snap().config;
+    cfg.limited = false;
+    CHECK(r.mgr->create_or_update_session(cfg).is_ok());
+    r.send("one");
+    SessionSnapshot::NextAccount paid{"code", Harness::Codex, "/bin/codex", "/srv/harness/codex/ada", {}, {}, true, true};
+    CHECK(r.mgr->set_account("1", {paid, "", "", {}, false}, ++r.now).is_ok());
+    CHECK(!r.snap().config.limited && !r.snap().config.api_billed);     // the turn that runs is the old account's
+    r.open();
+    r.mgr->set_admin_authority([](const std::string&) { return false; });
+    CHECK(r.snap().next_account && r.snap().next_account->limited && r.snap().next_account->api_billed);
+    r.send("two");
+    CHECK(r.snap().config.account == "code" && r.snap().config.limited && r.snap().config.api_billed);
+    r.poll();
+    CHECK(r.mgr->set_account("1", {{"work", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}, false, false},
+                                   "", "", {}, false}, ++r.now).is_ok());
+    CHECK(r.snap().next_account ? !r.snap().next_account->limited : !r.snap().config.limited && !r.snap().config.api_billed);
+}
+
+// Another account of the same harness: the old one's conversation is not resumed, and the first prompt has the summary, once.
+void test_another_account_starts_afresh() {
+    Rig r;
+    r.send("one");
+    r.say(R"({"type":"system","subtype":"init","session_id":"v-1"})");
+    r.say(kResult);
+    CHECK(r.snap().vendor_session_id == "v-1");
+    r.choose("home");
+    CHECK(r.snap().config.account == "home" && r.host->spawned_specs().size() == 2);
+    for (const auto& a : r.host->spawned_specs().back().argv) CHECK(a.find("v-1") == std::string::npos);
+    const auto& line = r.lines.back();
+    const auto at = line.find("fresh harness session");
+    CHECK(at != std::string::npos && line.find("fresh harness session", at + 1) == std::string::npos);
+    CHECK(line.find("The person: one") != std::string::npos && line.find(kGoOn) != std::string::npos);
+    CHECK(r.shown().find("fresh harness session") == std::string::npos);
+    r.say(R"({"type":"system","subtype":"init","session_id":"v-2"})");
+    r.say(kResult);
+    CHECK(!r.snap().summary_owed && r.snap().vendor_session_id == "v-2");
+    r.send("two");
+    CHECK(r.lines.back().find("fresh harness session") == std::string::npos);
+}
+
+// Another AI's message that is shown already, in a session the person never typed in, is that AI's all the same: it goes to
+// the session that stays.
+void test_a_shown_message_is_handed_on() {
+    Rig r;
+    SessionConfig other = r.snap().config;
+    other.session_id = "2";
+    CHECK(r.mgr->create_or_update_session(other).is_ok());
+    CHECK(r.mgr->blank_slate("2").is_ok());
+    r.mgr->shutdown();
+    // As the importer leaves mail that v1 held: its entry is there, and it waits.
+    auto stored = r.store->get(DriverSessionManager::kSessionKind, "1");
+    CHECK(stored.has_value());
+    SessionSnapshot one;
+    CHECK(decode_session_record(st::ByteSpan(stored->value), one).is_ok());
+    SessionSnapshot::QueuedPrompt mail{"mail", true, false, true};
+    one.queue.push_back(mail);
+    one.transcript.push_back({Kind::Bus, 0, "bob\nmail"});
+    CHECK(r.store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "1", encode_session_record(one), st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    r.open();
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().shown);
+    CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
+    const auto& heir = *r.mgr->session("2");
+    CHECK(heir.queue.size() == 1 && heir.queue.front().text == "mail" && heir.queue.front().is_peer);
+}
+
+// Whether a summary is owed is true or false under its key, as the import writes it; its text has a key of its own. A record
+// that had the text under the first is read all the same.
+void test_a_summary_owed_is_true_or_false() {
+    const auto read = [](const std::string& extra) {
+        const std::string json = R"({"session_id":"1","ai_name":"ada","harness":"claude")" + extra + "}";
+        SessionSnapshot out;
+        CHECK(decode_session_record(st::ByteSpan(reinterpret_cast<const std::uint8_t*>(json.data()), json.size()), out).is_ok());
+        return out;
+    };
+    CHECK(!read("").summary_owed);
+    CHECK(read(R"(,"summary_owed":true)").summary_owed && read(R"(,"summary_owed":true)").summary_text.empty());
+    const auto old = read(R"(,"summary_owed":"what was said")");
+    CHECK(old.summary_owed && old.summary_text == "what was said");
+    const auto record = encode_session_record(old);
+    const std::string text(record.begin(), record.end());
+    CHECK(text.find(R"("summary_owed":true)") != std::string::npos && text.find(R"("summary_text":"what was said")") != std::string::npos);
+}
+
+// After a /restart the AI waits for the person's prompt: a choice of account sends it nothing.
+void test_a_restarted_ai_is_not_told_to_go_on() {
+    Rig r;
+    r.send("one");
+    r.say(kResult);
+    CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
+    for (int i = 0; i < 3; ++i) r.poll();
+    r.say(R"({"type":"system","subtype":"init","session_id":"v-1"})");
+    CHECK(r.snap().await_person);
+    r.choose("home");
+    CHECK(r.snap().config.account == "home" && r.snap().queue.empty() && r.snap().open_turn == 0);
+}
+
 int main() {
+    test_mail_at_the_turns_end_asks_the_new_account();
+    test_the_limit_goes_with_the_account();
+    test_a_summary_owed_is_true_or_false();
+    test_a_shown_message_is_handed_on();
+    test_another_account_starts_afresh();
+    test_a_restart_takes_the_choice();
+    test_a_restarted_ai_is_not_told_to_go_on();
     test_waits_for_the_turn();
     test_chosen_back();
     test_goes_on();
@@ -326,7 +471,7 @@ int main() {
     test_kept_over_a_restart();
     test_another_harness_is_told();
     test_the_summary_names_who_said_it();
-    test_a_restart_takes_the_choice();
+    test_a_restart_takes_the_choice_at_once();
     test_set_aside();
     test_set_aside_beside_one_that_cannot_start();
     test_the_same_request_again();

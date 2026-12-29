@@ -189,6 +189,7 @@ public:
                     ::CloseHandle(out_rd_);
                     out_rd_ = INVALID_HANDLE_VALUE;
                     eof_out = true;
+                    if (Status fs = finish_stdout(lines_out); !fs.is_ok()) return fs;
                     break;
                 }
                 return Status::failed("PeekNamedPipe driver stdout failed: win32 error " + std::to_string(err));
@@ -202,6 +203,7 @@ public:
                         ::CloseHandle(out_rd_);
                         out_rd_ = INVALID_HANDLE_VALUE;
                         eof_out = true;
+                        if (Status fs = finish_stdout(lines_out); !fs.is_ok()) return fs;
                         break;
                     }
                     return Status::failed("ReadFile driver stdout failed: win32 error " + std::to_string(err));
@@ -250,14 +252,23 @@ public:
         /* Windows ends the root process only. force is ignored: TerminateProcess has no TERM-then-KILL
            grace, and this path does not create a job object, so a child the root already spawned is not signaled. */
         (void)force;
-        if (proc_ != INVALID_HANDLE_VALUE && !reaped_) {
-            (void)::TerminateProcess(proc_, 1);
+        if (proc_ != INVALID_HANDLE_VALUE && !reaped_ && !::TerminateProcess(proc_, 1)) {
+            const DWORD error = ::GetLastError();
+            return Status::failed("terminating Windows driver failed: error " + std::to_string(error));
         }
         return Status::ok();
     }
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
     void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
+
+    // At the pipe's end, a last line with no newline is read, as v1's readline reads it (row 2.18).
+    Status finish_stdout(std::vector<std::string>& lines_out) {
+        return reader_.finish([&](std::string_view line) {
+            lines_out.emplace_back(line);
+            return Status::ok();
+        });
+    }
 
 private:
     HANDLE proc_ = INVALID_HANDLE_VALUE;

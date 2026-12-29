@@ -160,9 +160,11 @@ void test_terminals(const char* repo_root) {
         w.step();
         const auto ai = w.active();
 
-        // Command-T from an AI's tab: a terminal's tab, selected, that fills the page. Typed ahead of its shell.
-        w.key('t', kCommand);
-        require(w.tabs().size() == 1 && w.active() == w.tabs()[0].tab_id, "Command-T opens a terminal and shows it");
+        // /terminal, typed to an AI, is Command-T: a terminal's tab, selected, that fills the page. Typed ahead of its shell.
+        w.step();
+        w.run("/terminal");
+        require(w.tabs().size() == 1 && w.active() == w.tabs()[0].tab_id, "/terminal opens a terminal and shows it");
+        require(desktop.shell().draft_for_session(desktop.tab("alpha").session_id).text.empty(), "and leaves the AI's prompt");
         const auto first = w.tabs()[0].tab_id;
         w.step();
         w.run("echo ahead-$((6*7)); stty size");

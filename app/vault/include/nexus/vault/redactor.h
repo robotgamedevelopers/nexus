@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -49,8 +50,21 @@ public:
     explicit Redactor(RedactorConfig cfg = {});
     ~Redactor();
 
-    void add_secret(std::string_view name, const SecretBytes& value);
-    void add_secret_view(std::string_view name, std::string_view value);
+    // With a `scope` (the seat that holds it), a new value of the same name takes the old one's place, a value too short to
+    // scrub too. What it replaced may still be in a file or a reply, so the newest replaced values are scrubbed as well: at
+    // most kReplacedValues of a name, and of one seat no more than kReplacedBytes and kReplacedRules in all their
+    // encodings, the oldest dropped first. A current value is never dropped. Without a scope every value is kept.
+    static constexpr std::size_t kReplacedValues = 7;
+    static constexpr std::size_t kReplacedBytes = 1024 * 1024;
+    static constexpr std::size_t kReplacedRules = 1024;
+    void add_secret(std::string_view name, const SecretBytes& value, std::string_view scope = {});
+    void add_secret_view(std::string_view name, std::string_view value, std::string_view scope = {});
+    std::size_t rule_count() const { return snapshot()->rules.size(); }
+    std::size_t rule_bytes() const {
+        std::size_t n = 0;
+        for (const auto& r : snapshot()->rules) n += r.needle.size();
+        return n;
+    }
     void clear();
 
     std::string scrub(std::string_view input) const;
@@ -61,6 +75,10 @@ private:
     struct Candidate {
         std::string needle;
         std::string replacement;
+        std::string scope;          // the seat, empty for one kept for good
+        std::string of;             // the seat and the name it is a value of
+        std::uint64_t added = 0;    // which value, counted over all
+        bool raw = false;           // the value itself, not an encoding of it
     };
     struct NeedleTable {
         std::vector<Candidate> rules;
@@ -74,6 +92,8 @@ private:
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;
+    std::uint64_t adds_ = 0;
+    std::map<std::string, std::uint64_t> current_;     // by seat and name: the value in force
     std::shared_ptr<const NeedleTable> table_;
 };
 

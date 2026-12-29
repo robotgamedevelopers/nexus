@@ -71,13 +71,14 @@ struct Rig {
     explicit Rig(const char* repo_root) {
         write_roster_fixtures(state.path, R"({"version":2,"ais":[)"
                                           R"({"name":"alpha","accounts":["fixture","home","code"],"admin":true},)"
-                                          R"({"name":"beta","accounts":["fixture"]}]})");
+                                          R"({"name":"beta","accounts":["fixture","paid"]}]})");
         const auto dir = state.path / "nexus-config";
         write_fixture(dir / "accounts.json",
                       R"({"version":3,"owner":"pat","accounts":[)"
                       R"({"name":"fixture","provider":"claude","billing":"subscription"},)"
-                      R"({"name":"home","provider":"claude","billing":"subscription","label":"Home"},)"
+                      R"({"name":"home","provider":"claude","billing":"subscription","label":"Home","email":"pat@example.com"},)"
                       R"({"name":"code","provider":"codex","billing":"subscription"},)"
+                      R"({"name":"paid","provider":"claude","billing":"api"},)"
                       R"({"name":"other","provider":"claude","billing":"subscription"}]})");
         store_claude_fixture_tokens(dir);
         fs::create_directories(game);
@@ -120,6 +121,11 @@ struct Rig {
         const auto* ids = desktop->shell().tab_sessions(desktop->tab("alpha").tab_id);
         return ids ? *ids : std::vector<std::uint64_t>{};
     }
+    // The tab shows its AI's newest session, and the server has it: not the page of one on its way.
+    bool shows_the_newest_of(std::size_t open) const {
+        return open_sessions().size() == open && shown() == open_sessions().front() &&
+               server->drivers().session(std::to_string(shown())) != nullptr;
+    }
     bool is_open(std::uint64_t sid) const {
         const auto ids = open_sessions();
         return std::find(ids.begin(), ids.end(), sid) != ids.end();
@@ -132,6 +138,20 @@ struct Rig {
         desktop->window().route_input(key);
         require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
     }
+    void type(const std::string& text) {
+        ci::Input in;
+        in.kind = ci::InputKind::text;
+        in.text = text;
+        desktop->window().route_input(in);
+        require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+    }
+    // Enter holds it, and Enter again sends what is held.
+    void send(const std::string& text) {
+        type(text);
+        press(kEnter);
+        press(kEnter);
+    }
+    const window::DraftState& draft(std::uint64_t sid) const { return desktop->shell().draft_for_session(sid); }
     void act(const char* command, std::uint64_t sid, const std::string& text = {}) {
         require(desktop->window().send_session_action(command, sid, text).is_ok(), "send the act");
         require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
@@ -309,7 +329,8 @@ void another_account(const char* root) {
     require(r.desktop->pump_until([&] { return r.snap(sid).open_turn != 0; }), "the AI works");
     const auto spawned = r.host.spawned_specs().size();
     r.act(sync::kCmdSessionSetAccount, sid, "home");
-    require(r.last_entry(sid) == "Switched to Home", "the switch is said");
+    require(r.last_entry(sid) == "Switched to pat@example.com (Home)", "the switch is said");
+    require(r.snap(sid).transcript.back().account_email_end == std::string_view("Switched to pat@example.com").size(), "marked where the email ends");
     require(info() == "home" && r.snap(sid).config.account == "fixture", "shown at once, and the turn goes on");
     require(r.host.spawned_specs().size() == spawned && r.snap(sid).open_turn != 0, "nothing is cut");
     r.host.enqueue_stdout("alpha", kResult);
@@ -338,13 +359,124 @@ void another_account(const char* root) {
     require(r.snap(r.another()).config.account == "home", "and a new session is on it");
     r.act(sync::kCmdSessionSetAccount, sid, "+previous");
     require(r.snap(sid).config.account == "fixture", "a step back in the AI's accounts");
+    const auto& lines = r.snap(sid).transcript;
+    const auto back = std::find_if(lines.rbegin(), lines.rend(), [](const auto& l) { return l.text == "Switched to fixture"; });
+    require(back != lines.rend() && back->account_email_end == std::string_view("Switched to ").size(),
+            "with no email, marked where the label starts");
+}
+
+// What an account is billed by, and the limit that goes with it, are the session's as soon as it is on it.
+void an_account_billed_by_use(const char* root) {
+    Rig r(root);
+    const auto sid = r.desktop->tab("beta").session_id;
+    require(r.snap(sid).config.limited && !r.snap(sid).config.api_billed, "an AI the files do not say otherwise of is limited");
+    r.act(sync::kCmdSessionSetAccount, sid, "paid");
+    require(r.snap(sid).config.account == "paid" && r.snap(sid).config.limited && r.snap(sid).config.api_billed, "billed by use at once");
+    r.act(sync::kCmdSessionSetAccount, sid, "fixture");
+    require(r.snap(sid).config.limited && !r.snap(sid).config.api_billed, "and not once it is back");
+}
+
+// What is pressed after Command-N is meant for the new session, however long the server takes to make it: nothing of it
+// reaches the one that was in view (v1.0.80 src/sync/mirror.h awaitNewShown, closeNewPage; src/frame_host.cpp sendAfterCreate).
+void pressed_before_it_is_made(const char* root) {
+    Rig r(root);
+    const auto old = r.shown();
+    r.type("kept here");
+    r.press('n', kCommand);
+    // No server has heard of it yet.
+    require(r.shown() != old, "its page is in view at once");
+    require(r.draft(r.shown()).text.empty(), "with an empty prompt");
+    r.send("for the new one");
+    r.type("still typed");
+    require(r.draft(old).text == "kept here" && r.draft(old).held_text.empty(), "the old session's prompt is as it was");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    const auto made = r.shown();
+    require(r.desktop->pump_until([&] { return r.snap(made).queue.size() == 1; }), "what was sent went to it");
+    require(r.snap(made).queue.front().text == "for the new one", "as it was typed");
+    require(r.prompts.size() == 1 && r.prompts[0].find("Let's begin") != std::string::npos, "after its opening");
+    require(r.draft(made).text == "still typed", "and what was not sent is in its prompt");
+    require(r.snap(old).transcript.empty() && r.snap(old).queue.empty() && r.snap(old).open_turn == 0 &&
+                r.draft(old).text == "kept here", "nothing reached the old one");
+
+    // Command-W on the page: closed at the press, nothing asked, and the session is archived when it comes.
+    r.press('n', kCommand);
+    require(r.shown() != made && r.shown() != old, "another page");
+    r.send("never sent");
+    r.press('w', kCommand);
+    require(!r.desktop->shell().archive_question_open() && r.shown() == made, "the page is gone, the session before it in view");
+    require(r.draft(made).held_text == "never sent" && r.draft(made).text == "still typed", "what was entered there is held");
+    require(r.desktop->pump_until([&] {
+                return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha").size() == 1;
+            }), "the one that came is archived");
+    r.desktop->pump();
+    require(r.open_sessions().size() == 2 && r.is_open(old) && r.is_open(made) && r.shown() == made, "and no other is closed");
+    require(r.snap(made).queue.size() == 1 && r.snap(old).queue.empty(), "and nothing more was sent");
+
+    // Another session picked before it is made: what was entered is held in that one, and the new one stays behind.
+    r.press('n', kCommand);
+    r.send("for later");
+    require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, old, 0).is_ok(), "the first is picked");
+    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 3; }), "it is made");
+    r.desktop->pump();
+    require(r.shown() == old && r.draft(old).held_text == "for later" && r.draft(old).text == "kept here", "held where the person is");
+    require(r.snap(r.open_sessions().front()).queue.empty(), "and not sent");
+}
+
+// A conversation longer than one message may be is no hindrance to a new window: the server gives it again.
+void a_long_one_is_handed_over(const char* root) {
+    Rig r(root);
+    const auto sid = r.shown();
+    for (int i = 0; i < 40; ++i)
+        require(r.server->drivers().append_answer(std::to_string(sid), std::to_string(i) + std::string(500'000, 'x')).is_ok(), "a long answer");
+    auto& own = r.desktop->shell().transcript_for_session(sid);
+    require(r.desktop->pump_until([&] { return own.committed_entries().size() == 40; }, 400), "20 MB are in the window");
+    own.scroll_to(120.0f, 100'000.0f);
+    std::vector<std::uint8_t> bytes;
+    const auto kept = r.desktop->window().save_handover(bytes);
+    require(kept.ok(), "it is handed over");
+    require(bytes.size() < 1u << 20, "without the conversation");
+    window::WindowShell next;
+    // The shell's own part comes after a word and its length (UnifiedWindowEngine::save_handover).
+    store::Reader read(bytes);
+    (void)read.u32();
+    const auto shell = read.bytes();
+    require(next.restore_handover(store::ByteSpan(shell.data(), shell.size())).is_ok(), "the next window takes it");
+    require(next.transcript_for_session(sid).scroll_y() == 120.0f && next.transcript_for_session(sid).committed_entries().empty(),
+            "and stands where the person stood");
+}
+
+// /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear.
+void typed_new_and_close(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    r.type("/new release notes");
+    r.press(kEnter);
+    require(r.shown() != first && r.draft(first).text.empty(), "its page is in view, and the command has left the prompt");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    r.desktop->pump();
+    const auto made = r.shown();
+    require(sync::read_replicated_session_name(*r.desktop->window_sync(), made) == "release notes", "with its name");
+    r.send("some work");
+    r.desktop->pump();
+    r.type("/close");
+    r.press(kEnter);
+    require(!r.desktop->shell().archive_question_open(), "nothing is asked, though there is work in it");
+    require(r.desktop->pump_until([&] { return !r.is_open(made); }), "it is archived");
+    require(r.shown() == first, "the other is in view");
+    r.answer = true;
+    r.send("words");
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.size() >= 2; }), "it works");
+    r.type("/close");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the last one is cleared");
+    require(r.is_open(first) && r.open_sessions().size() == 1, "and stays");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
 // has for it, which nothing shows; asked for once though its answer was lost.
 void a_new_session(const char* root) {
     Rig r(root);
-    const auto first = r.shown();
+    (void)r.shown();
     const auto second = r.another();
     r.act(sync::kCmdSessionSetModel, second, "opus");
     r.act(sync::kCmdSessionSetAccount, second, "home");
@@ -354,7 +486,7 @@ void a_new_session(const char* root) {
     r.server->pump_sync();
     r.desktop->link().drop_channel_queues(sync::kChannelCmd);
     r.desktop->window_sync()->on_link_reconnected();
-    require(r.desktop->pump_until([&] { return r.shown() != second && r.shown() != first; }), "the tab shows a new session");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(3); }), "the tab shows a new session");
     r.desktop->pump();
     const auto made = r.shown();
     require(r.open_sessions().size() == 3, "one was made");
@@ -378,7 +510,7 @@ void a_new_session(const char* root) {
     const auto before = r.shown();
     require(r.desktop->window().new_session("  release notes ").is_ok(), "ask for a named one");
     require(r.desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
-    require(r.desktop->pump_until([&] { return r.shown() != before; }), "it is shown");
+    require(r.desktop->pump_until([&] { return r.shown() != before && r.server->drivers().session(std::to_string(r.shown())) != nullptr; }), "it is shown");
     r.desktop->pump();
     require(sync::read_replicated_session_name(*r.desktop->window_sync(), r.shown()) == "release notes", "with its name");
     require(r.prompts.size() == 1, "and nothing was sent");
@@ -426,7 +558,11 @@ int main(int argc, char** argv) {
         another_account(argv[1]);
         a_goal(argv[1]);
         a_new_session(argv[1]);
-        std::cout << "desktop session life: 7/7 phases passed\n";
+        an_account_billed_by_use(argv[1]);
+        pressed_before_it_is_made(argv[1]);
+        typed_new_and_close(argv[1]);
+        a_long_one_is_handed_over(argv[1]);
+        std::cout << "desktop session life: 11/11 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

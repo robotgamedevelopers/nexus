@@ -137,11 +137,12 @@ app_check_link_libraries(nexus_app_seat_streams)
 app_check_link_libraries(nexus_app_broker)
 # No source under app/ carries a hash, cipher or signature of its own: core/crypto is the one copy. Allowed for now,
 # each still to move with its row: the vault's AEAD and ML-KEM (the rest of its crypto is core's since #2285),
-# the Starlark host's builtins, and edges' SHA-1 for git object names (core/crypto has no SHA-1 yet). Also allowed:
+# the Starlark host's builtins, and edges' SHA-1 for git object names (core/crypto has no SHA-1 yet). Allowed to stay:
+# outbound's MD5, for SMTP's CRAM-MD5 alone, which core/crypto is not to offer to anything else. Also allowed:
 # the users DST test, whose RNG seed is SHA-512's first initial value (a constant, not a hash), and the planted
 # fixtures below.
 set(no_own_crypto_allow
-    "app/vault/src/crypto_aead.cpp|app/vault/src/crypto_mlkem768.cpp|app/starlark/rust/src/game_builtins.rs|app/edges/commit_identity.cpp|app/users/tests/users_dst_test.cpp|app/cmake/no_own_crypto_planted/")
+    "app/vault/src/crypto_aead.cpp|app/vault/src/crypto_mlkem768.cpp|app/starlark/rust/src/game_builtins.rs|app/edges/commit_identity.cpp|app/outbound/cram_md5.cpp|app/users/tests/users_dst_test.cpp|app/cmake/no_own_crypto_planted/")
 add_test(NAME app_no_own_crypto
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR} "-DALLOW=${no_own_crypto_allow}"
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
@@ -156,6 +157,7 @@ set(no_own_crypto_planted
     "aes|cmake/no_own_crypto_planted|aes_sbox.inc holds 0x63,0x7c,0x77,0x7b"
     "chacha20|cmake/no_own_crypto_planted|chacha.cc holds expand32-bytek"
     "sha1|cmake/no_own_crypto_planted|sha1.hpp holds 0xc3d2e1f0"
+    "md5|cmake/no_own_crypto_planted|md5.cpp holds 0xd76aa478"
     "mlkem_separator|cmake/no_own_crypto_planted|mlkem.mm holds 62209"
     "rust_decimal|cmake/no_own_crypto_planted|separators.rs holds 8380417"
     "rust_hex|cmake/no_own_crypto_planted|separators.rs holds 0x428a2f98"
@@ -282,6 +284,14 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_private_module PUBLIC ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_private_module PRIVATE ${app_warnings})
     add_subdirectory(terminals)
+    # What one script call commits, and its outbox (its own library, so its trace walk builds without the engine).
+    add_library(nexus_app_script_commit STATIC
+        engine/script_commit.h
+        engine/script_commit.cpp)
+    target_include_directories(nexus_app_script_commit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_link_libraries(nexus_app_script_commit PUBLIC nexus_app_store nexus_app_starlark)
+    target_compile_options(nexus_app_script_commit PRIVATE ${app_warnings})
+
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
@@ -335,6 +345,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/url_opener.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
+        engine/tab_start.cpp
         engine/session_facts.h
         engine/session_facts.cpp
         engine/ai_checks.h
@@ -354,6 +365,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/secret_service.cpp
         engine/session_life.cpp
         engine/session_goal_person.cpp
+        engine/server_commands.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/seat_endpoints.h
@@ -430,6 +442,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/admin_guard_jobs.cpp
         engine/bus_set_aside_notice.h
         engine/bus_set_aside_notice.cpp
+        engine/muse_stuck_line.h
+        engine/muse_stuck_line.cpp
         engine/reply_image.h
         engine/reply_image.cpp
         engine/reply_image_engine.cpp
@@ -461,6 +475,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_seat_streams
         nexus_app_walled_runner
         nexus_app_committed_definition
+        nexus_app_script_commit
         nexus_app_outbound
         nexus_app_signin
         nexus_app_bridge
@@ -855,6 +870,15 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_release_test COMMAND app_engine_import_release_test
                  WORKING_DIRECTORY "${import_release_dir}")
         set_tests_properties(app_engine_import_release_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # An install of a real one's shape, imported and opened: every tab of every AI is here and starts.
+        add_executable(app_engine_import_tabs_test engine/engine_import_tabs_test.cpp)
+        target_link_libraries(app_engine_import_tabs_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_tabs_test PRIVATE ${app_warnings})
+        set(import_tabs_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_tabs_test")
+        file(MAKE_DIRECTORY "${import_tabs_dir}")
+        add_test(NAME app_engine_import_tabs_test COMMAND app_engine_import_tabs_test
+                 WORKING_DIRECTORY "${import_tabs_dir}")
+        set_tests_properties(app_engine_import_tabs_test PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
@@ -1000,6 +1024,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_keys_walk engine/window_keys_walk.cpp)
         target_link_libraries(app_engine_window_keys_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_keys_walk PRIVATE ${app_warnings})
+        # The vault's pages' walk (app/engine/models/VaultCardTrace.tla).
+        add_executable(app_engine_vault_card_walk tests/engine_vault_card_walk.cpp)
+        target_link_libraries(app_engine_vault_card_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_vault_card_walk PRIVATE ${app_warnings})
+        target_compile_definitions(app_engine_vault_card_walk PRIVATE NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
@@ -1021,6 +1050,26 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+        # Muse's stuck line said into the open turn, its words from scripts/tools/driver_lines.star (row 2.13, part 2).
+        add_executable(app_engine_muse_stuck_line_test engine/muse_stuck_line_test.cpp)
+        target_link_libraries(app_engine_muse_stuck_line_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_muse_stuck_line_test PRIVATE
+                                   NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_muse_stuck_line_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_muse_stuck_line COMMAND app_engine_muse_stuck_line_test)
+        set_tests_properties(app_engine_muse_stuck_line PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_slash_scope_test tests/engine_slash_scope_test.cpp)
+        target_link_libraries(app_engine_slash_scope_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_slash_scope_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        foreach(scenario stop stop-all clear-peer clear-steer)
+            set(case_name app_engine_slash_scope_${scenario})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            add_test(NAME ${case_name} COMMAND app_engine_slash_scope_test ${scenario}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            set_tests_properties(${case_name} PROPERTIES LABELS unit TIMEOUT 60)
+        endforeach()
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_delivery_test PRIVATE
@@ -1067,7 +1116,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 secret_dialog secrets multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
                 crash_loop_recovery fault_isolation error_codes bus_fanout
-                midturn_stop session_actions session_life composer bus_reply_thread queued_stop_clear session_clear headless_attach
+                midturn_stop session_actions session_life composer server_commands bus_reply_thread queued_stop_clear session_clear headless_attach
                 non_admin_peer_bus headless_streaming_attach rapid_tab_cycle empty_reply_turn
                 tool_call_crash two_windows_diff_tabs tool_call_stop multi_ai_config_isolation
                 multi_tool_calls two_windows_failover mid_tool_reconnect tool_call_redaction
@@ -1212,6 +1261,13 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_prax_terminal_test COMMAND app_engine_desktop_prax_terminal_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_prax_terminal_test PROPERTIES LABELS "e2e;functional" TIMEOUT 90)
+            # 30 MB of one conversation in the real window: its figures, by night or by hand (they are worth nothing on a busy machine).
+            add_executable(app_engine_desktop_long_session_bench tests/engine_desktop_long_session_bench.cpp)
+            target_link_libraries(app_engine_desktop_long_session_bench PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_desktop_long_session_bench PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_long_session_bench COMMAND app_engine_desktop_long_session_bench
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_long_session_bench PROPERTIES LABELS "bench;nightly" TIMEOUT 600)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
@@ -1228,24 +1284,16 @@ if(NEXUS_UNIFIED_ENGINE)
                                  FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         endforeach()
         unset(upgrade_case)
-        # Expected to fail until row 3.10's product change. Each case passes only by printing its own line at its single
-        # expected point (engine_upgrade_keeps_test.cpp, expect_v1); any other failure prints no such line.
-        # idle: save_handover refuses while any driver process exists ("live driver still owned by server"), so a
-        # drain with only an idle driver never hands over.
-        set_tests_properties(app_engine_upgrade_keeps_idle PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps idle: EXPECTED-FAIL row 3\\.10")
-        # open-turn: after the turn's end both drivers are idle, and the drain still refuses because they exist.
-        set_tests_properties(app_engine_upgrade_keeps_open-turn PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps open-turn: EXPECTED-FAIL row 3\\.10")
-        # endless: the engine keeps no drain deadline, so it never withdraws a drain or says nothing was cut.
-        set_tests_properties(app_engine_upgrade_keeps_endless PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps endless: EXPECTED-FAIL row 3\\.10")
-        # queued-mail: at the quiet point after the queued turn and the mail turn, the idle drivers still refuse it.
-        set_tests_properties(app_engine_upgrade_keeps_queued-mail PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps queued-mail: EXPECTED-FAIL row 3\\.10")
-        # background: once the background agent ends, the idle driver still refuses the drain.
-        set_tests_properties(app_engine_upgrade_keeps_background PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps background: EXPECTED-FAIL row 3\\.10")
+        # Mail for an AI with no running driver starts it; mail for one that is down waits (EngineBusWakeSink).
+        add_executable(app_engine_bus_mail_starts_driver_test tests/engine_bus_mail_starts_driver_test.cpp)
+        target_link_libraries(app_engine_bus_mail_starts_driver_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_bus_mail_starts_driver_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_mail_starts_driver_test)
+        add_test(NAME app_engine_bus_mail_starts_driver_test
+                 COMMAND app_engine_bus_mail_starts_driver_test "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_mail_starts_driver_test)
+        set_tests_properties(app_engine_bus_mail_starts_driver_test PROPERTIES LABELS unit TIMEOUT 60
+                             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)
@@ -1310,6 +1358,18 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_script_caller_test COMMAND app_engine_script_caller_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
         set_tests_properties(app_engine_script_caller_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # A script call stopped at every point it can be, and its messages stopped at every step (script_commit.h).
+        add_executable(app_engine_script_commit_test tests/engine_script_commit_test.cpp)
+        target_link_libraries(app_engine_script_commit_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_script_commit_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_script_commit_test PRIVATE ${app_warnings})
+        target_compile_definitions(app_engine_script_commit_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_commit_test)
+        add_test(NAME app_engine_script_commit_test COMMAND app_engine_script_commit_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_commit_test)
+        # A second alone, 40 s in a whole run on a busy disk: it opens some twenty engines on real files.
+        set_tests_properties(app_engine_script_commit_test PROPERTIES LABELS unit TIMEOUT 240)
 
         add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
         target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
@@ -1479,6 +1539,22 @@ if(NEXUS_UNIFIED_ENGINE)
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
         target_compile_options(app_committed_definition_walk PRIVATE ${app_warnings})
+
+        add_executable(app_start_definition_walk tests/start_definition_walk.cpp)
+        target_link_libraries(app_start_definition_walk PRIVATE nexus_app_committed_definition nexus_app_drivers)
+        target_include_directories(app_start_definition_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_start_definition_walk PRIVATE ${app_warnings})
+
+        add_executable(app_script_commit_walk tests/script_commit_walk.cpp)
+        target_link_libraries(app_script_commit_walk PRIVATE nexus_app_script_commit nexus_app_bus)
+        target_include_directories(app_script_commit_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_script_commit_walk PRIVATE ${app_warnings})
 
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
@@ -1901,6 +1977,21 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_window_keys_trace_bad EngineWindowKeysTrace EngineWindowKeysTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_window_keys_walk DATA EngineWindowKeysTraceData SEED 1 STEPS 20 FAULTY holder)
+            # The vault's pages on the window's card (engine/window_secret_card.cpp).
+            engine_tlc(app_engine_tlc_vault_card VaultCard VaultCard.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_vault_card_unseen VaultCard witnesses/WVaultCardUnseen.cfg
+                       invariant PROPERTY NeverUnseen NODEADLOCK)
+            engine_tlc(app_engine_tlc_vault_card_over VaultCard witnesses/WVaultCardOver.cfg
+                       invariant PROPERTY OneCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_vault_card_not_held VaultCard witnesses/WVaultCardNotHeld.cfg
+                       invariant PROPERTY SavingIsHeld NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_vault_card_trace_${seed} VaultCardTrace VaultCardTrace.cfg pass
+                           WALK app_engine_vault_card_walk DATA VaultCardTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_vault_card_trace_bad VaultCardTrace VaultCardTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_vault_card_walk DATA VaultCardTraceData SEED 1 STEPS 20 FAULTY value)
             engine_tlc(app_engine_tlc_window_host EngineWindowHost EngineWindowHost.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_calls EngineWindowHost witnesses/WEngineWindowHostAlwaysCalls.cfg
                        invariant PROPERTY StillIsFree NODEADLOCK)
@@ -2041,14 +2132,59 @@ if(NEXUS_UNIFIED_ENGINE)
                        deadlock
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
 
+            # What one script call leaves behind when it is cut (app/engine/script_commit.h).
+            engine_tlc(app_engine_tlc_script_commit ScriptCommit ScriptCommit.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_deal ScriptCommit witnesses/WScriptCommitDealDirect.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_done ScriptCommit witnesses/WScriptCommitDoneDirect.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_send ScriptCommit witnesses/WScriptCommitSendEarly.cfg
+                       invariant PROPERTY OnlyAfterCommit NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_erase ScriptCommit witnesses/WScriptCommitEraseEarly.cfg
+                       invariant PROPERTY NothingLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_noid ScriptCommit witnesses/WScriptCommitNoId.cfg
+                       invariant PROPERTY NothingTwice NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_forget ScriptCommit witnesses/WScriptCommitForgetEarly.cfg
+                       invariant PROPERTY NothingTwice NODEADLOCK)
+            engine_tlc(app_engine_tlc_script_commit_trace ScriptCommitTrace ScriptCommitTrace.cfg pass
+                       WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200)
+            engine_tlc(app_engine_tlc_script_commit_trace_bad ScriptCommitTrace ScriptCommitTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY no-id)
+            engine_tlc(app_engine_tlc_script_commit_trace_deadlock ScriptCommitTrace ScriptCommitTrace.cfg
+                       deadlock
+                       WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY disabled-step)
+
             # Row 1.16 part 2b: CommittedDefinitionLoader (app/engine/committed_definition.h).
+            engine_tlc(app_engine_tlc_committed_start StartDefinition StartDefinition.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_late StartDefinition witnesses/WStartDefinitionLateLands.cfg
+                       invariant PROPERTY OneReadPerStart NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_refused StartDefinition witnesses/WStartDefinitionRefusedStarts.cfg
+                       invariant PROPERTY OneReadPerStart NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_stopped StartDefinition witnesses/WStartDefinitionStopEndsRead.cfg
+                       invariant PROPERTY StopEndsNoRead NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_handover StartDefinition
+                       witnesses/WStartDefinitionHandoverForgets.cfg invariant PROPERTY ToldFirst NODEADLOCK)
+            engine_tlc(app_engine_tlc_committed_start_reopen StartDefinition witnesses/WStartDefinitionReopenForgets.cfg
+                       invariant PROPERTY NoneStranded NODEADLOCK)
+            foreach(start_seed 1 2 3)
+                engine_tlc(app_engine_tlc_committed_start_trace_${start_seed} StartDefinitionTrace StartDefinitionTrace.cfg pass
+                           WALK app_start_definition_walk DATA StartDefinitionTraceData SEED ${start_seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_committed_start_trace_bad StartDefinitionTrace StartDefinitionTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY extra-spawn)
+            engine_tlc(app_engine_tlc_committed_start_trace_deadlock StartDefinitionTrace StartDefinitionTrace.cfg
+                       deadlock
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY disabled-step)
             engine_tlc(app_engine_tlc_committed_load CommittedLoad CommittedLoad.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_committed_stale_finish CommittedLoad witnesses/WCommittedLoadStaleFinish.cfg
                        invariant PROPERTY NoStaleFinish NODEADLOCK)
             engine_tlc(app_engine_tlc_committed_double_finish CommittedLoad witnesses/WCommittedLoadDoubleFinish.cfg
                        invariant PROPERTY AtMostOneFinishPerLoad NODEADLOCK)
+            # Seed 3: its 32 steps load, land, supersede and forget; the workflow checks that a forget is in the trace.
             engine_tlc(app_engine_tlc_committed_trace CommittedLoadTrace CommittedLoadTrace.cfg pass
-                       WALK app_committed_definition_walk DATA CommittedLoadTraceData SEED 1 STEPS 32)
+                       WALK app_committed_definition_walk DATA CommittedLoadTraceData SEED 3 STEPS 32)
             engine_tlc(app_engine_tlc_committed_trace_bad CommittedLoadTrace CommittedLoadTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_committed_definition_walk DATA CommittedLoadTraceData SEED 1 STEPS 32 FAULTY extra-finish)
@@ -2105,6 +2241,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_roster_settings_unit_test COMMAND app_engine_roster_settings_unit_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_unit_test)
         set_tests_properties(app_engine_roster_settings_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_tab_start_unit_test tests/tab_start_unit_test.cpp)
+        target_link_libraries(app_engine_tab_start_unit_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tab_start_unit_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_tab_start_unit_test COMMAND app_engine_tab_start_unit_test)
+        set_tests_properties(app_engine_tab_start_unit_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_roster_settings_test tests/engine_roster_settings_test.cpp)
         target_link_libraries(app_engine_roster_settings_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_roster_settings_test PRIVATE
@@ -2112,13 +2253,19 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_roster_settings_test PRIVATE ${app_warnings})
         # Each mode in its own working directory: the scratch state, homes and old homes are made there, never in
         # the login's temporary directories (where v1 refuses an old home).
-        foreach(roster_mode IN ITEMS settings acp_model keep_out_wall startup_text committed_definition
-                                   committed_first_start committed_restart committed_refused)
+        foreach(roster_mode IN ITEMS settings every_tab api_billed acp_model keep_out_wall startup_text committed_definition
+                                   committed_first_start committed_restart committed_refused committed_swap committed_registry)
             file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_${roster_mode}_test)
         endforeach()
         add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_test)
         set_tests_properties(app_engine_roster_settings_test PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_roster_every_tab_test COMMAND app_engine_roster_settings_test every-tab
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_every_tab_test)
+        set_tests_properties(app_engine_roster_every_tab_test PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_roster_api_billed_test COMMAND app_engine_roster_settings_test api-billed
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_api_billed_test)
+        set_tests_properties(app_engine_roster_api_billed_test PROPERTIES LABELS functional TIMEOUT 60)
         # The open part of the row, pinned exactly (Grok and Antigravity not given the session's model, after row 2.3).
         add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)
@@ -2132,22 +2279,14 @@ if(NEXUS_UNIFIED_ENGINE)
                  COMMAND app_engine_roster_settings_test committed-definition
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_definition_test)
         set_tests_properties(app_engine_roster_committed_definition_test PROPERTIES LABELS functional TIMEOUT 60)
-        # The part still open: a first start before the definition lands goes without it (v1 never does). It prints
-        # its one line only at that point; any other failure (the rig, a crash, a sanitizer) prints nothing matching.
-        add_test(NAME app_engine_roster_committed_first_start_test
-                 COMMAND app_engine_roster_settings_test committed-first-start
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_first_start_test)
-        set_tests_properties(app_engine_roster_committed_first_start_test PROPERTIES LABELS functional TIMEOUT 60
-            PASS_REGULAR_EXPRESSION "ROSTER committed-first-start V1-NOT-MET"
-            FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
-        # And the two others v1 answers by resolving at every start: a newer commit, and a definition that is refused.
-        foreach(committed_case IN ITEMS restart refused)
-            add_test(NAME app_engine_roster_committed_${committed_case}_test
+        # Each start's own definition: the first start has it, one that cannot be read refuses the start, and the
+        # registry's row asked as v1 asks it.
+        foreach(committed_case IN ITEMS first-start refused registry restart)
+            string(REPLACE "-" "_" committed_name ${committed_case})
+            add_test(NAME app_engine_roster_committed_${committed_name}_test
                      COMMAND app_engine_roster_settings_test committed-${committed_case}
-                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_${committed_case}_test)
-            set_tests_properties(app_engine_roster_committed_${committed_case}_test PROPERTIES LABELS functional
-                TIMEOUT 60 PASS_REGULAR_EXPRESSION "ROSTER committed-${committed_case} V1-NOT-MET"
-                FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_committed_${committed_name}_test)
+            set_tests_properties(app_engine_roster_committed_${committed_name}_test PROPERTIES LABELS functional TIMEOUT 60)
         endforeach()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall
@@ -2328,6 +2467,11 @@ if(NEXUS_UNIFIED_ENGINE)
             foreach(seed 1 2 3 4 5 6 7 8)
                 restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed} 300)
             endforeach()
+            # Seeds 11, 18, 26, 27, 30 and 31: starts that wait for a definition and a login (AI a, AI b, both).
+            foreach(seed 11 18 26 27 30 31)
+                restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed} 300)
+            endforeach()
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_nologin invariant 26 100 nologin)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 100 earlymail)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)

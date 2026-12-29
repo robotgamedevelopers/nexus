@@ -18,7 +18,8 @@
 // The call blocks the thread it runs on. It never runs on the engine's loop: make_https_job hands it to the async job
 // coordinator (app/engine/async_jobs.h), whose worker runs it and whose loop delivers the answer.
 //
-// The TLS library is a seam (TlsBackend). This build links none: make_system_tls_backend() answers null and says why.
+// The TLS library is a seam (TlsBackend): OpenSSL 3.5, the system's or, on macOS and older Linux, the pinned one built
+// from source. Where none is linked (Windows) make_system_tls_backend() answers null and says why.
 // The model OutboundCall.tla (app/outbound/models) describes one call's steps; outbound_walk binds it to this code.
 #pragma once
 
@@ -96,8 +97,13 @@ struct TlsDial {
     std::uint16_t port = 443;
     std::vector<std::string> groups;
     std::vector<std::string> ciphers;
-    std::uint64_t deadline_ms = 0;  // on the client's clock
-    std::uint64_t budget_ms = 0;    // the same deadline as a budget from the dial, for a backend with its own clock
+    // The clock every deadline of this connection is counted on. The backend keeps a copy for the stream it returns.
+    // Empty: the backend's own, and budget_ms then bounds the whole connection.
+    ClockMsFn clock;
+    std::uint64_t deadline_ms = 0;  // on `clock`
+    // How long connecting may take, `before_tls` and the handshake included. Never more than connecting: each write and
+    // read after it has the deadline it is given.
+    std::uint64_t budget_ms = 0;
     const std::atomic<bool>* cancel = nullptr;
     BeforeTls before_tls;  // empty: TLS from the first byte
 };
@@ -191,6 +197,7 @@ const char* outcome_name(Outcome outcome) noexcept;
 struct HttpsAnswer {
     Outcome outcome = Outcome::failed;
     int status = 0;
+    std::string reason;  // the status line's words ("Too Many Requests"); may be empty
     std::vector<std::pair<std::string, std::string>> headers;  // names lowercased
     std::string body;
     PqTlsSessionInfo tls;

@@ -69,6 +69,17 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
     set_tests_properties(app_jobs_drain_unit_test PROPERTIES LABELS unit TIMEOUT 30)
 
+    # What a person marks keeps a housekeeping candidate whole (v1.0.80 b8713e11d): a scripted file system and a tree
+    # in the test's own working directory, a ManualClock, no process, socket or network.
+    add_executable(app_jobs_housekeep_keep_test tests/housekeep_keep_test.cpp)
+    target_link_libraries(app_jobs_housekeep_keep_test PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_housekeep_keep_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_housekeep_keep_test PRIVATE ${jobs_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_housekeep_keep_test")
+    add_test(NAME app_jobs_housekeep_keep_test COMMAND app_jobs_housekeep_keep_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_housekeep_keep_test")
+    set_tests_properties(app_jobs_housekeep_keep_test PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(app_jobs_walk tests/jobs_walk.cpp)
     target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
     target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")

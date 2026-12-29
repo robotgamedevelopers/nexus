@@ -61,6 +61,12 @@ struct SpawnedEnginePeer {
     ci::Session core_sess{ci::Role::core};
 };
 
+void receive_engine_reply(SpawnedEnginePeer& peer, ci::Message& reply) {
+    do {
+        E2E_CHECK(peer.core_sess.recv(peer.core_conn, reply).ok());
+    } while (reply.kind == ci::MessageKind::channel && reply.channel.name == "app.pair.sync.private");
+}
+
 SpawnedEnginePeer spawn_supervised_engine(
     const std::string& engine_exe,
     const std::string& module_path,
@@ -138,7 +144,13 @@ SpawnedEnginePeer spawn_supervised_engine(
     }
 
     ci::Message rmsg{};
-    E2E_CHECK(peer.core_sess.recv(peer.core_conn, rmsg).ok());
+    bool opening = false;
+    do {
+        receive_engine_reply(peer, rmsg);
+        if (rmsg.kind != ci::MessageKind::channel || rmsg.channel.name != ci::kOpeningChannel) break;
+        opening = true;
+    } while (true);
+    E2E_CHECK(opening);
     E2E_CHECK(rmsg.kind == ci::MessageKind::ready);
     E2E_CHECK(rmsg.ready.side == ci::Side::server);
     return peer;
@@ -154,9 +166,9 @@ std::string l6_rpc(SpawnedEnginePeer& peer, std::uint64_t chan_id, const std::st
     E2E_CHECK(peer.core_sess.send(peer.core_conn, msg).ok());
 
     ci::Message reply{};
-    E2E_CHECK(peer.core_sess.recv(peer.core_conn, reply).ok());
+    receive_engine_reply(peer, reply);
     E2E_CHECK(reply.kind == ci::MessageKind::channel);
-    E2E_CHECK(reply.channel.name == "nexus.mcp");
+    E2E_CHECK(reply.channel.id == chan_id && reply.channel.name == "nexus.mcp");
     return std::string(reinterpret_cast<const char*>(reply.channel.payload.data()),
                        reply.channel.payload.size());
 }
@@ -186,6 +198,126 @@ void write_pat_roster(const std::string& state_dir) {
     {
         std::ofstream out(state_dir + "/nexus-config/ais.json", std::ios::binary);
         out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\",\"admin\":false},{\"name\":\"pat-ai-2\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
+    }
+}
+
+// Phase 6b: Unified v1 -> v2 cutover supervision guard (#1120):
+//   1. Non-dry-run cutover REFUSES DryRunServiceController (unit files & launchd/systemd never diverge)
+//   2. Non-dry-run cutover defaults to PosixSubprocessServiceController (tested against hermetic mock binary)
+void run_cutover_guard(const std::string& base_dir, const std::string& repo_root) {
+    namespace fs = std::filesystem;
+    namespace mig = nexus::app::migration;
+    const std::string cut_dir = base_dir + "/cutover-guard";
+    const std::string home_d = cut_dir + "/home";
+    const std::string srv_d = home_d + "/.nexus/server";
+    const std::string cli_d = home_d + "/.nexus/client";
+    const std::string svc_d = cut_dir + "/svc";
+    auto mk0700 = [](const std::string& d) {
+        fs::create_directories(d);
+        fs::permissions(d, fs::perms::owner_all, fs::perm_options::replace);
+    };
+    auto wr0600 = [](const std::string& f, const std::string& body, bool exec_ok = false) {
+        fs::create_directories(fs::path(f).parent_path());
+        { std::ofstream o(f, std::ios::binary | std::ios::trunc); o << body; }
+        fs::permissions(f, exec_ok ? fs::perms::owner_all : (fs::perms::owner_read | fs::perms::owner_write),
+                        fs::perm_options::replace);
+    };
+    mk0700(home_d + "/.nexus");
+    mk0700(srv_d + "/nexus-config");
+    mk0700(srv_d + "/store");
+    mk0700(srv_d + "/supervise");
+    mk0700(srv_d + "/notes");
+    mk0700(srv_d + "/sprint");
+    mk0700(cli_d);
+    mk0700(svc_d);
+    wr0600(srv_d + "/nexus-config/accounts.json", R"({"version":3,"accounts":[{"name":"emma-agy","provider":"antigravity","billing":"subscription"}]})");
+    wr0600(srv_d + "/config", "machine studio\n");
+    wr0600(srv_d + "/drivers", "driver antigravity /usr/local/bin/nexus-rpc-driver\n");
+    mig::V1StoreState vst; vst.next_session = 1;
+    const auto snap_bytes = mig::encode_v1_snapshot_file(1, mig::encode_v1_snapshot_payload(vst));
+    wr0600(srv_d + "/store/snapshot", std::string(reinterpret_cast<const char*>(snap_bytes.data()), snap_bytes.size()));
+    mig::V1NotesState vnotes; vnotes.next_id = 1; vnotes.epoch = "a1b2c3d4e5f60718";
+    wr0600(srv_d + "/notes/notes", mig::encode_v1_notes(vnotes));
+    wr0600(cli_d + "/config", "server studio.local\n");
+
+    ae::UnifiedCutoverConfig ucfg;
+    ucfg.repo_root = repo_root;
+#if defined(__APPLE__)
+    ucfg.handover.v1.host = mig::HostKind::MacOs;
+    const std::string orig_srv_u = "<plist version=\"1.0\"><dict><key>Label</key><string>com.robotgamedevelopers.nexus-server</string></dict></plist>\n";
+    const std::string orig_cli_u = "<plist version=\"1.0\"><dict><key>Label</key><string>com.robotgamedevelopers.nexus-client</string></dict></plist>\n";
+    ucfg.handover.v1.server_service_unit_path = svc_d + "/com.robotgamedevelopers.nexus-server.plist";
+    ucfg.handover.v1.macos_client_plist_path = svc_d + "/com.robotgamedevelopers.nexus-client.plist";
+    wr0600(ucfg.handover.v1.server_service_unit_path, orig_srv_u);
+    wr0600(ucfg.handover.v1.macos_client_plist_path, orig_cli_u);
+#else
+    ucfg.handover.v1.host = mig::HostKind::Linux;
+    const std::string orig_srv_u = "[Unit]\nDescription=Nexus v1\n[Service]\nExecStart=/usr/bin/true\n";
+    ucfg.handover.v1.server_service_unit_path = svc_d + "/nexus-server.service";
+    wr0600(ucfg.handover.v1.server_service_unit_path, orig_srv_u);
+#endif
+    ucfg.handover.v1.home_dir = home_d;
+    ucfg.handover.v1.v1_server_dir = srv_d;
+    ucfg.handover.v1.v1_client_dir = cli_d;
+    ucfg.handover.v2_root_dir = cut_dir + "/v2-root";
+
+    // 0. A roster the v2 server would refuse (no AI marked admin) is refused by the dry run, before anything moves:
+    const std::string ais_path = srv_d + "/nexus-config/ais.json";
+    const std::string ais_good = R"({"version":2,"ais":[{"name":"emma","admin":true,"accounts":["emma-agy"],"default":"emma-agy"}]})";
+    wr0600(ais_path, R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
+    ucfg.dry_run = true;
+    mig::HandoverReport no_admin_rep;
+    E2E_CHECK(!ae::run_unified_cutover(ucfg, no_admin_rep).ok());
+    E2E_CHECK(no_admin_rep.status.code == mig::StatusCode::Refused && !fs::exists(ucfg.handover.v2_root_dir));
+    wr0600(ais_path, ais_good);
+
+    // 1. Dry-run succeeds with zero on-disk changes:
+    ucfg.dry_run = true;
+    mig::HandoverReport dry_rep;
+    E2E_CHECK(ae::run_unified_cutover(ucfg, dry_rep).ok());
+    E2E_CHECK(dry_rep.dry_run && !fs::exists(ucfg.handover.v2_root_dir));
+
+    // 2. Live mode MUST refuse DryRunServiceController before touching unit files:
+    mig::DryRunServiceController forbidden_dry_ctrl;
+    ucfg.dry_run = false;
+    ucfg.handover.service_controller = &forbidden_dry_ctrl;
+    mig::HandoverReport refused_rep;
+    E2E_CHECK(!ae::run_unified_cutover(ucfg, refused_rep).ok());
+    E2E_CHECK(!fs::exists(ucfg.handover.v2_root_dir));
+
+    // 3. Live mode with default (nullptr) controller automatically wires PosixSubprocessServiceController:
+    const std::string svc_log = cut_dir + "/svc.log";
+    const std::string mock_ctl = cut_dir + "/mock-svc-ctl";
+    wr0600(mock_ctl, "#!/bin/sh\necho \"$*\" >> \"" + svc_log + "\"\nexit 0\n", true);
+    ucfg.handover.service_controller = nullptr;
+    ucfg.subprocess_service_cfg.launchctl_executable = mock_ctl;
+    ucfg.subprocess_service_cfg.systemctl_executable = mock_ctl;
+    ucfg.subprocess_service_cfg.launchd_domain = "gui/501";
+    mig::HandoverReport live_rep;
+    if (mig::HandoverEngine::cutover_enabled_in_build()) {
+        // The live cutover refuses until v2's boot and core are installed under <v2_root>/core.
+        const std::string l3 = ucfg.handover.v2_root_dir + "/core";
+        const std::string build_id = "0123456789abcdef";
+        mk0700(ucfg.handover.v2_root_dir);
+        wr0600(l3 + "/boot", "#!/bin/sh\nexit 0\n", true);
+        wr0600(l3 + "/cores/" + build_id + "/core", "#!/bin/sh\nexit 0\n", true);
+        wr0600(l3 + "/current", build_id + "\n");
+        ucfg.handover.v2_boot_executable = l3 + "/boot";
+        const auto live = ae::run_unified_cutover(ucfg, live_rep);
+        if (!live.ok()) std::fprintf(stderr, "live cutover: %s\n", live.what.c_str());
+        E2E_CHECK(live.ok());
+        E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
+        E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
+        E2E_CHECK(live_rep.v1_byte_identical);
+        E2E_CHECK(fs::exists(svc_log));
+        E2E_CHECK(ae::run_unified_rollback(ucfg, "rehearsal-complete").ok());
+    } else {
+        // Not configured with NEXUS_ENABLE_CUTOVER: the live cutover refuses before any unit or file is touched.
+        E2E_CHECK(!ae::run_unified_cutover(ucfg, live_rep).ok());
+        E2E_CHECK(live_rep.status.code == mig::StatusCode::Refused);
+        E2E_CHECK(live_rep.status.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos);
+        E2E_CHECK(!fs::exists(ucfg.handover.v2_root_dir));
+        E2E_CHECK(!fs::exists(svc_log));
     }
 }
 
@@ -252,7 +384,7 @@ void run_whole_stack_3tier_e2e(
         hb.heartbeat.round = 7;
         E2E_CHECK(eng1.core_sess.send(eng1.core_conn, hb).ok());
         ci::Message hbr{};
-        E2E_CHECK(eng1.core_sess.recv(eng1.core_conn, hbr).ok());
+        receive_engine_reply(eng1, hbr);
         E2E_CHECK(hbr.kind == ci::MessageKind::heartbeat && hbr.heartbeat.round == 7);
     }
     std::printf("[PASS] Phase 1: Kernel L1/L2/L3 boot + L5 held descriptor lent + L7/L6 nexus-engine ready\n");
@@ -441,7 +573,7 @@ void run_whole_stack_3tier_e2e(
         ping.channel.payload.assign(body.begin(), body.end());
         E2E_CHECK(eng1.core_sess.send(eng1.core_conn, ping).ok());
         ci::Message pong{};
-        E2E_CHECK(eng1.core_sess.recv(eng1.core_conn, pong).ok());
+        receive_engine_reply(eng1, pong);
         E2E_CHECK(pong.kind == ci::MessageKind::channel && pong.channel.name == "echo");
     }
     E2E_CHECK(eng1.proc.kill_group().ok());
@@ -514,7 +646,7 @@ void run_whole_stack_3tier_e2e(
         drain_msg.channel.name = "nexus.runtime.drain";
         E2E_CHECK(eng2.core_sess.send(eng2.core_conn, drain_msg).ok());
         ci::Message ho_reply{};
-        E2E_CHECK(eng2.core_sess.recv(eng2.core_conn, ho_reply).ok());
+        receive_engine_reply(eng2, ho_reply);
         E2E_CHECK(ho_reply.kind == ci::MessageKind::handover);
     }
     eng2.core_conn.reset();
@@ -687,114 +819,7 @@ void run_whole_stack_3tier_e2e(
         E2E_CHECK(denied_out.find(R"("ok":false)") != std::string::npos);
         granted_eng.close();
     }
-    // Phase 6b: Unified v1 -> v2 cutover supervision guard (#1120):
-    //   1. Non-dry-run cutover REFUSES DryRunServiceController (unit files & launchd/systemd never diverge)
-    //   2. Non-dry-run cutover defaults to PosixSubprocessServiceController (tested against hermetic mock binary)
-    {
-        namespace mig = nexus::app::migration;
-        const std::string cut_dir = base_dir + "/cutover-guard";
-        const std::string home_d = cut_dir + "/home";
-        const std::string srv_d = home_d + "/.nexus/server";
-        const std::string cli_d = home_d + "/.nexus/client";
-        const std::string svc_d = cut_dir + "/svc";
-        auto mk0700 = [](const std::string& d) {
-            fs::create_directories(d);
-            fs::permissions(d, fs::perms::owner_all, fs::perm_options::replace);
-        };
-        auto wr0600 = [](const std::string& f, const std::string& body, bool exec_ok = false) {
-            fs::create_directories(fs::path(f).parent_path());
-            { std::ofstream o(f, std::ios::binary | std::ios::trunc); o << body; }
-            fs::permissions(f, exec_ok ? fs::perms::owner_all : (fs::perms::owner_read | fs::perms::owner_write),
-                            fs::perm_options::replace);
-        };
-        mk0700(home_d + "/.nexus");
-        mk0700(srv_d + "/nexus-config");
-        mk0700(srv_d + "/store");
-        mk0700(srv_d + "/supervise");
-        mk0700(srv_d + "/notes");
-        mk0700(srv_d + "/sprint");
-        mk0700(cli_d);
-        mk0700(svc_d);
-        wr0600(srv_d + "/nexus-config/accounts.json", R"({"version":3,"accounts":[{"name":"emma-agy","provider":"antigravity","billing":"subscription"}]})");
-        wr0600(srv_d + "/config", "machine studio\n");
-        wr0600(srv_d + "/drivers", "driver antigravity /usr/local/bin/nexus-rpc-driver\n");
-        mig::V1StoreState vst; vst.next_session = 1;
-        const auto snap_bytes = mig::encode_v1_snapshot_file(1, mig::encode_v1_snapshot_payload(vst));
-        wr0600(srv_d + "/store/snapshot", std::string(reinterpret_cast<const char*>(snap_bytes.data()), snap_bytes.size()));
-        mig::V1NotesState vnotes; vnotes.next_id = 1; vnotes.epoch = "a1b2c3d4e5f60718";
-        wr0600(srv_d + "/notes/notes", mig::encode_v1_notes(vnotes));
-        wr0600(cli_d + "/config", "server studio.local\n");
-
-        ae::UnifiedCutoverConfig ucfg;
-        ucfg.repo_root = repo_root;
-#if defined(__APPLE__)
-        ucfg.handover.v1.host = mig::HostKind::MacOs;
-        const std::string orig_srv_u = "<plist version=\"1.0\"><dict><key>Label</key><string>com.robotgamedevelopers.nexus-server</string></dict></plist>\n";
-        const std::string orig_cli_u = "<plist version=\"1.0\"><dict><key>Label</key><string>com.robotgamedevelopers.nexus-client</string></dict></plist>\n";
-        ucfg.handover.v1.server_service_unit_path = svc_d + "/com.robotgamedevelopers.nexus-server.plist";
-        ucfg.handover.v1.macos_client_plist_path = svc_d + "/com.robotgamedevelopers.nexus-client.plist";
-        wr0600(ucfg.handover.v1.server_service_unit_path, orig_srv_u);
-        wr0600(ucfg.handover.v1.macos_client_plist_path, orig_cli_u);
-#else
-        ucfg.handover.v1.host = mig::HostKind::Linux;
-        const std::string orig_srv_u = "[Unit]\nDescription=Nexus v1\n[Service]\nExecStart=/usr/bin/true\n";
-        ucfg.handover.v1.server_service_unit_path = svc_d + "/nexus-server.service";
-        wr0600(ucfg.handover.v1.server_service_unit_path, orig_srv_u);
-#endif
-        ucfg.handover.v1.home_dir = home_d;
-        ucfg.handover.v1.v1_server_dir = srv_d;
-        ucfg.handover.v1.v1_client_dir = cli_d;
-        ucfg.handover.v2_root_dir = cut_dir + "/v2-root";
-
-        // 0. A roster the v2 server would refuse (no AI marked admin) is refused by the dry run, before anything moves:
-        const std::string ais_path = srv_d + "/nexus-config/ais.json";
-        const std::string ais_good = R"({"version":2,"ais":[{"name":"emma","admin":true,"accounts":["emma-agy"],"default":"emma-agy"}]})";
-        wr0600(ais_path, R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
-        ucfg.dry_run = true;
-        mig::HandoverReport no_admin_rep;
-        E2E_CHECK(!ae::run_unified_cutover(ucfg, no_admin_rep).ok());
-        E2E_CHECK(no_admin_rep.status.code == mig::StatusCode::Refused && !fs::exists(ucfg.handover.v2_root_dir));
-        wr0600(ais_path, ais_good);
-
-        // 1. Dry-run succeeds with zero on-disk changes:
-        ucfg.dry_run = true;
-        mig::HandoverReport dry_rep;
-        E2E_CHECK(ae::run_unified_cutover(ucfg, dry_rep).ok());
-        E2E_CHECK(dry_rep.dry_run && !fs::exists(ucfg.handover.v2_root_dir));
-
-        // 2. Live mode MUST refuse DryRunServiceController before touching unit files:
-        mig::DryRunServiceController forbidden_dry_ctrl;
-        ucfg.dry_run = false;
-        ucfg.handover.service_controller = &forbidden_dry_ctrl;
-        mig::HandoverReport refused_rep;
-        E2E_CHECK(!ae::run_unified_cutover(ucfg, refused_rep).ok());
-        E2E_CHECK(!fs::exists(ucfg.handover.v2_root_dir));
-
-        // 3. Live mode with default (nullptr) controller automatically wires PosixSubprocessServiceController:
-        const std::string svc_log = cut_dir + "/svc.log";
-        const std::string mock_ctl = cut_dir + "/mock-svc-ctl";
-        wr0600(mock_ctl, "#!/bin/sh\necho \"$*\" >> \"" + svc_log + "\"\nexit 0\n", true);
-        ucfg.handover.service_controller = nullptr;
-        ucfg.subprocess_service_cfg.launchctl_executable = mock_ctl;
-        ucfg.subprocess_service_cfg.systemctl_executable = mock_ctl;
-        ucfg.subprocess_service_cfg.launchd_domain = "gui/501";
-        mig::HandoverReport live_rep;
-        if (mig::HandoverEngine::cutover_enabled_in_build()) {
-            E2E_CHECK(ae::run_unified_cutover(ucfg, live_rep).ok());
-            E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
-            E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
-            E2E_CHECK(live_rep.v1_byte_identical);
-            E2E_CHECK(fs::exists(svc_log));
-            E2E_CHECK(ae::run_unified_rollback(ucfg, "rehearsal-complete").ok());
-        } else {
-            // Not configured with NEXUS_ENABLE_CUTOVER: the live cutover refuses before any unit or file is touched.
-            E2E_CHECK(!ae::run_unified_cutover(ucfg, live_rep).ok());
-            E2E_CHECK(live_rep.status.code == mig::StatusCode::Refused);
-            E2E_CHECK(live_rep.status.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos);
-            E2E_CHECK(!fs::exists(ucfg.handover.v2_root_dir));
-            E2E_CHECK(!fs::exists(svc_log));
-        }
-    }
+    run_cutover_guard(base_dir, repo_root);
     std::printf("[PASS] Phase 6: Day-1 nova-tools & nova-sprint host CLI bridge + PosixSubprocessServiceController cutover guard verified\n");
 
     fs::remove_all(base_dir);
@@ -804,6 +829,18 @@ void run_whole_stack_3tier_e2e(
 }  // namespace
 
 int main() {
+#if defined(NEXUS_E2E_LIVE_CUTOVER)
+    namespace fs = std::filesystem;
+    // v2_live_cutover_test: this file linked with the live cutover built in, running that phase alone.
+    E2E_CHECK(nexus::app::migration::HandoverEngine::cutover_enabled_in_build());
+    const std::string cutover_dir = (fs::current_path() / "live-cutover").string();
+    fs::remove_all(cutover_dir);
+    fs::create_directories(cutover_dir);
+    run_cutover_guard(cutover_dir, NEXUS_E2E_REPO_ROOT);
+    fs::remove_all(cutover_dir);
+    std::printf("LIVE CUTOVER AND ROLLBACK THROUGH THE ENGINE PASSED\n");
+    return 0;
+#endif
     run_whole_stack_3tier_e2e(NEXUS_E2E_ENGINE_BIN, NEXUS_E2E_APP_MODULE, NEXUS_E2E_REPO_ROOT);
     std::printf("ALL 31 LAYERS (KERNEL L1-L9 + ENGINE A1-A13 + GAME S1-S9) WHOLE-STACK E2E PASSED\n");
     return 0;

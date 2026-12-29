@@ -124,9 +124,25 @@ void test_other_errors_are_refused_at_once() {
     CHECK(g_set_calls == 1 && g_group_of_calls == 0);
 }
 
+// A driver's exit is collected only after its group was killed. Catches one that exits between the look and the wait
+// being collected with no signal sent, so that what it left in its group runs on.
+void test_exit_collected_only_after_the_group_is_killed() {
+    std::vector<char> did;
+    const auto step = [&](ChildLook seen, bool collects) {
+        did.clear();
+        return collect_exited_leader([&] { did.push_back('l'); return seen; }, [&] { did.push_back('k'); },
+                                     [&] { did.push_back('c'); return collects; });
+    };
+    CHECK(!step(ChildLook::Running, true) && did == std::vector<char>{'l'});  // it could be collected by now: not yet
+    CHECK(step(ChildLook::Exited, true) && did == (std::vector<char>{'l', 'k', 'c'}));
+    CHECK(!step(ChildLook::Exited, false) && did == (std::vector<char>{'l', 'k', 'c'}));
+    CHECK(step(ChildLook::NotOurs, false) && did == std::vector<char>{'l'});  // no signal to a number not held
+}
+
 } // namespace
 
 int main() {
+    test_exit_collected_only_after_the_group_is_killed();
     test_parent_sets_the_group();
     test_interrupted_call_is_asked_again();
     test_child_already_grouped_before_exec_or_exit();

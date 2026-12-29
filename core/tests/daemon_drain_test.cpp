@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "boot/boot.h"
+#include "interface/interface.h"
 #include "rescue/rescue.h"
 #include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
@@ -225,8 +226,9 @@ void case_withdrawn() {
     need(rig.serving_a() && fs::exists(rig.root + "/swap.inflight"), "the claim stands while the server waits");
 
     // The server withdraws its drain: the swap is deferred, once.
-    rig.peer.refusal = "drain withdrawn: work was still running when its deadline passed (alpha (an open turn)), so "
-                       "this build serves on; nothing was cut";
+    rig.peer.refusal = std::string(interface::kDrainWithdrawn) +
+                       ": work was still running when its deadline passed (alpha (an open turn)), so this build serves "
+                       "on; nothing was cut";
     rig.run_for(daemon, 2000);
     const int at_withdrawal = rig.peer.drains;
     expect_v1(rig.queue_empty());

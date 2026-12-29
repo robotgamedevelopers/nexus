@@ -1,11 +1,14 @@
 #include "app/engine/window_facts_reader.h"
 
+#include "app/engine/window_secrets.h"
+
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/reply_image_id.h"
 #include "core/window/clipboard_shortcut.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <thread>
 #include <utility>
 
@@ -17,29 +20,6 @@ void WindowFactsReader::set_source(const sync::WindowSync* sync, window::WindowS
     const auto* next = locked ? nullptr : sync;
     if (next != sync_) transcripts_.clear();
     sync_ = next;
-}
-
-namespace {
-
-// Whether a transcript's sealed entries are the ones it had: a reply that grows moves its head and adds a piece of text,
-// and no entry record.
-bool same_sealed(const sync::TranscriptHead& was, const sync::TranscriptHead& now) {
-    return was.sealed_count == now.sealed_count && was.entries_rev == now.entries_rev && was.view == now.view;
-}
-
-}  // namespace
-
-// The unsealed tail alone, in place of the one held: what a chunk of a growing reply costs is its own text, not the
-// conversation's.
-bool WindowFactsReader::read_tail(const sync::TranscriptHead& head, Decoded& held) const {
-    std::string growth;
-    if (head.growth_pieces != 0 && (head.tail.empty() || !sync::read_transcript_growth(*sync_, head, growth))) return false;
-    held.entries.resize(held.sealed);
-    held.entries.insert(held.entries.end(), head.tail.begin(), head.tail.end());
-    if (head.growth_pieces != 0) held.entries.back().text = std::move(growth);
-    held.open_turn_id = head.open_turn_id;
-    held.head = head;
-    return true;
 }
 
 std::uint64_t WindowFactsReader::version(std::string_view kind, std::string_view key) const {
@@ -59,47 +39,34 @@ bool WindowFactsReader::record(std::string_view kind, std::string_view key, cons
 
 std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t session_id) const {
     if (sync_ == nullptr || session_id == 0) return std::nullopt;
-    const std::string key = std::to_string(session_id);
-    const std::uint64_t version = sync_->record_version(sync::kKindSessionTranscript, key);
-    if (version == 0) {
-        transcripts_.erase(session_id);
-        return std::nullopt;
+    auto& held = transcripts_[session_id];
+    sync::TranscriptFollower::Change change;
+    switch (held.follower.look(*sync_, session_id, change)) {
+    case sync::TranscriptFollower::Seen::None: transcripts_.erase(session_id); return std::nullopt;
+    case sync::TranscriptFollower::Seen::Unread: return std::nullopt;
+    case sync::TranscriptFollower::Seen::Same: break;
+    case sync::TranscriptFollower::Seen::Changed: {
+        auto& entries = held.entries;
+        entries.resize(change.whole ? 0 : held.sealed);
+        const bool sealed = change.whole || !change.older.empty() || !change.newer.empty();
+        const auto add = [&](auto at, auto& from) {
+            entries.insert(at, std::make_move_iterator(from.begin()), std::make_move_iterator(from.end()));
+        };
+        add(entries.end(), change.newer);
+        if (!change.older.empty()) add(entries.begin(), change.older);
+        held.sealed = entries.size();
+        add(entries.end(), change.tail);
+        held.open_turn_id = change.open_turn_id;
+        if (sealed) held.sealed_revision = ++whole_reads_;
+        held.revision = ++reads_;
+        break;
     }
-    // Older entries that come on request change no head: where the window starts is part of what was read.
-    const std::uint64_t first = sync_->history_first(session_id), snapshots = sync_->snapshots_applied();
-    auto held = transcripts_.find(session_id);
-    if (held == transcripts_.end() || held->second.version != version || held->second.first != first ||
-        held->second.snapshots != snapshots) {
-        const auto record = sync_->get(sync::kKindSessionTranscript, key);
-        if (!record) return std::nullopt;
-        sync::TranscriptHead head;
-        const bool kept = held != transcripts_.end() && held->second.head && held->second.first == first &&
-                          held->second.snapshots == snapshots &&
-                          sync::decode_transcript_head(store::ByteSpan(record->value.data(), record->value.size()), head) &&
-                          same_sealed(*held->second.head, head) && read_tail(head, held->second);
-        if (!kept) {
-            Decoded next;
-            next.sealed_revision = ++whole_reads_;
-            if (!sync::read_replicated_session_transcript(*sync_, session_id, next.open_turn_id, next.entries)) {
-                return std::nullopt;
-            }
-            if (sync::decode_transcript_head(store::ByteSpan(record->value.data(), record->value.size()), head) &&
-                next.entries.size() >= head.tail.size()) {
-                next.sealed = next.entries.size() - head.tail.size();
-                next.head = head;
-            }
-            held = transcripts_.insert_or_assign(session_id, std::move(next)).first;
-        }
-        held->second.version = version;
-        held->second.first = first;
-        held->second.snapshots = snapshots;
-        held->second.revision = ++reads_;
     }
     TranscriptFacts out;
-    out.revision = held->second.revision;
-    out.open_turn_id = held->second.open_turn_id;
-    out.sealed_revision = held->second.sealed_revision;
-    out.entries = &held->second.entries;
+    out.revision = held.revision;
+    out.open_turn_id = held.open_turn_id;
+    out.sealed_revision = held.sealed_revision;
+    out.entries = &held.entries;
     return out;
 }
 
@@ -170,6 +137,10 @@ const window::SentPicture* WindowFactsReader::sent_picture(std::uint64_t session
 
 std::string_view WindowFactsReader::sent_message(std::uint64_t session_id, const std::string& text) const {
     return shell_ != nullptr ? shell_->sent_pictures().shown(session_id, text) : std::string_view(text);
+}
+
+std::string_view WindowFactsReader::vault_text() const {
+    return shell_ == nullptr || secrets_ == nullptr || !shell_->vault_card_open() ? std::string_view() : secrets_->vault_value();
 }
 
 std::string_view WindowFactsReader::secret_text() const {

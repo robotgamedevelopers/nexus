@@ -173,6 +173,30 @@ void run(const std::string& repo_root) {
                     },
                     [] {}, {}};
     const Part prompt{"the prompt", KeyHolder::Prompt, true, [&] { front(alpha); }, [] {}, draft};
+    // Letters past ASCII, as a Mac sends them: a key of its own, one with Option held, and one after a dead key, whose mark
+    // is a composition first. The code of such a key says nothing; its text is what is typed.
+    {
+        prompt.open();
+        require(holder() == KeyHolder::Prompt, "the prompt has the keys");
+        send(ci::InputKind::key_down, 0xE9);
+        text("\xc3\xa9");
+        send(ci::InputKind::key_up, 0xE9);
+        send(ci::InputKind::key_down, 's', ci::mod::alt);
+        text("\xc3\x9f");
+        send(ci::InputKind::key_up, 's', ci::mod::alt);
+        ci::Input mark;
+        mark.kind = ci::InputKind::text;
+        mark.composing = true;
+        mark.text = "\xc2\xa8";
+        mark.key_sym = mark.selection_start = 2;
+        window.route_input(mark);
+        text("\xc3\xbc");
+        send(ci::InputKind::key_up, 'u');
+        draw(2);
+        require(draft() == "\xc3\xa9\xc3\x9f\xc3\xbc", ("the letters are in the prompt: " + draft()).c_str());
+        shell.draft_for_session(alpha.session_id) = {};
+        draw(2);
+    }
     const Part find{"the find bar", KeyHolder::FindBar, true,
                     [&] {
                         front(alpha);

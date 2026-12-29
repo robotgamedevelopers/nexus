@@ -16,6 +16,12 @@ def opening_prompt(layer = {}):
 def new_session_failed(why):
     return "Could not make a session: " + why
 
+def new_page_given_back(end):
+    """What was entered on a new session's page, held where the person is now: the page was left, closed or refused before
+    its session was made."""
+    how = {"left": "Left the new session before it was made", "closed": "Closed the new session before it was made"}
+    return how.get(end, "The new session was not made") + ": what you entered is held, unsent."
+
 def test_opening_prompt():
     if opening_prompt() != "Let's begin" or opening_prompt({"theme_mode": "none"}) != "Let's begin":
         fail("the stock opening")
@@ -27,6 +33,11 @@ def import_fix_words(code):
     if code == "roster_files_pair":
         return "both roster files must be there together, or neither"
     return code
+
+def import_cut_words(n):
+    """What stands first in a tab whose oldest entries the import of v1 left behind (app/migration/importer_sessions.cpp)."""
+    return ("The first " + n + " entries of this conversation were left in nexus v1's store: it is longer than one " +
+            "conversation can be here.")
 
 def login_seed_failed_notice(failed):
     if not failed:
@@ -47,6 +58,8 @@ def test_migration_notices():
         fail("unexpected roster_files_pair words")
     if import_fix_words("custom") != "custom":
         fail("unexpected fallback fix words")
+    if not import_cut_words("12").startswith("The first 12 entries of this conversation"):
+        fail("unexpected words for a conversation that was cut")
     if login_seed_failed_notice([]) != "":
         fail("empty failed list should produce empty notice")
     one = login_seed_failed_notice([{"account": "codex-shared", "provider": "codex", "ai": "aurora"}])

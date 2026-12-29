@@ -155,6 +155,10 @@ def test_close():
         fail("the selected terminal closes, and its neighbour is selected")
     if close(_TEST, {"terminal_undo_close_seconds": 0})[1]["keep_seconds"] != 0:
         fail("the layer says how long a shell is kept")
+    first = dict(_TEST)
+    first["tabs"] = {"tabs": _TEST["tabs"]["tabs"], "selected": "7"}
+    if close(first)[0] != {"do": "select_tab", "id": "8"}:
+        fail("the first terminal gives way to the one on its right")
     alone = dict(_TEST)
     alone["tabs"] = {"tabs": _TEST["tabs"]["tabs"][:2], "selected": "7"}
     alone["terminal"] = {"served": True, "before": "1", "tabs": _TEST["terminal"]["tabs"]}

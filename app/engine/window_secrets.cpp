@@ -68,6 +68,7 @@ void WindowSecrets::took_state() {
     seen_ = link_.revision();
     opener_.setToken(token());
     if (!link_.linked()) {
+        close_vault();
         prompt_.lost();
         opener_.lost();
         close_gate();
@@ -99,6 +100,7 @@ void WindowSecrets::lock() {
     locked_ = true;
     opener_.hidden();
     prompt_.type({});
+    close_vault();
     ++revision_;
 }
 
@@ -159,6 +161,105 @@ std::optional<WindowSecrets::Ask> WindowSecrets::ask() const {
     a.why = r->why;
     a.own = r->own;
     return a;
+}
+
+bool WindowSecrets::vault_in_front() const {
+    if (locked_ || !link_.linked() || !env_.active || !env_.active_ai) return false;
+    const auto [session, account] = env_.active();
+    return session != 0 && session == vault_.session && account == vault_.account && env_.active_ai() == vault_.ai;
+}
+
+bool WindowSecrets::open_vault(std::string_view action, const std::string& name) {
+    const bool sets = action == "set", names = action == "names";
+    if (locked_ || !link_.linked() || !env_.active || !env_.active_ai || (!sets && !names && action != "show")) return false;
+    if (names != name.empty() || (!names && !signin::isVaultSecretName(name))) return false;
+    const auto [session, account] = env_.active();
+    const std::string ai = env_.active_ai();
+    if (session == 0 || account.empty() || ai.empty()) return false;
+    close_vault();
+    vault_.id = ++vaults_;
+    vault_.session = session;
+    vault_.account = account;
+    vault_.ai = ai;
+    vault_.name = name;
+    if (sets) {
+        vault_.page = VaultPage::Write;
+        vault_.why = "vault_enter_value";
+    } else {
+        vault_.page = VaultPage::Waiting;   // with no words: what it confirms is the person's own Return
+        ask_vault(names ? PrivateActionKind::VaultNames : PrivateActionKind::VaultShow);
+    }
+    return true;
+}
+
+void WindowSecrets::close_vault() {
+    if (vault_action_ != 0) link_.forget(vault_action_);
+    vault_action_ = 0;
+    vault_value_.clear();
+    vault_ = {};
+}
+
+void WindowSecrets::ask_vault(PrivateActionKind kind, SecretValue value) {
+    PrivateAction a;
+    a.kind = kind;
+    a.session = vault_.session;
+    a.account = vault_.account;
+    a.ai = vault_.ai;
+    a.name = vault_.name;
+    a.secret = std::move(value);
+    vault_action_ = link_.send(std::move(a));
+}
+
+bool WindowSecrets::point_vault(const std::string& name) {
+    if (std::find(vault_.names.begin(), vault_.names.end(), name) == vault_.names.end()) return false;
+    vault_.lit = name;
+    return true;
+}
+
+bool WindowSecrets::save_vault(SecretValue value) {
+    if (vault_.page != VaultPage::Write || !vault_in_front()) return false;
+    SecretValue bare = trimmed(value);
+    if (bare.empty()) return false;
+    // A bearer key copied from a page may bring blanks with it (v1 LinkSecrets::submit).
+    constexpr std::string_view kKey = "API_KEY", kEnd = "_API_KEY";
+    const std::string& name = vault_.name;
+    const bool key = name == kKey || (name.size() > kEnd.size() && name.compare(name.size() - kEnd.size(), kEnd.size(), kEnd) == 0);
+    vault_.page = VaultPage::Saving;
+    vault_.why.clear();
+    ask_vault(PrivateActionKind::VaultSet, key ? std::move(bare) : std::move(value));
+    return true;
+}
+
+void WindowSecrets::settle_vault() {
+    if (vault_.page == VaultPage::None) return;
+    if (!vault_in_front()) return close_vault();
+    if (vault_action_ == 0) return;
+    SecretValue reply;
+    const auto said = link_.take_answer(vault_action_, &reply);
+    if (!said) return;
+    vault_action_ = 0;
+    if (vault_.page == VaultPage::Saving) {
+        if (said->empty()) return close_vault();    // saved: the card goes, and nothing more is said
+        vault_.page = VaultPage::Write;
+        vault_.why = "vault_save_failed";
+        return;
+    }
+    if (!said->empty()) {
+        vault_.page = VaultPage::Message;
+        vault_.why = "vault_failed";
+    } else if (!vault_.name.empty()) {
+        vault_value_ = std::move(reply);
+        vault_.page = VaultPage::Read;
+    } else {
+        std::string_view lines = reply.bytes();
+        for (std::size_t end = lines.find('\n'); end != std::string_view::npos; end = lines.find('\n')) {
+            vault_.names.emplace_back(lines.substr(0, end));
+            lines.remove_prefix(end + 1);
+        }
+        vault_.page = VaultPage::Names;
+        if (vault_.names.empty()) vault_.why = "vault_empty";
+        else vault_.lit = vault_.names.front();
+    }
 }
 
 std::uint64_t WindowSecrets::send(PrivateActionKind kind, std::uint64_t request, SecretValue value) {
@@ -421,6 +522,7 @@ void WindowSecrets::tick() {
                                [&](const auto& claim) { return claim.second == session; });
         });
     }
+    settle_vault();
     std::string facts = facts_json();
     if (facts != last_facts_) {
         last_facts_ = std::move(facts);
@@ -456,7 +558,18 @@ std::string WindowSecrets::facts_json() const {
         first = false;
         out += "\"" + std::to_string(session) + "\":" + notice.text;
     }
-    return out + "}}";
+    out += "},\"vault\":";
+    if (vault_.page == VaultPage::None) return out + "null}";
+    constexpr const char* kPages[] = {"", "waiting", "saving", "names", "read", "write", "message"};
+    out += "{" + field("page", kPages[static_cast<std::size_t>(vault_.page)]) + "," + field("account", vault_.account) + "," +
+           field("name", vault_.name) + "," + field("why", vault_.why) + "," + field("lit", vault_.lit) + ",\"names\":[";
+    first = true;
+    for (const auto& name : vault_.names) {
+        if (!first) out += ",";
+        first = false;
+        out += jl::json_escape(name);
+    }
+    return out + "]}}";
 }
 
 }  // namespace nexus::app::engine

@@ -19,6 +19,13 @@ set(app_drivers_limits_credits_cases
     reset_lifts_hold_bubble_stays
     kept_wake_goes_at_reset
     held_peer_goes_after_reset
+    person_prompt_goes_past_held_wake
+    limit_wake_owed_only_with_a_reset
+    person_prompt_drops_the_limit_go_on
+    held_peer_steer_waits_for_reset
+    account_switch_lifts_hold
+    same_reset_wakes_once
+    limit_without_turn_owes_no_go_on
     no_reset_peer_is_the_check
     no_reset_wake_is_the_check
     no_reset_person_prompt_goes
@@ -43,22 +50,7 @@ endforeach()
 
 # case, then why v2 does not meet v1 there today (file and line on v2 at the head these tests were written on). A
 # reason holds no semicolon: CMake would cut the entry there.
-set(app_drivers_limits_credits_expected_fail
-    "held_person_prompt_goes|a usage limit sets driver_down (sessions.cpp:2330) and the person's prompt to a down driver runs the admin start's checks, which refuse while out (sessions.cpp:1605-1626, credits.cpp:186-188)"
-    "reset_kept_by_check_without_time|the person's check prompt is refused while out, as in held_person_prompt_goes"
-    "reset_lifts_hold_bubble_stays|the reset passing clears the out itself (credits.cpp:150-162 calls answered()), where v1 keeps it until a turn answers"
-    "kept_wake_goes_at_reset|at the reset a turn of nexus's own words opens (sessions.cpp:2741-2744) and the kept wake waits behind it"
-    "no_reset_peer_is_the_check|a usage limit sets driver_down (sessions.cpp:2330), so the bus refuses the driver (engine.cpp:86) and the queue never drains while out (sessions.cpp:1509)"
-    "no_reset_wake_is_the_check|a usage limit sets driver_down (sessions.cpp:2330), so a wake only waits in the queue (sessions.cpp:2378-2400)"
-    "no_reset_person_prompt_goes|the person's prompt to a down driver is refused while out, reset time or not (sessions.cpp:1605-1626, credits.cpp:186-188)"
-    "quota_reading_never_lifts_out|a quota row under 100% clears the account's out (sessions.cpp:2265-2277)"
-    "codex_snapshot_with_credits_never_lifts_out|a quota row under 100% clears the account's out (sessions.cpp:2265-2277), and a row with credits beyond marks fallback credits that clear it too"
-    "quota_at_100_is_not_out|a quota row at 100% marks the session out (sessions.cpp:2279-2286)"
-    "codex_snapshot_one_window_out_stays_out|each Codex window is its own quota row (adapters.cpp:3505-3519) and a row under 100% clears the out (sessions.cpp:2265-2277)"
-    "limit_with_fallback_is_out|with fallback credits a usage limit marks nothing (sessions.cpp:2321-2331) and the hold reads the fallback (credits.cpp:130-147)"
-    "down_out_fallback_person_prompt_goes|the person's prompt to a down driver runs the admin start's checks, which refuse while out with or without fallback (sessions.cpp:1617, credits.cpp:186-188)"
-    "codex_limit_reset_from_snapshot|Codex's usage limit carries no reset time, and the rate-limit windows read before it are not kept (adapters.cpp:139-153)"
-    "claude_rejected_event_alone_is_no_limit|a rejected rate_limit_event is a usage limit at once (adapters.cpp:2463-2474), not only when the turn then fails")
+set(app_drivers_limits_credits_expected_fail)
 
 foreach(entry IN LISTS app_drivers_limits_credits_expected_fail)
     string(FIND "${entry}" "|" bar)

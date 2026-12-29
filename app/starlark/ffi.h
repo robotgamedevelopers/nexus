@@ -44,10 +44,17 @@ typedef void (*NexusA13BytesSinkFn)(
     const uint8_t* ptr,
     size_t len);
 
+// The evaluating thread's CPU time and the wall clock, in microseconds from any fixed start. A null read is the machine's.
+typedef struct NexusA13EvalClock {
+    void* clock_ctx;
+    void (*read)(void* clock_ctx, uint64_t* cpu_us, uint64_t* wall_us);
+} NexusA13EvalClock;
+
 typedef struct NexusA13HostCallbacks {
     void* host_ctx;
     NexusA13HostInvokeFn host_invoke;
     NexusA13TestResetFn test_reset;
+    NexusA13EvalClock clock;
 } NexusA13HostCallbacks;
 
 typedef struct NexusA13OwnedStr {

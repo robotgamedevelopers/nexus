@@ -380,20 +380,39 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
     return !es.signaled && es.code == 0;
 }
 
+// The tree's newest time and size, and whether a keep mark is anywhere in it (`keep`; any owner, any type: a mark is
+// never missed for being someone else's). As v1.0.80's sumTreeAt (src/server/housekeeping_posix.cpp:177,
+// docs/housekeeping.md, "What a person marks"), and stricter: any part of the tree the search cannot examine counts as
+// holding a mark, because erase opens such a part up (fchmod) and empties it, so a mark it could not see would go.
+// That is a directory that cannot be opened or listed (any error but ENOENT, which is a part already gone), an entry
+// that cannot be examined (a 0400 directory lists its names but fstatat fails in it), a read error part way through a
+// listing, and a subdirectory owned by another user or on another device (never entered). Links are not followed.
+// There is no time or depth bound: the caller runs it off the engine's loop.
 void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid_t uid,
-                 std::int64_t& newest, std::int64_t& bytes) {
+                 std::int64_t& newest, std::int64_t& bytes, bool& keep) {
     bytes += static_cast<std::int64_t>(root_st.st_blocks) * 512;
     DIR* d = ::fdopendir(raw_fd);
-    if (!d) { ::close(raw_fd); return; }
+    if (!d) { ::close(raw_fd); keep = true; return; }
     const int d_fd = ::dirfd(d);
     std::vector<std::string> subdirs;
-    while (dirent* e = ::readdir(d)) {
+    for (;;) {
+        errno = 0;
+        dirent* e = ::readdir(d);
+        if (e == nullptr) {
+            if (errno != 0) keep = true;  // the listing ended on an error, not at its end
+            break;
+        }
         if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        if (std::strcmp(e->d_name, kKeepMark) == 0) keep = true;
         struct stat st{};
-        if (::fstatat(d_fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || st.st_uid != uid) continue;
+        if (::fstatat(d_fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno != ENOENT) keep = true;
+            continue;
+        }
         if (S_ISDIR(st.st_mode)) {
-            if (st.st_dev == expected_dev) subdirs.emplace_back(e->d_name);
-        } else if (!S_ISLNK(st.st_mode)) {
+            if (st.st_uid != uid || st.st_dev != expected_dev) keep = true;  // could not be searched
+            else subdirs.emplace_back(e->d_name);
+        } else if (st.st_uid == uid && !S_ISLNK(st.st_mode)) {
             newest = std::max<std::int64_t>(newest, st.st_mtime);
             bytes += static_cast<std::int64_t>(st.st_blocks) * 512;
         }
@@ -401,8 +420,15 @@ void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid
     for (const std::string& sub : subdirs) {
         struct stat st{};
         ScopedFd child(::openat(d_fd, sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        if (!child || ::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid || st.st_dev != expected_dev) continue;
-        sum_tree_at(child.release(), st, expected_dev, uid, newest, bytes);
+        if (!child) {
+            if (errno != ENOENT) keep = true;
+            continue;
+        }
+        if (::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid || st.st_dev != expected_dev) {
+            keep = true;  // it changed between the listing and the open
+            continue;
+        }
+        sum_tree_at(child.release(), st, expected_dev, uid, newest, bytes, keep);
     }
     ::closedir(d);
 }
@@ -525,9 +551,11 @@ public:
             const int dup_fd = ::fcntl(target_fd.fd, F_DUPFD_CLOEXEC, 0);
             if (dup_fd >= 0) {
                 std::int64_t newest = 0, bytes = 0;
-                sum_tree_at(dup_fd, st, st.st_dev, uid_, newest, bytes);
+                bool keep = false;
+                sum_tree_at(dup_fd, st, st.st_dev, uid_, newest, bytes, keep);
                 f.newest_mtime = newest > 0 ? newest : st.st_mtime;
                 f.bytes = bytes;
+                f.keep_inside = keep;
             }
         }
         const std::string resolved = f.resolved;
@@ -687,6 +715,13 @@ bool is_kept_path(const std::string& p, const std::vector<std::string>& keep) {
     return false;
 }
 
+// A kept path inside `p` keeps `p` whole, as v1.0.80's managed() (src/server/housekeeping.cpp:181-184): a build tree
+// with a pin below its top is neither a candidate nor searched. Roots are exempt (a root holding a pin is still walked).
+bool holds_kept_path(const std::string& p, const std::vector<std::string>& keep) {
+    for (const std::string& k : keep) if (!k.empty() && within(normalize_abs(k), p)) return true;
+    return false;
+}
+
 bool classify_dir(const std::string& path, const HkFacts& f, const HkSettings& s, bool under_temp, bool under_jobs,
                   HkKind& kind_out) {
     const std::string name = base_name(path);
@@ -703,7 +738,10 @@ bool classify_dir(const std::string& path, const HkFacts& f, const HkSettings& s
     // so a checkout containing CMakeCache.txt or CACHEDIR.TAG is never deleted as a 24 h Build/Cache dir.
     if (f.is_git) { kind_out = HkKind::Clone; return true; }
     if (name == "node_modules" && f.lock_beside) { kind_out = HkKind::NodeModules; return true; }
-    if (f.cmake_cache && !f.cmake_home.empty() && !within(path, f.cmake_home) && path != f.cmake_home) {
+    // A build tree whose source is elsewhere, as v1.0.80 (src/server/housekeeping.cpp:204): its source is not inside it,
+    // both as the file system resolves them. proj/build with source proj is a build tree; a folder holding its own
+    // source (an in-source build) never is.
+    if (f.cmake_cache && !f.cmake_home.empty() && !f.resolved.empty() && !within(f.cmake_home, f.resolved)) {
         kind_out = HkKind::Build;
         return true;
     }
@@ -746,7 +784,7 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
             if (cur.depth >= settings.max_depth) continue;
             for (const std::string& sub : fs_.dirs(cur.path)) {
                 const std::string child = cur.path + "/" + sub;
-                if (is_kept_path(child, settings.keep)) continue;
+                if (is_kept_path(child, settings.keep) || holds_kept_path(child, settings.keep)) continue;
                 const HkFacts f = fs_.facts(child, false, false);
                 if (!f.exists || f.symlink_or_escape || f.keep_mark) continue;
                 HkKind kind;
@@ -771,6 +809,13 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         if (!f.exists || f.symlink_or_escape || f.keep_mark || f.busy) {
             results.push_back({c.path, c.kind, "kept",
                                f.symlink_or_escape ? "symlink or outside root" : (f.busy ? "in use" : "changed"), f.bytes});
+            continue;
+        }
+        if (f.keep_inside || holds_kept_path(c.path, settings.keep)) {
+            results.push_back({c.path, c.kind, "kept",
+                               std::string("a ") + kKeepMark +
+                                   " is inside it, or a part of it could not be searched for one",
+                               f.bytes});
             continue;
         }
         HkKind rekind;
@@ -816,6 +861,23 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         if (!fs_.set_aside(c.path, aside, why)) {
             results.push_back({c.path, c.kind, "failed", why, f.bytes});
             (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "failed", why);
+            continue;
+        }
+        // A mark made between the claim's search and now: search the set-aside tree again just before erasing it,
+        // and put it back if a mark (or a part that cannot be searched) turned up.
+        const HkFacts again = fs_.facts(aside, true, false);
+        if (!again.exists) {
+            results.push_back({c.path, c.kind, "failed", "it went while it was set aside", f.bytes});
+            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "failed", "gone while set aside");
+            continue;
+        }
+        if (again.symlink_or_escape || again.keep_mark || again.keep_inside) {
+            std::string back_why;
+            const bool back = fs_.set_aside(aside, c.path, back_why);
+            const std::string kept_why = std::string("a ") + kKeepMark + " appeared in it while it was set aside";
+            results.push_back({c.path, c.kind, back ? "kept" : "failed",
+                               back ? kept_why : kept_why + "; it is left at " + aside + " (" + back_why + ")", f.bytes});
+            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, back ? "kept" : "failed", kept_why);
             continue;
         }
         const bool ok = fs_.erase(aside, why);

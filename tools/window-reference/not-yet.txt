@@ -13,9 +13,6 @@ help | 345,45,430,66 | on purpose: the version
 dashboard two-dashboards | 285,80,715,425 | the rig: v1.0.80's driven window has no page view ("this build has no dashboard"), so only the header is held
 
 # Facts the window does not have yet, or has too many of
-compacting | 30,250,970,565 | D2: compacting is not in the session's facts, so its bubble does not show
-goal | 340,95,660,230 | D2: the goal is not in the facts the referee can give
-many-ais | 360,0,1000,55 | D2/W8: the AIs stand in the order of their names, not of ais.json (ai_info has the order)
 limit | 0,0,1000,780 | D2/W7: the limit's offer is not in the facts, so its card does not show
 signed-out | 0,0,1000,780 | D2/W6: an AI's readiness and accounts are not in the facts, so the sign-in's card does not show
 account | 0,0,1000,780 | D2/W6: the AI's accounts are not in the facts, so the account card does not show
@@ -28,7 +25,6 @@ empty | 0,0,1000,780 | W1/W8: a window with no AI is drawn by hand still
 picker-model picker-model-down picker-effort load | 0,0,1000,780 | W6: the pickers are on rowan/v2-port-w6-pickers
 prompt-attachment prompt-attachments | 0,250,1000,660 | W3/P2: a pasted file is not taken, so no tray shows over the prompt
 info-error | 0,170,1000,565 | W3/G: what is wrong with a command ("/restart takes nothing after it...") is not said over the prompt
-account-unknown | 0,130,1000,740 | W3/G: the same, and the refused command stays in the prompt
 find-open find-match find-next find-none | 10,55,410,95 | W2: the find field's focus ring has one line, not the kit's two
 help help-end | 238,19,262,43 | W7: a corner of the help sheet's card
 help help-end | 738,19,762,43 | W7: a corner of the help sheet's card

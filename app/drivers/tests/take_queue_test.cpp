@@ -2,7 +2,9 @@
 // a word (session_settings.cpp): what the conversation shows and what a line's size limit leaves, beside the walk, which
 // checks the order of the prompts. Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+
 #include "json.h"
+#include "muse_answers.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +34,11 @@ int g_checks = 0;
     } while (0)
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
+// Claude's usage limit with its reset ahead: the event says which limit, and the turn's own failing result ends the turn
+// (v1 driver.ts:2271-2283).
+const char* const kLimit =
+    R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})";
+const char* const kFailed = R"({"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit"})";
 
 std::string delta(const std::string& text) {
     return R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")" +
@@ -47,8 +54,9 @@ struct Rig {
     std::uint64_t now = 1000;
 
     explicit Rig(Harness harness = Harness::Claude) {
-        host.set_reply_handler([this](std::string_view line) {
+        host.set_reply_handler([this, harness](std::string_view line) {
             lines.emplace_back(line);
+            if (harness == Harness::Muse) return muse_answers::at_start(line, "s-1");
             // Grok and Muse are given their first prompt once their session is open (row 2.3).
             JsonValue v;
             if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
@@ -88,6 +96,8 @@ struct Rig {
         const Status sent = mgr->submit_prompt("1", text, nullptr, false, ++now);
         if (!sent.is_ok()) std::fprintf(stderr, "a prompt of %zu bytes: %s\n", text.size(), sent.message().c_str());
         CHECK(sent.is_ok());
+        for (int i = 0; i < 4 && snap().config.harness != Harness::Claude && snap().open_turn == 0; ++i)
+            CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
     void say(const std::string& line) {
         host.enqueue_stdout_all(line);
@@ -170,17 +180,30 @@ void test_joined_next_turn() {
     CHECK(!g.mgr->joins_next_take("1"));
 }
 
-// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once.
+// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
+// ahead it waits for that; a limit that names none holds nothing (v1 supervisor.cpp:527-554), so it is the next turn's
+// prompt at once, sent once more and never twice.
 void test_a_failed_turn_gives_it_back() {
-    Rig r;
-    r.send("one");
-    r.send("two");
-    r.send("three");
-    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
-    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
-    CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    for (const bool reset_ahead : {true, false}) {
+        Rig r;
+        r.send("one");
+        r.send("two");
+        r.send("three");
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        CHECK(r.count(R"(two\n\nthree)") == 1);
+        r.say(reset_ahead ? kLimit
+                          : R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})");
+        r.say(kFailed);     // a turn that failed takes nothing in: its first result ends it (v1 driver.ts:2477)
+        if (reset_ahead) {
+            CHECK(r.snap().open_turn == 0);
+            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
+            CHECK(r.count(R"(two\n\nthree)") == 1);
+        } else {
+            CHECK(r.snap().open_turn == 2 && r.snap().queue.empty());
+            CHECK(r.count(R"(two\n\nthree)") == 2);
+        }
+        CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    }
 }
 
 // The driver goes with the turn: what may not have been read is said, in v1's words, and not sent again.
@@ -216,7 +239,8 @@ void test_a_later_turn_leaves_it_alone() {
             r.host.exit_all(1);
             CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
         } else {
-            r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+            r.say(kLimit);
+            r.say(kFailed);
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
@@ -234,36 +258,35 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(kResult);
     r.say(kResult);
     CHECK(r.snap().open_turn == 2);
-    const std::string limit = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
-    r.say(limit);
-    r.say(limit);       // once more, with no turn open
+    r.say(kLimit);
+    r.say(kFailed);
+    r.say(kLimit);
+    r.say(kFailed);       // once more, with no turn open
     CHECK(r.snap().queue.empty());
     CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
 }
 
-// No record the store ever holds lacks them: each write has them queued or shown, so a crash after any one loses none.
+// At no moment does the store lack them: after each write they are queued or shown, so a crash after any one loses none.
 void test_no_write_lacks_them() {
     Rig r;
     r.send("one");
     r.send("two");
     unsigned writes = 0;
     unsigned lacking = 0;
-    st::WatchFilter sessions;
-    sessions.kind = std::string(DriverSessionManager::kSessionKind);
-    const auto watcher = r.store->watch(sessions, [&](const st::WatchBatch& batch) {
-        for (const auto& event : batch.events) {
-            ++writes;
-            const std::string record(event.value.begin(), event.value.end());
-            lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
-        }
+    // After every transaction, whatever it wrote: what a server that opened the store then would find.
+    const auto watcher = r.store->watch({}, [&](const st::WatchBatch&) {
+        ++writes;
+        const auto stored = whole_session_record(*r.store, "1");
+        const std::string record = stored ? std::string(stored->value.begin(), stored->value.end()) : std::string();
+        lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
     });
     CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
     r.store->unwatch(watcher);
     CHECK(writes >= 1 && lacking == 0);
     r.mgr.reset();
     CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
-    CHECK(r.snap().queue.empty());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].is_wake);  // the cut turn's "go on" alone (v1 supervisor.cpp:171-192)
     CHECK(r.shown().find("P:two|") != std::string::npos);
 }
 
@@ -465,27 +488,21 @@ void test_the_old_drivers_lines_are_not_the_new_ones() {
     CHECK(r.shown() == "P:one|P:two|");
 }
 
-// v1 gives Muse its model by session/setModel and its effort as reasoningEffort. Expected to fail: v2's adapter sends
-// other fields. Prints its line only at that one point.
-int muse_is_told_as_v1_tells_it() {
+// v1 gives Muse its model by session/setModel, where the session is on another, and its effort as reasoningEffort.
+void test_muse_is_told_as_v1_tells_it() {
     Rig r(Harness::Muse);
     CHECK(r.mgr->set_model_or_effort("1", true, "muse-wonder").is_ok());
     CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
     r.send("one");
-    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.count("turn/start") == 1);
-    if (r.count("session/setModel") == 0 || r.count("reasoningEffort") == 0) {
-        std::printf("SESSION-SETTINGS muse V1-NOT-MET\n");
-        return 1;
-    }
-    std::printf("Muse is told its model and effort as v1 tells it: take this case's expected failure off\n");
-    return 0;
+    CHECK(r.count("session/setModel") == 1 && r.count(R"("reasoningEffort":"high")") == 1);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--muse") return muse_is_told_as_v1_tells_it();
+    (void)argv;
     if (argc != 1) return 2;
     test_a_model_claude_has_not_goes_back();
     test_the_old_drivers_lines_are_not_the_new_ones();
@@ -504,6 +521,7 @@ int main(int argc, char** argv) {
     test_one_shown_already_is_not_shown_again();
     test_a_failed_commit_stops_nothing();
     test_settings_say_nothing();
+    test_muse_is_told_as_v1_tells_it();
     std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
     return 0;
 }

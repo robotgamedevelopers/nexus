@@ -137,8 +137,7 @@ void test_desktop_slash_command_suite(const char* repo_root) {
         // 3. Malformed / unavailable / hint slash commands never crash or wedge the session.
         submit_expecting_notice("/model a b c", "Use /model [model [effort]]",
                                 "malformed /model with extra args produced usage notice");
-        submit_expecting_notice("/info extra", "Use /info",
-                                "malformed /info with extra arg produced usage notice");
+        submit_expecting_notice("/info extra", "**Session info**", "/info with words after it is /info");
         submit_expecting_notice("/help", "/help is unavailable in this client",
                                 "/help produced unavailable notice");
 

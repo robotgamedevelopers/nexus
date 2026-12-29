@@ -179,7 +179,7 @@ private:
                    potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
                    uncounted == o.uncounted && drafts == o.drafts && terminals == o.terminals &&
                    comfort.reduced_motion == o.comfort.reduced_motion && comfort.saving_power == o.comfort.saving_power &&
-                   comfort.overlay_scrollbars == o.comfort.overlay_scrollbars;
+                   comfort.overlay_scrollbars == o.comfort.overlay_scrollbars && comfort.offscreen == o.comfort.offscreen;
         }
     };
     Drawn drawn_{};

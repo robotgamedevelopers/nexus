@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 namespace nexus::app::drivers {
 
@@ -155,7 +156,9 @@ void dump_into(const JsonValue& v, std::string& out) {
 
 class Parser {
 public:
-    Parser(std::string_view input, std::size_t max_depth) : s_(input), max_depth_(max_depth) {}
+    // lenient: what v1's readers accept and strict JSON does not (parse_vendor_json).
+    Parser(std::string_view input, std::size_t max_depth, std::size_t max_values, bool lenient = false)
+        : s_(input), max_depth_(max_depth), max_values_(max_values), lenient_(lenient) {}
 
     Status parse(JsonValue& out) {
         skip_ws();
@@ -244,7 +247,18 @@ private:
                     std::uint32_t cp = 0;
                     Status h = parse_hex4(cp);
                     if (!h.is_ok()) return h;
-                    if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                    if (lenient_ && cp >= 0xD800u && cp <= 0xDFFFu) {
+                        // A pair is one character; a half alone is U+FFFD, and what follows it is read for itself.
+                        const std::size_t after = pos_;
+                        std::uint32_t low = 0;
+                        if (cp <= 0xDBFFu && s_.substr(pos_, 2) == "\\u" && (pos_ += 2, parse_hex4(low).is_ok()) &&
+                            low >= 0xDC00u && low <= 0xDFFFu) {
+                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                        } else {
+                            pos_ = after;
+                            cp = 0xFFFDu;
+                        }
+                    } else if (cp >= 0xD800u && cp <= 0xDBFFu) {
                         if (pos_ + 2 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u') {
                             return Status::failed("lone high surrogate in JSON string");
                         }
@@ -312,6 +326,10 @@ private:
         char* endp = nullptr;
         errno = 0;
         const double d = std::strtod(token.c_str(), &endp);
+        if (lenient_ && endp == token.c_str() + token.size()) {
+            out = JsonValue(d);  // past a double's range: infinity, or the nearest to zero
+            return Status::ok();
+        }
         if (errno == ERANGE || endp != token.c_str() + token.size() || !std::isfinite(d)) {
             return Status::failed("JSON number out of range");
         }
@@ -321,9 +339,22 @@ private:
 
     Status parse_value(JsonValue& out, std::size_t depth) {
         if (depth > max_depth_) return Status::failed("JSON nesting exceeds maximum depth");
+        if (++values_ > max_values_) return Status::refused(std::string(kJsonValueLimitRefusal));
         skip_ws();
         if (pos_ >= s_.size()) return Status::failed("unexpected end of JSON input");
         const char c = s_[pos_];
+        if (lenient_ && (c == 'N' || c == 'I' || (c == '-' && s_.substr(pos_, 2) == "-I"))) {
+            const double inf = std::numeric_limits<double>::infinity();
+            const std::pair<std::string_view, double> words[] = {
+                {"NaN", std::numeric_limits<double>::quiet_NaN()}, {"Infinity", inf}, {"-Infinity", -inf}};
+            for (const auto& [word, value] : words) {
+                if (s_.substr(pos_, word.size()) != word) continue;
+                pos_ += word.size();
+                out = JsonValue(value);
+                return Status::ok();
+            }
+            return Status::failed("invalid literal");
+        }
         if (c == 'n') {
             if (s_.substr(pos_, 4) != "null") return Status::failed("invalid literal");
             pos_ += 4;
@@ -392,7 +423,9 @@ private:
                 JsonValue val;
                 Status vs = parse_value(val, depth + 1);
                 if (!vs.is_ok()) return vs;
-                if (!obj.emplace(std::move(key), std::move(val)).second) {
+                if (lenient_) {
+                    obj.insert_or_assign(std::move(key), std::move(val));
+                } else if (!obj.emplace(std::move(key), std::move(val)).second) {
                     return Status::refused("duplicate field in JSON object");
                 }
                 skip_ws();
@@ -412,6 +445,9 @@ private:
 
     std::string_view s_;
     std::size_t max_depth_;
+    std::size_t max_values_;
+    bool lenient_;
+    std::size_t values_ = 0;
     std::size_t pos_ = 0;
 };
 
@@ -423,11 +459,18 @@ std::string JsonValue::dump() const {
     return out;
 }
 
-Status parse_json(std::string_view text, JsonValue& out, std::size_t max_bytes, std::size_t max_depth) {
+Status parse_json(std::string_view text, JsonValue& out, std::size_t max_bytes, std::size_t max_depth,
+                  std::size_t max_values) {
     if (text.size() > max_bytes) {
         return Status::refused("JSON payload exceeds size limit");
     }
-    Parser p(text, max_depth);
+    Parser p(text, max_depth, max_values);
+    return p.parse(out);
+}
+
+Status parse_vendor_json(std::string_view text, JsonValue& out, std::size_t max_bytes, std::size_t max_values) {
+    if (text.size() > max_bytes) return Status::refused("JSON payload exceeds size limit");
+    Parser p(text, kMaxVendorJsonDepth, max_values, /*lenient=*/true);
     return p.parse(out);
 }
 

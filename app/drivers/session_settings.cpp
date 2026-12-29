@@ -15,10 +15,10 @@
 //   - Grok and Antigravity are never given a model or an effort in v2, at their start or later: v1 set both on the
 //     session through the options the harness lists (drivers/rpc/nexus_rpc/backends.py acp_select). Until the adapter
 //     does (roadmap row 1.16), the choice is kept and shown, and does not reach them.
-//   - Muse is sent both on turn/start as `model` and `effort`; v1 sends session/setModel and turn/start's
-//     reasoningEffort (backends.py muse_prompt). That is its adapter's to put right: take_queue_test --muse states it,
-//     expected to fail.
-// A driver is never ended for a setting while a child agent runs in it: the setting waits for the first turn without one.
+//   - Muse is given its model by session/setModel, ahead of the prompt that needs it (muse_host.cpp), and its effort as
+//     turn/start's reasoningEffort (backends.py muse_prompt).
+// A driver is never ended for a setting while a child agent, or a turn Claude began itself, runs in it: the setting waits
+// for the first turn without one.
 #include "sessions.h"
 
 #include "json.h"
@@ -70,6 +70,12 @@ std::string claude_control(const std::string& id, JsonValue::Object request) {
 
 } // namespace
 
+bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
+    const auto& cfg = rt.snap.config;
+    if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) return false;  // never given either
+    return (!rt.settings.model.empty() && cfg.model.empty()) || (!rt.settings.effort.empty() && cfg.effort.empty());
+}
+
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (Status as = apply_next_account(rt, last_now_ms_); !as.is_ok()) return as;
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
@@ -80,10 +86,9 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     const std::string wanted = cfg.harness == Harness::Claude ? model_given(rt) : std::string();
     const bool learned = used.model.empty() && cfg.model.empty() && !wanted.empty() && wanted != used.given;
     if (used.model == cfg.model && used.effort == cfg.effort && !learned) return Status::ok();
-    const bool never_given = cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity;
-    const bool to_default = (!used.model.empty() && cfg.model.empty()) || (!used.effort.empty() && cfg.effort.empty());
-    if (to_default && !never_given && rt.snap.child_count == 0) {
-        stop_for_wall_change(rt);       // idle: nothing is cut, and none is owed a notice
+    // Idle, and Claude in no turn of its own: nothing is cut, and none is owed a notice (start_gate.cpp asks the same).
+    if (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) {
+        stop_for_wall_change(rt);
         return Status::ok();
     }
     // One going back to its default waits for the fresh driver; the other is told now.

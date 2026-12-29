@@ -47,7 +47,7 @@ drivers::Status UnifiedServerEngine::goal_command(const std::string& sid, const 
         const auto found = fields->find(name);
         return found == fields->end() ? nullptr : found->second.as_string();
     };
-    if (const auto* say = field("say")) return drivers_->append_mid_turn_notice(sid, *say);
+    if (const auto* say = field("say")) return drivers_->append_answer(sid, *say);
     const auto* goal = field("set");
     if (goal == nullptr) return drivers::Status::refused("goal.star gave no answer");
     const std::uint64_t interval = remind_ms(starlark_.get());

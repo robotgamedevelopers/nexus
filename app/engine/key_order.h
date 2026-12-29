@@ -23,7 +23,7 @@ enum class KeyHolder : std::uint8_t {
     Lock,          // the window is locked
     Help,          // /help's sheet, which stands over any other card (v1.0.80 src/view.cpp openModal)
     Secret,        // the field a secret or a sign-in's code is typed into
-    Card,          // another card: the archive question
+    Card,          // another card: the archive question, a page of the vault
     Lost,          // the Disconnected card
     Picker,        // the models, the efforts, the archived sessions, the accounts (window_picker.h)
     HandMenu,      // a menu or popup still drawn by hand

@@ -106,7 +106,8 @@ public:
     Status load_seat_payload(std::string_view caller_ai, std::string_view target_seat,
                              const PqIdentity& identity, VaultPayload& out,
                              bool allow_uninitialized_empty = false) const;
-    using SecretObserver = std::function<void(std::string_view, const SecretBytes&)>;
+    // (whose seat, the secret's name, its value)
+    using SecretObserver = std::function<void(std::string_view, std::string_view, const SecretBytes&)>;
     void set_secret_observer(SecretObserver cb) { secret_observer_ = std::move(cb); }
     void mark_seat_unusable(std::string_view seat, std::string reason);
     bool is_seat_unusable(std::string_view seat) const noexcept { return unusable_seats_.find(seat) != unusable_seats_.end(); }

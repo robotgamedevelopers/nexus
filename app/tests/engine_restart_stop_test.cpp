@@ -286,6 +286,32 @@ void test_restart_delivers_held_mail_once() {
     CHECK(box.count_from(from, "HELD-BUS-MAIL") == 1);
 }
 
+// v1 hub.cpp:586-596, 6030-6040: "/stop all" is the blank slate of every session of the AI: both tabs stopped, their
+// queued prompts gone, another AI untouched.
+void test_stop_all_stops_every_tab() {
+    Box box("stopall", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren-a").string());
+    const std::string b = box.open_session("wren", "side", (box.dir / "wren-2").string());
+    const std::string c = box.open_session("ivy", "main", (box.dir / "ivy").string());
+    CHECK(!a.empty() && !b.empty() && !c.empty());
+    for (const auto& sid : {a, b, c}) {
+        CHECK(box.eng->drivers().submit_prompt(sid, "open", nullptr, false, box.clock.now_ms()).is_ok());
+        CHECK(box.eng->drivers().submit_prompt(sid, "QUEUED-PROMPT", nullptr, false, box.clock.now_ms()).is_ok());
+    }
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "/stop all"));
+    box.settle();
+    CHECK(box.eng->bus().stopped("wren") && !box.eng->bus().stopped("ivy"));
+    for (const auto& sid : {a, b}) {
+        const auto* s = box.eng->drivers().session(sid);
+        CHECK(s && s->stopped_by_person && s->queue.empty());
+    }
+    const auto* other = box.eng->drivers().session(c);
+    CHECK(other && !other->stopped_by_person && other->queue.size() == 1);
+    CHECK(box.count_from(0, "QUEUED-PROMPT") == 0);
+}
 
 std::string mid_of(const std::string& sent) {
     const auto key = sent.find("message_id");
@@ -342,6 +368,15 @@ void test_codex_boot_queue_is_accepted_once() {
     box.host.inner().enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) +
         R"(,"result":{"userAgent":"fixture"}})");
     box.settle();
+    // Codex's account is read before its thread opens (sign_in.cpp codex_account_answered).
+    std::optional<std::uint64_t> account_id;
+    for (const auto& w : box.host.writes()) {
+        if (w.find("account/read") != std::string::npos) account_id = json_id(w);
+    }
+    CHECK(account_id.has_value());
+    box.host.inner().enqueue_stdout_all("{\"id\":" + std::to_string(account_id.value_or(0)) +
+        R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
+    box.settle();
     std::optional<std::uint64_t> start_id;
     for (const auto& w : box.host.writes()) {
         if (w.find("thread/start") == std::string::npos) continue;
@@ -392,6 +427,7 @@ int main() {
     test_own_wake_during_a_boot_goes_with_the_stop();
     test_partial_start_keeps_the_bus_stopped();
     test_restart_delivers_held_mail_once();
+    test_stop_all_stops_every_tab();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_restart_stop: %d checks, %d failed\n", g_checks, g_failed);

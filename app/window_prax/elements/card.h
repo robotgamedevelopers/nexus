@@ -33,4 +33,8 @@ std::unique_ptr<Element> make_card();
 //   height, fill, border {"width", "color"}, margin_top     px, #rrggbb
 std::unique_ptr<Element> make_secret_field();
 
+// A stored value, masked, and shown only while a press holds it: the same fields as secret_field. The value is the engine's
+// (engine::WindowFacts vault_text) and in no field, event or name here.
+std::unique_ptr<Element> make_secret_held();
+
 }  // namespace nexus::app::window_prax

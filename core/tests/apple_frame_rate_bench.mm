@@ -27,7 +27,6 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         const bool secure_before = IsSecureEventInputEnabled();
         bool secure_during = false, focused = false;
-        interface::FrameTick told;
         window::Presenter presenter;
         window::WindowOptions options;
         options.headless = false;
@@ -70,19 +69,17 @@ int main(int argc, char** argv) {
                 desc.kind = interface::SurfaceKind::iosurface;
                 desc.secret_input = now > secret_from;
                 if (!presenter.submit_surface(1, desc, pixels.data()).ok() || !presenter.tick_frame(tick).ok()) return 1;
-                told = tick;
                 focused = presenter.geometry().focused;
                 secure_during = desc.secret_input && IsSecureEventInputEnabled();
                 (void)pacer.answered(pacer.in_flight(), window::FramePacer::Answer::surface);
             }
         }
-        const double hz = double(NSScreen.mainScreen.maximumFramesPerSecond);
+        double hz = 60.0;
+        if (@available(macOS 12.0, *)) hz = double(NSScreen.mainScreen.maximumFramesPerSecond);
         presenter.close();
         const bool secure_after = IsSecureEventInputEnabled();
-        std::printf("SECURE ENTRY before %d during %d after %d, the window had the keyboard %d; reduced motion %d, saving power %d, "
-                    "overlay scroll bars %d\n",
-                    secure_before, secure_during, secure_after, focused, told.reduced_motion, told.saving_power,
-                    told.overlay_scrollbars);
+        std::printf("SECURE ENTRY before %d during %d after %d, the window had the keyboard %d\n", secure_before,
+                    secure_during, secure_after, focused);
         const bool secure_right = secure_before || (secure_during == focused && !secure_after);
         if (gaps.size() < 10) {
             std::printf("apple_frame_rate_bench: the display did not tick (%zu frames)\n", gaps.size());

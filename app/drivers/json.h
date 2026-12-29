@@ -15,6 +15,10 @@ namespace nexus::app::drivers {
 
 inline constexpr std::size_t kDefaultMaxJsonBytes = 64u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultMaxJsonDepth = 64;
+// No limit on the number of values in a document unless the caller names one (row 2.18: the vendor reader does).
+inline constexpr std::size_t kUnlimitedJsonValues = static_cast<std::size_t>(-1);
+// The refusal parse_json gives a document past its value limit, so a caller can tell it from any other bad document.
+inline constexpr std::string_view kJsonValueLimitRefusal = "JSON document holds more values than its limit";
 
 // Strict RFC 8259 JSON DOM (zero Prax, zero external JSON deps). Rejects duplicate object keys and invalid UTF-8/escapes.
 struct JsonValue {
@@ -69,7 +73,16 @@ struct JsonValue {
     std::string dump() const;
 };
 
+// max_values bounds how many JSON values (scalars, arrays and objects, every one counted) the document may hold, so
+// what parsing it costs in memory is bounded too, not only its length; a document past it is refused.
 Status parse_json(std::string_view text, JsonValue& out, std::size_t max_bytes = kDefaultMaxJsonBytes,
-                  std::size_t max_depth = kDefaultMaxJsonDepth);
+                  std::size_t max_depth = kDefaultMaxJsonDepth, std::size_t max_values = kUnlimitedJsonValues);
+
+// A vendor CLI's line, read as v1 read it (Python's json.loads in Rpc.read, JSON.parse in the Agent SDK), so that a line
+// v1 took is never a line that ends the turn: a lone surrogate escape reads as U+FFFD (a tool result cut inside an
+// emoji), a field given twice takes its last value, a number past a double's range reads as infinity, NaN, Infinity and
+// -Infinity read as such, and nesting goes to 1,000 levels (Python's limit).
+inline constexpr std::size_t kMaxVendorJsonDepth = 1000;
+Status parse_vendor_json(std::string_view text, JsonValue& out, std::size_t max_bytes, std::size_t max_values);
 
 } // namespace nexus::app::drivers

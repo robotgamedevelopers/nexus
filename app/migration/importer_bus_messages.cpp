@@ -161,6 +161,7 @@ public:
         epoch_ = notes.epoch;
         std::map<std::string, std::vector<Found>> natives;
         for (const auto& [sid, s] : store_.sessions) {
+            const std::size_t context = v1_context_start(s.transcript);
             for (std::size_t i = 0; i < s.transcript.size(); ++i) {
                 const V1Entry& e = s.transcript[i];
                 if (e.kind != 5u || e.bus_prompt.empty()) continue;
@@ -172,6 +173,7 @@ public:
                 f.entry = &e;
                 f.ai = s.info.ai_name;
                 f.copy = copy_of(f.header, sid);
+                if (f.copy == Copy::Held && i < context) f.copy = Copy::Gone;  // cleared: v1's readHeld finds it no more
                 if (f.header.native) natives[f.header.id].push_back(std::move(f));
                 else found_.push_back(std::move(f));
             }

@@ -24,7 +24,15 @@ bool command_ran(const WindowActionContext& c, const starlark::detail::JsonValue
 bool load_session(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 // {"do": "new_session", "name"}: another session of the AI in front, called `name` where one is given.
 bool new_session(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
+// {"do": "close_session"}: the session in view is archived, nothing asked; an AI's last one is cleared.
+bool close_session(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 // {"do": "set_account", "name"}: the shown session goes on with that account.
 bool set_account(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
+
+// {"do": "vault_open", "action": "names", "show" or "set", "name", "typed", "refused"}: a page of the vault of the AI in
+// front. With `typed`, it was a command: it leaves the prompt; where no page opens, `refused` is said and it stays.
+bool vault_open(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
+// {"do": "vault_point", "name"}: the name that is lit.
+bool vault_point(const WindowActionContext& c, const starlark::detail::JsonValue& action, std::string& why);
 
 }  // namespace nexus::app::engine

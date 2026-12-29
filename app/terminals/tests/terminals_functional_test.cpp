@@ -327,7 +327,8 @@ void test_relink() {
     CHECK(r.shows(id, "after-42"));
 #if defined(NEXUS_TERMINAL_VTERM)
     // And the lines that left its ten rows, both seen as they went and on a new link.
-    r.window.input(id, "i=0; while [ $i -lt 3000 ]; do echo row-$i; i=$((i+1)); done; echo all-$((6*7))\r");
+    // An empty line first: the shell may print its prompt only after this is typed, and the first row stood behind it.
+    r.window.input(id, "echo; i=0; while [ $i -lt 3000 ]; do echo row-$i; i=$((i+1)); done; echo all-$((6*7))\r");
     CHECK(r.shows(id, "all-42"));
     const auto holds = [&] {
         const auto v = r.find(id);

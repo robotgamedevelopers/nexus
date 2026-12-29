@@ -14,7 +14,11 @@
 // initialize, then thread open) and the other a harness that does not boot: Mock (the nexus driver protocol itself)
 // or Claude (the vendor CLI's stream-json; the host here answers as that CLI does and takes every steer it is sent).
 // restart.cpp asks of a harness only whether it boots, so the two are one to it (Grok, Antigravity and Muse boot as
-// Codex does, in one step: app/drivers/tests/restart_test.cpp). Each step picks one operation
+// Codex does, in one step: app/drivers/tests/restart_test.cpp).
+// A seed also says whose starts wait for what they need (app/drivers/start_gate.cpp): seeds 1..8 nobody's, 9..16 AI a's,
+// 17..24 AI b's, 25..32 both, 33..40 nobody's again; never Mock's, which has no definition and no login. The walk plays both answers:
+// the definition (in the engine's place, which reads it off its loop) and the login gate, "arrive" and "refuse".
+// Each step picks one operation
 // or outside event with the seeded generator, applies it, lets the engine tick until nothing changes, then records
 // what the code shows of its state, read through its public accessors (DriverSessionManager::session and
 // driver_pid, BusEngine::snapshot and stopped, SessionCursorEngine::stopped) and what the host saw happen to its
@@ -32,17 +36,18 @@
 //
 // usage: app_engine_restart_walk SEED STEPS OUT.tla [--faulty-KIND] [--script=op:tab,op:tab,...]
 // A script replaces the seeded choice with the operations given (for one finding's shortest sequence); the
-// operations are prompt, enter, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull and
-// queuedrain, the tabs a1, a2 and b1.
+// operations are prompt, enter, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull,
+// queuedrain, arrive and refuse, the tabs a1, a2 and b1.
 //
-// The three --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the
+// The four --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the
 // product has no switch for them): earlymail (a /restart ends the hold as a prompt does, so held mail is given
 // before the person prompts), deadready (the fresh driver of a /restart is dead and its death is not reported),
-// oldalive (the old driver ignores the end a /restart gives it).
+// oldalive (the old driver ignores the end a /restart gives it), nologin (a start's login is said to be there unasked).
 #include "app/bus/tests/walk.h"
 #include "app/drivers/hook_calls.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/session_action.h"
@@ -60,6 +65,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -259,6 +265,11 @@ private:
             if (line.find("\"method\":\"initialize\"") != std::string_view::npos) {
                 p.boot_kind = 1;
                 p.boot_id = json_id(line).value_or(0);
+            } else if (line.find("\"method\":\"account/read\"") != std::string_view::npos) {
+                // Between the two it reads its account (models/CodexBoot.tla has that step): signed in, and answered at
+                // once, so a bootok goes from initialize to the thread as the model has it.
+                p.out.push_back("{\"id\":" + std::to_string(json_id(line).value_or(0)) +
+                                R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"requiresOpenaiAuth":true}})");
             } else if (line.find("\"method\":\"thread/start\"") != std::string_view::npos ||
                        line.find("\"method\":\"thread/resume\"") != std::string_view::npos) {
                 p.boot_kind = 2;
@@ -362,7 +373,8 @@ private:
 };
 
 enum class Op {
-    Prompt, Enter, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain
+    Prompt, Enter, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain,
+    Arrive, Refuse
 };
 
 const char* op_name(Op op) {
@@ -381,6 +393,8 @@ const char* op_name(Op op) {
     case Op::StdinClose: return "stdinclose";
     case Op::QueueFull: return "queuefull";
     case Op::QueueDrain: return "queuedrain";
+    case Op::Arrive: return "arrive";
+    case Op::Refuse: return "refuse";
     }
     return "?";
 }
@@ -389,6 +403,7 @@ const char* op_name(Op op) {
 struct TabState {
     bool live = false;       // the process the manager holds is running (the host's word)
     bool alive = false;      // the manager's own belief (SessionSnapshot::driver_alive)
+    std::string need = "none";   // what the start of a tab with no driver waits for: "def", "login" (start_waits)
     std::string boot = "ready";  // a Codex driver: its boot request not yet answered (the host's word)
     std::string turn = "none";
     std::string intr = "no";     // "sent": a stop line was written into the open turn (the host's word)
@@ -402,6 +417,8 @@ struct TabState {
     std::set<int> held;      // the bus: messages for the tab it holds (MessageStage::Held)
     std::set<int> waiting;   // the bus: messages for the tab not yet taken by a driver (Queued, WakeFailed, TakenPending)
     std::set<int> written;   // of those held, waiting or queued: written to a driver of the tab at least once
+    std::uint32_t failed_starts = 0;  // SessionSnapshot::failed_starts and starts_held
+    bool starts_held = false;
     int steers = 0;          // messages of other AIs accepted as steers and not yet written
     std::set<int> live_ids() const {
         std::set<int> all = held;
@@ -435,12 +452,13 @@ std::string State::text() const {
         for (std::size_t i = 0; i < x.queue.size(); ++i) q += (i ? ", " : "") + tla_set(x.queue[i]);
         q += ">>";
         out += std::string(t ? ", " : "") + kTabLabel[t] + " |-> [proc |-> " + tla_str(x.live ? "live" : "none") +
-               ", alive |-> " + walk::boolean(x.alive) + ", boot |-> " + tla_str(x.boot) + ", turn |-> " +
+               ", alive |-> " + walk::boolean(x.alive) + ", need |-> " + tla_str(x.need) + ", boot |-> " + tla_str(x.boot) + ", turn |-> " +
                tla_str(x.turn) + ", intr |-> " + tla_str(x.intr) + ", q |-> " + q + ", stopped |-> " +
                walk::boolean(x.stopped) + ", down |-> " + walk::boolean(x.down) + ", wr |-> " + tla_str(x.wr) +
                ", stale |-> " + std::to_string(x.stale) + ", strays |-> " + std::to_string(x.strays) +
                ", said |-> " + walk::boolean(x.said) + ", bh |-> " + tla_set(x.held) + ", bq |-> " +
-               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", steers |-> " + std::to_string(x.steers) +
+               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", fs |-> " + std::to_string(x.failed_starts) + ", sh |-> " +
+               walk::boolean(x.starts_held) + ", steers |-> " + std::to_string(x.steers) +
                "]";
     }
     out += "], busStop |-> [";
@@ -455,6 +473,11 @@ std::string State::text() const {
 int codex_ai_of(std::uint32_t seed) { return (seed % 2 == 1) ? 0 : 1; }
 // The other AI's harness: Mock for seeds 0, 1, 4, 5, ... and Claude for 2, 3, 6, 7, ...
 bool plain_is_claude_of(std::uint32_t seed) { return (seed / 2) % 2 == 1; }
+// Whether the AI's starts wait for its definition and login.
+bool waits_of(std::uint32_t seed, int ai) {
+    const bool mock = ai != codex_ai_of(seed) && !plain_is_claude_of(seed);
+    return !mock && ((((seed + 7) / 8 - 1) >> ai) & 1U) != 0;
+}
 
 struct Walk {
     std::filesystem::path dir;
@@ -466,6 +489,8 @@ struct Walk {
     std::array<std::uint64_t, kTabs> bus_sid{};
     int next_mail = 1;
     int next_person = 1;
+    // What the login gate says of each tab's account when it is asked next; once said, it waits again.
+    std::array<dr::DriverSessionManager::StartAnswer, kTabs> login{};
     std::string fault;
 
     ~Walk() {
@@ -509,15 +534,30 @@ struct Walk {
         cfg.driver_process_host_override = &host;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         if (!eng->open().ok()) return false;
-        // The walk's Claude has no account: it starts with no sign-in, as a manager outside the engine starts it
-        // (set_claude_token_source). A start refused for want of one is engine_claude_token_test's.
-        eng->drivers().set_claude_token_source(nullptr);
+        // A Claude starts only with a login (claude_token.h): a made-up one, for the walk's answering host.
+        eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
+            return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
+        });
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
                 return false;
             if (!eng->bus().add_ai(kAiName[a]).ok) return false;
         }
+        login.fill(dr::DriverSessionManager::StartAnswer::Waits);
+        eng->drivers().set_definition_required([seed](const std::string& ai) {
+            return waits_of(seed, ai == kAiName[0] ? 0 : 1);
+        });
+        if (waits_of(seed, 0) || waits_of(seed, 1)) eng->drivers().set_login_gate([this, seed](const dr::SessionConfig& c, std::string& why) {
+            for (int t = 0; t < kTabs; ++t) {
+                if (c.account != kTabLabel[t]) continue;
+                if (!waits_of(seed, kTabAi[t]) || fault == "nologin") return dr::DriverSessionManager::StartAnswer::Ready;
+                why = "made up";
+                return std::exchange(login[static_cast<std::size_t>(t)], dr::DriverSessionManager::StartAnswer::Waits);
+            }
+            why = "not an account of the walk's";
+            return dr::DriverSessionManager::StartAnswer::Refused;
+        });
         const std::array<const char*, kTabs> slug = {"main", "side", "main"};
         for (int t = 0; t < kTabs; ++t) {
             const int a = kTabAi[t];
@@ -529,6 +569,7 @@ struct Walk {
             c.session_id = sid[t];
             c.ai_name = kAiName[a];
             c.binary = "/bin/walk-driver";
+            c.account = kTabLabel[t];  // one each, so that one tab's login is answered at a time
             c.project_dir = (dir / (std::string("proj-") + kTabLabel[t])).string();
             std::filesystem::create_directories(c.project_dir, ec);
             host.tab_dir[t] = c.project_dir;
@@ -544,7 +585,10 @@ struct Walk {
                 c.harness = dr::Harness::Mock;
             }
             if (!eng->drivers().create_or_update_session(c).is_ok()) return false;
-            if (!eng->drivers().start_driver(c.session_id).is_ok()) return false;
+            if (const auto started = eng->drivers().start_driver(c.session_id); !started.is_ok()) {
+                std::fprintf(stderr, "restart walk: %s did not start: %s\n", c.ai_name.c_str(), started.message().c_str());
+                return false;
+            }
         }
         settle();
         return true;
@@ -576,6 +620,11 @@ struct Walk {
             const Proc* p = held(t);
             x.live = p != nullptr && !p->dead;
             x.alive = snap->driver_alive;
+            const auto read = eng->drivers().definition_wait(sid[t]);
+            using Read = dr::DriverSessionManager::DefinitionWait;
+            x.need = !eng->drivers().start_waits(sid[t])                 ? "none"
+                     : read == Read::Wanted || read == Read::Loading ? "def"
+                                                                      : "login";
             // A Codex driver boots: initialize (boot_kind 1), then thread open (2); the request it has not answered
             // is its boot step. Every other harness, and a Codex driver whose thread is open, is ready.
             x.boot = !x.live || !host.codex[t]   ? "ready"
@@ -593,6 +642,8 @@ struct Walk {
             }
             x.stopped = snap->stopped_by_person;
             x.down = snap->driver_down;
+            x.failed_starts = snap->failed_starts;
+            x.starts_held = snap->starts_held;
             x.wr = !x.live ? "ok" : p->wr == Wr::Ok ? "ok" : p->wr == Wr::Closed ? "closed" : "full";
             x.stale = host.stale(t);
             x.strays = host.strays(t, p != nullptr ? p->pid : -1) + host.beside[t];
@@ -646,6 +697,7 @@ struct Walk {
         int same = 0;
         for (int i = 0; i < kSettleTicks && same < 3; ++i) {
             (void)eng->tick_bus();
+            (void)eng->drivers().take_wanted_definitions();  // the reads go out; the walk answers them (arrive, refuse)
             const std::string now = observe().text();
             same = now == last ? same + 1 : 0;
             last = now;
@@ -731,6 +783,8 @@ struct Walk {
         case Op::StdinClose: return running && x.wr != "closed";
         case Op::QueueFull: return running && x.wr == "ok";
         case Op::QueueDrain: return running && x.wr == "full";
+        case Op::Arrive:
+        case Op::Refuse: return x.need != "none";
         }
         return false;
     }
@@ -885,6 +939,21 @@ struct Walk {
         case Op::QueueDrain:
             p->wr = Wr::Ok;
             break;
+        case Op::Arrive:
+        case Op::Refuse:
+            // Refused, a start answers with its reason, not ok: what it did is what the record shows.
+            if (before.tab[t].need == "def") {
+                dr::CommittedInstructionsResult read;
+                read.prompt_text = "You are a made-up AI.";
+                read.commit_sha = std::string(40, 'a');
+                (void)eng->drivers().definition_landed(
+                    sid[t], op == Op::Arrive ? dr::Status::ok() : dr::Status::refused("made up"), read, clock.now_ms());
+            } else {
+                login[static_cast<std::size_t>(t)] = op == Op::Arrive ? dr::DriverSessionManager::StartAnswer::Ready
+                                                                      : dr::DriverSessionManager::StartAnswer::Refused;
+                (void)eng->drivers().login_answered(kTabLabel[t], clock.now_ms());
+            }
+            break;
         }
         settle();
         // The person's prompt of this step was accepted: it was written to the tab's driver, or it waits in its queue.
@@ -923,11 +992,11 @@ struct Choice {
 
 // By weight; an operation that is not possible in the state is drawn again. Done and BootOk are the heaviest, so that
 // turns end and boots finish often enough for mail to flow between the stops and restarts.
-constexpr std::array<Choice, 14> kChoices = {{
+constexpr std::array<Choice, 16> kChoices = {{
     {Op::Prompt, 8, true},   {Op::Stop, 3, true},      {Op::Restart, 5, true},    {Op::Mail, 8, true},
     {Op::Out, 3, true},      {Op::Done, 20, true},     {Op::Exit, 2, true},       {Op::BootOk, 16, true},
     {Op::BootErr, 1, true},  {Op::Timeout, 1, false},  {Op::StdinClose, 1, true}, {Op::QueueFull, 2, true},
-    {Op::QueueDrain, 4, true}, {Op::Enter, 3, true},
+    {Op::QueueDrain, 4, true}, {Op::Arrive, 24, true},   {Op::Refuse, 2, true},  {Op::Enter, 3, true},
 }};
 
 }  // namespace
@@ -936,7 +1005,7 @@ int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
     if (!args.faulty.empty() && args.faulty != "earlymail" && args.faulty != "deadready" &&
-        args.faulty != "oldalive") {
+        args.faulty != "oldalive" && args.faulty != "nologin") {
         std::fprintf(stderr, "restart walk: unknown fault %s\n", args.faulty.c_str());
         return 2;
     }
@@ -1025,7 +1094,9 @@ int main(int argc, char** argv) {
                              (args.faulty.empty() ? "" : ", faulty " + args.faulty) + ": AI " + kAiLabel[codex_ai] +
                              " has the Codex harness, AI " + kAiLabel[1 - codex_ai] + " has " +
                              (plain_is_claude_of(args.seed) ? "Claude" : "Mock") + " *)\nCodexAI == \"" +
-                             kAiLabel[codex_ai] + "\"";
+                             kAiLabel[codex_ai] + "\"\nNeedsAIs == {" + (waits_of(args.seed, 0) ? "\"a\"" : "") +
+                             (waits_of(args.seed, 0) && waits_of(args.seed, 1) ? ", " : "") +
+                             (waits_of(args.seed, 1) ? "\"b\"" : "") + "}";
     if (!walk::write(args.out, "AppRestartTraceData", records, defs)) return 1;
     return 0;
 }

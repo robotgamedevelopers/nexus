@@ -119,6 +119,10 @@ struct AsyncJobSpec {
     std::function<std::string(const std::string& error)> make_error_reply;
 };
 
+// The seat a job of the server's own runs under when it is done for `ai`: an AI's stop ends that AI's jobs and refuses
+// new ones, and must not end what the server does to start the AI again. ':' is in no AI's name, so none is this seat.
+inline std::string server_job_owner(std::string_view ai) { return "nexus-server:" + std::string(ai); }
+
 class AsyncJobCoordinator {
 public:
     explicit AsyncJobCoordinator(bool manual_executor = false);
@@ -208,7 +212,9 @@ public:
 
     // Ends all running and queued jobs, drops undelivered completions, joins all worker threads, and closes wakeup
     // handles.
-    void shutdown();
+    // `join` false: every job is cancelled and none is taken any more, and the threads are left to end, for a caller that has
+    // something else to wait for meanwhile; shutdown() follows.
+    void shutdown(bool join = true);
 
 private:
     struct JobRecord {
@@ -286,6 +292,7 @@ private:
     mutable std::mutex mu_;
     std::condition_variable worker_cv_;
     bool shutting_down_ = false;
+    bool join_started_ = false;
     std::size_t max_workers_ = kMaxAsyncWorkers;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;
