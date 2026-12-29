@@ -70,6 +70,8 @@ if (!after) {
     return errors ? 1 : 0;
 }
 require(contents(flag(target, "sid")) == sid, "same friend's session");
+// The default transcript hides bus entries. Show them for both desktop reads.
+win->shell().set_hide_mode(false);
 advance(2000);
 check(target, "mail_complete", [&] {
     if (!idle(target)) return false;
@@ -85,14 +87,19 @@ auto intact = [&] {
 };
 check(target, "drop_and_draft", intact);
 check(target, "notice", [&] { return writes(target, ended) == 1 && writes(target, drop) == 1; });
-auto once = [&] {
+check(target, "wire_order", [&] {
     const auto log = io(target);
+    return log.find(letters[0]) < log.find(letters[1]) && log.find(letters[1]) < log.find(letters[2]);
+});
+auto once = [&] {
+    const auto log = view(target);
     for (const auto &word : letters)
         if (writes(target, word) != 1 || copies(view(target), word) != 1) return false;
     return log.find(letters[0]) < log.find(letters[1]) && log.find(letters[1]) < log.find(letters[2]);
 };
 check(target, "once_in_order", once);
 reopen();
+win->shell().set_hide_mode(false);
 advance(40000);
 check(target, "settled", [&] { return once() && intact() && idle(target) && writes(target, ended) == 1; });
 audit("settled");
