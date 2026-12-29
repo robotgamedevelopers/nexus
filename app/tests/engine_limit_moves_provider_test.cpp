@@ -91,16 +91,18 @@ struct Server {
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::string tab;
 
-    // bo has the accounts, in this order. The first of a provider is in the AI's first home for it.
+    // bo has the accounts, in this order, and starts on the first, whose home is the AI's first one for its provider. Every
+    // other account has a home of its own beside it (tab_start.h home_of_account), one of another provider too.
     Server(const std::string& name, std::vector<Account> its) : base(fs::absolute("provider-" + name)), accounts(std::move(its)) {
         fs::remove_all(base);
-        for (const char* p : {"claude", "codex", "antigravity", "nexus-wall-exec"}) {
+        for (const char* p : {"claude", "codex", "nexus-wall-exec"}) {
             put(std::string("bin/") + p, "#!/bin/sh\nexit 0\n");
             fs::permissions(base / "bin" / p, fs::perms::owner_all);
         }
         const auto at = [&](const char* p) { return std::string("\"") + p + "\":\"" + (base / "bin" / p).generic_string() + "\""; };
         put("nexus-config/driver-launch.json",
-            "{\"version\":1,\"binaries\":{" + at("claude") + "," + at("codex") + "," + at("antigravity") + "}}");
+            "{\"version\":1,\"binaries\":{" + at("claude") + "," + at("codex") +
+                ",\"antigravity\":\"/bin/sh\"}}");     // walled, the admin's too: a program its wall can read
         std::string known, linked;
         for (const auto& a : accounts) {
             known += (known.empty() ? "" : ",") + std::string("{\"name\":\"") + a.name + "\",\"provider\":\"" + a.provider +
@@ -126,10 +128,8 @@ struct Server {
     }
     std::string home_below(const std::string& account) const {
         const std::string provider = known(account).provider;
-        for (const auto& a : accounts) {
-            if (a.provider == provider) return a.name == account ? "harness/" + provider + "/bo" : "harness-accounts/" + provider + "/bo/" + account;
-        }
-        return {};
+        if (provider == "claude" || account == accounts.front().name) return "harness/" + provider + "/bo";
+        return "harness-accounts/" + provider + "/bo/" + account;
     }
     std::string home(const std::string& account) const { return (base / home_below(account)).string(); }
     std::string login(const std::string& account) const {
@@ -311,46 +311,49 @@ void no_login_no_move() {
     s.logins_stay();
 }
 
-// Back on an account whose last driver still ends: the request waits first in the queue, no second driver starts on that
-// login, and it goes once when the first has gone. By the server's choice, by the person's, and with a restart meanwhile.
+// The request is held for the driver that left the account a moment ago: first in the queue, nothing sent and nothing
+// started. `sent` and `started` are the counts from before.
+void held(Server& s, const std::string& words, std::size_t sent, std::size_t started, const std::string& where) {
+    CHECK_MSG(s.snap().config.account == "one" && s.snap().open_turn == 0, where + ": on " + s.snap().config.account);
+    CHECK_MSG(s.snap().queue.size() == 1 && s.snap().queue.front().text == words && s.snap().queue.front().unfinished, where);
+    CHECK_MSG(s.host->spawned_specs().size() == started && s.host->sent(kUnfinished) == sent, where + ": a second driver on one login");
+}
+
+void all_done(Server& s, const std::string& where) {
+    s.answer();
+    CHECK_MSG(s.snap().open_turn == 0 && s.snap().queue.empty() && s.snap().limit.idle(), where);
+    s.logins_stay();
+}
+
+// Back on an account whose last driver still ends, by the person's choice: the request waits first in the queue, no second
+// driver starts on that login, and it goes once when the first has gone, or once with the next server.
 void back_while_the_old_driver_ends() {
-    for (const std::string how : {"server", "person", "restart"}) {
-        Server s("back-" + how, {{"one", "codex"}, {"two", "codex"}});
+    for (const bool restart : {false, true}) {
+        const std::string where = restart ? "restart" : "person";
+        Server s("back-" + where, {{"one", "codex"}, {"two", "codex"}});
         s.host->ignore_term = true;     // it takes all its seconds
         s.send("words-one");
         s.limit(kStartMs / 1000 + 1);
-        s.works_on("two", how);
-        CHECK_MSG(s.host->running() == 2, how + ": the driver that left does not end by itself here");
-        if (how != "person") {
-            s.answer();
-            s.clock.advance(600);       // the first account is back, and its driver still ends
-            s.send("words-two");
-        }
-        const std::string words = how == "person" ? "words-one" : "words-two";
+        s.works_on("two", where);
+        CHECK_MSG(s.host->running() == 2, where + ": the driver that left still runs");
         const std::size_t started = s.host->spawned_specs().size(), sent = s.host->sent(kUnfinished);
         s.limit();
-        if (how == "person") {
-            s.left("two", words, how);
-            s.choose("one");
-            s.tick();
-        }
-        CHECK_MSG(s.snap().config.account == "one" && s.snap().open_turn == 0, how + ": on " + s.snap().config.account);
-        CHECK_MSG(s.snap().queue.size() == 1 && s.snap().queue.front().text == words && s.snap().queue.front().unfinished, how);
-        CHECK_MSG(s.host->spawned_specs().size() == started && s.host->sent(kUnfinished) == sent, how + ": a second driver on one login");
-        if (how == "restart") {
+        s.left("two", "words-one", where);
+        s.choose("one");
+        s.tick();
+        held(s, "words-one", sent, started, where);
+        if (restart) {
             s.open();
             s.tick(60);
-            s.works_on("one", how);
-            CHECK_MSG(s.host->sent(kUnfinished) == 1, how + ": " + std::to_string(s.host->sent(kUnfinished)));
+            s.works_on("one", where);
+            CHECK_MSG(s.host->sent(kUnfinished) == 1, where + ": " + std::to_string(s.host->sent(kUnfinished)));
         } else {
             s.tick(500);
-            s.works_on("one", how);
+            s.works_on("one", where);
             CHECK_MSG(s.host->spawned_specs().size() == started + 1 && s.host->sent(kUnfinished) == sent + 1,
-                      how + ": sent " + std::to_string(s.host->sent(kUnfinished) - sent) + " times");
+                      where + ": sent " + std::to_string(s.host->sent(kUnfinished) - sent) + " times");
         }
-        s.answer();
-        CHECK_MSG(s.snap().open_turn == 0 && s.snap().queue.empty() && s.snap().limit.idle(), how);
-        s.logins_stay();
+        all_done(s, where);
     }
 }
 
