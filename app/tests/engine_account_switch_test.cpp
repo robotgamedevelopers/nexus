@@ -285,8 +285,8 @@ void the_persons_prompt_is_the_check() {
     const std::string id = s.tab_of("bo");
     s.prompt(id, "first-words");
     s.answer(id);
-    CHECK(drv::CreditsBook::record_out(s.eng->store(), "two", s.clock.now_ms() / 1000 + 86'400).is_ok());
-    CHECK(s.choose(id, "two").empty() && s.host.running() == 1);
+    CHECK(drv::CreditsBook::record_out(s.eng->store(), "one", s.clock.now_ms() / 1000 + 86'400).is_ok());
+    CHECK(s.choose(id, "two").empty() && s.choose(id, "one").empty() && s.host.running() == 1);
     CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
     s.run();
     CHECK_MSG(s.host.sent("second-words") == 1, "it waits for the reset");

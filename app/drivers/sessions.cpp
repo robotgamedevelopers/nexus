@@ -5817,9 +5817,9 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 
 void DriverSessionManager::end_for_account_change(Runtime& rt) {
     if (!rt.proc) return;
-    rt.left_account = true;
     const bool agents = rt.snap.child_count > 0;
     park_stopped_driver(rt, last_now_ms_, /*graceful=*/true);
+    reaping_.back().left_account = rt.snap.config.account;
     rt.started_key.clear();
     reset_dead_driver(rt);
     rt.snap.driver_down = false;
