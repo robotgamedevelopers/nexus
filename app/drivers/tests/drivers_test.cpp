@@ -4647,6 +4647,9 @@ void test_muse_startup_text_names_the_staged_typed_models() {
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
+    std::fprintf(stderr, "DIAG catalogs=%zu\n", mgr->catalogs().size());
+    for (const auto& [k, v] : mgr->catalogs())
+        std::fprintf(stderr, "DIAG catalog %s/%s models=%zu\n", harness_name(k.first), k.second.c_str(), v.models.size());
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     open_vendor_session(*mgr, host, cfg.session_id, "muse-session", 1000);
 
