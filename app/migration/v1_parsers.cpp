@@ -1509,6 +1509,8 @@ Status parse_v1_drivers(std::string_view text, V1DriverTable& out) {
             w = line.find_first_not_of(" \t", sp);
             if (w == std::string_view::npos) break;
         }
+        // Who the AI of v1's installer is (src/server/driver_table.cpp): nothing a harness is started by.
+        if ((words[0] == "primary-admin" && words.size() == 1) || (words[0] == "primary-name" && words.size() == 2)) continue;
         if (words.size() < 2) {
             return Status::Corrupt("server/drivers: malformed line");
         }

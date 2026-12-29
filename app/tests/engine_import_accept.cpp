@@ -719,7 +719,12 @@ int main(int argc, char** argv) {
     }
     if (mode == "fixture-live") {
         const std::string v1 = std::filesystem::absolute(argv[2]).string();
-        mig::testing::put_v1_store(v1, mig::testing::make_v1_live_shape(v1, v1 + "-homes", this_host()));
+        auto st = mig::testing::make_v1_live_shape(v1, v1 + "-homes", this_host());
+        // Every kind of entry, and a message v1 holds for the AI: what a window is to show of them is looked at in a rehearsal too.
+        mig::testing::add_every_entry(st, st.sessions.rbegin()->first + 1);
+        st.sessions[1].transcript.push_back(mig::testing::fixture_held_entry());
+        st.raw_applied[std::string("nexus:held:1:") + mig::testing::kHeldMessageId] = 1;
+        mig::testing::put_v1_store(v1, st);
         return 0;
     }
     if (mode == "fixture-busy") {

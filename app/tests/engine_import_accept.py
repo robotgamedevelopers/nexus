@@ -432,10 +432,10 @@ def secrets(v1, home):
     ais, given = settings("ais.json"), settings("credentials.json")
     ais = ais.get("ais", ais.get("friends", []))  # v1.0.80 reads the older name too
     store = os.path.join(home or "", ".config", "nova-secrets")
-    admin = next((a["name"] for a in ais if a.get("admin")), None)
+    admins = [a["name"].encode() for a in ais if a.get("admin")]
     held, servers = set(), set()
     has_server_key = os.path.exists(os.path.join(store, "nexus-server.key"))
-    if home and admin and os.path.isdir(store):
+    if home and os.path.isdir(store):
         seats = {f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"}
         machines, host = seats - {"nexus-server"}, os.uname().nodename.split(".")[0]
         for seat in (seats & {"nexus-server"}) | (machines if len(machines) == 1 else machines & {host}):
@@ -443,7 +443,7 @@ def secrets(v1, home):
                 names = sops_names(os.path.join(store, "store", seat + tail))
                 held |= names
                 servers |= names if seat == "nexus-server" else set()  # what v1's own Discord, mail and Bluesky calls read
-        out |= {(who, name) for who in (admin.encode(), b"server") for name in held}
+        out |= {(who, name) for who in (*admins, b"server") for name in held}
     for a in ais:
         mine = given.get("ais", {}).get(a["name"], {})
         for service, kind in (("discord", b"DISCORD_"), ("mail", b"MOX_"), ("bsky", b"BSKY_")):
@@ -1094,9 +1094,10 @@ def main():
             left.append(b"setting\t" + word[0])
         elif word and word[0][:1] != b"#" and word[0] not in (b"machine", b"claude", b"dashboard", b"asked-every"):
             left.append(b"setting\tline %d (not a setting v1 has)" % n)
-    for line in ((client and read(os.path.join(client, "config"))) or b"").split(b"\n"):
+    for n, line in enumerate(((client and read(os.path.join(client, "config"))) or b"").split(b"\n"), 1):
         if line.split() and not line.split()[0].startswith(b"#"):
-            left.append(b"window_setting\t" + line.split()[0])
+            known = line.split()[0] in (b"nova-config", b"server", b"server-command")
+            left.append(b"window_setting\t" + (line.split()[0] if known else b"line %d (not a setting v1 has)" % n))
     for words in map(bytes.split, (read(os.path.join(v1, "drivers")) or b"").split(b"\n")):
         if words and words[0] in (b"signin", b"ai", b"friend"):
             left.append(b"drivers\t" + b" ".join(words[:2]))

@@ -383,6 +383,37 @@ void carried() {
     check(tree_hash(v1) == v1_before && tree_hash(home + "/.config") == login_before, "v1 is byte for byte as it was");
 }
 
+// The login's store goes to every AI that is admin, and to the server whether one is or not.
+void admins() {
+    TempDir t;
+    int n = 0;
+    const auto with = [&](const std::string& ais, const std::function<void(const std::string&, const ImportReport&)>& look) {
+        const std::string home = t.path + "/home" + std::to_string(++n), v1 = home + "/v1", to = home + "/v2";
+        make_v1(v1);
+        make_login(home);
+        put(v1 + "/nexus-config/ais.json", ais);
+        ImportReport rep;
+        const Status st = import(v1, home, to, rep);
+        check(st.ok(), "the import succeeds: " + st.message);
+        const auto server = seat(to, "server");
+        check(server.count("GARDEN_TOKEN") == 1 && server.count("FENCE_PASSWORD") == 1 && server.count("SHED_KEY") == 1, "the server's seat has the store");
+        check(seat(to, "birch").at("MOX_BIRCH") == fx::kMailboxPassword, "birch has its mailbox's secret");
+        look(to, rep);
+    };
+    with("{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true},"
+         "{\"name\":\"birch\",\"accounts\":[\"codex-main\"],\"admin\":true}]}\n",
+         [&](const std::string& to, const ImportReport&) {
+             for (const char* who : {"alder", "birch"}) {
+                 const auto s = seat(to, who);
+                 check(s.count("GARDEN_TOKEN") == 1 && s.count("SHED_KEY") == 1, std::string(who) + " is admin and has the store");
+             }
+         });
+    with("{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"]},{\"name\":\"birch\",\"accounts\":[\"codex-main\"]}]}\n",
+         [&](const std::string& to, const ImportReport& rep) {
+             check(seat(to, "birch").count("GARDEN_TOKEN") == 0 && noticed(rep, "no AI is admin"), "no AI has the store when none is admin, and it is said");
+         });
+}
+
 void running_v1() {
     TempDir t;
     const std::string home = t.path + "/home", v1 = home + "/v1", to = home + "/v2";
@@ -656,6 +687,7 @@ void release_sees() {
 
 int main() {
     carried();
+    admins();
     running_v1();
     refusals();
     no_server_key();

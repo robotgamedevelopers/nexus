@@ -642,15 +642,11 @@ class Run:
     def running(self):
         """Why v1 is not known to be stopped, or None."""
         try:
-            fd = os.open(os.path.join(self.v1, "store"), os.O_RDONLY)
+            os.close(os.open(os.path.join(self.v1, "store"), os.O_RDONLY))
         except OSError as e:
             return "v1's store does not open: %s" % e
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        if locked(os.path.join(self.v1, "store")):
             return "v1 is running: it holds its store (nexus-server stop)"
-        finally:
-            os.close(fd)
         if self.rehearsal:
             return None  # a copy: nothing runs from it, and the wall lets no other program be asked
         ps = others()
@@ -991,7 +987,8 @@ class Run:
             # Beside v1's own under a name nothing has: one that was brought before may have been written in since.
             twins, twin = [], rel + ".from-v2"
             while os.path.lexists(os.path.join(own, twin)):
-                twins.append(digest(os.path.join(own, twin)) if os.path.isfile(os.path.join(own, twin)) else None)
+                there = os.path.join(own, twin)
+                twins.append(digest(there) if os.path.isfile(there) and not os.path.islink(there) else None)
                 twin = "%s.from-v2.%d" % (rel, len(twins) + 1)
             if has[0] in (has[1], has[2], *twins):  # nothing new in it, or brought before
                 continue
@@ -1018,6 +1015,8 @@ class Run:
                 with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder), "wb") as f, \
                         open(os.path.join(place, rel), "rb") as new:
                     shutil.copyfileobj(new, f)
+                    f.flush()
+                    os.fsync(f.fileno())
                 if name == os.path.basename(rel):
                     os.rename(part, name, src_dir_fd=folder, dst_dir_fd=folder)
                 else:  # never over one that came there meanwhile
@@ -1049,6 +1048,8 @@ class Run:
         self.s.pop("moving", None)
         for p in (self.to, self.to + "-vault-wrap"):
             self.put_aside(p, "an import that was not finished, or an older one")
+        self.s["logins_then"] = self.login_digests()
+        self.save()
         text = self.tool("nexus-engine", "import", "--from", self.v1, "--to", self.to, "--home", self.home, "--client", self.client,
                          *(["--profile", self.profile] if self.profile else []), out="import.txt")
         for p in (self.to, self.to + "-vault-wrap"):
@@ -1091,6 +1092,16 @@ class Run:
             self.s["would_stop"].update(bad)
             if not self.rehearsal:
                 raise Stop("notices of the import stop the switch: " + ", ".join(sorted(bad)))
+
+    def login_digests(self):
+        """Of each login the import reads in v1's homes of the vendors (importer_roster.cpp): its place and its digest."""
+        out = {}
+        for provider, rel in LOGINS.items():
+            for home in named(os.path.join(self.v1, "harness", provider), os.path.isdir):
+                at = os.path.join(home, rel)
+                if os.path.isfile(at):
+                    out[os.path.relpath(at, self.v1)] = digest(at) if os.access(at, os.R_OK) else "shut"
+        return out
 
     def logins(self):
         """Each account's login is in one home of one AI: how many of v1's came, by their names and places. None is printed or kept."""
@@ -1639,6 +1650,9 @@ class Run:
             since = [n for n in self.changed().get("v1", ()) if not any((os.path.join(self.v1, n) + "/").startswith(p) for p in own)]
             # What v1's server keeps and its AIs' logins: changed there, v1 has run, and that is nothing to do without.
             ran = [n for n in since if n.split("/")[0] in ("store", "accounts")]
+            # changed() leaves out the vendors' homes, for their size; the logins in them are looked at one by one.
+            ran += differ(self.s["logins_then"], self.login_digests()) if "logins_then" in self.s else []
+            since += [n for n in ran if n not in since]
             if since:
                 say("  v1-changed: %d entries of v1's directory were changed since the switch: %s%s" % (
                     len(since), ", ".join((ran + [n for n in since if n not in ran])[:8]), "   [accepted]" if "v1-changed" in self.accept and not ran else ""))
@@ -1783,8 +1797,8 @@ class Run:
             return "none"
 
     def restore(self, n):
-        """The backup of `n` in its place; what was there is kept in WORK/aside. What is not in the backup (v1's builds, the vendors'
-        homes) comes back as it is. Each step is recorded before the next, and a cut one is gone on with."""
+        """The backup of `n` in its place; what was there is kept in WORK/aside. What is not in the backup (v1's builds, and the vendors'
+        homes when `go` did not come so far) comes back as it is. Each step is recorded before the next, and a cut one is gone on with."""
         src, going = self.sources()[n], self.s.setdefault("restoring", {})
         if n not in going:
             os.makedirs(self.path("aside"), exist_ok=True)
@@ -1801,6 +1815,16 @@ class Run:
         left = {}
         for _ in entries(old, self.leaves(n), left):
             pass
+        for name in LATER if n == "v1" else ():  # saved once v2 was up: as they were at the switch, when that was reached
+            saved, to = self.path("backup", n, name), os.path.join(src, name)
+            if not os.path.isdir(saved):
+                continue
+            left.pop(name, None)
+            if not os.path.lexists(to):
+                if os.path.lexists(to + ".new"):
+                    shutil.rmtree(to + ".new")
+                clone_whole(saved, to + ".new")
+                os.rename(to + ".new", to)
         for rel in left:
             to = os.path.join(src, rel)
             if os.path.isdir(os.path.dirname(to)) and not os.path.lexists(to):
@@ -1813,6 +1837,8 @@ class Run:
 
     def look_at_v1(self, restore):
         """What was changed in v1 since the switch, said; and that v1 can start on what is there, or that there is what to restore."""
+        if restore and ("backup" not in self.s or not os.path.isdir(self.path("backup", "v1"))):
+            raise Stop("there is no whole backup to put back: nothing was moved")
         if not os.path.exists(self.path("manifest.v1")):
             return []
         if self.s.get("build") != self.build():
@@ -1834,8 +1860,6 @@ class Run:
         except Stop as e:
             if not restore:
                 raise Stop("%s. --restore puts v1's directory back as it was at the switch, and keeps this one" % e)
-        if restore and "v1" in changed and ("backup" not in self.s or not os.path.isdir(self.path("backup", "v1"))):
-            raise Stop("there is no whole backup to put back: nothing was moved")
         if not changed:
             say("  v1 is as it was" + ("" if self.rehearsal else "; its %s, which nothing of this writes, not looked at" % " and ".join(LATER)))
         return list(changed)
@@ -1888,6 +1912,21 @@ class Run:
                        "`kill %s`, then `back`" % (" ".join(pids), " ".join(pids)))
 
     def back(self, stop_v2=None, start_v1=None, restore=False):
+        if self.s.get("back") and not self.s["done"] and (restore or self.s.get("restoring")) and not self.rehearsal:
+            # The way back was finished, and v1 did not come up on what is there, or is not as it should be.
+            if locked(self.v1 + "/store"):
+                raise Stop("v1 runs: nothing is put back under it. Quit its window, `%s stop`, then `back --restore` again" % self.v1_program())
+            if not self.s.get("restoring"):
+                self.look_at_v1(True)
+            self.v2_away(stop_v2)
+            self.alone()
+            self.restore("v1")
+            if start_v1:
+                self.start_v1_by(start_v1)
+            else:
+                self.start_v1()
+            say("BACK on v1")
+            return
         if self.s.get("back") and not self.s["done"] and (start_v1 or self.s.get("v1_ended")) and not locked(self.v1 + "/store"):
             say("v1 is as it was, and does not run: started again")
             self.v2_away(stop_v2)  # one that was opened since
@@ -1916,7 +1955,7 @@ class Run:
             self.restore(n)
         if cut:
             changed = self.look_at_v1(restore)
-        if restore and "v1" in changed:
+        if restore and not cut:  # asked for: whatever this can tell of what was changed, which leaves out the vendors' homes
             self.restore("v1")
         kept = self.s.setdefault("memories", {})
         try:
@@ -1962,7 +2001,7 @@ def wall(work, bin_dir, live):
     python = {os.path.realpath(sys.executable), os.path.realpath(sys.base_prefix)}
     h = os.path.expanduser("~")
     secret = [live, h + "/.nexus", *(h + n for n in V2_HOMES), h + "/.config/nova-secrets", h + "/.ssh", h + "/Library/Keychains", h + "/.claude", h + "/.codex",
-              h + "/.grok", h + "/.gemini"]
+              h + "/.grok", h + "/.gemini", h + "/.config/muse", h + "/.local/share/muse"]
     lines = ["(version 1)", "(allow default)", "(deny network*)",
              # v2's server listens on this machine; nobody can be reached from here, not even this machine.
              '(allow network-bind (local udp "localhost:*"))', '(allow network-inbound (local udp "localhost:*"))', "(deny file-write*)",

@@ -285,7 +285,6 @@ private:
     }
 
     Status read_login_store(V1Source& v1, const V1Registry& reg) {
-        const auto admin = std::find_if(reg.ais.begin(), reg.ais.end(), [](const V1Ai& a) { return a.admin; });
         if (v1.home() == nullptr) {
             notices_.push_back("no --home was given, so the login's own secret store is not carried");
             return Status::Ok();
@@ -303,10 +302,6 @@ private:
         }
         if (seats.empty()) {
             notices_.push_back("the login has no secret store (~/.config/nova-secrets with a seat's key)");
-            return Status::Ok();
-        }
-        if (admin == reg.ais.end()) {
-            notices_.push_back("no AI is admin, so the login's own secret store is not carried");
             return Status::Ok();
         }
         // This machine's seat (the one there is, or the host's of several), and v1's server's own.
@@ -332,8 +327,14 @@ private:
             if (const Status st = open_store(*v1.home(), kLoginDir, kV1ServerSeat, server_, notices_); !st.ok()) return st;
         }
         const std::string first = "the login's store", second = first + "'s seat " + kV1ServerSeat;
-        put(admin->name, machine_, first);
-        put(admin->name, server_, second);
+        bool any = false;
+        for (const V1Ai& ai : reg.ais) {
+            if (!ai.admin) continue;
+            any = true;
+            put(ai.name, machine_, first);
+            put(ai.name, server_, second);
+        }
+        if (!any) notices_.push_back("no AI is admin: the login's own secret store is the server's alone, and no AI has it");
         put(kServerSeat, server_, second);
         put(kServerSeat, machine_, first);
         return Status::Ok();

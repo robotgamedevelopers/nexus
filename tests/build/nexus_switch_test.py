@@ -773,6 +773,41 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                 (own / "late.md").unlink()
             print("ok   the AIs' memories of v2: over nothing newer, and found again after a back that was cut", flush=True)
 
+        def restore_homes():
+            """--restore brings the vendors' homes back too, as they were at the switch, and also once a back was finished; and a login
+            written in them after the import holds up lift."""
+            nonlocal was
+            login = next((p for p in sorted((root / "v1/harness").glob("*/*/.codex/auth.json"))), None)
+            if login is None:
+                account = next(a["name"] for a in json.loads((root / "v1/nexus-config/accounts.json").read_text())["accounts"] if a["provider"] == "codex")
+                login = root / "v1/harness/codex" / account / ".codex/auth.json"
+                login.parent.mkdir(parents=True, exist_ok=True)
+                login.write_text('{"made":"up"}')
+                login.chmod(0o600)
+            talk = root / "v1/harness/claude/made-up/projects/one.jsonl"
+            talk.parent.mkdir(parents=True, exist_ok=True)
+            talk.write_text("as at the switch")
+            was, good = picture(), login.read_text()
+            right(switch("go"), "SWITCHED")
+            login.write_text('{"made":"up","again":true}')
+            result = switch("lift", "--accept", "v1-changed")
+            stops(result, "its store or its logins are not as they were", str(login.relative_to(root / "v1")))
+            assert "again" not in result[1], "a login's text is printed"
+            talk.unlink()
+            right(switch("back", "--restore"), "BACK on v1", "v1: put back from the backup")
+            back_on_v1()
+            assert login.read_text() == good and talk.read_text() == "as at the switch"
+
+            # The back was finished, and what is there is no good: --restore still does what it says, with v1 stopped.
+            talk.write_text("damaged")
+            stops(switch("back", "--restore"), "v1 runs: nothing is put back under it", "`back --restore` again")
+            way(root, "quit", [])
+            way(root, "stop", [])
+            wait(lambda: not held(root / "v1/store") and not held(root / "client"), "v1 did not end")
+            right(switch("back", "--restore"), "v1: put back from the backup", "BACK on v1")
+            back_on_v1()
+            print("ok   --restore: the vendors' homes and their logins too, and after a finished back; lift sees a login that changed", flush=True)
+
         def stop_fails():
             (root / "nostop").touch()
             result = switch("go", "--way=patience=2")
@@ -786,7 +821,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
                                                      again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut, rename_refused,
-                                                     log_damaged, memories)}
+                                                     log_damaged, memories, restore_homes)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])
