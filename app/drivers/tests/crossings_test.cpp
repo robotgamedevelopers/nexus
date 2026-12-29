@@ -866,7 +866,8 @@ void a_limit_in_an_own_turn_gives_words_back_once() {
     r.out(kBgEnd, 1300);
     r.out(says("own", "OWN"), 1500);
     CHECK(r.snap().open_turn != 0);
-    CHECK(r.mgr->steer_open_turn("s", "TYPED-MEANWHILE", true, nullptr, 1520).is_ok());
+    CHECK(r.mgr->submit_prompt("s", "TYPED-MEANWHILE", nullptr, false, 1510).is_ok() && r.snap().queue.size() == 1);
+    CHECK(r.mgr->take_queue("s", "\n\n", 1520).is_ok() && r.snap().queue.empty());
     r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})", 1530);
     r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your limit"})", 1540);
     const auto& queue = r.snap().queue;

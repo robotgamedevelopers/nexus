@@ -84,8 +84,9 @@ bool DriverSessionManager::only_fable_is_out(const Runtime& rt) const {
 
 void DriverSessionManager::note_refused(const Runtime& rt, const proto::Error& limit, std::uint64_t now_ms) {
     const std::string& account = rt.snap.config.account;
-    if (limit.resets_at) refused_ms_.erase(account);    // the credits book has it until then
-    else refused_ms_[account] = now_ms != 0 ? now_ms : last_now_ms_;
+    const std::uint64_t now = now_ms != 0 ? now_ms : last_now_ms_;
+    if (limit.resets_at && *limit.resets_at > now / 1000) refused_ms_.erase(account);   // the credits book has it until then
+    else refused_ms_[account] = now;
 }
 
 bool DriverSessionManager::refused_lately(const std::string& account, std::uint64_t now_ms, std::uint64_t for_ms) const {
@@ -157,10 +158,20 @@ Status DriverSessionManager::leave_at_limit(const std::string& session_id) {
 Status DriverSessionManager::pin_account(const std::string& session_id, bool pinned) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    if (it->second.snap.account_pinned == pinned) return Status::ok();
-    it->second.snap.account_pinned = pinned;
-    const Status ps = persist_session(it->second.snap);
-    if (!ps.is_ok()) it->second.snap.account_pinned = !pinned;
+    auto& snap = it->second.snap;
+    if (snap.account_pinned == pinned) return Status::ok();
+    const auto limit = snap.limit;
+    snap.account_pinned = pinned;
+    // What waits on the account the person had named may go on on another now.
+    if (!pinned && limit_chooser_ && limit.waits == Waits::Left && !limit.of_model) {
+        snap.limit.waits = Waits::Account;
+        snap.limit.tried = {snap.config.account};
+    }
+    const Status ps = persist_session(snap);
+    if (!ps.is_ok()) {
+        snap.account_pinned = !pinned;
+        snap.limit = limit;
+    }
     return ps;
 }
 

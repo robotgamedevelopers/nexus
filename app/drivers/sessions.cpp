@@ -305,12 +305,14 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
             held["text"] = s.deferred_person_prompt->text;
             held["shown"] = true;
             if (s.deferred_person_prompt->command) held["command"] = true;
+            if (s.deferred_person_prompt->unfinished) held["unfinished"] = true;
             if (s.deferred_person_prompt->resumes_stopped_session) held["resumes_stopped_session"] = true;
             o["deferred_person_prompt"] = JsonValue(std::move(held));
         } else if (s.deferred_bus_prompt) {
             JsonValue::Object held;
             held["turn"] = JsonValue(s.open_turn);
             held["text"] = s.deferred_bus_prompt->text;
+            if (s.deferred_bus_prompt->unfinished) held["unfinished"] = true;
             o[s.deferred_bus_prompt->timer_only ? "deferred_timer_prompt" : "deferred_peer_prompt"] =
                 JsonValue(std::move(held));
         } else if (s.deferred_write_turn == s.open_turn) {
@@ -549,6 +551,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 if (auto text = held->get_str("text"); text && !text->empty()) {
                     out.deferred_bus_prompt = SessionSnapshot::QueuedPrompt{std::move(*text), true, false, true};
                     out.deferred_bus_prompt->timer_only = timer != nullptr;
+                    out.deferred_bus_prompt->unfinished = held->get_bool("unfinished").value_or(false);
                     out.deferred_bus_prompt->restored_opener = timer == nullptr;
                 }
             }
@@ -558,6 +561,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 out.deferred_person_prompt = SessionSnapshot::QueuedPrompt{std::move(*text), false, false, true};
                 out.deferred_person_prompt->command = held->get_bool("command").value_or(false);
                 out.deferred_person_prompt->restored_opener = true;
+                out.deferred_person_prompt->unfinished = held->get_bool("unfinished").value_or(false);
                 out.deferred_person_prompt->resumes_stopped_session = held->get_bool("resumes_stopped_session").value_or(false);
             }
         }
@@ -3183,6 +3187,7 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
     s.in_flight_steers.clear();
     s.queue.push_front({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
     s.queue.front().command = rt.settings.command_turn == s.open_turn;
+    s.queue.front().unfinished = s.turn_request && s.turn_request->unfinished;
     s.open_turn = 0;
     s.open_turn_is_peer = false;
     s.return_carried = false;  // one it was given is owed still
@@ -3269,7 +3274,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
-    if (rt.snap.limit.waits != SessionSnapshot::Limit::Waits::No) return Status::refused("held at a usage limit");
+    if (rt.snap.limit.waits != SessionSnapshot::Limit::Waits::No && !faults_.wake_while_throttled) return Status::refused("held at a usage limit");
     end_refused_driver(rt, adopt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
     if (!adopt) replace_host_without_tools(rt);
     // The harness's own turn runs already: a setting waits for the next turn, never ending the driver under it.
@@ -3556,6 +3561,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!adopt && !prompt.empty() && !rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt) {
         rt.snap.turn_request = SessionSnapshot::QueuedPrompt{scrub_text(prompt), is_peer, is_wake, true};
         rt.snap.turn_request->command = command;
+        rt.snap.turn_request->unfinished = queued != nullptr && queued->unfinished;
     }
     rt.snap.turn_gives.clear();
     rt.snap.unwritten_turn_gives.clear();
@@ -4677,7 +4683,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
     // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
     // another AI's are kept as its prompts, behind the queue.
     std::deque<SessionSnapshot::QueuedPrompt> kept;
-    if (rt.snap.deferred_bus_prompt && !rt.snap.deferred_bus_prompt->timer_only)
+    if (rt.snap.deferred_bus_prompt && !rt.snap.deferred_bus_prompt->timer_only && !rt.snap.deferred_bus_prompt->unfinished)
         kept.push_back(*rt.snap.deferred_bus_prompt);
     give_back_unsent_peer(rt.unsent_peer_text, rt.unsent_peer_give, kept, rt.unsent_peer_replay_order);
     const auto previous_limit = std::exchange(rt.snap.limit, {});

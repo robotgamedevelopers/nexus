@@ -293,6 +293,26 @@ void test_the_persons_model(bool typed) {
     CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
 }
 
+// Let loose from the account the person named, what waits there may go on on another; a background agent that ended
+// meanwhile is told of in the new conversation, behind the request.
+void test_let_loose_with_a_kept_wake() {
+    Rig r;
+    CHECK(r.mgr->pin_account("1", true).is_ok());
+    r.send("words-one");
+    r.say(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})");
+    r.limit();
+    CHECK(r.snap().limit.waits == Waits::Left);
+    r.say(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})");
+    r.say(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"OWN"}]}})");
+    r.say(kResult);
+    CHECK(!r.snap().held_wake.empty());
+    CHECK(r.mgr->pin_account("1", false).is_ok() && r.mgr->limits_to_choose().size() == 1);
+    CHECK(r.move("home").is_ok());
+    r.poll(3);
+    CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().held_wake.empty());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().is_wake && !r.snap().queue.front().unfinished);
+}
+
 // A cleared conversation is on the account the person named still; a closed one waits for nothing.
 void test_cleared_and_closed() {
     Rig r;
@@ -372,6 +392,7 @@ int main() {
     test_fable_by_readings_and_words();
     test_the_persons_model(false);
     test_the_persons_model(true);
+    test_let_loose_with_a_kept_wake();
     test_cleared_and_closed();
     test_pinned();
     test_dies_at_every_step();

@@ -341,6 +341,7 @@ void back_while_the_old_driver_ends() {
         s.left("two", "words-one", where);
         s.choose("one");
         s.tick();
+        CHECK_MSG(s.eng->drivers().session(s.tab)->account_pinned, where + ": an account the person named is stayed on");
         held(s, "words-one", sent, started, where);
         if (restart) {
             s.open();

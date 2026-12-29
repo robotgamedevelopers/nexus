@@ -82,7 +82,7 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
                                         [&](const auto& p) { return p.is_wake && p.text == was; }),
                          snap.queue.end());
         const auto limit = snap.limit;
-        if (limit.request && (snap.queue.empty() || !snap.queue.front().unfinished)) snap.limit = {};   // the reminder was its request
+        if (limit.request && limit.waits != SessionSnapshot::Limit::Waits::No && (snap.queue.empty() || !snap.queue.front().unfinished)) snap.limit = {};   // the reminder was its request
         snap.goal.clear();
         snap.goal_next_ms = 0;
         const Status ps = persist_session(snap);

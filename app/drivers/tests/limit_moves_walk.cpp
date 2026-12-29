@@ -132,6 +132,10 @@ private:
         return to >= at ? to + 1 : to;
     }
     void go_to(std::size_t to, bool server) {
+        // The driver that left the account before is ended by then: a request that waits for one is AppSessionAccount.tla's.
+        if (snap().open_turn == 0) {
+            for (int i = 0; i < 4; ++i) ok(mgr_->poll_session(kSid, 0, now_ += 2000), "poll");
+        }
         DriverSessionManager::AccountChange change;
         change.next = {account(to), Harness::Claude, "/bin/claude", "/srv/home", {}, {}};
         change.after_limit = server;
