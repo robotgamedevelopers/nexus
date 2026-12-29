@@ -197,6 +197,17 @@ Status MemFs::read_whole(const std::string& path, Bytes& out) {
 }
 
 Status MemFs::write_new(const std::string& path, ByteSpan data) {
+    if (fail_half_ && !dead_) {
+        fail_half_ = false;
+        const auto dir = dirs_.find(dir_of(path));
+        if (dir != dirs_.end() && !dir->second.unlinked) {
+            const Bytes half(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(data.size() / 2));
+            const int ino = new_inode(half, half, false);
+            dir->second.live_entries[name_of(path)] = ino;
+            pending_ops_.push_back(DirOp{dir_of(path), {}, name_of(path), ino});
+        }
+        return Status::failed("memfs: no space left for " + path);
+    }
     Status s = step("write", path);
     if (!s.is_ok()) {
         return s;
@@ -369,6 +380,7 @@ Status MemFs::adopt_lock(const std::string& dir, int, std::unique_ptr<FileLock>&
 void MemFs::crash(const CrashPlan& plan) {
     dead_ = false;
     fail_write_ = 0;
+    fail_half_ = false;
     fail_sync_ = 0;
     fail_sync_at_ = 0;
     fail_truncate_ = false;

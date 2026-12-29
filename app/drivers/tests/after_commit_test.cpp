@@ -4,7 +4,8 @@
 //      the wait, nothing is pending, no steer line is written;
 //   2. an account release whose one commit the store refuses (not fails): every session on the account stays held,
 //      as stored, nobody is woken and the reply goes on; the next release commits and wakes;
-//   3. TurnEndUndo: a Done whose commit fails leaves the session as it was before the Done, field for field.
+//   3. TurnEndUndo: a Done whose commit fails leaves the session as it was before the Done, field for field;
+//   4. a legacy process failure has no write evidence, even when it uses the native EPIPE diagnostic.
 // MemFs store, scripted and mock process hosts, made-up names; no real time, sockets or processes. The one thing on
 // disk is the account home an Antigravity start writes its room in (row 1.16), in this test's own working directory.
 
@@ -35,17 +36,20 @@ void check(bool ok, const char* what, int line) {
 }
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                          std::vector<int>&) {
+    argv.insert(argv.begin(), {"/test/wall-exec", "--"});
     return Status::ok();
 }
 
 // A driver whose writes fail while *fail is set; the lines it took are kept.
-class ScriptedHandle final : public ProcessHandle {
+constexpr auto kBrokenPipeMessage = "write to driver stdin failed: EPIPE (driver exited)";
+
+class ScriptedHandle : public ProcessHandle {
 public:
     explicit ScriptedHandle(const bool* fail) : fail_(fail) {}
     Status write_line(std::string_view line) override {
-        if (*fail_) return Status::failed("made-up EPIPE");
+        if (*fail_) return Status::failed(kBrokenPipeMessage);
         written.emplace_back(line);
         return Status::ok();
     }
@@ -64,6 +68,32 @@ public:
 private:
     const bool* fail_;
 };
+
+class ExplicitlyUnwrittenHandle final : public ScriptedHandle {
+public:
+    using ScriptedHandle::ScriptedHandle;
+
+    ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+        Status status = write_line(line);
+        const bool rejected_without_writing = !status.is_ok();  // scripted failure happens before accepting a line
+        return {std::move(status), rejected_without_writing};
+    }
+};
+
+void legacy_write_failure_carries_no_evidence() {
+    const bool fail = true;
+    ScriptedHandle legacy(&fail);
+    ExplicitlyUnwrittenHandle explicit_proof(&fail);
+    const auto rejected = legacy.write_line_with_evidence("fixture frame");
+    ProcessHandle& with_evidence = explicit_proof;
+    const auto proven = with_evidence.write_line_with_evidence("fixture frame");
+
+    CHECK(rejected.status.code() == Status::Code::Failed && rejected.status.message() == kBrokenPipeMessage);
+    CHECK(proven.status.code() == rejected.status.code() && proven.status.message() == rejected.status.message());
+    CHECK(!rejected.definitely_unwritten);
+    CHECK(proven.definitely_unwritten);
+    CHECK(legacy.written.empty() && explicit_proof.written.empty());
+}
 
 class ScriptedHost final : public ProcessHost {
 public:
@@ -284,6 +314,7 @@ void turn_end_undo_is_exact() {
 int main() {
     std::error_code ec;
     std::filesystem::remove_all(account_home(), ec);
+    legacy_write_failure_carries_no_evidence();
     preempt_yield_write_fails();
     refused_account_release();
     turn_end_undo_is_exact();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -65,6 +66,11 @@ public:
         for (const auto& r : snapshot()->rules) n += r.needle.size();
         return n;
     }
+    // `values` become the only secrets under `name`, in one step: what else it had is dropped and wiped. For a secret
+    // that changes again and again, so that the table does not grow without end.
+    void set_secret_views(std::string_view name, const std::vector<std::string_view>& values);
+    // The value itself and none of its other forms, however short it is.
+    void add_exact(std::string_view name, const SecretBytes& value);
     void clear();
 
     std::string scrub(std::string_view input) const;
@@ -82,12 +88,22 @@ private:
     };
     struct NeedleTable {
         std::vector<Candidate> rules;
+        // Index of needles of at least two bytes, by their first byte. Built with the rules, not on each feed.
+        std::array<std::vector<std::size_t>, 256> by_first{};
         ~NeedleTable();
     };
 
+    // Every form of `value` the scrub looks for, to be shown as <name>.
+    void add_candidates(std::string_view name, std::string_view value, std::vector<Candidate>& added) const;
+    // Puts `added` into the table. `value` under `name` of the seat `scope`: add_secret_view's rules for what it replaces.
+    // `instead_of`: what is shown as that, belongs to no seat and is not among them goes (empty: nothing goes).
+    void add_rules(std::vector<Candidate> added, std::string_view name, std::string_view value, std::string_view scope,
+                   const std::string& instead_of);
     std::shared_ptr<const NeedleTable> snapshot() const;
+    // at_end is false only when feed still holds bytes after this slice.
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                         std::string& out, std::vector<std::size_t>* cuts = nullptr) const;
+                         std::string& out, std::vector<std::size_t>* cuts = nullptr,
+                         bool at_end = true) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
 
     mutable std::mutex mu_;
@@ -109,11 +125,15 @@ public:
     bool mark_cut() { return cuts_.mark(buffer_.size()); }
     std::vector<std::size_t> take_cuts() { return cuts_.take(); }
     // Input still buffered, or inside a private key block or a secret token whose rest is swallowed as it comes.
-    bool holds_input() const { return !buffer_.empty() || pem_.active || swallowing_secret_token_; }
+    bool holds_input() const {
+        return !buffer_.empty() || !swallow_hold_.empty() || pem_.active || swallowing_secret_token_;
+    }
 
 private:
     const Redactor& redactor_;
     std::string buffer_;
+    // Bytes kept while a swallow is still a partial needle. finish() drops them.
+    std::string swallow_hold_;
     StreamRedactionCuts cuts_;
     bool swallowing_secret_token_ = false;
     pem_scan::PemStreamState pem_;

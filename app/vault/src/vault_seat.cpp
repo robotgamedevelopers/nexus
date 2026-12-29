@@ -29,6 +29,24 @@ bool contains_ctrl_or_tab(std::string_view s) {
     return false;
 }
 
+} // namespace
+
+bool reserved_secret_name(std::string_view name) {
+    // As the names are made (upper_ident here, and the import's ACCT_ names): any case, and '-' or '.' for '_'.
+    const auto begins = [name](std::string_view with) {
+        if (name.size() < with.size()) return false;
+        for (std::size_t i = 0; i < with.size(); ++i) {
+            const char c = name[i];
+            const char folded = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c == '-' || c == '.' ? '_' : c;
+            if (folded != with[i]) return false;
+        }
+        return true;
+    };
+    return begins("ACCT_") || begins("ID_");
+}
+
+namespace {
+
 std::string primary_key_name(std::string_view seat_or_ai) {
     return "ID_" + upper_ident(seat_or_ai);
 }
@@ -345,7 +363,18 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
                             std::string(seat));
     }
+    const auto folded = [](std::string_view name) {
+        std::string out(name);
+        for (char& c : out) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return out;
+    };
     for (const auto& [existing_seat, rec] : seats_) {
+        // On a disk that ignores case its key's file would be the other seat's, and that one's vault never open again.
+        if (folded(existing_seat) == folded(seat)) {
+            return Status::fail(ErrorCode::duplicate_seat, "seat '" + std::string(seat) + "' is the seat '" + existing_seat +
+                                "' in other letters", std::string(seat), existing_seat, std::string(seat),
+                                "use the name '" + existing_seat + "'");
+        }
         if (rec.ai_name == ai_name) {
             return Status::fail(ErrorCode::duplicate_seat,
                                 "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +

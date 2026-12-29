@@ -184,6 +184,8 @@ struct PromptDispatchOutcome {
 };
 
 using PromptDispatchFn = std::function<PromptDispatchOutcome(const PromptOutboxRecord&)>;
+// True: the row stays as it is, queued, and what comes after it goes on.
+using PromptHoldFn = std::function<bool(const PromptOutboxRecord&)>;
 using PromptOutcomeFn = std::function<store::Status(const PromptOutboxRecord&, const PromptDispatchOutcome&)>;
 using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)>;
 
@@ -231,7 +233,8 @@ using PromptFateFn = std::function<PromptFate(const PromptOutboxRecord&)>;
 //   claim_next_queued_prompt: finds oldest Queued row and commits Queued -> Dispatching.
 //   complete_dispatching_prompt: erases a Dispatching row after the external call returns.
 [[nodiscard]] store::Status claim_next_queued_prompt(store::Store& store,
-                                                     std::optional<PromptOutboxRecord>& out_claimed);
+                                                     std::optional<PromptOutboxRecord>& out_claimed,
+                                                     const PromptHoldFn& hold = {});
 [[nodiscard]] store::Status complete_dispatching_prompt(store::Store& store,
                                                         const std::string& store_key);
 
@@ -240,7 +243,8 @@ using PromptFateFn = std::function<PromptFate(const PromptOutboxRecord&)>;
 [[nodiscard]] store::Status drain_prompt_outbox(store::Store& store,
                                                 const PromptDispatchFn& dispatch_fn,
                                                 const PromptOutcomeFn& on_outcome = {},
-                                                std::size_t* out_dispatched = nullptr);
+                                                std::size_t* out_dispatched = nullptr,
+                                                const PromptHoldFn& hold = {});
 
 // Standalone value input for projecting a driver session into its transcript records
 // and kKindSessionStatus (terminal failure + uncertain dispatch), with zero dependency on app/drivers.

@@ -119,9 +119,18 @@ void agents_block_as_v1(const fs::path& root) {
 
     // Present: the block, byte for byte.
     write_file(project / "AGENTS.md", "NEVER-SAY-FRIEND-RULE\n");
-    CHECK(drv::project_agents_block(p, 100000) ==
-          "\n\n<<< nexus: the project's AGENTS.md >>>\nThe project's rules, from " + p +
-              "/AGENTS.md:\n\nNEVER-SAY-FRIEND-RULE\n\n<<< nexus: end of the project's AGENTS.md >>>\n");
+    const std::string expected = "\n\n<<< nexus: the project's AGENTS.md >>>\nThe project's rules, from " + p +
+                                 "/AGENTS.md:\n\nNEVER-SAY-FRIEND-RULE\n\n<<< nexus: end of the project's AGENTS.md >>>\n";
+    CHECK(drv::project_agents_block(p, 100000) == expected);
+
+    // A second name for the same configuration file is refused even within the same project.
+    const fs::path second_name = project / "agents-copy.md";
+    fs::create_hard_link(project / "AGENTS.md", second_name);
+    const std::string linked_block = drv::project_agents_block(p, 100000);
+    CHECK(contains(linked_block, p + "/AGENTS.md was not read: it must be a regular file with one link."));
+    CHECK(!contains(linked_block, "NEVER-SAY-FRIEND-RULE"));
+    CHECK(fs::remove(second_name));
+    CHECK(drv::project_agents_block(p, 100000) == expected);
     fs::remove(project / "AGENTS.md");
 
     // A link, a hard link, a folder: named, never read through.
@@ -234,7 +243,7 @@ void words_as_v1() {
     CHECK(drv::extra_dirs_line({"/a", "/b"}) == "\nBeyond your assigned project you may read /a, /b.");
     using H = drv::Harness;
     for (const H h : {H::Claude, H::Codex, H::Grok, H::Antigravity, H::Muse}) {
-        const std::string lines = drv::compose_startup_context(h, "", "", "/work", true, false);
+        const std::string lines = drv::compose_startup_context(h, "", "", "/work", true, false, true);
         const bool shell = h == H::Grok || h == H::Antigravity || h == H::Muse;
         CHECK(contains(lines, "project_shell tool there") == shell);
         CHECK(drv::memory_reachable(h, false, true) == (shell || h == H::Codex));
@@ -249,7 +258,7 @@ void words_as_v1() {
                               "paths it needs there.";
     const std::string choice(drv::kChildChoice);
     CHECK(sha(drv::kChildChoice) == "d9f6f8ed1e17b50a727b61b1258007c74a8e5bf0745b5abc31872b1c6a587d7c");
-    CHECK(drv::compose_startup_context(H::Grok, "", "", "/work", true, false) ==
+    CHECK(drv::compose_startup_context(H::Grok, "", "", "/work", true, false, true) ==
           project +
               "\nFind nexus_project tools with search_tool. Only use_tool with listed names. Board actions use "
               "nexus_project__nexus_bus_status. A refused call can cancel all children. Tell workers too. Direct children "
@@ -259,7 +268,12 @@ void words_as_v1() {
               choice +
               " nexus-worker runs at medium; a nexus_child_batch task takes an effort." +
               place);
-    const std::string muse = drv::compose_startup_context(H::Muse, "", "", "/work", true, false);
+    // A tool its endpoint does not serve is not named (nothing in v2 runs the batches yet).
+    const std::string no_batches = drv::compose_startup_context(H::Grok, "", "", "/work", true, false, false);
+    CHECK(!contains(no_batches, "nexus_child_batch"));
+    CHECK(contains(no_batches, "nexus-worker (depth 1). Background children can outlive your reply.\n"));
+    CHECK(contains(no_batches, " nexus-worker runs at medium." + place));
+    const std::string muse = drv::compose_startup_context(H::Muse, "", "", "/work", true, false, true);
     CHECK(muse.rfind(project + "\nMuse's own shell and file tools are off here by design: your shell is the nexus MCP "
                                "tool mcp__nexus__project_shell.\nYou can start sub-agents with subagent_spawn (default "
                                "general-purpose or spark: muse-spark-1.3, medium effort; wonder: muse-wonder-1.0, "

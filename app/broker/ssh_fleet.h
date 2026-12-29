@@ -87,9 +87,13 @@ struct FleetSnapshot {
 // whether it is this machine (`probe`), the fleet's known_hosts copied from `known_hosts_source` to
 // `known_hosts_dest` (both empty: no copy), and when `want_key_types`, `/usr/bin/ssh -Q key`. Blocking: run off the
 // loop only.
+// `password`: the registry's, hidden in what is said of a failed read. `registry_read_done` is called once its program
+// has ended, before anything else is looked up.
 FleetSnapshot read_fleet_for(const std::string& host, const CommandSpec& registry_read, int registry_timeout_seconds,
                              ProcessRunner& runner, const HereProbe& probe, const std::string& known_hosts_source,
-                             const std::string& known_hosts_dest, bool want_key_types);
+                             const std::string& known_hosts_dest, bool want_key_types,
+                             std::string_view password = {},
+                             const std::function<void()>& registry_read_done = {});
 
 // Reads one of the server's own configuration files whole (at most `most` bytes): `present` false for one that is not
 // there. A link, or a file of another login's or that others may write, is refused, `name` in the words.

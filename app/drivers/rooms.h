@@ -41,7 +41,7 @@ std::map<std::string, std::string> grok_worker_types(const std::vector<std::stri
 
 // v1 grok_account._prepare(home, bus=project_tools, workers=workers):
 //   directories .grok, .grok/tmp, .grok/agents and room (0700 when made);
-//   nexus-bus-agent.md (with the project tools) or nexus-agent.md, the profile build_launch_spec names;
+//   room/nexus-bus-agent.md (with the project tools) or room/nexus-agent.md, the profile build_launch_spec names;
 //   .grok/agents/nexus-worker.md, and with `workers` (grok_worker_types) each nexus-worker-<effort>.md it names, the
 //   typed workers it no longer names removed. With no `workers` (no catalog known) the typed ones already there stay.
 // Every file 0600.
@@ -61,6 +61,7 @@ struct AntigravityStartRoom {
     // parent's) and named by the project agent's. Row 1.16 part 2 fills this (DriverSessionManager's startup
     // context); empty until it does, and the agents are then written as v1 writes them with no instructions.
     std::string standing_instructions;
+    std::string tab_room;             // a private component underneath the account room
 };
 
 // v1 antigravity_account._command (tmp, room/.agents/agents/nexus-dialogue/agent.md,
@@ -75,6 +76,14 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room);
 // write_muse_room's). `standing_instructions` is the AI's standing instructions for the Antigravity worker
 // (AntigravityStartRoom), empty until row 1.16 part 2 gives them.
 Status write_start_room(Harness harness, std::string_view account_home, std::string_view project_dir,
-                        bool project_tools, std::string_view standing_instructions);
+                        bool project_tools, std::string_view standing_instructions, std::string_view tab_room = {});
+
+// Empty unless the driver uses a private tab room and the session ID is a safe component.
+std::string driver_tab_room(Harness harness, std::string_view session_id, bool project_tools);
+
+// Shared by the launcher and conversation import. Supply the destination session ID.
+// An invalid private-tab component returns an empty path and must refuse the launch or import.
+std::string driver_working_dir(Harness harness, std::string_view account_home, std::string_view project_dir,
+                               std::string_view session_id, bool project_tools);
 
 } // namespace nexus::app::drivers

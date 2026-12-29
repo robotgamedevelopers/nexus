@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
             ++used_calls;
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls) return 1;
-            if (is_exec && (!caller.is_admin || caller.is_child)) {
+            if (is_exec && !caller.is_admin) {
                 if (snaps.back().outcome != "refused") return 1;
             }
             if (reply.find("secret-leak-sentinel") != std::string::npos) return 1;
@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
             ++used_calls;
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls) return 1;
-            const bool write_allowed = (!caller.is_child) && (caller.is_admin || has_grant);
+            const bool write_allowed = caller.is_admin || has_grant;  // a child as its AI
             if (is_write && !write_allowed) {
                 if (snaps.back().outcome != "refused" || runner.run_calls != before_run) return 1;
             }

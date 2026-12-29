@@ -53,6 +53,15 @@ void exercise(const std::string& scenario, const fs::path& dir) {
     cfg.async_jobs_manual_executor = true;
     cfg.clock_override = &clock;
     cfg.driver_process_host_override = &host;
+#if defined(__linux__)
+    if (steer) {
+        // The mock host records the wrapped launch without executing the wall helper.
+        const auto wall_exec = dir / "nexus-wall-exec";
+        std::ofstream(wall_exec) << "#!/bin/sh\nexit 0\n";
+        fs::permissions(wall_exec, fs::perms::owner_all);
+        cfg.wall_exec_bin = wall_exec.string();
+    }
+#endif
     cfg.allow_window_prompt = [](const std::string& sid, const std::string& ai) {
         return sid == "42" && ai == "fern";
     };
@@ -63,11 +72,12 @@ void exercise(const std::string& scenario, const fs::path& dir) {
     drivers::SessionConfig sc;
     sc.ai_name = "fern";
     sc.account = "fixture";
-    sc.binary = "/bin/mock";
+    sc.binary = steer ? "/bin/sh" : "/bin/mock";
     sc.include_project_tools = false;
-    sc.account_home = (dir / "mock-home").string();
-    fs::create_directory(sc.account_home);
-    sc.project_dir = dir.string();
+    sc.account_home = (steer ? dir / "harness" / "antigravity" / "fern" : dir / "mock-home").string();
+    sc.project_dir = (steer ? dir / "work" / "fern" : dir).string();
+    fs::create_directories(sc.account_home);
+    fs::create_directories(sc.project_dir);
     for (const std::string sid : {"42", "43"}) {
         sc.session_id = sid;
         sc.harness = steer && sid == "42" ? drivers::Harness::Antigravity : drivers::Harness::Mock;

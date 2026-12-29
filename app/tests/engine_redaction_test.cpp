@@ -603,7 +603,7 @@ void test_driver_turn_stream_redaction() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         CHECK(pre.accept_secret("emma", "DRV_REG", to_secret(reg_secret), emma_id).ok());
     }
 
@@ -712,8 +712,8 @@ void test_driver_turn_stream_redaction() {
 }
 
 
-// Row 1.14, the engine's half. A Claude driver's environment takes PATH, USER, LOGNAME, SHELL and TERM from the
-// engine's own, by name, and nothing else; a Codex driver takes none of them, only v1's fixed PATH. The engine's
+// Row 1.14, the engine's half. Admin Claude gets the common names and the login's HOME and XDG by name.
+// Codex uses the fixed PATH and account directories. The engine's
 // environment here (EngineConfig::driver_env_override) also holds a planted token, an API key, an ssh agent and a
 // setting of the engine's own; none reaches either child. The names each child gets are pinned, so a new one cannot
 // slip in unnoticed. The walled reach the engine hands the driver manager is the platform wall's system roots.
@@ -735,7 +735,7 @@ void test_driver_env_allow_list_from_engine() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         // The Claude start's account login (app/engine/claude_token.h), made up: without one the start is refused.
         CHECK(pre.accept_secret("emma", engine::claude_token_secret_name("claude"),
                                 to_secret("made-up-env-test-sign-in-not-real"), emma_id).ok());
@@ -752,6 +752,8 @@ void test_driver_env_allow_list_from_engine() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
+        {"XDG_CONFIG_HOME", "/fixture/config"},
+        {"CLAUDE_CONFIG_DIR", "/fixture/foreign-claude"},
     };
 
     engine::EngineConfig cfg;
@@ -774,6 +776,20 @@ void test_driver_env_allow_list_from_engine() {
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         // Row 1.20: git's and ssh's no-prompt names, every vendor harness.
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
+        // Its own git name and address (git_grant.h).
+        "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME",
+    };
+    // git's settings after the first, however many the machine gives: the push guard's and the way to the git hosts.
+    const auto git_pairs = [](const std::map<std::string, std::string>& env, std::set<std::string>& expected) {
+        const int count = std::stoi(env.at("GIT_CONFIG_COUNT"));
+        for (int i = 1; i < count; ++i) {
+            const std::string key = "GIT_CONFIG_KEY_" + std::to_string(i), value = "GIT_CONFIG_VALUE_" + std::to_string(i);
+            const std::string what = env.count(key) == 1 ? env.at(key) : std::string();
+            CHECK(what == "core.hooksPath" || what == "protocol.ext.allow" ||
+                  (what.rfind("url.ext::/bin/sh ", 0) == 0 && what.find(".insteadOf") != std::string::npos));
+            expected.insert({key, value});
+        }
+        CHECK(env.at("GIT_AUTHOR_EMAIL") == "emma@robotgamedevelopers.ai" && env.at("GIT_COMMITTER_NAME") == "Emma");
     };
     auto start = [&](const char* id, drv::Harness h) -> const std::map<std::string, std::string>* {
         drv::SessionConfig scfg;
@@ -798,21 +814,28 @@ void test_driver_env_allow_list_from_engine() {
     };
     if (const auto* env = start("claude", drv::Harness::Claude)) {
         std::set<std::string> expected = common;
+        for (const char* name : {"XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"}) expected.erase(name);
         expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
                          "CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
+        git_pairs(*env, expected);
         CHECK(env_names(*env) == expected);
         CHECK(env->count("PATH") == 1 && env->at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
         CHECK(env->count("USER") == 1 && env->at("USER") == "person");
         CHECK(env->count("LOGNAME") == 1 && env->at("LOGNAME") == "person");
         CHECK(env->count("SHELL") == 1 && env->at("SHELL") == "/bin/zsh");
         CHECK(env->count("TERM") == 1 && env->at("TERM") == "xterm-256color");
+        CHECK(env->count("HOME") == 1 && env->at("HOME") == "/Users/person");
+        CHECK(env->count("XDG_CONFIG_HOME") == 1 && env->at("XDG_CONFIG_HOME") == "/fixture/config");
+        CHECK(env->count("CLAUDE_CONFIG_DIR") == 1 && env->at("CLAUDE_CONFIG_DIR") == acct + "/claude/.claude");
     }
     if (const auto* env = start("codex", drv::Harness::Codex)) {
         std::set<std::string> expected = common;
         expected.insert("CODEX_HOME");
+        git_pairs(*env, expected);
         CHECK(env_names(*env) == expected);
+        CHECK(env->count("HOME") == 1 && env->at("HOME") == acct + "/codex");
 #if !defined(_WIN32)
-        CHECK(env->count("PATH") == 1 && env->at("PATH") == "/bin:/usr/bin");
+        CHECK(env->count("PATH") == 1 && env->at("PATH") == engine_env.at("PATH"));
 #endif
     }
     eng.close();
@@ -832,7 +855,7 @@ void test_driver_env_from_real_process_env() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         CHECK(pre.accept_secret("emma", engine::claude_token_secret_name("acct"),
                                 to_secret("made-up-env-test-sign-in-not-real"), emma_id).ok());
     }
@@ -906,7 +929,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         CHECK(pre.accept_secret("emma", "P_REG", to_secret(reg_secret), emma_id).ok());
     }
 

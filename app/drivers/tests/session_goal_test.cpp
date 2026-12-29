@@ -121,6 +121,11 @@ void test_grok_loaded_after_a_restart() {
     const auto open = [&] {
         CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
         mgr->set_admin_authority([](const std::string&) { return true; });
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
+                                 std::vector<std::string>& argv, std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
         if (mgr->session("1") != nullptr) CHECK(mgr->start_driver("1").is_ok());
     };
     const auto hear = [&](const std::string& line) {

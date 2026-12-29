@@ -67,6 +67,11 @@ public:
 };
 
 // Pre-flight wall floor for directory grants (`src/policy/host.cpp` `wallFloor` semantics).
+// Whether `path` is, or is in, a push guard's folder of `nexus_dir` (~/.nexus): <nexus_dir>/push-guard or
+// <nexus_dir>/<a folder>/push-guard, where a link to one may lead; not in a folder of the AIs' own or of secrets. Every
+// walled git reads it (app/engine/git_grant.h) and none writes it. Without case.
+[[nodiscard]] bool push_guard_place(const std::string& path, const std::string& nexus_dir);
+
 [[nodiscard]] std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
                                     const std::string& login_home, const std::vector<std::string>& extra_protected = {},
                                     std::vector<std::string>* dropped = nullptr);
@@ -100,6 +105,9 @@ struct HostCapabilities {
     std::string resolver_dir;
     std::vector<std::string> darwin_opt_roots;
     std::string note;
+    // Linux: the ports the system gives a bind to port 0 (/proc/sys/net/ipv4/ip_local_port_range); 0, 0 when unread.
+    std::uint16_t ephemeral_low = 0;
+    std::uint16_t ephemeral_high = 0;
 };
 
 [[nodiscard]] HostCapabilities probe_host_wall();
@@ -115,6 +123,7 @@ struct WallPolicySpec {
     std::string cwd;
     std::string own_harness_home;
     std::string own_account_home;
+    bool ai_home_read_only = false;  // a managed harness room, with writes granted to separate data directories
     std::vector<std::string> sibling_homes;
     std::vector<std::string> extra_read_dirs;
     std::vector<std::string> extra_exec_files;
@@ -132,6 +141,17 @@ struct WallPolicySpec {
     // host, and macOS allows "*:<port>". Name resolution stays reachable: UDP datagram sockets on Linux (the
     // resolver speaks UDP, which Landlock does not filter), the system resolver on macOS. No listen, no accept.
     std::vector<std::uint16_t> net_egress_tcp;
+    // A listener of the program's own, with net_egress_tcp: the TCP ports it may bind, listen and accept on; 0 is a
+    // port the system gives it (v1's --net-tcp ephemeral), and it may then connect to such a port too: on macOS on the
+    // loopback, on Linux on any host, as Landlock filters by port alone. Landlock cannot see the listener's address
+    // either: there the program is trusted to bind the loopback, as in v1.
+    std::vector<std::uint16_t> net_listen_tcp;
+    // The listener is wanted though the outbound ports are not named, for the network is open (Antigravity's own server).
+    // With net_deny and no outbound port it opens nothing: a program that may reach no port may not listen either.
+    bool listen_without_egress = false;
+    // The terminal the program runs under (/dev/ttysN), which it may read, write and set. macOS alone needs it: there
+    // the wall judges the program's inherited descriptors too, and a CLI that asks for a code reads it from one.
+    std::string terminal;
     // Directories that stay readable but are never writable, even inside a write grant (v1's --deny-write).
     std::vector<std::string> deny_write;
     // Places kept out that lie inside a grant (macOS only; the Linux wall refuses them, deny_inside, as it cannot hold a
@@ -160,7 +180,7 @@ struct WallPolicySpec {
     std::vector<std::string> explicit_env;
     std::vector<int> dial_fds;  // explicit --dial-fd whitelist (>= 3) preserved across execve
     std::vector<std::string> argv;
-    std::vector<int> preserve_fds;
+    std::vector<int> preserve_fds;  // other explicit descriptors (>= 3) kept by the wall
 };
 
 struct BpfInsn {
@@ -183,6 +203,7 @@ struct LinuxWallPlan {
     std::uint64_t scoped = 0;
     std::vector<LandlockRule> rules;
     std::vector<std::uint16_t> connect_ports;
+    std::vector<std::uint16_t> bind_ports;  // 0: a port the system gives
     std::vector<BpfInsn> seccomp_program;
     std::vector<std::string> seccomp_descriptions;
     // Caller-requested fds >= 3 (e.g. driver dial/IPC fds) preserved across nexus-wall-exec close-all.
@@ -216,6 +237,7 @@ struct [[nodiscard]] WallPlan {
     bool ssh_env_stripped = true;
     std::vector<std::uint16_t> net_ports;         // loopback ports (net_allow)
     std::vector<std::uint16_t> net_egress_ports;  // any-host ports (net_egress_tcp)
+    std::vector<std::uint16_t> net_listen_ports;  // its own listener's ports, 0 among them (net_listen_tcp)
     std::vector<std::string> deny_write;          // readable, never writable (clean and real spellings)
     std::string resolved_cwd;
     std::string resolved_command;

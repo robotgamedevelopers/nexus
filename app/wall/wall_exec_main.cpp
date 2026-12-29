@@ -2,6 +2,7 @@
 // Invoked as:
 //   nexus-wall-exec --plan <NXWALL1...> -- <abs_binary> [args...]
 //   nexus-wall-exec --plan-fd <fd>      -- <abs_binary> [args...]
+// With --subreaper before the --, the program is the parent of what its own children leave behind.
 // Fails closed (exit 126) on any invalid argument, corrupt plan, non-absolute target, or kernel lockdown failure.
 #include "internal.h"
 
@@ -13,11 +14,14 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
@@ -270,6 +274,40 @@ int run_dial_subcommand(int argc, char** argv) {
     return relay_stdio_stream(sfd);
 }
 
+// `git-connect <port> <token file> <service> <repository>`: what a walled AI's git runs to reach the server
+// (app/engine/git_gateway.h). It says who asks and for what, then passes git's words on.
+int run_git_connect(int argc, char** argv) {
+    if (argc != 6) {
+        std::fprintf(stderr, "nexus-wall-exec git-connect: <port> <token file> <service> <repository>\n");
+        return 1;
+    }
+    char* endp = nullptr;
+    const long port = std::strtol(argv[2], &endp, 10);
+    char token[65] = {};
+    const int tf = ::open(argv[3], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    const ssize_t got = tf >= 0 ? ::read(tf, token, 64) : -1;
+    if (tf >= 0) ::close(tf);
+    if (!endp || *endp != '\0' || port < 1 || port > 65535 || got != 64) {
+        std::fprintf(stderr, "nexus: this session has no way to the server's git; it has one from its next start\n");
+        return 1;
+    }
+    const std::string line = std::string(token, 64) + " " + argv[4] + " " + argv[5] + "\n";
+    struct sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(static_cast<std::uint16_t>(port));
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int cr = -1;
+    do {
+        cr = fd < 0 ? -1 : ::connect(fd, reinterpret_cast<const struct sockaddr*>(&to), sizeof(to));
+    } while (cr < 0 && fd >= 0 && errno == EINTR);
+    if (cr != 0 || ::send(fd, line.data(), line.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(line.size())) {
+        std::fprintf(stderr, "nexus: the server's git cannot be reached: %s\n", std::strerror(errno));
+        return 1;
+    }
+    return relay_stdio_stream(fd);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -277,17 +315,24 @@ int main(int argc, char** argv) {
         std::fflush(nullptr);
         ::_exit(run_dial_subcommand(argc, argv));
     }
+    if (argc >= 2 && std::strcmp(argv[1], "git-connect") == 0) {
+        std::fflush(nullptr);
+        ::_exit(run_git_connect(argc, argv));
+    }
     std::string plan_text;
     bool have_plan = false;
     int plan_fd = -1;
     int sep = -1;
+    bool subreaper = false;  // the program adopts what its children leave behind (kept across the execve below)
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--") == 0) {
             sep = i;
             break;
         }
-        if (std::strcmp(argv[i], "--plan") == 0 && i + 1 < argc) {
+        if (std::strcmp(argv[i], "--subreaper") == 0) {
+            subreaper = true;
+        } else if (std::strcmp(argv[i], "--plan") == 0 && i + 1 < argc) {
             plan_text = argv[++i];
             have_plan = true;
         } else if (std::strcmp(argv[i], "--plan-fd") == 0 && i + 1 < argc) {
@@ -337,6 +382,11 @@ int main(int argc, char** argv) {
     std::string perr;
     if (!nexus::app::wall::deserialize_linux_plan(plan_text, plan.linux_plan, &perr)) {
         std::fprintf(stderr, "nexus-wall-exec: invalid plan: %s\n", perr.c_str());
+        return 126;
+    }
+
+    if (subreaper && ::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) {
+        std::fprintf(stderr, "nexus-wall-exec: cannot adopt the program's orphans: errno %d\n", errno);
         return 126;
     }
 

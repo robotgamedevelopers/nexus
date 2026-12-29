@@ -297,6 +297,10 @@ use root-includes
 core/**
 app/**
 tests/driver/**
+tests/fixtures/v1-parity/tool-schemas/**
+tests/fixtures/v1-parity/ws-tools/**
+tests/policy/git_host_cases.json
+tools/toolkit/assets/**
 
 area app-bus
 use github
@@ -311,7 +315,9 @@ core/**
 app/store/**
 app/common/**
 app/drivers/**
+drivers/rpc/fixtures/**
 tests/driver/**
+drivers/rpc/fixtures/**
 
 area app-edges
 use github
@@ -398,6 +404,7 @@ scripts/sprint/**
 scripts/views/**
 
 # Full checkout: traced (its test loads every script tree it ships a prelude for).
+tools/toolkit/assets/**
 area app-starlark
 use github
 use cargo

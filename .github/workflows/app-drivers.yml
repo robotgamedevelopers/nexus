@@ -83,6 +83,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            drivers/rpc/fixtures
             tests/driver
             drivers/rpc/fixtures
             .github
@@ -131,6 +132,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            drivers/rpc/fixtures
             tests/driver
             drivers/rpc/fixtures
             .github
@@ -183,6 +185,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            drivers/rpc/fixtures
             tests/driver
             drivers/rpc/fixtures
             .github

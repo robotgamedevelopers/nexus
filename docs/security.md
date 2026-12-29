@@ -104,6 +104,33 @@ never the path opened again, and
 every broker call's own folder is under the server login's `~/.nexus/server/broker-tmp`, never where the AI writes, so
 nothing scp sends can be swapped for a link. root, nova and the server's own login are never a deploy login.
 
+### An AI and its sub-agents
+
+A sub-agent acts as its AI, as in v1.0.80, where both share one connection to the nexus tools. It sends bus messages and
+mail and sets the AI's presence as the AI does, and to everybody else each is the AI's own act: a message or a presence
+does not say that a sub-agent sent it. It uses `nexus_ssh`, and `nexus_github` with the writes every AI has: the
+broker starts those programs with their credentials, in the broker's own wall. A call's audit record marks a sub-agent's
+(`is_child`).
+
+The admin AI's sub-agent is trusted as the admin is. `nexus_secrets` exec, the admin's alone among the AIs, starts a
+program outside the wall, as the server's login and with the secrets the call names (never an account's sign-in), for the
+admin's sub-agent too; so what that login can reach, it can reach. The policy also lets the admin and its sub-agents manage seats, and every AI and
+its sub-agents ask the person for a value of the AI's vault; this build does not serve either yet.
+
+The limits that follow are those of single tools, and no wall around the admin's sub-agent. nexus does not give a
+sub-agent `nexus_child_batch`, as in v1, nor `nexus_game_call`, and starts no fleet play for one, nor any helper handed a
+secret by name.
+
+A nova helper that needs a password of the server's (nova-sprint, nova-config, and the fleet's plays) is the server's own
+run, for whichever AI asks, as in v1: outside the AI's wall, as the server's login, in a directory no AI writes, so that the
+password never enters a wall. Every AI reads the fleet's registry and acts in the sprint under its own name; a change to
+the registry, or a play, needs the admin mark or the server's grant of it. For every AI
+but the admin, a file `nova-sprint` is told to read or write must lie, links followed, in the AI's own directory, and a
+repository is named, never given as a directory. The admin's other
+helpers run outside the wall too; every other AI's, and the admin's sub-agents', are walled. A play reaches the login's ssh
+agent. And
+where the server's policy leaves the other AIs no login on a machine, `nexus_ssh` gives the admin's sub-agents none.
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
@@ -154,6 +181,10 @@ driver's tests answer; `tests/driver/no_keychain_check.py`, run by hand, proves 
 nexus v2 puts one wall round an AI's whole harness (`sandbox-exec` on macOS, Landlock and seccomp on Linux). Codex's own
 sandbox, which would be a second one round each command, is off: macOS refuses a sandbox inside a sandbox. Known limits:
 
+- **A walled Antigravity AI reaches this machine's own loopback ports on macOS**, as in v1: its language server listens on one
+  and it connects to it. While the person signs a Claude account in, that sign-in's address is for a moment an argument of
+  a program of this login, which any process of the login can read. So such an AI could spoil that one sign-in; it gets no
+  login by it, and the person signs in again.
 - **An AI's shell can read its own harness login.** Codex, Grok, Antigravity and Muse keep theirs in a file in the AI's own
   account home, which the harness must read, and the AI's commands run inside the same wall. v1 ran each Codex command
   in Codex's own sandbox, which hid that file from it. No other AI's login can be read. Claude's token is handed over on
@@ -166,3 +197,5 @@ sandbox, which would be a second one round each command, is off: macOS refuses a
   can run what the AI wrote: look first, or work on a clone.
 - **`limit_keeps_out` inside an AI's own directory** is held on macOS and refused on Linux, for the same reason: the AI does
   not start, and says why.
+- On Linux, keep Grok, Antigravity and Muse checkouts outside system and resolver read grants such as `/usr`
+  and `/etc`, since Landlock cannot hide those checkouts from the driver and Nexus refuses to start it there.

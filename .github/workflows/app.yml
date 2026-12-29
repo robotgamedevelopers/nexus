@@ -79,6 +79,10 @@ jobs:
             core
             app
             tests/driver
+            tests/fixtures/v1-parity/tool-schemas
+            tests/policy
+            tests/fixtures/v1-parity/ws-tools
+            tools/toolkit/assets
             .github
       - name: Build app A1, with runtime hygiene checks
         run: |
@@ -109,6 +113,10 @@ jobs:
             core
             app
             tests/driver
+            tests/fixtures/v1-parity/tool-schemas
+            tests/policy
+            tests/fixtures/v1-parity/ws-tools
+            tools/toolkit/assets
             .github
       - name: Build app A1, with runtime hygiene checks
         run: |
@@ -149,6 +157,10 @@ jobs:
             core
             app
             tests/driver
+            tests/fixtures/v1-parity/tool-schemas
+            tests/policy
+            tests/fixtures/v1-parity/ws-tools
+            tools/toolkit/assets
             .github
       - name: Build app A1, with runtime hygiene checks
         env:
