@@ -195,8 +195,10 @@ if (single) {
     if (seed == 106 || seed == 116) check(who, "named_backup", [&] { return current()->account_pinned; });
     if (two) {
         const auto *s = server.drivers().session(second);
+        // Given twice: it ends the prompt. The first tab's return summary names this one by the same words (v1
+        // Hub::otherConversation), which is no giving.
         check(who, "both_retried", [&] { return s && s->config.account == "altclaude" && !s->open_turn &&
-                                                  writes(who, other) == 2 && writes(who, retry) == 2; });
+                                                  writes(who, other + R"(","role")") == 2 && writes(who, retry) == 2; });
     }
     if (seed == 107 || seed == 109 || seed == 114 || seed == 115)
         check(who, "typed_model", [&] { return current()->config.model.find("sonnet") != S::npos; });
