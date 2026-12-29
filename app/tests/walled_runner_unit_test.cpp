@@ -227,7 +227,6 @@ void test_seat_workspace_confinement_and_modes() {
     }
     const fs::path ivy_home = shared_ro.parent_path() / "ivy-home";
     fs::create_directories(ivy_home);
-    bool ivy_reads_beside = false;
     cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag tag) -> std::optional<WalledSeatConfig> {
         if (caller == "emma") {
             if (tag.connection_id == 999) return std::nullopt; // unbound multi-session simulation
@@ -256,7 +255,6 @@ void test_seat_workspace_confinement_and_modes() {
             sc.seat_name = "ivy";
             sc.session_id = "sess-ivy";
             sc.rw_roots = {ivy_home.string()};
-            if (ivy_reads_beside) sc.ro_roots = {shared_ro.string()};
             sc.keep_out = {shared_ro.parent_path().string()};
             return sc;
         }
@@ -387,8 +385,7 @@ void test_seat_workspace_confinement_and_modes() {
         }
     }
 
-    // 2b. A kept-out place that holds the seat's own directory does not keep it from its runs (the committed definition is
-    //     read by one); another directory in that place, named for it to read, is still refused.
+    // 2b. A kept-out place that holds the seat's own directory is a mistake in ais.json: none of its runs starts.
     {
         const auto run = [&] {
             WalledRunRequest r;
@@ -398,15 +395,11 @@ void test_seat_workspace_confinement_and_modes() {
             r.argv = {"/bin/echo", "home"};
             return runner.submit(std::move(r), [](WalledRunResult) {});
         };
+        const int calls = wall_builder.calls;
         const auto own = run();
-        if (!own.ok()) std::fprintf(stderr, "kept-out home: %s\n", own.what.c_str());
-        CHECK_TRUE(own.ok());
-        CHECK_TRUE(wall_builder.last_req.keep_out.empty());
-        CHECK_TRUE(coord.run_next_manual_work());
-        (void)coord.drain_completions();
-        ivy_reads_beside = true;
-        const auto beside = run();
-        CHECK_TRUE(!beside.ok() && beside.what.find("keep_out") != std::string::npos);
+        CHECK_TRUE(!own.ok() && own.what.find("The AI does not start: limit_keeps_out") == 0);
+        CHECK_TRUE(own.what.find(ivy_home.string()) != std::string::npos);
+        CHECK_TRUE(wall_builder.calls == calls);
     }
 
     // 3. Widening attempts (~/Documents, sibling seat work dir, ~/.ssh, ~/.nexus/core, keep_out) are ALL REFUSED!
@@ -566,7 +559,7 @@ void test_pinned_helper_trust() {
         std::optional<WalledRunResult> got;
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
         CHECK_TRUE(wall_builder.calls == 1);
-        CHECK_TRUE(!wall_builder.last_req.server_ro_paths.empty());
+        CHECK_TRUE(!wall_builder.last_req.ro_paths.empty());
         CHECK_TRUE(coord.run_next_manual_work());
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(got.has_value() && got->ok);

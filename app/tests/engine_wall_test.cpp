@@ -2821,9 +2821,9 @@ done
                         CHECK(fs::is_regular_file(fs::path(vendor_data) / "launch-state"));
                     }
 
-                    // ais.json's limit_keeps_out about the AI's own directory: a place that holds it does not keep the AI
-                    // from starting; a directory of the roster inside that place is still refused; a place inside its
-                    // directory is denied where the system can hold that (macOS), and refused where it can not.
+                    // ais.json's limit_keeps_out about the AI's own directories: a place that is or holds one is a mistake, and
+                    // the AI does not start; a place inside its directory is denied where the system can hold that (macOS), and
+                    // refused where it can not.
                     const auto keep_out_start = [&](const fs::path& kept, std::vector<std::string> reads,
                                                     const std::string& script = {}, int* rc = nullptr) {
                         drv::SessionConfig kcfg;
@@ -2862,21 +2862,24 @@ done
                         for (int fd : kfds) ::close(fd);
                         return kst;
                     };
-                    const auto holds_it = keep_out_start(ada_work.parent_path(), {});
-                    if (!holds_it.is_ok()) std::fprintf(stderr, "keep-out holding the home: %s\n", holds_it.message().c_str());
-                    CHECK(holds_it.is_ok());
-                    CHECK(keep_out_start(ada_work, {}).is_ok());
+                    const auto contradicts = [](const std::string& line, const fs::path& entry, const char* what) {
+                        const bool ok = line.find("The AI does not start: limit_keeps_out in ais.json names " + entry.string() + ",") == 0 &&
+                                        line.find(what) != std::string::npos;
+                        if (!ok) std::fprintf(stderr, "kept out %s: %s\n", entry.c_str(), line.c_str());
+                        return ok;
+                    };
                     const fs::path beside = ada_work.parent_path() / "beside-ada";
                     fs::create_directories(beside, ec);
-                    const auto named = keep_out_start(ada_work.parent_path(), {beside.string()});
-                    CHECK(!named.is_ok() && named.message().find("grant_inside_deny") != std::string::npos);
-                    const auto around = keep_out_start(ada_work.parent_path(), {ada_work.parent_path().parent_path().string()});
-                    if (around.message().find("grant_inside_deny") == std::string::npos)
-                        std::fprintf(stderr, "a read directory around the place: %s\n", around.message().c_str());
-                    CHECK(!around.is_ok() && around.message().find("grant_inside_deny") != std::string::npos);
+                    CHECK(contradicts(keep_out_start(ada_work.parent_path(), {}).message(), ada_work.parent_path(), "holds the AI's project directory"));
+                    CHECK(contradicts(keep_out_start(ada_work, {}).message(), ada_work, "is the AI's project directory"));
+                    CHECK(contradicts(keep_out_start(prod_state, {}).message(), prod_state, "holds the AI's"));
+                    CHECK(contradicts(keep_out_start(ada_work.parent_path(), {beside.string()}).message(), ada_work.parent_path(), "project"));
+                    const auto named = keep_out_start(beside, {beside.string()});
+                    if (named.is_ok() || named.message().find(beside.string()) == std::string::npos)
+                        std::fprintf(stderr, "a read directory that is kept out: %s\n", named.message().c_str());
+                    CHECK(!named.is_ok() && named.message().find(beside.string()) != std::string::npos);
 
-                    // A tool's bound memory and private temp still work when keep-out names a directory above
-                    // either one. Configured reads beside those grants or a keep-out naming temp itself still fail.
+                    // The same for a tool's run, with its memory and its private temporary directory.
                     engine::SeatWallRequest seat_req;
                     seat_req.seat_name = "ada";
                     seat_req.working_directory = ada_work.string();
@@ -2910,27 +2913,29 @@ done
                         for (int fd : fds) ::close(fd);
                         return status;
                     };
-                    CHECK(seat_keep_out(ada_mem.parent_path(), {}, true).ok());
-                    CHECK(seat_keep_out(own_tmp.parent_path(), {}, true).ok());
-                    CHECK(seat_keep_out(pat_home, {}, true).ok());
+                    CHECK(contradicts(seat_keep_out(ada_mem.parent_path(), {}, false).what, ada_mem.parent_path(), "directory"));
+                    CHECK(contradicts(seat_keep_out(own_tmp.parent_path(), {}, false).what, own_tmp.parent_path(), "directory"));
+                    CHECK(contradicts(seat_keep_out(own_tmp, {}, false).what, own_tmp, "is the AI's temporary directory"));
+                    CHECK(contradicts(seat_keep_out(pat_home, {}, false).what, pat_home, "holds the AI's"));
+                    CHECK(seat_keep_out(beside, {}, true).ok());
                     CHECK(fs::is_regular_file(ada_mem / "seat-keep-out"));
                     CHECK(fs::is_regular_file(own_tmp / "seat-keep-out"));
-                    CHECK(!seat_keep_out(own_tmp, {}, false).ok());
-                    const auto bad_read = seat_keep_out(pat_home, {beside.string()}, false);
-                    CHECK(!bad_read.ok() && bad_read.what.find("grant_inside_deny") != std::string::npos);
+                    const auto bad_read = seat_keep_out(beside, {beside.string()}, false);
+                    std::fprintf(stderr, "a read directory that is kept out, of a tool's run: %s\n", bad_read.what.c_str());
+                    CHECK(!bad_read.ok() && bad_read.what.find(beside.string()) != std::string::npos);
 
-                    // Its own directory is open to it, and the rest of the place is not.
+                    // Its own directory is open to it, and the kept-out place beside it is not.
                     write_file(beside / "secret.txt", "KEPT_OUT");
                     write_file(ada_work / "own.txt", "OWN");
                     int probe_rc = -1;
-                    CHECK(keep_out_start(ada_work.parent_path(), {},
+                    CHECK(keep_out_start(beside, {},
                                          "test \"$(cat own.txt)\" = OWN || exit 3; if cat '" +
                                              fs::canonical(beside / "secret.txt").string() +
                                              "' 2>/dev/null; then echo LEAK_BESIDE; exit 4; fi",
                                          &probe_rc)
                               .is_ok());
                     CHECK(probe_rc == 0);
-                    // Claude's temporary directory is its own too: a kept-out /tmp does not stop it.
+                    // Claude's temporary directory, in /tmp, is its own too: a kept-out /tmp is the same mistake.
                     {
                         drv::SessionConfig ccfg;
                         ccfg.session_id = "keep-out-tmp";
@@ -2940,16 +2945,24 @@ done
                         ccfg.binary = "/bin/sh";
                         ccfg.account_home = (prod_state / "harness/claude/ada").string();
                         ccfg.project_dir = ada_work.string();
-                        ccfg.keep_out = {"/tmp"};
                         drv::HarnessLaunchOptions clo;
                         clo.harness = ccfg.harness;
                         clo.wall.cwd = ccfg.project_dir;
                         std::map<std::string, std::string> cenv = {{"TMPDIR", ccfg.account_home + "/tmp"}, {"PATH", "/usr/bin:/bin"}};
+                        {
+                            auto kept = ccfg;
+                            kept.keep_out = {"/tmp"};
+                            auto kenv = cenv;
+                            std::vector<std::string> cargv = {"/bin/sh", "-c", "true"};
+                            std::vector<int> cfds;
+                            CHECK(contradicts(custom_enf.wrap_driver(kept, clo, cargv, cfds, &kenv).message(), "/tmp", "holds the AI's"));
+                            CHECK(cfds.empty());
+                        }
                         for (int turn = 0; turn < 2; ++turn) {
                             std::vector<std::string> cargv = {"/bin/sh", "-c", "true"};
                             std::vector<int> cfds;
                             const auto cst = custom_enf.wrap_driver(ccfg, clo, cargv, cfds, &cenv);
-                            if (!cst.is_ok()) std::fprintf(stderr, "keep-out /tmp: %s\n", cst.message().c_str());
+                            if (!cst.is_ok()) std::fprintf(stderr, "Claude's temporary directory: %s\n", cst.message().c_str());
                             CHECK(cst.is_ok());
                             for (int fd : cfds) ::close(fd);
                             // Private at every start: the first pass leaves it 0755, as an AI could, and the second
