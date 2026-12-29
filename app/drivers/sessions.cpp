@@ -6280,7 +6280,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         return Status::ok();
     }
     if (start_after_old_driver(rt, session_id, now_ms)) return Status::ok();
-    // The person's account, once nothing runs on the one before: what waited goes on it (session_account.cpp).
+    // The person's account, once no turn is open on the one before: what waited goes on it (session_account.cpp).
     if (rt.snap.next_account && rt.snap.open_turn == 0) {
         if (Status as = apply_next_account(rt, now_ms); !as.is_ok()) return as;
         if (!rt.snap.next_account) return drain_queue_internal(rt, now_ms);

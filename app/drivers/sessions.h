@@ -297,7 +297,7 @@ struct SessionSnapshot {
     // (engine.cpp projection_stamp). An entry changed in place, its length the same, must move it.
     mutable std::uint64_t revision = 0;
     bool compacting = false;    // the harness compacts the AI's context now; in memory only, as in v1
-    // The account the person chose while a turn or a child agent ran: taken once neither does (session_account.cpp).
+    // The account the person chose while a turn ran: taken once none is open (session_account.cpp).
     struct NextAccount {
         std::string account;
         Harness harness = Harness::Mock;

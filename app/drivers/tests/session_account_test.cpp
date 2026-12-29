@@ -320,7 +320,62 @@ void test_a_model_for_the_harness_to_come() {
     CHECK(r.snap().config.harness == Harness::Codex && r.snap().config.model == "gpt-9" && r.snap().config.effort == "high");
 }
 
-// Out of credits with a child agent still listed: neither can go on there, and the choice ends the wait, and says so.
+// v1 Supervisor::retire: with no turn open the driver of the account that is left ends at the choice, with the child agents
+// it still runs, whatever the harness. The AI is told, goes on by itself on the new account, and every later prompt goes
+// there; a choice made in a turn that leaves agents behind is taken at that turn's end.
+void test_child_agents_do_not_keep_the_account() {
+    for (const Harness h : {Harness::Claude, Harness::Codex, Harness::Muse, Harness::Grok, Harness::Antigravity}) {
+        for (const bool in_turn : {false, true}) {
+            Rig r;
+            SessionConfig cfg;
+            cfg.session_id = "1";
+            cfg.ai_name = "ada";
+            cfg.harness = h;
+            cfg.account = "work";
+            cfg.binary = "/bin/of-work";
+            cfg.account_home = "/srv/harness/" + std::string(harness_name(h)) + "/ada";
+            cfg.include_project_tools = false;
+            CHECK(r.mgr->create_or_update_session(cfg).is_ok());
+            r.send("one");
+            const auto turn = r.snap().open_turn;
+            CHECK(turn != 0 && r.host->spawned_specs().size() == 1);
+            r.say(proto::encode_driver_message(proto::ChildAgents{1, {"a survey"}, false, {}, {}}));
+            CHECK(r.snap().child_count == 1);
+            const auto choose = [&] {
+                CHECK(r.mgr->set_account("1", {{"home", h, "/bin/of-home", cfg.account_home, {}, {}}, "Switched to home", kGoOn,
+                                               {}, false}, ++r.now).is_ok());
+            };
+            const auto end = [&] {
+                r.say(proto::encode_driver_message(proto::Done{r.snap().open_turn, proto::Outcome::Ok, {}, {}}));
+            };
+            if (in_turn) {
+                choose();
+                // The open turn is not cut, nor its agents.
+                CHECK(r.snap().config.account == "work" && r.snap().open_turn == turn && r.snap().child_count == 1);
+                CHECK(r.host->spawned_specs().size() == 1);
+                end();
+            } else {
+                end();
+                CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+                choose();
+            }
+            CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().child_count == 0);
+            CHECK(r.snap().return_owed != 0 || r.snap().return_carried);
+            CHECK(r.snap().last_return_notice.find("ended with its child agents: the session went to another account") !=
+                  std::string::npos);
+            // Only the person's switch of an idle AI asks it to go on.
+            CHECK((r.snap().open_turn != 0) == !in_turn);
+            if (!in_turn) end();
+            r.send("two");
+            CHECK(r.snap().open_turn != 0 && r.host->spawned_specs().size() == 2);
+            bool on_home = false;
+            for (const auto& arg : r.host->spawned_specs().back().argv) on_home = on_home || arg == "/bin/of-home";
+            CHECK(on_home);
+        }
+    }
+}
+
+// Out of credits with a child agent still listed: the same, and the AI is told that its account was out.
 void test_a_limit_does_not_wait_for_agents() {
     Rig r;
     r.send("one");
@@ -560,5 +615,6 @@ int main() {
     test_the_same_request_again();
     test_a_model_for_the_harness_to_come();
     test_a_limit_does_not_wait_for_agents();
+    test_child_agents_do_not_keep_the_account();
     std::printf("session account: %d checks passed\n", g_checks);
 }
