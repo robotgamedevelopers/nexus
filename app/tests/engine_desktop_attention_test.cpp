@@ -51,12 +51,12 @@ void test_attention(const char* repo_root) {
                   "    return [r[\"facts\"][\"session_id\"] for r in sync_facts(\"window_view\")]\n"
                   "def runs():\n"
                   "    return [r[\"facts\"][\"run\"] > 0 for r in sync_facts(\"server_run\")]\n");
-    // The settings of the notifications cannot be read at first.
+    // The settings of the notifications cannot be read at first. (The script's own tests, which would refuse it, are left out.)
     std::ifstream shipped(game / kNotices);
     const std::string notices{std::istreambuf_iterator<char>(shipped), {}};
     const std::string head = "def settings(layer = {}):\n";
     require(notices.find(head) != std::string::npos, "the notifications' settings are where this test breaks them");
-    std::string broken = notices;
+    std::string broken = notices.substr(0, notices.find("def test_"));
     broken.insert(broken.find(head) + head.size(), "    return {}\n");
     write_fixture(game / kNotices, broken);
     PerSessionMockHost host([](const std::string&, std::string_view line) -> std::vector<std::string> {
@@ -192,6 +192,7 @@ void test_attention(const char* repo_root) {
 
         // Its commands go under another name (its file could not be written): what it said under the first is gone with that.
         const auto named = desktop.window_sync()->client_epoch();
+        desktop.window_sync()->rejoin_checkpoint();
         require(desktop.pump_until([&] { return desktop.window_sync()->leave_checkpoint(); }) &&
                     desktop.window_sync()->client_epoch() != named, "the window has another name");
         keyboard(false);
