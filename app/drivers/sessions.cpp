@@ -6202,11 +6202,9 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
             rt.snap.return_owed = 0;
             rt.snap.driver_down = true;
         }
-        // A turn the person stopped ended by that stop: its driver's exit is the stop's end, not a failure of
-        // its own to mark (a /stop that lands while Antigravity holds a notice back must not read as a crash).
-        // Nor is an exit nexus owed itself: no driver_exit is recorded for it, and the error's own message stands.
-        if (!quiet_end && !lost && !host_ended && !rt.snap.last_turn_errored && !rt.snap.stopped_by_person &&
-            !rt.snap.await_person && (had_open || had_children || ex.signal || (ex.status && *ex.status != 0))) {
+        // An exit that nexus made itself is recorded as no driver_exit: the error's own message stands.
+        if (!quiet_end && !lost && !host_ended && !rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
+                                                           (ex.status && *ex.status != 0))) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_exit";
             if (ex.signal) {
