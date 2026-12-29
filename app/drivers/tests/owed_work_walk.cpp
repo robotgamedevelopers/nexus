@@ -186,12 +186,10 @@ int main(int argc, char** argv) {
             end.outcome = proto::Outcome::Ok;
             if (!r.say(end, now)) return refused_step("end");
             record("end");
-            if (r.snap().open_turn != 0 || r.snap().credits.out()) return refused_step("end");
-            for (int i = 0; i < 2; ++i) {
-                if (!r.mgr->poll_session("s", 0, now).is_ok()) return refused_step("poll");
-                record("poll");
-            }
-            if (r.snap().open_turn == 0 || !r.snap().queue.empty()) return refused_step("end");
+            // EndTurn drains at once (sessions.cpp drain_queue_internal): the head's Ok end opens
+            // "person again" itself, so the walk finds turn 3 with an empty queue, not an idle.
+            if (r.snap().open_turn == 0 || !r.snap().queue.empty() || r.snap().credits.out())
+                return refused_step("end");
             end.turn = r.snap().open_turn;
             if (!r.say(end, now)) return refused_step("end");
             record("end");
