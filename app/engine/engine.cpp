@@ -4962,14 +4962,24 @@ static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
     return out + snap.last_error_code + ' ' + snap.last_error_message;
 }
 
-store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                                  const std::vector<sync::PromptOutboxRecord>* waiting) {
     // A failed driver checkpoint must not publish a sealed reply the next server cannot recover.
     if (drivers_->output_checkpoint_pending(snap.config.session_id)) return store::Status::ok();
     // This runs for every session many times a second: a transcript that did not change is not copied and compared.
     std::string stamp = projection_stamp(snap);
+    std::vector<const sync::PromptOutboxRecord*> held;  // what the person sent it, not given yet
+    for (std::size_t i = 0; waiting != nullptr && i < waiting->size(); ++i) {
+        if ((*waiting)[i].session_id == snap.config.session_id) held.push_back(&(*waiting)[i]);
+    }
+    for (const auto* row : held) stamp += " waits " + std::to_string(row->enqueue_seq);
     const auto last = published_stamp_.find(sid);
     const bool changed = last == published_stamp_.end() || last->second != stamp;
     auto input = driver_projection(snap, sid, changed);
+    for (const auto* row : held) {
+        input.queued_person_prompts.push_back(row->prompt);
+        input.prompts_applied = row->enqueue_seq;
+    }
     // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
@@ -5143,12 +5153,17 @@ std::size_t UnifiedServerEngine::tick_bus() {
         // Shown, and no more: nothing is started, given, fired or sent.
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         const auto shown = window_prompt_routes();
+        // What the person sends meanwhile waits in the outbox, and is shown as a prompt that waits, to a window opened anew too.
+        std::vector<sync::PromptOutboxRecord> waiting;
+        if (const auto read = sync::waiting_prompts(*store_, waiting); !read.is_ok()) {
+            std::fprintf(stderr, "nexus engine: the prompts that wait were not read: %s\n", read.message().c_str());
+        }
         for (const std::string& sid : drivers_ ? drivers_->session_ids() : std::vector<std::string>{}) {
             const drivers::SessionSnapshot* snap = drivers_->session(sid);
             const auto bus_sid = numeric_session_id(sid);
             if (snap == nullptr || bus_sid == 0 || !window_session_allowed(sid, shown)) continue;
             if (attention_) attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid, now_ms), now_ms);
-            (void)project_driver(*snap, bus_sid);
+            (void)project_driver(*snap, bus_sid, &waiting);
         }
         if (attention_) (void)attention_->flush();
         announce_store_log_damage();
