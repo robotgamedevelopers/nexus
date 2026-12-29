@@ -3,6 +3,7 @@
 // as not absolute.
 
 #include "app/engine/engine.h"
+#include "app/engine/server_path.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -73,6 +74,19 @@ int main() {
 #else
     SU_CHECK(has(refused("", nullptr, "/core"), "the parent of NEXUS_APP_ROOT must be"));
 #endif
+    // The server's PATH (server_path.h): macOS's bare one or none gets v1's; a terminal's keeps its order and has the rest
+    // after it; nothing twice.
+    using nexus::app::engine::server_path;
+    const std::string bare = "/usr/bin:/bin:/usr/sbin:/sbin";
+    const std::string v1s = "/Users/p/.local/bin:/opt/homebrew/bin:/usr/local/bin:" + bare;
+    SU_CHECK(server_path(bare, "/Users/p") == v1s);
+    SU_CHECK(server_path("", "/Users/p") == v1s);
+    SU_CHECK(server_path(v1s, "/Users/p") == v1s);
+    SU_CHECK(server_path("/mine:/usr/local/bin:/usr/bin", "/Users/p") ==
+             "/mine:/usr/local/bin:/usr/bin:/Users/p/.local/bin:/opt/homebrew/bin");
+    for (const char* home : {"", "relative", "/a:b"})
+        SU_CHECK(server_path(bare, home) == "/opt/homebrew/bin:/usr/local/bin:" + bare);
+
     std::printf("[PASS] resolve_state_dir: order, nothing set, relative and root refusals\n");
     return 0;
 }
