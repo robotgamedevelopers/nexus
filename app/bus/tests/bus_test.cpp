@@ -1034,6 +1034,44 @@ void test_left_running_is_told_when_it_is_given() {
     check(told == 1 + 2 + 2, "told is said once for each summary that was given, and for none that was not");
 }
 
+// What is past the time an AI gave it is asked about in its next turn, which is reason enough for a summary, and again when
+// that turn was not given (v1.0.80 src/sync/hub.cpp:6259-6266).
+void test_a_declaration_past_its_time_is_asked_about() {
+    std::printf("-- a_declaration_past_its_time_is_asked_about\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a6").ok && bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "home");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok, "open");
+    std::vector<std::string> due;
+    bus.set_due_declarations_fn([&](const std::string& ai) { return ai == "rowan" ? due : std::vector<std::string>{}; },
+                                [&](const std::string&, const std::vector<std::string>& lines) {
+                                    if (std::find(lines.begin(), lines.end(), "own-1 (a run) is past.") != lines.end()) due.clear();
+                                });
+    const auto give = [&](const char* subject) {
+        check(bus.send(SendRequest{e1, {}, "rowan", subject, "x", {}, {}}).status.ok, "send");
+        (void)bus.dispatch_session(r1);
+    };
+    const auto has = [&](const char* part) { return !sink.delivered.empty() && sink.delivered.back().prompt.find(part) != std::string::npos; };
+    give("first");
+    bus.on_driver_state(r1, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
+    give("second");
+    check(!has("[nexus: since you were last here]"), "nothing to say");
+    due = {"own-1 (a run) is past."};
+    sink.next_kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
+    give("third");
+    check(!due.empty(), "a turn that was not given asked nothing");
+    clock.advance(120000);
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    (void)bus.dispatch_session(r1);
+    check(has("[nexus: since you were last here]\nWhat changed while you were away:\n- own-1 (a run) is past.") && due.empty(), "asked");
+    give("fourth");
+    check(!has("is past."), "once");
+}
+
 void test_duty_availability_and_friend_notes() {
     std::printf("-- duty_availability_and_friend_notes\n");
     MemoryStoreBackend store;
@@ -2970,6 +3008,7 @@ int main() {
     test_second_cut_mail_precedes_older_waiting_mail();
     test_failed_start_finish_commit();
     test_left_running_is_told_when_it_is_given();
+    test_a_declaration_past_its_time_is_asked_about();
     test_accepted_finish_refused_is_recorded_later();
     test_kept_finish_recorded_on_driver_exit();
     test_bus_quarantine();

@@ -2068,6 +2068,12 @@ void BusEngine::set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told) {
     left_running_told_fn_ = std::move(told);
 }
 
+void BusEngine::set_due_declarations_fn(LeftRunningFn fn, LeftRunningToldFn told) {
+    std::lock_guard<std::mutex> lock(mu_);
+    due_declarations_fn_ = std::move(fn);
+    due_told_fn_ = std::move(told);
+}
+
 std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
                                              bool woke_from_off_duty, std::uint64_t now_ms,
                                              std::vector<std::string>& lines) const {
@@ -2078,8 +2084,11 @@ std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t s
     for (const std::string& line : lines) {
         if (told == told_running_.end() || told->second.count(line) == 0) fresh.push_back(line);
     }
+    const std::size_t folded = lines.size() - fresh.size();
+    const auto due = due_declarations_fn_ && sess != nullptr ? due_declarations_fn_(sess->ai_name) : std::vector<std::string>{};
     std::string text = build_return_summary(st, session_id, friend_notes_.last(), avail_, drivers_, relies,
-                                            woke_from_off_duty, now_ms, fresh, lines.size() - fresh.size());
+                                            woke_from_off_duty, now_ms, fresh, folded, due);
+    lines.insert(lines.end(), due.begin(), due.end());  // told with the rest, once the AI was given them
     if (text.empty()) lines.clear();
     return text;
 }
@@ -2088,6 +2097,7 @@ void BusEngine::told_running_locked(std::uint64_t session_id, const std::string&
     if (lines.empty()) return;
     told_running_[session_id] = std::set<std::string>(lines.begin(), lines.end());
     if (left_running_told_fn_) left_running_told_fn_(ai, lines);
+    if (due_told_fn_) due_told_fn_(ai, lines);
 }
 
 void BusEngine::set_summary_waits_fn(SummaryWaitsFn fn) {

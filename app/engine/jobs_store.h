@@ -5,6 +5,7 @@
 #include "app/store/store.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -75,9 +76,16 @@ public:
     bool release(const std::string& ai_name, const std::string& id, std::string& why) override;
     std::vector<broker::OwnedWorkItem> list(const std::string& ai_name) override;
 
+    // What the AI's next turn asks of each declaration past its until time, a sentence each (v1 src/sync/hub.cpp:6259-6266),
+    // until `asked` says a turn was given them (of `lines`, those that are such sentences): once each while the server runs, as in v1. A turn that is refused gets
+    // them again.
+    [[nodiscard]] std::vector<std::string> due(const std::string& ai_name) const;
+    void asked(const std::string& ai_name, const std::vector<std::string>& lines);
+
 private:
     jobs::OwnedLedger& ledger_;
     jobs::Clock& clock_;
+    std::set<std::string> asked_;  // by AI and line
 };
 
 class A2ReserveStore final : public jobs::ReserveStore {

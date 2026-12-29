@@ -525,6 +525,31 @@ bool StoredOwnedWork::release(const std::string& ai_name, const std::string& id,
     return false;
 }
 
+namespace {
+
+std::string due_line(const jobs::OwnedEntry& e) {
+    return e.id + " (" + e.what + ") is past its until time, " + utc_of(e.until_unix) +
+           ": release it with nexus_own release, or declare it again with a later until.";
+}
+
+}  // namespace
+
+std::vector<std::string> StoredOwnedWork::due(const std::string& ai_name) const {
+    std::vector<std::string> out;
+    for (const jobs::OwnedEntry& e : ledger_.list(ai_name)) {
+        if (!e.past_until) continue;
+        std::string line = due_line(e);
+        if (asked_.count(ai_name + ":" + line) == 0) out.push_back(std::move(line));
+    }
+    return out;
+}
+
+void StoredOwnedWork::asked(const std::string& ai_name, const std::vector<std::string>& lines) {
+    for (const std::string& line : due(ai_name)) {
+        if (std::find(lines.begin(), lines.end(), line) != lines.end()) asked_.insert(ai_name + ":" + line);
+    }
+}
+
 std::vector<broker::OwnedWorkItem> StoredOwnedWork::list(const std::string& ai_name) {
     std::vector<broker::OwnedWorkItem> out;
     std::vector<jobs::OwnedEntry> entries = ledger_.list(ai_name);

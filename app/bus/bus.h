@@ -159,6 +159,9 @@ public:
     // `told`: the lines of it that a summary named, once the AI was given that summary.
     using LeftRunningToldFn = std::function<void(const std::string& ai, const std::vector<std::string>& lines)>;
     void set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
+    // What of it is past the time the AI gave, a sentence each, for what changed in the summary: one is
+    // reason enough for a summary. `told` is given every line the summary named, these among them.
+    void set_due_declarations_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
     // Whether a turn whose prompt has a return summary waits a little for what the summary is to say: what waits for the
     // session is then not taken yet. Asked with the bus locked, as the two above.
     using SummaryWaitsFn = std::function<bool(const std::string& ai, std::uint64_t session_id)>;
@@ -322,6 +325,8 @@ private:
     ReliesOnFn relies_on_fn_;
     LeftRunningFn left_running_fn_;
     LeftRunningToldFn left_running_told_fn_;
+    LeftRunningFn due_declarations_fn_;
+    LeftRunningToldFn due_told_fn_;
     SummaryWaitsFn summary_waits_fn_;
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;
