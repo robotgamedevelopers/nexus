@@ -42,7 +42,7 @@ auto submit = [&](const S &seat) {
     key(13);
 };
 #ifdef TOOL_DAY
-if (seed >= 311 && seed <= 315) {
+if (seed >= 311 && seed <= 317) {
 #include "friend_restart.inc"
 }
 #endif

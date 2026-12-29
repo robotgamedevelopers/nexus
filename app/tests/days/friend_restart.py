@@ -23,15 +23,15 @@ def run(pair):
                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
             lines = p.stdout.splitlines()
             for line in lines:
-                if line.startswith(("PASS ", "FAIL ", "ADMIN ", "EXCEPTION", "SCENE ", "STATE ")):
-                    print(line, flush=True)
+                if line.startswith(("BOUNDARY ", "PASS ", "FAIL ", "ADMIN ", "EXCEPTION", "SCENE ", "STATE ")):
+                    print(seed, line, flush=True)
             if p.returncode or not any(line.startswith("SCENE " + seat) for line in lines):
-                print("STOPPED", seat, phase, p.returncode, flush=True)
+                print("STOPPED", seed, seat, phase, p.returncode, flush=True)
                 return False
         return True
 
 
 with ThreadPoolExecutor(3) as pool:
-    checks = list(pool.map(run, enumerate(["claude", "codex", "antigravity", "grok", "muse"], 311)))
+    checks = list(pool.map(run, enumerate(["claude", "codex", "antigravity", "grok", "muse", "claude", "claude"], 311)))
 print("FRIENDS", sum(checks), "of", len(checks))
 sys.exit(int(not all(checks)))
