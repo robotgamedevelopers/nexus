@@ -871,6 +871,12 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_FILE:nexus_unified_client_app>" /tmp)
             set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 400)
 
+            # tools/nexus-update: one update of an installed nexus and the ways back, with states and copies of its own.
+            add_test(NAME macos_nexus_update
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_test.py"
+                    "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>" "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(macos_nexus_update PROPERTIES LABELS "functional" TIMEOUT 600)
+
             # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
             add_test(NAME macos_update_client_test
                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
@@ -1097,6 +1103,24 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
+        # process left over, a v2 that hangs or comes late, and a full disk.
+        if(NOT WIN32)
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again broken stuck
+                    drive_away stop_fails)
+                add_test(NAME app_engine_nexus_switch_${case}_test
+                         COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
+                                 $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                                 /tmp ${case})
+                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "functional" TIMEOUT 120)
+            endforeach()
+            # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
+            add_test(NAME app_nexus_update_faults_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
         target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
