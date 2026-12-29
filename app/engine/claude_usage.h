@@ -69,7 +69,8 @@ private:
 // Over this build's TLS library. With none linked every lookup fails, and says why.
 std::shared_ptr<UsageEndpoint> make_system_usage_endpoint();
 
-// Who asked, and what each account's lookup is at. Pure, on the engine's loop; time is an argument.
+// Who asked, and what each account's lookup is at. Pure, on the engine's loop; time is an argument. models/UsageAsks.tla
+// is the model, bound by app/tests/usage_asks_walk.cpp.
 class ClaudeUsageAsks {
 public:
     static constexpr std::uint64_t kEveryMs = 5ULL * 60 * 1000;  // v1 kLookupEveryMs
@@ -85,6 +86,7 @@ public:
     bool on_its_way(const std::string& account) const;
     // `session`'s /usage is answered when the lookup ends.
     void waits(const std::string& account, const std::string& session, std::uint64_t now_ms);
+    std::size_t waiting(const std::string& account, const std::string& session) const;  // for the walk
     // The lookup ended, however: the sessions to answer. `reset_s` is the reading's, nothing when there is none.
     std::vector<std::string> over(const std::string& account, std::optional<std::uint64_t> reset_s);
     // The sessions that have waited kAnswerMs: they wait no more.

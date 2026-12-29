@@ -237,6 +237,13 @@ void ClaudeUsageAsks::waits(const std::string& account, const std::string& sessi
     accounts_[account].waiting.emplace_back(session, now_ms);
 }
 
+std::size_t ClaudeUsageAsks::waiting(const std::string& account, const std::string& session) const {
+    const auto it = accounts_.find(account);
+    if (it == accounts_.end()) return 0;
+    return static_cast<std::size_t>(std::count_if(it->second.waiting.begin(), it->second.waiting.end(),
+                                                  [&](const auto& w) { return w.first == session; }));
+}
+
 std::vector<std::string> ClaudeUsageAsks::over(const std::string& account, std::optional<std::uint64_t> reset_s) {
     Account& a = accounts_[account];
     a.at = At::rest;

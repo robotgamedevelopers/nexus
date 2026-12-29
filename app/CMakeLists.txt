@@ -1740,6 +1740,23 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_claude_renewals_walk DATA ClaudeRenewalsTraceData SEED 1 STEPS 600
                        FAULTY forget-refusal)
 
+            # Who asks what an account has used and who is answered (claude_usage.h), and its trace walk.
+            engine_tlc(app_engine_tlc_usage_asks UsageAsks UsageAsks.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_old_answer UsageAsks witnesses/WUsageAsksOldAnswer.cfg
+                       invariant PROPERTY NeverEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_forgets UsageAsks witnesses/WUsageAsksForgets.cfg
+                       invariant PROPERTY NobodyForgotten NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_often UsageAsks witnesses/WUsageAsksOften.cfg
+                       invariant PROPERTY OneInFiveMinutes NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_timer UsageAsks witnesses/WUsageAsksTimer.cfg
+                       invariant PROPERTY OnlyWhenAsked NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_usage_asks_trace_${seed} UsageAsksTrace UsageAsksTrace.cfg pass
+                           WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_usage_asks_trace_bad UsageAsksTrace UsageAsksTrace.cfg deadlock
+                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY old-answer)
+
             # What an account's sessions do meanwhile (app/drivers/sign_in.cpp under the book), and its trace walk.
             engine_tlc(app_engine_tlc_claude_login_wait ClaudeLoginWait ClaudeLoginWait.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_login_wait_open ClaudeLoginWait witnesses/WClaudeLoginWaitOpenWhileOut.cfg
@@ -2157,9 +2174,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_claude_renewal_test tests/claude_renewal_test.cpp)
         add_executable(app_engine_claude_renewal_walk tests/claude_renewal_walk.cpp)
         add_executable(app_engine_claude_renewals_walk tests/claude_renewals_walk.cpp)
+        add_executable(app_engine_usage_asks_walk tests/usage_asks_walk.cpp)
         add_executable(app_engine_claude_renewal_scan_test tests/claude_renewal_scan_test.cpp)
         add_executable(app_engine_claude_login_wait_walk tests/claude_login_wait_walk.cpp)
-        foreach(t app_engine_claude_login_wait_walk app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
+        foreach(t app_engine_claude_login_wait_walk app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk app_engine_usage_asks_walk)
             target_link_libraries(${t} PRIVATE nexus_app_engine)
             target_compile_options(${t} PRIVATE ${app_warnings})
             if(MSVC)
@@ -2183,8 +2201,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_claude_renewals_walk_test
                  COMMAND app_engine_claude_renewals_walk 1 600 ClaudeRenewalsTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewals_walk)
+        add_test(NAME app_engine_usage_asks_walk_test
+                 COMMAND app_engine_usage_asks_walk 1 600 UsageAsksTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_usage_asks_walk)
         set_tests_properties(app_engine_claude_renewal_test app_engine_claude_renewal_walk_test
-                             app_engine_claude_renewals_walk_test
+                             app_engine_claude_renewals_walk_test app_engine_usage_asks_walk_test
                              PROPERTIES LABELS unit TIMEOUT 60)
 
         # A login refused while its provider cannot be reached, through the engine.
