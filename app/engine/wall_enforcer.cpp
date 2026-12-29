@@ -2280,6 +2280,16 @@ Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicy
         const auto given_whole = [&](const std::string& d) { return under(place, d); };
         const bool covered = std::any_of(own.begin(), own.end(), given_whole) ||
                              std::any_of(resolved_writes.begin(), resolved_writes.end(), given_whole);
+        // Nor is one that holds a directory of the AI's own open inside another: it cannot be both. Where the place is that
+        // directory, there is nothing else in it.
+        const auto same = [&](const std::string& d) { return under(place, d) && under(d, place); };
+        const bool all_own = std::any_of(own.begin(), own.end(), same) ||
+                             std::any_of(resolved_writes.begin(), resolved_writes.end(), same);
+        if (covered && !all_own &&
+            (std::any_of(own.begin(), own.end(), holds) || std::any_of(resolved_writes.begin(), resolved_writes.end(), holds))) {
+            return Status{Code::invalid, 0, "wall refused: grant_inside_deny: " + raw + ", which limit_keeps_out keeps out, is "
+                                            "inside a directory the AI has, and holds another that it needs; move that one out of it"};
+        }
         if (std::any_of(own.begin(), own.end(), holds) ||
             (!covered && std::any_of(resolved_writes.begin(), resolved_writes.end(), holds_write))) {
             for (const std::string& d : pspec.extra_read_dirs) {
