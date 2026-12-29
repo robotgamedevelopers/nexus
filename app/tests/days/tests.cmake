@@ -23,6 +23,8 @@ foreach(seed RANGE 1 5)
     nexus_desktop_day(pr_${seed} ${seed})
     set_tests_properties(app_engine_days_pr_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 60)
 endforeach()
+include(tests/days/jobs.cmake)
+
 foreach(shard RANGE 1 8)
     set(seeds)
     foreach(seed RANGE ${shard} 80 8)
