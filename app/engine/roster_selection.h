@@ -31,6 +31,9 @@ public:
         return {};
     }
 
+    // The session the last window had selected, 0 for none: the one this window's first tab will be.
+    std::uint64_t session() const noexcept { return session_; }
+
     void restore(window::WindowShell& shell) const {
         if (ai_.empty()) return;
         const auto id = shell.tab_strip().roster_tab_id(ai_);

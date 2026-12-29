@@ -203,6 +203,10 @@ public:
     void cancel_transcript_drag() noexcept;
     bool transfer_transcript_selection(double now_sec, bool (*write_text)(std::string_view));
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
+    // Whether the last frame was the selected tab's: until then no composer of its own takes a key.
+    bool active_tab_drawn() const noexcept {
+        return rendered_tab_id_ != 0 && rendered_tab_id_ == tabs_.active_tab_id() && !chosen_since_frame_;
+    }
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
     // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
@@ -378,6 +382,7 @@ private:
     std::uint64_t sync_pass_ = 1;
     WidgetRenderer renderer_;
     std::uint64_t rendered_tab_id_ = 0;
+    bool chosen_since_frame_ = false;   // a tab was: chosen away from and back, too, it has its focus with the next frame
     std::uint64_t prompt_drag_tab_ = 0;
     std::uint64_t prompt_drag_session_ = 0;
     std::uint32_t prompt_drag_widget_ = kInvalidNode;

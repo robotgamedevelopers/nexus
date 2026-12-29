@@ -127,6 +127,7 @@ void UnifiedWindowEngine::show_secret_ask() {
     if (showing) {  // answered elsewhere, ended, or the window locked: it goes, and what was typed is wiped
         shown_secret_.clear();
         (void)shell_.cancel_secret_dialog(false);
+        secret_went_ = input_now();
         return;
     }
     if (wanted.empty() || dialog.is_open()) return;
