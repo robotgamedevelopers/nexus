@@ -2837,15 +2837,6 @@ bool HarnessAdapter::muse_stuck_answer(const JsonValue& doc) {
 
 std::optional<std::uint64_t> utc_seconds(std::string_view s) { return parse_iso8601_utc_seconds(s); }
 
-// An ACP prompt that ended with another stopReason than its end (v1 backends.py:2738-2739).
-static proto::Error ended_early(std::uint64_t turn, std::string_view stop_reason) {
-    proto::Error cut;
-    cut.turn = turn;
-    cut.code = proto::ErrorCode::Harness;
-    cut.cause = "The ACP harness ended the turn before completion (" + std::string(stop_reason.substr(0, 64)) + ").";
-    return cut;
-}
-
 bool HarnessAdapter::take_agy_said(AgyReply::Said said, std::uint64_t active_turn,
                                    std::vector<proto::DriverMessage>& events_out) {
     if (active_turn == 0) return false;
@@ -3750,10 +3741,6 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     clear_antigravity_turn_children(&events_out);
                     turn_active_ = false;
                     active_mcp_calls_.clear();
-                    if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty()) {
-                        events_out.push_back(ended_early(active_turn, cut));
-                        return Status::ok();
-                    }
                     proto::Done dn;
                     dn.turn = active_turn;
                     dn.outcome = proto::Outcome::Ok;
@@ -4087,7 +4074,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     mu.cost_usd = result_cost;
                     events_out.push_back(std::move(mu));
                 }
-                events_out.push_back(ended_early(active_turn, *stop_reason));
+                proto::Error cut;
+                cut.turn = active_turn;
+                cut.code = proto::ErrorCode::Harness;
+                cut.cause = "The ACP harness ended the turn before completion (" + stop_reason->substr(0, 64) + ").";
+                events_out.push_back(std::move(cut));
                 return Status::ok();
             }
             proto::Done dn;
