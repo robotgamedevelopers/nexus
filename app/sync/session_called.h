@@ -77,11 +77,20 @@ inline bool decode_called_names(store::ByteSpan data, CalledNames& out) {
     if (version == 1) {
         out.harness = r.str();
         out.prompt = r.str();
-        out.prompt_decided = !out.prompt.empty();
         out.prompt_kept = false;
         out.opening_known = false;
         out.opening.clear();
-        return r.ok() && r.done();
+        if (!r.ok() || !r.done()) return false;
+        // An opening-only name from v1 is not a decision: the transcript can still name the session.
+        const auto prompt = trim_session_name(out.prompt);
+        if (!prompt.empty() &&
+            (prompt == kStockOpeningPrompt || kept_session_name(prompt) == kept_session_name(kStockOpeningPrompt))) {
+            out.prompt.clear();
+            out.prompt_decided = false;
+        } else {
+            out.prompt_decided = !out.prompt.empty();
+        }
+        return true;
     }
     if (version != 2) return false;
     out.harness = r.str();

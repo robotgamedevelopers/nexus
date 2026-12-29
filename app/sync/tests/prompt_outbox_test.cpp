@@ -642,6 +642,32 @@ void test_first_prompt_is_kept_once_and_a_harness_name_replaces_it() {
     CHECK(read_session_name(*st, "10") == "Real title");
 }
 
+
+void test_an_opening_only_imported_name_is_undecided() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> st;
+    CHECK(store_ns::Store::open(fs, "opening-import", store_ns::OpenOptions{}, st).is_ok());
+    if (!st) return;
+    SessionProjectionInput later;
+    later.session_id = 11;
+    later.transcript_entries = {
+        {1u, 1u, SyncedTranscriptKind::Person, true, false, "Let's begin"},
+        {2u, 2u, SyncedTranscriptKind::Person, true, false, "Plan the window"},
+    };
+    CHECK(publish_session_projection(*st, later).is_ok());
+    store_ns::AdditiveRecordBuilder imported(store_ns::SchemaVersion{1, 0, 1});
+    imported.add_str("").add_u64(0).add_u64(0).add_str("");
+    imported.add_str("").add_str("Let's begin");
+    CHECK(st->transact([&](store_ns::Transaction& tx) {
+              return tx.put("import.v1_session", "11", imported.finish());
+          }).is_ok());
+    CHECK(note_imported_session_names(*st).is_ok());
+    CalledNames names;
+    CHECK(load_called_names(*st, "11", names));
+    CHECK(names.prompt.empty() && !names.prompt_decided);
+    CHECK(read_session_name(*st, "11") == "Plan the window");
+}
+
 void test_a_goal_line_is_not_the_session_name() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> st;
@@ -683,6 +709,7 @@ int main() {
     test_session_name_is_durable_silent_and_scoped();
     test_first_prompt_is_kept_once_and_a_harness_name_replaces_it();
     test_a_goal_line_is_not_the_session_name();
+    test_an_opening_only_imported_name_is_undecided();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_sync_prompt_outbox_test: %d/%d FAILED\n", g_failed, g_checks);
         return 1;
