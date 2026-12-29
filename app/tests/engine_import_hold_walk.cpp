@@ -8,8 +8,9 @@
 #include "app/engine/engine.h"
 #include "app/engine/import_hold.h"
 #include "app/migration/importer.h"
+#include "app/migration/homes_check.h"
 #include "app/migration/importer_gate.h"
-#include "app/migration/tests/importer_v1_fixture.h"
+#include "app/migration/tests/importer_homes_fixture.h"
 #include "walk.h"
 
 #include <cstdio>
@@ -64,7 +65,14 @@ int main(int argc, char** argv) {
     fs::remove_all(base, ec);
     fs::create_directories(base);
     const std::string v1 = base / "v1", to = base / "v2";
-    mig::testing::make_v1_for_gate(v1);
+    {
+        // The five harnesses' conversations, and a prompt of the person's that waits: something to compare and something owed.
+        char host[256] = {};
+        (void)::gethostname(host, sizeof host - 1);
+        auto st = mig::testing::make_v1_with_homes(v1, base / "homes", ae::server_machine("", host));
+        st.sessions.at(4).queue.push_back("Water them.");
+        mig::testing::put_v1_store(v1, st);
+    }
     fs::create_directories(v1 + "-home");
     const auto os = store::make_os_fs();
     nexus::app::bus::ManualClock clock(mig::testing::kT0 + 90'000);
@@ -75,7 +83,7 @@ int main(int argc, char** argv) {
     walk::Random rnd(args.seed);
     std::vector<std::string> records;
     int asides = 0;
-    bool faulted = false, v1_runs = false;
+    bool faulted = false, v1_runs = false, saved = false;
     std::string wrong;
 
     const auto dir_of = [&]() -> std::string {
@@ -103,7 +111,8 @@ int main(int argc, char** argv) {
         if (server) may = server->drivers().start_driver("1").message().find("no AI starts yet") == std::string::npos;
         if (args.faulty == "eager" && !faulted && server && !may) may = faulted = true;
         records.push_back(std::string("[op |-> \"") + op + "\", arg |-> \"" + arg + "\", dir |-> \"" + dir + "\", owed |-> " +
-                          walk::boolean(owed) + ", hold |-> " + walk::boolean(hold) + ", go |-> " +
+                          walk::boolean(owed) + ", hold |-> " + walk::boolean(hold) + ", waiting |-> " +
+                          walk::boolean(dir == "whole" && fs::exists(to + "/" + mig::kHomesToCheck)) + ", go |-> " +
                           walk::boolean(fs::exists(to + "/" + ae::kImportGoFile)) + ", server |-> \"" +
                           (!server ? "down" : server->import_held() ? "held" : "free") + "\", may |-> " + walk::boolean(may) + "]");
     };
@@ -158,8 +167,21 @@ int main(int argc, char** argv) {
         expect(st.ok(), "the release: " + st.message);
         record("release", "end");
     };
-    const auto word = [&] {
+    const auto compare = [&] {
         if (dir_of() != "whole") return;
+        mig::HomesCheckReport rep;
+        const auto st = mig::check_homes(v1, to, rep);
+        expect(st.ok(), "the comparison: " + st.message);
+        record("compare", "-");
+    };
+    // The switch script's: its clone is not made here.
+    const auto save = [&] {
+        if (dir_of() != "whole") return;
+        saved = true;
+        record("save", "-");
+    };
+    const auto word = [&] {
+        if (dir_of() != "whole" || !saved) return;
         std::ofstream(to + "/" + ae::kImportGoFile).flush();
         record("word", "-");
     };
@@ -210,6 +232,7 @@ int main(int argc, char** argv) {
         if (server || dir_of() == "none") return;
         aside();
         v1_runs = true;
+        saved = false;
         record("back", "-");
     };
     const auto stop_v1 = [&] {
@@ -222,14 +245,14 @@ int main(int argc, char** argv) {
     // By seed, one opening always played: (0) the switch as it is meant; (1) every step cut once; (2) the word before the
     // release; (3) the way back while it is held, and the switch again; (4) the server ends as the hold does.
     switch (args.seed % 5) {
-        case 0: bring(false); release(false); open(false); tick(false); word(); tick(false); release(false); close(); open(false); break;
+        case 0: bring(false); release(false); open(false); tick(false); save(); word(); tick(false); compare(); tick(false); release(false); close(); open(false); break;
         case 1: bring(true); open(false); release(false); clear(); bring(false); release(true); open(false); close(); release(false); break;
-        case 2: bring(false); word(); open(false); tick(false); release(false); close(); release(false); open(false); break;
+        case 2: bring(false); save(); compare(); word(); open(false); tick(false); release(false); close(); release(false); open(false); break;
         case 3: bring(false); release(false); open(false); close(); back(); stop_v1(); bring(false); bring(false); break;
-        default: bring(false); release(false); open(false); word(); tick(true); open(false); word(); close(); open(true); break;
+        default: bring(false); release(false); open(false); compare(); save(); word(); tick(true); open(false); word(); close(); open(true); break;
     }
     for (int tries = 0; static_cast<int>(records.size()) - 1 < args.steps && tries < 400 && wrong.empty(); ++tries) {
-        switch (rnd.below(12)) {
+        switch (rnd.below(15)) {
             case 0: bring(rnd.below(3) == 0); break;
             case 1: case 2: release(rnd.below(4) == 0); break;
             case 3: word(); break;
@@ -237,6 +260,8 @@ int main(int argc, char** argv) {
             case 6: case 7: tick(rnd.below(3) == 0); break;
             case 8: close(); break;
             case 9: clear(); break;
+            case 11: case 12: compare(); break;
+            case 13: save(); break;
             case 10: if (rnd.below(2) == 0) back(); break;
             default: stop_v1(); break;
         }

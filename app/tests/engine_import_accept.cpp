@@ -113,7 +113,31 @@ std::string from_name(const std::string& rel, const std::string& sid) {
 }
 
 // The conversations the sessions go on in, by the files each one's harness finds in its AI's own home, and the memories.
-void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::SessionSnapshot>& sessions) {
+// `quick`: of a directory of a conversation what is directly in it, and no file's bytes.
+void units_of(const std::filesystem::path& root, const std::string& under, const std::string& sid, int depth, std::vector<std::string>& lines) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto size = [](const fs::directory_entry& e) {
+        return e.is_regular_file() && !e.is_symlink() ? std::to_string(e.file_size()) : std::string("-1");
+    };
+    for (fs::directory_iterator it(root / under, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        const bool dir = it->is_directory() && !it->is_symlink();
+        if (!from_name(name, sid).empty()) {
+            if (!dir) {
+                lines.push_back(name + "/ " + size(*it) + "\n");
+                continue;
+            }
+            for (fs::directory_iterator in(it->path(), ec), last; !ec && in != last; in.increment(ec)) {
+                lines.push_back(name + "/" + in->path().filename().string() + " " + size(*in) + "\n");
+            }
+        } else if (dir && depth < 6 && !(name.size() == 36 && std::count(name.begin(), name.end(), '-') == 4)) {  // another conversation
+            units_of(root, under.empty() ? name : under + "/" + name, sid, depth + 1, lines);
+        }
+    }
+}
+
+void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::SessionSnapshot>& sessions, bool quick) {
     namespace fs = std::filesystem;
     const std::map<std::string, std::string> held_in = {{"claude", ".claude/projects"},
                                                         {"codex", ".codex/sessions"},
@@ -129,7 +153,8 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
         const std::string kind(drivers::harness_name(s.config.harness));
         const fs::path root(dir + "/harness/" + kind + "/" + s.config.ai_name + "/" + held_in.at(kind));
         std::vector<std::string> lines;
-        for (const std::string& rel : files_under(root)) {
+        if (quick) units_of(root, "", s.vendor_session_id, 0, lines);
+        for (const std::string& rel : quick ? std::vector<std::string>{} : files_under(root)) {
             const std::string from = from_name(rel, s.vendor_session_id);
             if (from.empty()) continue;
             const std::string bytes = slurp(root.string() + "/" + rel);
@@ -149,11 +174,12 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
         ".nexus-grok-batches/", ".gemini/antigravity-cli/brain/", ".gemini/antigravity-cli/conversations/",
         ".local/share/muse/sessions/"};
     std::size_t strangers = 0, sign_ins = 0;
-    for (const std::string& file : files_under(dir + "/harness")) {
+    for (const std::string& file : quick ? std::vector<std::string>{} : files_under(dir + "/harness")) {
         const std::size_t ai_at = file.find('/') + 1, rel_at = file.find('/', ai_at) + 1;
         const std::string ai = file.substr(ai_at, rel_at - ai_at - 1), rel = file.substr(rel_at);
-        if (mig::sign_in_file(rel.substr(rel.rfind('/') + 1), false) && kLogins.count(rel) == 0) ++sign_ins;
+        // A conversation's own files are taken as they are, whatever they are named.
         const bool named = std::any_of(kNamed.begin(), kNamed.end(), [&](const auto& p) { return rel.rfind(p, 0) == 0; });
+        if (!named && mig::sign_in_file(rel.substr(rel.rfind('/') + 1), false) && kLogins.count(rel) == 0) ++sign_ins;
         if (named && std::none_of(sessions.begin(), sessions.end(), [&](const auto& s) {
                 return s.second.config.ai_name == ai && !s.second.vendor_session_id.empty() &&
                        !from_name(rel, s.second.vendor_session_id).empty();
@@ -161,7 +187,8 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
             ++strangers;
         }
     }
-    std::printf("strangers %zu sign-ins %zu\n", strangers, sign_ins);
+    if (quick) std::printf("strangers - sign-ins -\n");
+    else std::printf("strangers %zu sign-ins %zu\n", strangers, sign_ins);
     std::size_t brought = 0;
     std::uint64_t size = 0;
     files = 0;
@@ -216,7 +243,7 @@ std::string this_host() {
     return host.substr(0, host.find('.'));
 }
 
-int counts(const std::string& dir) {
+int counts(const std::string& dir, bool quick = false) {
     const auto os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
     store::OpenOptions opts;
@@ -488,7 +515,7 @@ int counts(const std::string& dir) {
     const mig::JsonValue* list = ais.find("ais") != nullptr ? ais.find("ais") : ais.find("friends");
     std::printf("identities %d sha256 %s ais %zu without_definition %zu\n", identities.empty() ? 0 : 1,
                 mig::sha256_hex_str(identities).c_str(), list == nullptr ? std::size_t{0} : list->arr.size(), undefined);
-    count_homes(dir, sessions);
+    count_homes(dir, sessions, quick);
     {
         // Without what the import wrote into accounts.json that v1's has not, as its receipt has it.
         std::string accounts = slurp(dir + "/nexus-config/accounts.json"), line;
@@ -609,8 +636,8 @@ int resolve(const std::string& dir) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string mode = argc == 3 ? argv[1] : "";
-    if (mode == "counts") return counts(argv[2]);
+    const std::string mode = argc >= 3 ? argv[1] : "";
+    if (mode == "counts") return counts(argv[2], argc == 4 && std::string(argv[3]) == "--quick");
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "sizes") return sizes(argv[2]);
     if (mode == "fixture") {

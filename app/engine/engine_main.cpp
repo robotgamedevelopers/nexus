@@ -3,6 +3,7 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
+#include "app/migration/homes_check.h"
 #include "app/migration/importer_gate.h"
 #include "app/runtime/loader.h"
 #include "app/engine/server_wrap_store.h"
@@ -73,6 +74,7 @@ int main(int argc, char** argv) {
     std::string import_client;
     std::string import_home;
     std::string import_mas_owner, import_workspace_org, import_profile;
+    bool check_homes = false;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -137,6 +139,7 @@ int main(int argc, char** argv) {
         else if (arg == "--workspace-org") import_workspace_org = next_val();
         else if (arg == "--profile") import_profile = next_val();
         else if (arg == "--release-v1") release_v1 = true;
+        else if (arg == "--check-homes") check_homes = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
@@ -341,6 +344,18 @@ int main(int argc, char** argv) {
                                  "window dir, ~/.nexus/client>; --mas-owner and --workspace-org when the import says it "
                                  "found neither; --profile <dir> when v1's drivers name two that differ\n");
             return 2;
+        }
+        // Before the person's word (app/engine/import_hold.h): what was carried by whole directories, all the way down.
+        if (check_homes) {
+            nexus::app::migration::HomesCheckReport homes;
+            if (const auto st = nexus::app::migration::check_homes(import_from, import_to, homes); !st.ok()) {
+                std::fprintf(stderr, "nexus-engine import --check-homes %s: %s%s%s\n", nexus::app::migration::status_code_name(st.code),
+                             st.message.c_str(), st.fix.empty() ? "" : "; ", st.fix.c_str());
+                return 1;
+            }
+            std::printf("nexus-engine import --check-homes ok: directories=%zu entries=%llu bytes=%llu\n", homes.trees,
+                        static_cast<unsigned long long>(homes.entries), static_cast<unsigned long long>(homes.bytes));
+            return 0;
         }
         // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
         if (release_v1) {

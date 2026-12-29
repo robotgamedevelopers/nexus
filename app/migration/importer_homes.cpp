@@ -127,6 +127,16 @@ bool here(const V1Instance& in, const std::string& configured) {
            same_name(in.machine, host);
 }
 
+// A vendor's own id for a conversation (a UUID): a directory of that name is one conversation, and nothing in it is another's.
+bool conversation_id(std::string_view name) {
+    if (name.size() != 36) return false;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? name[i] != '-' : std::isxdigit(static_cast<unsigned char>(name[i])) == 0) return false;
+    }
+    return true;
+}
+
 class Planner {
 public:
     Planner(V1Source& v1, HomesPlan& out) : v1_(v1), out_(out) {}
@@ -163,7 +173,9 @@ public:
                 if (e.name != leaf) continue;
                 std::vector<std::string> files;
                 if (const Status st = whole(home, path, e, files, true); !st.ok()) return st;
-                for (const std::string& f : files) add(lay, home, ai, f, HomeFile::Folder::None, "", "", 0);
+                for (const std::string& f : files) {
+                    if (const Status st = add(lay, home, ai, f, HomeFile::Folder::None, "", "", 0); !st.ok()) return st;
+                }
             }
         }
         return Status::Ok();
@@ -197,7 +209,6 @@ private:
             } else if (e.shared) {
                 out_.links += left_.insert(home + "/" + path).second;
             } else {
-                if (e.executable) out_.programs += programs_.insert(home + "/" + path).second;
                 files.push_back(path);
             }
             return Status::Ok();
@@ -227,7 +238,9 @@ private:
             const std::string path = dir + "/" + e.name;
             if (whose.empty()) {
                 // The dated and the per-directory folders the vendors file under are at most this deep.
-                if (e.type == V1DirEntry::Type::Dir && depth < 4 && !made_again(e.name)) {
+                if (e.type == V1DirEntry::Type::Dir && conversation_id(e.name)) {
+                    out_.others += main && lay.provider != "antigravity";
+                } else if (e.type == V1DirEntry::Type::Dir && depth < 4 && !made_again(e.name)) {
                     if (const Status st = find(lay, home, root, joined(under, e.name), main, wanted, depth + 1); !st.ok()) {
                         return st;
                     }
@@ -236,8 +249,15 @@ private:
                 }
                 continue;
             }
-            std::vector<std::string> files;
-            if (const Status st = whole(home, path, e, files, false); !st.ok()) return st;
+            // Taken as it is, by one call: a conversation may be of a hundred thousand files, and v1 is stopped meanwhile.
+            if (e.type != V1DirEntry::Type::Dir && (e.type != V1DirEntry::Type::File || e.shared)) {
+                out_.links += left_.insert(home + "/" + path).second;
+                continue;
+            }
+            const std::vector<V1DirEntry>* in = nullptr;
+            if (e.type == V1DirEntry::Type::Dir) {
+                if (const Status st = list(home + "/" + path, in); !st.ok()) return st;
+            }
             for (const Wanted* w : whose) {
                 HomeFile::Folder folder = main && !under.empty() ? lay.folder : HomeFile::Folder::None;
                 const bool own = folder == HomeFile::Folder::Claude
@@ -246,38 +266,38 @@ private:
                 // Claude shortens a long directory's name in a way of its own: one found under another name stays there
                 // while the AI works where it did.
                 if (folder == HomeFile::Folder::Claude && !own && !w->dir.empty()) folder = HomeFile::Folder::None;
-                for (const std::string& f : files) {
-                    add(lay, home, w->ai, f, folder, root, w->dir, w->session, own);
-                }
-                if (main && holds_it(lay.provider, path, w->id, files)) out_.sessions[w->session].resume = HomeResume::Resume;
+                if (const Status st = add(lay, home, w->ai, path, folder, root, w->dir, w->session, own, in != nullptr); !st.ok()) return st;
+                if (main && holds_it(lay.provider, e.name, w->id, in)) out_.sessions[w->session].resume = HomeResume::Resume;
             }
         }
         return Status::Ok();
     }
 
-    // Whether `files`, found under `path` for the conversation `id`, have the one its harness resumes from. v1 does not say
-    // which that is for Grok and Antigravity: anything of the conversation's there counts.
-    static bool holds_it(std::string_view provider, const std::string& path, const std::string& id,
-                         const std::vector<std::string>& files) {
-        const auto has = [&](const std::string& tail) {
-            return std::any_of(files.begin(), files.end(), [&](const std::string& f) {
-                return f.size() >= tail.size() && f.compare(f.size() - tail.size(), tail.size(), tail) == 0;
+    // Whether `name`, found for the conversation `id` and a directory when it has something `in` it, has what its harness resumes
+    // from. v1 does not say which that is for Grok and Antigravity: anything of the conversation's there counts.
+    static bool holds_it(std::string_view provider, const std::string& name, const std::string& id, const std::vector<V1DirEntry>* in) {
+        const std::string file = id + ".jsonl";
+        if (provider == "claude") return in == nullptr && name == file;
+        if (provider == "codex") {
+            return in == nullptr && name.size() >= file.size() && name.compare(name.size() - file.size(), file.size(), file) == 0;
+        }
+        if (provider == "muse") {
+            return in != nullptr && std::any_of(in->begin(), in->end(), [](const V1DirEntry& e) {
+                return e.name == "session.jsonl" && e.type == V1DirEntry::Type::File && !e.shared;
             });
-        };
-        if (provider == "claude") return has("/" + id + ".jsonl");
-        if (provider == "codex") return has(id + ".jsonl");
-        if (provider == "muse") return std::find(files.begin(), files.end(), path + "/session.jsonl") != files.end();
-        return !files.empty();
+        }
+        return in == nullptr || !in->empty();
     }
 
-    // `session`: whose conversation; 0 for a setting.
-    void add(const ProviderLayout& lay, const std::string& home, const std::string& ai, const std::string& path,
-             HomeFile::Folder folder, const std::string& root, const std::string& dir, std::uint64_t session,
-             bool first = false) {
+    // `session`: whose conversation; 0 for a setting. `tree`: `path` is a whole directory.
+    Status add(const ProviderLayout& lay, const std::string& home, const std::string& ai, const std::string& path,
+               HomeFile::Folder folder, const std::string& root, const std::string& dir, std::uint64_t session,
+               bool first = false, bool tree = false) {
         HomeFile f;
         f.from = home + "/" + path;
         f.ai = ai;
         f.setting = session == 0;
+        f.tree = tree;
         if (session != 0) f.sessions.push_back(session);
         const std::string base = joined(v2_harness_home(lay.provider, ai), lay.v2_prefix);
         if (folder == HomeFile::Folder::None) {
@@ -289,20 +309,55 @@ private:
             f.dir = dir;
             f.tail = path.substr(path.find('/', root.size() + 1) + 1);  // under the old folder
         }
-        // One place, one file: a conversation may be filed under two directories (the session's own is the one that goes on),
-        // be two sessions', or be found among the settings as well.
-        const auto [at, fresh] = place_.try_emplace(f.to(""), out_.files.size());
+        return put(std::move(f), first);
+    }
+
+    // One place, one file: a conversation may be filed under two directories (the session's own is the one that goes on),
+    // be two sessions', or be found among the settings as well.
+    Status put(HomeFile f, bool first) {
+        const std::string to = f.to("");
+        for (std::size_t cut = to.rfind('/'); cut != std::string::npos && cut != 0; cut = to.rfind('/', cut - 1)) {
+            const auto above = place_.find(to.substr(0, cut));
+            if (above != place_.end() && out_.files[above->second].tree) return Status::Ok();  // it comes with the directory it is in
+        }
+        const auto [at, fresh] = place_.try_emplace(to, out_.files.size());
         if (fresh) {
             out_.files.push_back(std::move(f));
-            return;
+            return Status::Ok();
         }
-        HomeFile& there = out_.files[at->second];
+        const std::size_t n = at->second;
+        if (f.from != out_.files[n].from && (f.tree || out_.files[n].tree)) {
+            // Two directories for one place: each file by itself, as the two are to be one.
+            const HomeFile there = std::exchange(out_.files[n], HomeFile{});
+            place_.erase(at);
+            if (const Status st = apart(there, false); !st.ok()) return st;
+            return apart(f, first);
+        }
+        HomeFile& there = out_.files[n];
         f.setting = f.setting || there.setting;
         for (const std::uint64_t id : there.sessions) {
             if (std::find(f.sessions.begin(), f.sessions.end(), id) == f.sessions.end()) f.sessions.push_back(id);
         }
         if (!first) f.from = there.from;
         there = std::move(f);
+        return Status::Ok();
+    }
+
+    // Every file of a directory that cannot be taken whole.
+    Status apart(const HomeFile& f, bool first) {
+        if (!f.tree) return put(f, first);
+        std::vector<std::string> files;
+        const std::size_t cut = f.from.rfind('/');
+        const V1DirEntry dir{f.from.substr(cut + 1), V1DirEntry::Type::Dir, false, false};
+        if (const Status st = whole(f.from.substr(0, cut), dir.name, dir, files, false); !st.ok()) return st;
+        for (const std::string& file : files) {
+            HomeFile one = f;
+            one.tree = false;
+            one.from = f.from.substr(0, cut) + "/" + file;
+            one.tail = f.tail + file.substr(dir.name.size());
+            if (const Status st = put(std::move(one), first); !st.ok()) return st;
+        }
+        return Status::Ok();
     }
 
     V1Source& v1_;
@@ -311,7 +366,6 @@ private:
     std::set<std::string> kept_;
     std::map<std::string, std::size_t> place_;
     std::set<std::string> left_;  // counted once, whoever else looks there
-    std::set<std::string> programs_;
 };
 
 class VendorHomesKind final : public ImportKind {
@@ -320,7 +374,7 @@ public:
 
     Status read(V1Source& v1) override {
         plan_ = HomesPlan{};
-        read_.clear();
+        sizes_.clear();
         stopped_ = v1.stopped();
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
@@ -328,19 +382,17 @@ public:
         bool has_roster = false;
         if (const Status st = read_v1_roster(v1, kKind, roster, has_roster); !st.ok()) return st;
         if (const Status st = plan_vendor_homes(v1, store, has_roster ? &roster : nullptr, plan_); !st.ok()) return st;
+        // A tree is known by its name and what is directly in it (Planner::list); a file by its stamp. Neither is read: v1 is
+        // stopped, and what is deeper is compared before an AI may start (homes_check.h).
         for (const HomeFile& f : plan_.files) {
-            if (read_.count(f.from) != 0) continue;
+            if (f.tree || sizes_.count(f.from) != 0) continue;
             std::uint64_t size = 0;
             bool exists = false;
-            const Status st = v1.stream_file(f.from, [&](std::string_view piece) {
-                size += piece.size();
-                return Status::Ok();
-            }, exists, kV1WholeFile, V1Growth::Still);
-            if (!st.ok()) return st;
-            if (exists) read_[f.from] = size;
+            if (const Status st = v1.saw_file(f.from, size, exists); !st.ok()) return st;
+            if (exists) sizes_[f.from] = size;
         }
         plan_.files.erase(std::remove_if(plan_.files.begin(), plan_.files.end(),
-                                         [&](const HomeFile& f) { return read_.count(f.from) == 0; }),
+                                         [&](const HomeFile& f) { return !f.tree && sizes_.count(f.from) == 0; }),
                           plan_.files.end());
         return Status::Ok();
     }
@@ -348,25 +400,23 @@ public:
     Status write(V1Source& v1, ImportSink& v2) override {
         tally_ = KindTally{};
         notices_.clear();
-        std::string summed;
-        std::uint64_t bytes = 0;
-        std::set<std::string> made;
+        std::string summed, trees;
+        std::size_t whole = 0, settings = 0;
         for (const HomeFile& f : plan_.files) {
             const std::string to = f.to(v2.root());
-            const std::string dir = to.substr(0, to.rfind('/'));
-            if (made.insert(dir).second) {
-                if (const Status st = v2.make_dirs(dir); !st.ok()) return st;
-            }
-            std::unique_ptr<ImportFile> file;
-            if (const Status st = v2.create_file(to, file); !st.ok()) return st;
-            bool exists = false;
-            const Status st = v1.stream_file(f.from, [&](std::string_view piece) { return file->append(piece); }, exists,
-                                             kV1WholeFile, V1Growth::Still);
+            if (const Status st = v2.make_dirs(to.substr(0, to.rfind('/'))); !st.ok()) return st;
+            const Status st = v2.place(to, [&](int dir, const std::string& name) { return v1.clone_to(f.from, dir, name); });
             if (!st.ok()) return st;
-            if (const Status done = file->finish(); !done.ok()) return done;
-            const V1ReadRecord& got = v1.reads().back();
-            summed += to + "\n" + std::to_string(got.size) + "\n" + got.sha256 + "\n";
-            bytes += got.size;
+            if (f.tree) trees += f.from + "\t" + to + "\n";
+            whole += f.tree;
+            settings += f.setting;
+            summed += to + "\n" + (f.tree ? std::string("directory") : std::to_string(sizes_[f.from])) + "\n";
+        }
+        if (!plan_.files.empty()) {
+            if (!trees.empty()) {
+                if (const Status st = v2.write_file(kHomesToCheck, trees); !st.ok()) return st;
+            }
+            if (const Status st = v2.sync_all(); !st.ok()) return st;
         }
         tally_.count = plan_.files.size();
         tally_.sha256 = sha256_hex_str(summed);
@@ -378,11 +428,11 @@ public:
                                "given a summary; the import at the switch, with v1 stopped, brings their conversations");
             return Status::Ok();
         }
-        notices_.push_back(std::to_string(plan_.files.size()) + " files, " + std::to_string(bytes) +
-                           " bytes: each AI's own conversations and its account's settings. Left in v1: sign-ins (" +
-                           std::to_string(plan_.sign_ins) + " by name in what was looked through), caches, logs, shell "
-                           "snapshots, the CLIs' programs and databases (made again), and " +
-                           std::to_string(plan_.others) + " files of conversations no session names");
+        notices_.push_back(std::to_string(plan_.files.size() - settings) + " files and directories of conversations (" + std::to_string(whole) +
+                           " whole directories, compared before an AI may start) and " + std::to_string(settings) +
+                           " files of settings: each AI's own conversations and its account's settings. Left in v1: sign-ins (" +
+                           std::to_string(plan_.sign_ins) + " by name among the settings), caches, logs, shell snapshots, the CLIs' programs "
+                           "and databases (made again), and " + std::to_string(plan_.others) + " conversations no session names");
         if (plan_.links != 0) {
             notices_.push_back(std::to_string(plan_.links) + " links are not carried: only files with one name are");
         }
@@ -392,10 +442,6 @@ public:
             const std::size_t more = plan_.sign_in_settings.size() - std::min<std::size_t>(plan_.sign_in_settings.size(), 10);
             notices_.push_back(line + (more != 0 ? " and " + std::to_string(more) + " more" : ""));
         }
-        if (plan_.programs != 0) {
-            notices_.push_back(std::to_string(plan_.programs) + " of the files are programs, carried without their execute "
-                               "bit: chmod u+x the ones an AI runs by their path");
-        }
         return Status::Ok();
     }
 
@@ -404,7 +450,7 @@ public:
 
 private:
     HomesPlan plan_;
-    std::map<std::string, std::uint64_t> read_;
+    std::map<std::string, std::uint64_t> sizes_;
     bool stopped_ = false;
     KindTally tally_;
     std::vector<std::string> notices_;
@@ -592,9 +638,9 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
     // What was found of a conversation that does not go on stays in v1.
     out.files.erase(std::remove_if(out.files.begin(), out.files.end(),
                                    [&](const HomeFile& f) {
-                                       return !f.setting && std::none_of(f.sessions.begin(), f.sessions.end(), [&](auto id) {
+                                       return f.from.empty() || (!f.setting && std::none_of(f.sessions.begin(), f.sessions.end(), [&](auto id) {
                                            return out.sessions[id].resume == HomeResume::Resume;
-                                       });
+                                       }));
                                    }),
                     out.files.end());
     std::sort(out.files.begin(), out.files.end(), [](const HomeFile& a, const HomeFile& b) {

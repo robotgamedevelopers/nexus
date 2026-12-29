@@ -4411,6 +4411,13 @@ void UnifiedServerEngine::look_at_import_hold(bool opening) {
             if (drivers_) drivers_->hold_all_starts(true);
             return;
         }
+        // Nor before the conversations' directories, taken whole while v1 was stopped, are compared (homes_check.h).
+        if (std::filesystem::exists(std::filesystem::symlink_status(std::filesystem::path(cfg_.state_dir) / migration::kHomesToCheck, ec))) {
+            if (!said_unreleased_) std::fprintf(stderr, "nexus engine: the AIs may not start yet: their conversations are not compared (import --check-homes)\n");
+            said_unreleased_ = true;
+            if (drivers_) drivers_->hold_all_starts(true);
+            return;
+        }
         const auto ended = store_->transact([](store::Transaction& tx) { return tx.erase(kImportHoldKind, kImportHoldKey); });
         if (ended.is_ok()) {
             import_held_ = false;

@@ -491,7 +491,6 @@ def window(client, sessions, listed):
 # Where each vendor keeps its conversations in an account's home of v1's.
 HELD_IN = {"claude": "projects", "codex": ".codex/sessions", "grok": ".grok/sessions",
            "antigravity": ".gemini/antigravity-cli", "muse": ".local/share/muse/sessions"}
-SIGN_IN = re.compile(r"auth\.json|oauth|credential|^\.nexus-enroll|\.(pem|key|p12)$", re.I)
 
 
 def tree(path):
@@ -508,24 +507,32 @@ def tree(path):
 READS = {"claude": "^{}\\.jsonl/", "codex": "{}\\.jsonl/", "muse": "^{}/session\\.jsonl ", "grok": "", "antigravity": ""}
 
 
-def conversation(root, sid, own, merge):
+CHILD = re.compile("[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\\Z")  # a vendor's id: a directory that is one conversation
+
+
+def conversation(root, sid, own, merge, quick):
     """The files of one conversation under a vendor's own place: the path from the part that names it, size, sha256.
-    `own`: the folder names v1's session was filed under; `merge`: whatever folder it is in, v2 has it in one."""
+    `own`: the folder names v1's session was filed under; `merge`: whatever folder it is in, v2 has it in one.
+    `quick`: of a directory what is directly in it, and no file's bytes (nexus-engine import --check-homes looks deeper)."""
     whole, found = re.compile("(?<![0-9A-Za-z])" + re.escape(sid) + "(?![0-9A-Za-z])"), {}
     for top, dirs, names in os.walk(root):
         hits = [n for n in dirs + names if whole.search(n) and not os.path.islink(os.path.join(top, n))]
-        dirs[:] = [n for n in dirs if n not in hits and n not in ("log", "logs", "cache", "tmp")]
+        dirs[:] = [n for n in dirs if n not in hits and n not in ("log", "logs", "cache", "tmp") and not CHILD.match(n)]
         for n in hits:
-            for rel in tree(os.path.join(top, n)):
-                if os.stat(os.path.join(top, n, rel) if rel else os.path.join(top, n)).st_nlink != 1:
-                    continue
-                if SIGN_IN.search(os.path.basename(rel or n)):
-                    continue
-                data = read(os.path.join(top, n, rel) if rel else os.path.join(top, n))
+            at = os.path.join(top, n)
+            if not os.path.isdir(at) and os.stat(at).st_nlink != 1:
+                continue
+            for rel in sorted(os.listdir(at)) if quick and os.path.isdir(at) else tree(at):
                 here = os.path.basename(top) in own
                 key = (n, rel) if here or merge else (top, n, rel)
                 if key not in found or here:
-                    found[key] = "%s/%s %d %s\n" % (n, rel, len(data), sha(data))
+                    if quick:
+                        one = os.path.join(at, rel) if rel else at
+                        size = os.path.getsize(one) if os.path.isfile(one) and not os.path.islink(one) else -1
+                        found[key] = "%s/%s %d\n" % (n, rel, size)
+                    else:
+                        data = read(os.path.join(at, rel) if rel else at)
+                        found[key] = "%s/%s %d %s\n" % (n, rel, len(data), sha(data))
     return sorted(found.values())
 
 
@@ -605,7 +612,7 @@ def homes(v1, sessions):
             elif kind == "grok":
                 own = [urllib.parse.quote(os.path.join(account_home, "room"), safe="")]
             held = conversation(os.path.join(account_home, HELD_IN[kind]), d.session.decode(), own,
-                                kind == "grok" or (kind == "claude" and not (named and named[0]["machine"].lower().encode() in machines)))
+                                kind == "grok" or (kind == "claude" and not (named and named[0]["machine"].lower().encode() in machines)), QUICK)
             if not any(re.search(READS[kind].format(re.escape(d.session.decode())), h) for h in held):
                 held = []
         if held:
@@ -613,7 +620,7 @@ def homes(v1, sessions):
             lines += ["%d %s %s" % (sid, d.session.decode(), h) for h in held]
         owed += bool(d.summary or (d.session and not held and d.next > 1))
     print("conversations", going, "files", files, "summaries", owed, "sha256", sha("".join(lines).encode()))
-    print("strangers 0 sign-ins 0")
+    print("strangers - sign-ins -" if QUICK else "strangers 0 sign-ins 0")
     brought, files, size, lines = 0, 0, 0, []
     for name in sorted(ais) if free else []:
         root = os.path.join(v1, "ais", name, "memory")
@@ -626,9 +633,14 @@ def homes(v1, sessions):
     print("memories", brought, "files", files, "bytes", size, "sha256", sha("".join(sorted(lines)).encode()))
 
 
+QUICK = "--quick" in sys.argv
+
+
 def main():
+    if QUICK:
+        sys.argv.remove("--quick")
     if len(sys.argv) not in (2, 3, 4):
-        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]]")
+        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]] [--quick]")
     v1 = sys.argv[1]
     sessions, following, applied = store(v1)
     letter = {0: b"P", 5: b"B", 1: b"A"}
