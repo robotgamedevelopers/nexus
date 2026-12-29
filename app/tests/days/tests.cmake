@@ -15,6 +15,8 @@ function(nexus_desktop_day name)
              "${CMAKE_CURRENT_SOURCE_DIR}/.." ${ARGN})
 endfunction()
 
+include(tests/days/ask.cmake)
+
 foreach(seed RANGE 1 5)
     nexus_desktop_day(pr_${seed} ${seed})
     set_tests_properties(app_engine_days_pr_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 60)

@@ -106,6 +106,8 @@ add_library(nexus_app_broker STATIC
     broker/timer_tools.cpp
     broker/ui_tool.h
     broker/ui_tool.cpp
+    broker/ask_secret_tool.h
+    broker/ask_secret_tool.cpp
     broker/duty_tool.h
     broker/duty_tool.cpp
     broker/bus_mcp.cpp
@@ -1245,6 +1247,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_kept_dashboard_walk engine/kept_dashboard_walk.cpp)
         target_link_libraries(app_engine_kept_dashboard_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_kept_dashboard_walk PRIVATE ${app_warnings})
+        # nexus_ask_secret's walk (app/engine/models/ToolAskTrace.tla).
+        add_executable(app_engine_tool_asks_walk engine/tool_asks_walk.cpp)
+        target_link_libraries(app_engine_tool_asks_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tool_asks_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         # Who gets a key (app/engine/models/EngineWindowKeysTrace.tla).
         add_executable(app_engine_window_keys_walk engine/window_keys_walk.cpp)
@@ -2347,6 +2353,19 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_account_homes_trace_bad AccountHomesTrace AccountHomesTrace.cfg invariant PROPERTY Matches
                            WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED 1 STEPS 150 FAULTY stay)
             endif()
+            # nexus_ask_secret's wait (engine/tool_asks.h).
+            engine_tlc(app_engine_tlc_tool_ask ToolAsk ToolAsk.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_tool_ask_kept ToolAsk witnesses/WToolAskKeptAtEnd.cfg
+                       invariant PROPERTY OpenInTurn NODEADLOCK)
+            engine_tlc(app_engine_tlc_tool_ask_any ToolAsk witnesses/WToolAskAnyAnswer.cfg
+                       invariant PROPERTY AnswerOwnAsk NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_tool_ask_trace_${seed} ToolAskTrace ToolAskTrace.cfg pass
+                           WALK app_engine_tool_asks_walk DATA ToolAskTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_tool_ask_trace_bad ToolAskTrace ToolAskTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_tool_asks_walk DATA ToolAskTraceData SEED 1 STEPS 200 FAULTY kept)
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
