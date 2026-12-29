@@ -101,6 +101,8 @@ Status open_failed(const std::string& what, int e) {
                                                               "snapshot of v1, and ran out of file descriptors",
                                "raise the limit of open files (ulimit -n) and run the import again");
     }
+    // One file shut to this login is that file's fault, not the disk's: a kind may go on without it, and says so.
+    if (e == EACCES || e == EPERM) return Status::Refused(what + ": " + errno_text(e));
     return Status::IoError(what + ": " + errno_text(e));
 }
 

@@ -158,12 +158,11 @@ struct LiveRow {
     std::string ai, harness, account;
     std::string instance;  // as v1 stores it: the name, or none in a session from before the AI had instances
     std::string dir;       // under `homes`
-    bool starts = true;    // cedar's other Codex account has no login in cedar's one Codex home (app/engine/tab_start.h)
 };
 inline std::vector<LiveRow> live_plain_tabs() {
     return {{9, "alder", "claude", "acct-claude-2", "main", "alder"}, {10, "alder", "claude", "acct-claude", "", "alder"},
             {11, "cedar", "codex", "acct-codex", "main", "cedar"},
-            {12, "cedar", "codex", "acct-codex-3", "main", "cedar", false}, {13, "elm", "grok", "acct-grok", "main", "elm"}};
+            {12, "cedar", "codex", "acct-codex-3", "main", "cedar"}, {13, "elm", "grok", "acct-grok", "main", "elm"}};
 }
 inline std::vector<LiveRow> live_open_tabs() {
     std::vector<LiveRow> all = live_plain_tabs();
