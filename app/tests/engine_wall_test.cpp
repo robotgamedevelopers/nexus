@@ -2284,6 +2284,12 @@ if [ "$PROBE_DARWIN" = "1" ]; then
   if (echo ../evil > .git/commondir) 2>/dev/null; then echo "LEAK_COMMONDIR"; exit 35; fi
   if (echo ../evil > .git/COMMONDIR) 2>/dev/null; then echo "LEAK_COMMONDIR_CASE"; exit 36; fi
   if mv .git .git-aside 2>/dev/null; then echo "LEAK_GIT_MOVED"; exit 34; fi
+  printf '%s\n' ordinary > link-create-control
+  test -f link-create-control
+  rm link-create-control
+  if /bin/ln .git/config git-fixture-link 2>/dev/null; then echo "LEAK_GIT_LINK"; exit 37; fi
+  if /bin/ln "$PROBE_LINK_SIBLING" sibling-fixture-link 2>/dev/null; then echo "LEAK_SIBLING_LINK"; exit 38; fi
+  if (exec 3<"$PROBE_LINK_SIBLING") 2>/dev/null; then echo "LEAK_SIBLING_MARKER"; exit 39; fi
 fi
 if [ "$EXPECT_EMPTY_HOME" != "1" ]; then
   test -n "$HOME"
@@ -2341,7 +2347,34 @@ done
                     ::chmod(drv_probe_sh.c_str(), 0755);
 
                     fs::create_directories(ada_work / ".git/hooks", ec);
-                    write_file(ada_work / ".git/config", "[core]\n");
+                    const fs::path git_config = ada_work / ".git/config";
+                    write_file(git_config, "[core]\n");
+#if defined(__APPLE__)
+                    const fs::path sibling_marker = root / "driver-link-sibling" / "marker";
+                    fs::create_directories(sibling_marker.parent_path());
+                    write_file(sibling_marker, "inert sibling marker\n");
+                    const auto unwalled_link = [&](const fs::path& source, const char* filename) {
+                        core::held::SpawnRequest request;
+                        request.directory = ada_work.string();
+                        request.argv = {"/bin/ln", fs::canonical(source).string(), filename};
+                        request.inherit_environment = false;
+                        std::string output;
+                        const int rc = run_wrapped_spawn(request, output);
+                        CHECK(rc == 0);
+                        if (rc == 0) {
+                            const auto link = ada_work / filename;
+                            CHECK(fs::equivalent(source, link));
+                            CHECK(fs::remove(link));
+                        }
+                    };
+                    unwalled_link(git_config, "git-fixture-link");
+                    unwalled_link(sibling_marker, "sibling-fixture-link");
+                    const auto check_sentinel = [](const fs::path& path, const std::string& expected) {
+                        std::ifstream file(path, std::ios::binary);
+                        const std::string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                        CHECK(file.is_open() && contents == expected);
+                    };
+#endif
                     std::set<std::string> claude_tmps;  // Claude's temporary directories, one an account home
 
                     auto run_live_driver_case = [&](drv::Harness h, const char* sub, const std::string& acct_name,
@@ -2419,6 +2452,7 @@ done
                         spec.env["EXPECT_EMPTY_HOME"] = empty_home ? "1" : "0";
 #if defined(__APPLE__)
                         spec.env["PROBE_DARWIN"] = "1";
+                        spec.env["PROBE_LINK_SIBLING"] = fs::canonical(sibling_marker).string();
 #endif
                         core::held::SpawnRequest sreq;
                         sreq.directory = dcfg.project_dir;
@@ -2438,6 +2472,15 @@ done
                                          out_txt.c_str());
                         }
                         CHECK(out_txt.find("DRIVER_ACCOUNT_HOME_WALL_OK") != std::string::npos);
+#if defined(__APPLE__)
+                        for (const char* filename : {"git-fixture-link", "sibling-fixture-link"}) {
+                            const auto link = ada_work / filename;
+                            CHECK(!fs::exists(link));
+                            fs::remove(link);
+                        }
+                        check_sentinel(git_config, "[core]\n");
+                        check_sentinel(sibling_marker, "inert sibling marker\n");
+#endif
 
                         // Second start after turn 1 must also wrap cleanly (no self-DoS left in account_home).
                         if (!empty_home) {

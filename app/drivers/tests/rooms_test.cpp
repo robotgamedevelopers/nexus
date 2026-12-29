@@ -814,12 +814,12 @@ int main() {
         CHECK(cwd(Harness::Claude, tools) == "/project");
         CHECK(cwd(Harness::Codex, tools) == "/project");
         CHECK(cwd(Harness::Grok, tools) == "/acct/room");
+        CHECK(driver_working_dir(Harness::Grok, "", "/project", "42", tools) == "/project");
         CHECK(cwd(Harness::Muse, tools) == "/acct/room");
     }
     CHECK(cwd(Harness::Antigravity, false) == "/acct/room");
     CHECK(cwd(Harness::Antigravity, true) == "/acct/room/tab-42");
     CHECK(driver_working_dir(Harness::Antigravity, "/acct", "/project", "../invalid", true).empty());
-    CHECK(driver_working_dir(Harness::Grok, "", "/project") == "/project");
     test_grok_profiles_are_v1s();
     test_grok_worker_types_are_v1s();
     test_antigravity_room_files_are_v1s();
