@@ -3043,8 +3043,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return Status::refused(std::string(kSplitBeforeQueue));
     }
     rt.snap.deferred_write_turn = 0;
-    // Released v1 mail is already shown and owned by this queue. It has no v2 attempt to replay.
-    const bool queue_owned_peer = queued && queued->shown && !queued->bus_shown && is_peer && !is_wake && attempt == 0;
+    // Imported mail and standalone delivery notices have no bus attempt to replay.
+    // Their display has already been recorded above. Keep only the pending write.
+    const bool queue_owned_peer = is_peer && !is_wake && !timer_only && attempt == 0 && !prompt.empty();
     if ((prompt_waits || model_waits) && (timer_only || queue_owned_peer)) {
         rt.snap.deferred_bus_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), is_peer, is_wake, true};
         rt.snap.deferred_bus_prompt->timer_only = timer_only;
