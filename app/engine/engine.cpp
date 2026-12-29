@@ -5463,6 +5463,12 @@ std::size_t UnifiedServerEngine::tick_bus() {
             (void)project_driver(*snap, bus_sid, &waiting);
         }
         if (attention_) (void)attention_->flush();
+        // /load lists the archived sessions, as v1 did before any AI was started.
+        if (picker_facts_) {
+            if (const auto pickers = picker_facts_->tick(); !pickers.is_ok()) {
+                std::fprintf(stderr, "nexus engine: what the pickers choose from was not written: %s\n", pickers.message().c_str());
+            }
+        }
         announce_store_log_damage();
         return pump_seat_endpoints();
     }
