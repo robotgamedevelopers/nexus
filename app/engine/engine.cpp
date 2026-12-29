@@ -9563,6 +9563,7 @@ int run_unified_l6_side(
                 write_opt_error(options, ls.what);
                 return static_cast<int>(ls.code);
             }
+            while (handler.step_waits()) { if (Status ls = handler.step_in_turn(true); !ls.ok()) return static_cast<int>(ls.code); }
             bool got_msg = false;
             Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
             if (!s.ok()) {
