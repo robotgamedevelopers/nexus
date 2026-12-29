@@ -190,7 +190,7 @@ void test_tools_from_a_session() {
     // A shell Claude runs in the background is a program, not a sub-agent (v1 driver.ts:887-891).
     rig.host.enqueue_stdout_all(
         R"({"type":"system","subtype":"task_started","task_type":"local_bash","task_id":"b1","is_backgrounded":true,"description":"make"})");
-    CHECK(eng.drivers().poll_session(std::to_string(rig.rowan)).is_ok());
+    CHECK(eng.drivers().poll_session(std::to_string(rig.rowan), 0, rig.clock.now).is_ok());
     CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}),
               "Sub-agents: none running, and 1 background program; at most 1024 at once.\nMeter: "));
     const std::string child = rig.call(eng, rig.rowan, "nexus_health", {}, true);
@@ -583,7 +583,7 @@ void test_the_ledger_names_the_ais_other_conversations() {
     CHECK(has(ledger(rig.emma), "\nWhat you left running:\n- your conversation 71 is working\nYour presence: on duty."));
     CHECK(!has(ledger(rig.rowan), "conversation 71"));
     rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"built","session_id":"v-71"})");
-    CHECK(eng.drivers().poll_session("71").is_ok());
+    CHECK(eng.drivers().poll_session("71", 0, rig.clock.now).is_ok());
     CHECK(eng.drivers().session("71")->open_turn == 0);
     const std::string idle = ledger(rig.emma);
     CHECK(has(idle, "\nYour other conversations, not working now:\n- your conversation 71"));
