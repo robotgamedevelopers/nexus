@@ -1367,7 +1367,7 @@ bool valid_muse_model_id(std::string_view id) {
     auto ok_first = [](char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     };
-    auto ok_rest = [](char c) { return ok_first(c) || c == '.' || c == '_' || c == '-'; };
+    auto ok_rest = [&ok_first](char c) { return ok_first(c) || c == '.' || c == '_' || c == '-'; };
     if (!ok_first(id.front())) return false;
     for (char c : id.substr(1)) {
         if (!ok_rest(c)) return false;
