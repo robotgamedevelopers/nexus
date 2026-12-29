@@ -5783,6 +5783,10 @@ void test_h3_large_prompt_and_write_failure_rollback() {
                 ++writes;
                 return fail_next ? Status::failed("simulated steer EPIPE") : Status::ok();
             }
+            ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+                // This fixture rejects the frame before accepting any bytes, so the same host can take the next steer.
+                return {write_line(line), fail_next};
+            }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
                 lines_out.clear(); eof_out = false; return Status::ok();
