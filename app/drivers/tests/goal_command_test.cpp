@@ -829,7 +829,10 @@ void test_a_move_does_not_reread_the_title() {
     ready.state.said = "Old title";
     ready.state.ai = "Old title";
     r.mgr->finish_claude_title("1", inflight->vendor_id, inflight->epoch, ready);
-    CHECK(called_name(*r.store).empty());
+    nexus::app::sync::CalledNames names;
+    CHECK(nexus::app::sync::load_called_names(*r.store, "1", names));
+    CHECK(names.harness.empty());
+    CHECK(names.prompt == "Title turn.");
     int reads = 0;
     for (int i = 0; i < 5; ++i) {
         r.poll();
