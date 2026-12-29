@@ -68,6 +68,7 @@ struct SessionArchiveTarget {
     std::uint64_t session_id = 0;
     std::string label;
     bool dirty = false;
+    bool clear = false;   // the tab's only session: clear it, do not archive it
 };
 
 struct WindowHandoverState {
