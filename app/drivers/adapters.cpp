@@ -2796,6 +2796,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         claude_message_id_.clear();
         claude_reported_messages_.clear();
         codex_turn_id_.clear();
+        codex_reply_turn_id_.clear();
         codex_text_.clear();
         codex_error_notice_.reset();
         codex_images_.reset();
@@ -3559,6 +3560,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         }
+        if (harness_ == Harness::Codex && active_turn && p0_req_id_ && doc.get_u64("id") == p0_req_id_) {
+            if (const auto* turn = result->get("turn")) codex_reply_turn_id_ = turn->get_str("id").value_or("");
+        }
         if (harness_ == Harness::Muse && active_turn && p0_req_id_ &&
             doc.get_u64("id") == p0_req_id_) {
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_) {
@@ -3811,7 +3815,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (method == "item/started" || method == "item/completed") {
             const auto* item = params->get("item");
             const auto kind = item ? item->get_str("type").value_or("") : "";
-            if (!vendor_sid_.empty() && thread == vendor_sid_ && !codex_turn_id_.empty() && id == codex_turn_id_ &&
+            if (!vendor_sid_.empty() && thread == vendor_sid_ && !codex_reply_turn_id_.empty() && id == codex_reply_turn_id_ &&
                 (kind == "commandExecution" || kind == "fileChange" || kind == "mcpToolCall" ||
                  kind == "dynamicToolCall" || kind == "webSearch")) {
                 events_out.push_back(proto::Tool{active_turn, {}, {}, true});

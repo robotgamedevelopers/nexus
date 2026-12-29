@@ -4634,7 +4634,8 @@ void DriverSessionManager::settle_held_wakes(Runtime& rt, std::uint64_t now_ms) 
 }
 
 Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms, bool force, bool release_account) {
-    if (!force && rt.snap.turn_answered && !rt.snap.credits.out() && rt.snap.credits.wait_until() == 0) {
+    if (!force && rt.snap.turn_answered && rt.delivery_only_answer_turn != rt.snap.open_turn &&
+        !rt.snap.credits.out() && rt.snap.credits.wait_until() == 0) {
         return Status::ok();
     }
     // An earlier line in this batch may just have unlocked the first write. Keep
@@ -4643,6 +4644,7 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     // current-turn output can confirm a turn with a recorded write intent.
     if (!rt.read_predates_prompt() &&
         (rt.snap.open_turn == 0 || rt.snap.deferred_write_turn != rt.snap.open_turn)) rt.snap.turn_answered = true;
+    rt.delivery_only_answer_turn = 0;
     // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
     // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     const std::string& account = rt.snap.config.account;
@@ -4695,7 +4697,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             rt.output_checkpoint_before = rt.snap.transcript.stored_as();
         }
     }
-    if (tl && tl->delivery_evidence_only) return Status::ok();
+    if (tl && tl->delivery_evidence_only) {
+        if (first_marked_answer) rt.delivery_only_answer_turn = turn;
+        return Status::ok();
+    }
     if (rt.snap.ended.turn != 0 && !rt.read_predates_prompt()) {
         // The driver speaks of the turn that carried the notice of ended work: the AI has it. It leaves the store now.
         std::uint64_t said = 0;
