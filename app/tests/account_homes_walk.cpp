@@ -319,7 +319,19 @@ int main(int argc, char** argv) {
                 if (turn || file_of(mine).empty() || (!live && left(mine)) || (live && !live->renewed.empty() && worn[t])) break;
                 if (!eng->drivers().submit_prompt(tabs[t], "words", nullptr, false, clock.now_ms()).is_ok()) fail("a prompt");
                 tick(12);
-                if (snap(t).open_turn == 0) fail("no turn: " + snap(t).last_error_message);
+                // What a start looks up first is read by a job, on a thread of its own: no time of the walk's clock passes.
+                for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                     snap(t).open_turn == 0 && std::chrono::steady_clock::now() < end;) {
+                    (void)eng->tick_bus();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (snap(t).open_turn == 0) {
+                    fail("no turn: record " + std::to_string(records.size()) + ", " + t + " on " + mine + ", waits " +
+                         std::to_string(eng->drivers().start_waits(tabs.at(t))) + ", definition " +
+                         std::to_string(static_cast<int>(eng->drivers().definition_wait(tabs.at(t)))) + ", down " +
+                         std::to_string(snap(t).driver_down) + ", held " + std::to_string(snap(t).sign_in_held) + ", queued " +
+                         std::to_string(snap(t).queue.size()) + ", " + snap(t).last_error_code + " " + snap(t).last_error_message);
+                }
                 worn[t] = false;
                 record("prompt", t, "");
                 break;
@@ -367,7 +379,7 @@ int main(int argc, char** argv) {
                         old->store();
                         old->gone = true;
                     }
-                    eng->close();
+                    eng->stop();        // as the server ends: each driver is asked, and has its seconds (close() alone cuts them)
                     host.ends_when_asked = false;
                     worn.clear();
                     start();

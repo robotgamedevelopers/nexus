@@ -338,8 +338,8 @@ int main(int argc, char** argv) {
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     // A walk that never did what its check is about would pass for the wrong reason: the seed's next attempts are tried.
-    for (std::uint64_t attempt = 0; attempt < 200; ++attempt) {
-        Walk walk(seed * 1000 + attempt, faulty);
+    for (std::uint64_t attempt = 0; attempt < 5000; ++attempt) {
+        Walk walk(seed * 10000 + attempt, faulty);
         walk.run(steps);
         if (!walk.fired()) continue;
         walk.write(argv[3]);
