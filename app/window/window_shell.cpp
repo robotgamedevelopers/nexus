@@ -1133,12 +1133,17 @@ void WindowShell::hear_transcript(const sync::WindowSync& win, std::uint64_t ses
         std::vector<std::string> texts;
         for (const auto& e : change.older)
             if (e.kind == sync::SyncedTranscriptKind::Person && !e.text.empty()) texts.push_back(e.text);
+        // A command given meanwhile stays behind what is put in front of it.
+        if (const auto given = slash_submissions_.find(session_id); given != slash_submissions_.end())
+            for (auto& command : given->second) command.position += texts.size();
+        synced.older_entries += change.older.size();
         synced.older_texts.insert(synced.older_texts.begin(), std::make_move_iterator(texts.begin()), std::make_move_iterator(texts.end()));
     }
     if (!change.whole && (own.committed_entries().size() < synced.entries || (synced.older && win.history_first(session_id) == 1))) {
         synced.follower.forget();
         if (synced.follower.look(win, session_id, change) != sync::TranscriptFollower::Seen::Changed) return;
     }
+    const std::size_t older = change.whole ? synced.older_entries : 0;
     if (change.whole) {
         shown.count += synced.older_prompts;        // no news: they were said before the window was there
         synced = SyncedTranscript{std::move(synced.follower)};
@@ -1186,7 +1191,7 @@ void WindowShell::hear_transcript(const sync::WindowSync& win, std::uint64_t ses
     }
     shown.count = prompts;      // fewer: the conversation was cleared
     if (open_turn != 0 && !next.has_open_turn()) next.begin_ai_turn(open_turn);
-    own.adopt_synced_content(std::move(next), base);
+    own.adopt_synced_content(std::move(next), base, older);
     own.set_session_id(session_id);
 }
 

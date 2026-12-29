@@ -1840,7 +1840,7 @@ ClipboardBundle SessionTranscript::copy_viewport_selection() const {
     return bundle;
 }
 
-void SessionTranscript::adopt_synced_content(SessionTranscript&& next, std::size_t base) {
+void SessionTranscript::adopt_synced_content(SessionTranscript&& next, std::size_t base, std::size_t older) {
     const std::size_t next_size = base + next.entries_.size();
     const auto next_entry = [&](std::size_t i) -> const TranscriptEntry& { return next.entries_[i - base]; };
     // Replayed snapshots share their closed prefix with the current transcript.
@@ -1876,18 +1876,16 @@ void SessionTranscript::adopt_synced_content(SessionTranscript&& next, std::size
     }
     // Sealing the already visible stream does not introduce unread content.
     // A replacement that grows the stream or adds another row does.
-    const std::size_t added = next_size > entries_.size()
-                                  ? next_size - entries_.size()
-                                  : 0;
+    const std::size_t had = entries_.size() + older;
+    const std::size_t added = next_size > had ? next_size - had : 0;
     const bool came_back = std::exchange(left_out_, false);     // the conversation, not something new in it
     if (!following_latest_ && !came_back) {
         const bool stream_sealed = added > 0 && !streaming_text_.empty() &&
-                                   next_entry(entries_.size()).entry_id == streaming_entry_id_ &&
-                                   next_entry(entries_.size()).kind == TranscriptEntryKind::Ai &&
-                                   next_entry(entries_.size()).text == streaming_text_;
+                                   (older != 0 || next_entry(had).entry_id == streaming_entry_id_) &&
+                                   next_entry(had).kind == TranscriptEntryKind::Ai && next_entry(had).text == streaming_text_;
         if (added > (stream_sealed ? 1u : 0u) ||
             (!next.streaming_text_.empty() &&
-             (next.streaming_entry_id_ != streaming_entry_id_ || next.streaming_text_ != streaming_text_))) {
+             ((older == 0 && next.streaming_entry_id_ != streaming_entry_id_) || next.streaming_text_ != streaming_text_))) {
             note_new_content();
         }
     }
