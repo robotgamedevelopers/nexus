@@ -109,6 +109,7 @@ public:
         std::string effort;
         std::string title = {};  // the tab's name in its AI's session menu; empty: the slug, else "new session"
         std::string down = {};   // why its driver shows broken, empty when it does not (who_for)
+        bool waits = false;      // at rest, its cursor shows it at work for what it waits on (who_for)
     };
     // The server's own roster: every session with its addresses, for nexus's RPC. What an AI reads is who_for.
     std::string who(std::string_view name = {},
@@ -348,7 +349,7 @@ private:
                      const std::function<void(const std::string&)>& line) const;
     // "\tpip <colour> since <time>: <why>" of a tab, observed now (#1919).
     std::string pip_text(const BusState& st, const SessionEndpoint& s, std::uint64_t now_ms,
-                         const std::string& down = {}) const;
+                         const std::string& down = {}, bool waits = false) const;
 
     // Swap row 3.1: the bus as the store last held it, decoded, kept while the store's meta version says nothing
     // else wrote since; an operation then decodes no record and encodes only the records it changed.

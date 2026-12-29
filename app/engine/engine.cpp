@@ -5547,13 +5547,13 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (bus_sid == 0) return;
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
-                see_friend(*snap, bus_sid, now_ms);
                 if (shown && attention_) {
                     attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
                 }
                 if (shown && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
                 }
+                see_friend(*snap, bus_sid, now_ms);  // after its cursor, which friends read too
                 bus::DriverSessionState dstate;
                 dstate.driver_running = snap->driver_alive && !snap->driver_down;
                 dstate.turn_open = snap->open_turn != 0;

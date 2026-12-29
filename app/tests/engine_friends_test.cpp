@@ -36,8 +36,9 @@ struct World {
     friends_rig::ScriptedHost host;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::map<std::string, std::uint64_t> sid;
+    bool windows = false;  // its sessions are shown in windows, so that they have cursors
 
-    explicit World(const char* name) : dir(fs::current_path() / name) {
+    explicit World(const char* name, bool shown = false) : dir(fs::current_path() / name), windows(shown) {
         std::error_code ec;
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
@@ -56,6 +57,7 @@ struct World {
         cfg.clock_override = &clock;
         cfg.driver_process_host_override = &host;
         cfg.day1_bridge_nova_clis = false;
+        if (windows) cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         check(eng->open(restart).ok(), "the engine opens");
     }
@@ -546,9 +548,46 @@ void a_kind_turned_off_stays_off() {
     check(has(w.eng->bus().notify("ada", nullptr, nullptr), "\nOff: working, turn-ended."), "a restart keeps the choice");
 }
 
+// At rest with a declaration of its own an AI shows at work in the windows, and to its friends too (v1 src/sync/hub.cpp:5734):
+// they are told that it ended its turn once that ends, not before, and a wait that comes and goes is one line. No turn opens.
+void what_an_ai_waits_on_shows_at_work() {
+    World w("friends_waits", true);
+    w.add("ada");
+    w.add("bo");
+    w.run();
+    (void)w.person("bo", "work");
+    jobs::OwnedEntry own;
+    check(w.eng->owned_ledger().declare("bo", "a run", "", "", own, {}, w.sid.at("bo")).ok(), "bo declares");
+    w.done("bo");
+    w.run(31'000);
+    std::string who = w.eng->who("ada", "bo");
+    check(has(who, "bo\tworking\tpips 1\t") && has(who, "\tpip blue since ") &&
+              has(who, ": pending work it waits on: a wake, a ledger declaration or a reply"),
+          "who shows it at work, and why", who);
+    const std::size_t before = w.log("ada").written.size();
+    for (int i = 0; i < 4; ++i) {
+        check(w.eng->owned_ledger().release("bo", own.id).ok(), "bo releases");
+        w.run();
+        check(has(w.eng->who("ada", "bo"), "bo\tidle\tpips 0\t"), "then it is idle");
+        check(w.eng->owned_ledger().declare("bo", "a run", "", "", own, {}, w.sid.at("bo")).ok(), "and declares again");
+        w.run();
+    }
+    check(w.eng->owned_ledger().release("bo", own.id).ok(), "bo is done");
+    w.run(31'000);
+    who = w.eng->who("ada", "bo");
+    check(has(who, "bo\tidle\tpips 0\t") && has(who, "\tpip grey since "), "at rest", who);
+    check(w.log("ada").written.size() == before, "none of it opens a turn of a friend");
+    const std::string told = w.person("ada", "hello");
+    std::size_t lines = 0;
+    for (std::size_t at = told.find("bo is "); at != std::string::npos; at = told.find("bo is ", at + 1)) ++lines;
+    for (std::size_t at = told.find("Bo is "); at != std::string::npos; at = told.find("Bo is ", at + 1)) ++lines;
+    check(lines <= 1, "and it is one line at the friend's next turn", told);
+}
+
 }  // namespace
 
 int main() {
+    what_an_ai_waits_on_shows_at_work();
     a_friend_whose_driver_fails();
     out_of_credits_and_back();
     a_message_that_is_stuck();

@@ -46,13 +46,15 @@ public:
     explicit FriendFacts(FriendFactsConfig config) : config_(std::move(config)) {}
 
     // A session as the poll left it. live: an open tab; one that is not is forgotten. shown: its activity as the window
-    // shows it. now_ms: the wall clock, which the notes and who say.
+    // shows it. now_ms: the wall clock, which the notes and who say. waits: at rest, it shows at work for what it waits on.
     void session_seen(const drivers::SessionSnapshot& snap, std::uint64_t sid, bool live,
-                      drivers::SessionActivity shown, std::uint64_t now_ms);
+                      drivers::SessionActivity shown, std::uint64_t now_ms, bool waits = false);
     // Whether anything friends read changed since this was last asked.
     [[nodiscard]] bool take_changed() { return std::exchange(dirty_, false); }
     // Why the session shows broken; empty when it does not.
     [[nodiscard]] std::string down(std::uint64_t sid) const;
+    // Whether it shows at work only for what it waits on.
+    [[nodiscard]] bool waits(std::uint64_t sid) const;
     // Every AI with a seat or a session, the seats first.
     [[nodiscard]] std::vector<bus::FriendStatus> read(std::uint64_t now_ms);
 
@@ -63,6 +65,7 @@ private:
         std::string ai, account, harness, model, effort, goal, down_why, tool, last_end;
         std::vector<std::string> children;
         Rank rank = Rank::Idle;
+        bool waits = false;                  // Working for nothing but what it waits on
         std::uint32_t pips = 0;
         bool credits_out = false;
         bool signed_out = false;             // its account's provider refused the login
