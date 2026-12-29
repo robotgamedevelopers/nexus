@@ -136,7 +136,8 @@ static size_t copies(const S &hay, const S &val) {
 }
 static int simulate(const S &repo, unsigned seed, bool after) {
     if (after) {
-        for (const auto& seat : seats) fs::remove(flag(seat, "hold"));
+        for (const auto &seat : seats)
+            fs::remove(flag(seat, "hold"));
     }
     Host host;
     bus::ManualClock clock;
@@ -224,11 +225,16 @@ static int simulate(const S &repo, unsigned seed, bool after) {
                      [&] { return idle(seat) && copies(view(seat), text) == 1 && copies(view(seat), "REPLY_") > prev; });
     };
     auto hold = [&](const S &seat, const S &text) {
+        // Antigravity starts its steer-settling interval at the first reply.
+        // Observe it before the caller advances the simulated clock. Seeing
+        // the input in the mock log alone says nothing about that interval.
+        const auto replies = copies(view(seat), "REPLY_");
         touch(seat, "hold");
         send(seat, text);
         return check(seat, "open_" + text, [&] {
             auto s = snap(seat);
-            return s && s->open_turn && io(seat).find(text) != S::npos;
+            return s && s->open_turn && io(seat).find(text) != S::npos &&
+                   (seat != "antigravity" || copies(view(seat), "REPLY_") > replies);
         });
     };
     auto finish = [&](const S &seat) {
@@ -349,10 +355,20 @@ static int simulate(const S &repo, unsigned seed, bool after) {
         advance(2000);
         check(b, "stopped_mail",
               [&] { return writes(b, later) == 0 && day_mail_status(server, later).find("QUEUED") != S::npos; });
-        prompt(b, "RESUME" + suffix);
+        // Keep the reply open while the bus releases the waiting message. Otherwise
+        // an instant mock completion races the steer, which the driver can refuse
+        // and retry as a prompt. A refused attempt is not a second delivery.
+        const S resume = "RESUME" + suffix;
+        const auto replies = copies(view(b), "REPLY_");
+        hold(b, resume);
         advance(1800);
         check(b, "release_mail",
               [&] { return writes(b, later) == 1 && day_mail_status(server, later).find("DELIVERED") != S::npos; });
+        finish(b);
+        check(b, "resumed", [&] {
+            return idle(b) && copies(view(b), resume) == 1 && copies(view(b), "REPLY_") > replies &&
+                   copies(view(b), later) == 1 && writes(b, resume) == 1;
+        });
         advance(25000);
         auto prior = server.drivers().driver_pid(std::to_string(id(c)));
         send(c, "/restart");
@@ -552,6 +568,10 @@ static int simulate(const S &repo, unsigned seed, bool after) {
     advance(1500);
     check("grok", "signed_in",
           [&] { return !snap("grok")->sign_in_held && !server.drivers().account_signed_out("grok-fixture"); });
+    // Count late interjections for this login only. Another turn earlier in
+    // the same conversation can already have answered one.
+    fs::remove(flag("grok", "late"));
+    const auto previous_late = copies(view("grok"), "Late mail answered.");
     if (seed % 2) {
         hold("grok", "RETURN" + suffix);
         check("grok", "return_steer", [&] { return writes("grok", delayed) == 1; });
@@ -564,7 +584,8 @@ static int simulate(const S &repo, unsigned seed, bool after) {
     });
     check("grok", "login_result", [&] {
         const bool late = fs::exists(flag("grok", "late"));
-        return copies(view("grok"), "RETURN" + suffix) == 1 && (!late || copies(view("grok"), "Late mail answered.") == 1);
+        return copies(view("grok"), "RETURN" + suffix) == 1 &&
+               copies(view("grok"), "Late mail answered.") == previous_late + (late ? 1U : 0U);
     });
     std::map<S, size_t> prior;
     for (auto &seat : order)
