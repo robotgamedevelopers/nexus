@@ -553,6 +553,35 @@ void test_crash_keeps_reply_sealed_by_visible_tool() {
     check_entries();
 }
 
+// No earlier head may confirm delivery and forget the first reply in this read.
+void test_confirmation_shares_the_first_answer_checkpoint() {
+    Rig r;
+    const auto root = r.start();
+    r.host.table.push_back(row(5001, root, 5001, "zsh"));
+    CHECK(r.mgr->handle_driver_crash("a").is_ok());
+    r.host.table.clear();
+    r.start();
+    const auto turn = r.prompt("carries it");
+    CHECK(turn != 0 && r.snap().ended.turn == turn && r.snap().deferred_write_turn == turn);
+    std::size_t commits = 0;
+    const auto watch = r.store->watch({std::string(DriverSessionManager::kSessionKind), "a"},
+                                      [&](const st::WatchBatch&) { ++commits; });
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "First reply."}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::TextEnd{turn}));
+    r.poll(0);
+    r.store->unwatch(watch);
+    CHECK(commits == 1);
+    CHECK(r.snap().ended.empty() && r.snap().turn_answered);
+    r.mgr.reset();
+    r.store.reset();
+    r.open();
+    std::size_t seen = 0;
+    for (const auto& item : r.snap().transcript) {
+        if (item.kind == SessionSnapshot::TranscriptItem::Kind::AiText && item.text == "First reply.") ++seen;
+    }
+    CHECK(seen == 1);
+}
+
 // Several reply boundaries from one read share a checkpoint. An idle read has nothing to store.
 void test_sealed_transcript_uses_one_commit_per_poll() {
     Rig r;
@@ -949,6 +978,7 @@ int main(int argc, char** argv) {
     test_crash_is_unknown_and_repeats();
     test_crash_seals_saved_reply_once();
     test_crash_keeps_reply_sealed_by_visible_tool();
+    test_confirmation_shares_the_first_answer_checkpoint();
     test_sealed_transcript_uses_one_commit_per_poll();
     test_list_and_release();
     test_swap_carries_the_jobs();

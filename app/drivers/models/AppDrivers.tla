@@ -57,6 +57,7 @@ VARIABLES
     turnSeq,            \* [s -> Nat]: last turn seq assigned
     queueLen,           \* [s -> 0..2]: queued human prompts (SessionSnapshot::queue.size())
     children,           \* [s -> 0..2]: background child agents (SessionSnapshot::child_count)
+    stoppedChildren,    \* [s -> BOOLEAN]: cancellation survives the session stop until the child group ends
     creditsOut,         \* [s -> BOOLEAN]: out of credits (SessionCredits::exhausted)
     quotaZero,          \* [s -> BOOLEAN]: included quota window hit 0% left (!zero_quota_window(snap).empty() from SessionSnapshot::meter)
     hasFallback,        \* [s -> BOOLEAN]: fallback credits available (SessionCredits::fallback_available)
@@ -99,7 +100,7 @@ VARIABLES
                         \* was written (the steer itself is not in the record: pending steers are not serialized)
 
 vars == <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-          children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+          children, stoppedChildren, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
           ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
@@ -127,6 +128,8 @@ TypeOK ==
     /\ turnSeq \in [Sessions -> 0..MaxTurns]
     /\ queueLen \in [Sessions -> 0..2]
     /\ children \in [Sessions -> 0..2]
+    /\ stoppedChildren \in [Sessions -> BOOLEAN]
+    /\ \A s \in Sessions : stoppedChildren[s] => children[s] > 0
     /\ creditsOut \in [Sessions -> BOOLEAN]
     /\ quotaZero \in [Sessions -> BOOLEAN]
     /\ hasFallback \in [Sessions -> BOOLEAN]
@@ -176,6 +179,7 @@ Init ==
     /\ turnSeq = ZeroMap
     /\ queueLen = ZeroMap
     /\ children = ZeroMap
+    /\ stoppedChildren = FalseMap
     /\ creditsOut = FalseMap
     /\ quotaZero = FalseMap
     /\ hasFallback = FalseMap
@@ -355,7 +359,7 @@ FinishChild(s) ==
     /\ driverAlive[s]
     /\ children[s] > 0
     /\ children' = [children EXCEPT ![s] = @ - 1]
-    /\ LET wake  == children[s] = 1 /\ openTurns[s] = 0
+    /\ LET wake  == children[s] = 1 /\ openTurns[s] = 0 /\ ~stoppedChildren[s]
            drop  == queueLen[s] > 0 \/ signInHeld[s] \/ (stopped[s] /\ Fault # "wakeonstopped")
            kept  == wake /\ ~drop /\ IsHeld(s)
            opens == wake /\ ~drop /\ ~IsHeld(s) /\ ~driverDown[s]
@@ -934,7 +938,7 @@ FailStop(s) ==
                  steerKept, steerKeptHist, openWake, peerSteered>>
     /\ UNCHANGED qVars
 
-Next ==
+DriverStep ==
     \/ CommitFailures /\ storeOk /\ (\E s \in Sessions: FailStop(s) \/ ReleaseAccount(s))
     \/ storeOk /\ Tick
     \/ storeOk /\ \E s \in Sessions:
@@ -972,6 +976,16 @@ Next ==
         \/ OpenFailures /\ HeadGrows(s)
         \/ OpenFailures /\ OpenTooLarge(s)
     \/ storeOk /\ \E ver \in BOOLEAN, can \in BOOLEAN: TryUpdateCli(ver, can)
+
+\* PersonStop here is idle. AppOwedWork covers a turn still stopping.
+\* Opening a new turn alone leaves its predecessor's children cancelled.
+\* A count increase during the new turn is evidence of fresh work.
+ChildCancellation ==
+    stoppedChildren' = [s \in Sessions |->
+        children'[s] > 0 /\
+        (stopped'[s] \/ (stoppedChildren[s] /\ ~(openTurns[s] > 0 /\ children'[s] > children[s])))]
+
+Next == DriverStep /\ ChildCancellation
 
 Spec == Init /\ [][Next]_vars
 

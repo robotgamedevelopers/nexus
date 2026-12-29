@@ -18,6 +18,9 @@ CodexAgents::Change CodexAgents::on_notification(const std::string& root, std::s
         m.agent = agent;
         m.running = running;
         Known& known = known_[agent];
+        // Only a started or interacted subAgentActivity assigns work. A wait can
+        // still report the stopped agent running while its interrupt lands.
+        if (item && running && thread == root && !root_item_stale) known.stopped = false;
         const auto keep = [item](std::string& have, const char* key) {
             if (auto said = item ? item->get_str(key) : std::nullopt; said && !said->empty()) have = std::move(*said);
         };
@@ -55,7 +58,8 @@ CodexAgents::Change CodexAgents::on_notification(const std::string& root, std::s
     } else if (thread != root && (method == "turn/completed" || method == "thread/closed")) {
         out.taken = true;
         mark(thread, false, nullptr);
-        if (const JsonValue* turn = params.get("turn"); method == "turn/completed" && turn && turn->is_object())
+        if (const JsonValue* turn = params.get("turn");
+            method == "turn/completed" && turn && turn->is_object() && !known_.at(thread).stopped)
             gather(thread, *turn);
     }
     return out;

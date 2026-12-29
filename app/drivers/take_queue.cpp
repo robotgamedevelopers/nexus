@@ -111,9 +111,28 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     rt.take.join_next = true;
     rt.take.join = std::string(join);
     if (stopping || rt.snap.child_count != 0) return Status::ok();
-    Status ss = stop_open_turn(session_id);
-    if (ss.is_ok()) rt.take.stopped_turn = rt.snap.open_turn;
-    return ss;
+
+    // The interrupt can reach the driver before the server sees its answer.
+    // Remember the person's intent before that write, without a blank slate.
+    const auto previous_stopped_turn = rt.snap.take_queue_stopped_turn;
+    rt.snap.take_queue_stopped_turn = rt.snap.open_turn;
+    if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+        rt.snap.take_queue_stopped_turn = previous_stopped_turn;
+        return saved;
+    }
+    const ProcessWriteResult stopped = stop_open_turn(rt);
+    if (!stopped.definitely_unwritten) {
+        // An ambiguous write can still have interrupted the old turn.
+        rt.take.stopped_turn = rt.snap.open_turn;
+    } else {
+        const auto stopped_turn = rt.snap.take_queue_stopped_turn;
+        rt.snap.take_queue_stopped_turn = previous_stopped_turn;
+        if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+            rt.snap.take_queue_stopped_turn = stopped_turn;
+            return saved;
+        }
+    }
+    return stopped.status;
 }
 
 Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join,
@@ -122,16 +141,16 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
     std::string entry;
     const std::size_t parts = join_persons_prompts(rt, join, text, &entry);
     const std::uint64_t steer_id = rt.next_steer_id;
-    const std::uint64_t turn = rt.snap.open_turn;
     const bool was_peer = rt.snap.open_turn_is_peer;
-    const Status ss = steer_open_turn(session_id, text, /*person=*/true, nullptr, now_ms);
-    // A failure after the line went out (the record would not store) has still given the prompts to the harness.
-    written = rt.adapter->in_flight_steers().count(steer_id) != 0;
+    if (parts == 0) return Status::refused(std::string(kSteerLineTooLarge));
+    const auto entry_index = rt.snap.transcript.size();
+    SteerFailure failure = SteerFailure::Other;
+    const Status ss = steer_open_turn(session_id, text, /*person=*/true, nullptr, now_ms, std::nullopt,
+                                      &failure, parts, scrub_text(entry));
+    const bool uncertain = failure == SteerFailure::Uncertain;
+    // Ownership leaves the queue with write intent. An ambiguous write cannot restore the originals.
+    written = uncertain || rt.adapter->in_flight_steers().count(steer_id) != 0;
     if (!written) return ss;
-    // They leave the queue and get their entry in one write of the record: a crash before it leaves them queued, never
-    // in neither place. The entry goes after every word of the reply so far; a turn another AI's message opened was cut
-    // there already, as the steer went out (push_pending_steers).
-    rt.snap.queue.erase(rt.snap.queue.begin(), rt.snap.queue.begin() + static_cast<std::ptrdiff_t>(parts));
     if (!was_peer) {
         const auto before = rt.snap.transcript.size();
         seal_growing_internal(rt, true);
@@ -139,11 +158,20 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
             rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != before, {}, false});
         }
     }
+    // The intent already kept this entry. Put any output sealed by the steer before it in the final transcript.
     if (!entry.empty()) {
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
-                                                                     turn, scrub_text(entry), false});
+        if (rt.snap.transcript.size() > entry_index + 1) {
+            const auto at = rt.snap.transcript.begin() + static_cast<std::ptrdiff_t>(entry_index);
+            auto shown = *at;
+            rt.snap.transcript.erase(at);
+            rt.snap.transcript.push_back(std::move(shown));
+        }
+        // Cuts made while the entry was staged still belong on its earlier side.
+        for (auto& cut : rt.notice_cuts) {
+            if (cut.notice_index > entry_index) --cut.notice_index;
+        }
     }
-    rt.take.steered.push_back({steer_id, std::move(text)});
+    if (!uncertain) rt.take.steered.push_back({steer_id, std::move(text)});
     return persist_session(rt.snap);
 }
 

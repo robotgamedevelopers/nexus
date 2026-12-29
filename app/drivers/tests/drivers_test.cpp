@@ -3715,6 +3715,7 @@ void test_antigravity_ordered_stop_keeps_unwritten_peer_steers(bool scrub) {
     const char* first_waiting = scrub ? "first unwritten peer steer synthetic-mask" : "first unwritten peer steer";
     const char* first_stored = scrub ? "first unwritten peer steer [masked]" : first_waiting;
     constexpr const char* second_waiting = "second unwritten peer steer";
+    constexpr const char* person_steer = "still waiting for a person steer";
     const char* next_prompt = scrub ? "queued person prompt synthetic-mask" : "queued person prompt";
     const char* next_stored = scrub ? "queued person prompt [masked]" : next_prompt;
     constexpr const char* go_on = "The session was interrupted. Please continue";
@@ -3741,37 +3742,56 @@ void test_antigravity_ordered_stop_keeps_unwritten_peer_steers(bool scrub) {
     CHECK(mgr->steer_bus_turn(sid, in_flight, BusGive{41, 1}).is_ok());
     CHECK(mgr->steer_bus_turn(sid, first_waiting, BusGive{41, 2}).is_ok());
     CHECK(mgr->steer_bus_turn(sid, second_waiting, BusGive{41, 3}).is_ok());
+    CHECK(mgr->steer_open_turn(sid, person_steer, true, nullptr, 1505).is_ok());
     CHECK(mgr->submit_prompt(sid, next_prompt, nullptr, false, 1510).is_ok());
     CHECK(prompts.size() == 2 && prompts.back().find(in_flight) != std::string::npos);
     CHECK(prompts.back().find("nexus-steer-1") != std::string::npos);
     CHECK(mgr->session(sid)->in_flight_steers.size() == 1);
-    CHECK(mgr->session(sid)->pending_steers.size() == 2);
+    CHECK(mgr->session(sid)->pending_steers.size() == 3);
     CHECK(mgr->session(sid)->pending_steers[0].text == first_waiting);
     CHECK(mgr->session(sid)->pending_steers[1].text == second_waiting);
     // An ordinary queued prompt is already scrubbed. The pending steer keeps its transport text while it is live.
     CHECK(mgr->session(sid)->queue.size() == 1 && mgr->session(sid)->queue.front().text == next_stored);
 
     std::uint64_t now = 1600;
-    mgr->end_drivers([&] { return now; }, [&](int ms) {
+    bool checked_park = false;
+    mgr->end_drivers([&] {
+        if (!checked_park) {
+            // The first clock read follows parking and precedes even the first reap.
+            // A server killed here recovers this record, not the final driver-end commit.
+            st::Bytes raw;
+            SessionSnapshot parked;
+            CHECK(store->try_get_bytes(DriverSessionManager::kSessionKind, sid, raw));
+            CHECK(decode_session_record(st::ByteSpan(raw), parked).is_ok());
+            CHECK(parked.open_turn != 0 && parked.pending_steers.empty());
+            CHECK(std::count_if(parked.queue.begin(), parked.queue.end(), [&](const auto& prompt) {
+                return !prompt.is_peer && prompt.text == person_steer;
+            }) == 1);
+            checked_park = true;
+        }
+        return now;
+    }, [&](int ms) {
         now += static_cast<std::uint64_t>(ms);
         host.exit_all(0);
     });
+    CHECK(checked_park);
     mgr->shutdown();
     mgr.reset();
     CHECK(prompts.size() == 2);
     CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr, {}, ++now).is_ok());
     CHECK(mgr->session(sid)->open_turn == 0);
     const auto& queue = mgr->session(sid)->queue;
-    CHECK(queue.size() == 4);
+    CHECK(queue.size() == 5);
     CHECK(queue[0].is_wake && queue[0].text == go_on);
     CHECK(queue[1].is_peer && queue[1].text == first_stored);
     CHECK(queue[2].is_peer && queue[2].text == second_waiting);
-    CHECK(!queue[3].is_peer && !queue[3].is_wake && queue[3].text == next_stored);
+    CHECK(!queue[3].is_peer && !queue[3].is_wake && queue[3].text == person_steer);
+    CHECK(!queue[4].is_peer && !queue[4].is_wake && queue[4].text == next_stored);
 
     // Let the normal owed-work path load the saved vendor session. Finish each request using its actual wire ID.
     for (int tick = 0; tick < 5 && prompts.size() == 2; ++tick) CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
     std::size_t expected_count = 3;
-    for (const char* expected : {go_on, first_stored, second_waiting, next_stored}) {
+    for (const char* expected : {go_on, first_stored, second_waiting, person_steer, next_stored}) {
         CHECK(prompts.size() == expected_count);
         ++expected_count;
         CHECK(prompts.back().find(expected) != std::string::npos);
@@ -3784,8 +3804,8 @@ void test_antigravity_ordered_stop_keeps_unwritten_peer_steers(bool scrub) {
                                 R"(,"result":{"stopReason":"end_turn"}})");
         CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
     }
-    CHECK(prompts.size() == 6 && mgr->session(sid)->queue.empty() && mgr->session(sid)->open_turn == 0);
-    for (const char* body : {in_flight, first_stored, second_waiting, next_stored}) {
+    CHECK(prompts.size() == 7 && mgr->session(sid)->queue.empty() && mgr->session(sid)->open_turn == 0);
+    for (const char* body : {in_flight, first_stored, second_waiting, person_steer, next_stored}) {
         CHECK(std::count_if(prompts.begin(), prompts.end(), [body](const auto& line) {
             return line.find(body) != std::string::npos;
         }) == 1);
@@ -5771,6 +5791,10 @@ void test_h3_large_prompt_and_write_failure_rollback() {
                 ++writes;
                 return fail_next ? Status::failed("simulated steer EPIPE") : Status::ok();
             }
+            ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+                // This fixture rejects the frame before accepting any bytes, so the same host can take the next steer.
+                return {write_line(line), fail_next};
+            }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
                 lines_out.clear(); eof_out = false; return Status::ok();
@@ -6012,7 +6036,14 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(open_test_mgr(*store2, reload_host, "srv-h3", "/state", mgr_reloaded).is_ok());
         CHECK(mgr_reloaded->session("h3-q")->open_turn == 0);
         CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
-        CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
+        // The failed rollback left the first write unconfirmed. Show the original once and warn once.
+        const auto& transcript = mgr_reloaded->session("h3-q")->transcript;
+        using EntryKind = SessionSnapshot::TranscriptItem::Kind;
+        CHECK(transcript.size() == 2);
+        CHECK(transcript[0].kind == EntryKind::UserPrompt && transcript[0].turn == 1);
+        CHECK(transcript[0].text == "trigger failed write while store failing");
+        CHECK(transcript[1].kind == EntryKind::Notice && transcript[1].turn == 1);
+        CHECK(transcript[1].text.find("could not confirm delivery") != std::string::npos);
         CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
         // Neither a restart nor a quarantine leaves it down.
         CHECK(!mgr_reloaded->session("h3-q")->driver_down);
@@ -6295,12 +6326,19 @@ void test_pr1280_record_cap_steer_escape_and_wake() {
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
         const std::size_t writes = r.host.last->written.size();
         const std::string quotes((proto::kMaxLineBytes / 2) + 1024, '"');
-        Status st = r.mgr->steer_open_turn("s", quotes, true, nullptr, 1500);
-        CHECK(!st.is_ok() && st.code() == st::Status::Code::Refused);
+        using Failure = DriverSessionManager::SteerFailure;
+        Failure failure = Failure::Other;
+        Status st = r.mgr->steer_bus_turn("s", quotes, BusGive{1, 1, true}, std::nullopt, &failure);
+        CHECK(!st.is_ok() && st.code() == st::Status::Code::Refused && failure == Failure::TooLarge);
         CHECK(r.snap().pending_steers.empty());
         CHECK(r.host.last->written.size() == writes);
         CHECK(r.mgr->steer_open_turn("s", "small steer", true, nullptr, 1600).is_ok());
         CHECK(r.host.last->written.size() == writes + 1);
+
+        r.host.fail_writes = true;
+        st = r.mgr->steer_bus_turn("s", "a write can fail for another reason", BusGive{1, 2, true}, std::nullopt,
+                                   &failure);
+        CHECK(!st.is_ok() && failure != Failure::TooLarge);
     }
 
     // Wake whose write fails: one try this event, then it is kept as the held wake; the next poll sends it.
@@ -7557,8 +7595,8 @@ void test_vendor_reader_edges() {
     }
     {
         // feed_raw_chunk takes the rule as poll_session does: an unreadable line in a turn that already ended in the
-        // same read is only logged, and the lines after it are still applied. Turn 1's result closes it and opens
-        // queued turn 2; the bad line, written before turn 2's prompt, is only logged; turn 2's result closes turn 2.
+        // same read is only logged. Turn 1's result opens queued turn 2. Neither the bad line nor
+        // the second result in this batch can answer a prompt that was written after the read.
         const std::string result = R"({"type":"result","subtype":"success","is_error":false,"result":"done"})";
         for (const bool raw : {false, true}) {
             st::MemFs mem;
@@ -7589,6 +7627,14 @@ void test_vendor_reader_edges() {
             CHECK(log.size() == 1);
             if (log.size() == 1) CHECK(log[0].find("turn 1, open when it was read, has already ended") !=
                                        std::string::npos);
+            CHECK(mgr->session("c-paths")->open_turn == 2);
+            if (raw) {
+                proto::LineReader reader(proto::kMaxVendorLineBytes);
+                CHECK(mgr->feed_raw_chunk("c-paths", reader, result + "\n", 1100).is_ok());
+            } else {
+                host.enqueue_stdout_bytes_all(result + "\n");
+                CHECK(mgr->poll_session("c-paths", 0, 1100).is_ok());
+            }
             const auto* snap = mgr->session("c-paths");
             CHECK(snap->open_turn == 0);
             CHECK(snap->driver_alive);
@@ -9059,6 +9105,43 @@ void test_fail_closed_without_a_wall() {
         CHECK(argv.size() >= 3 && argv[0] == "/test/wall-exec" && argv[1] == "--");
         CHECK(std::find(argv.begin(), argv.end(), vendor_cfg.binary) != argv.end());
     }
+
+    // The program of a look at an account's usage (look_launch) is walled where its driver is: the admin's Antigravity
+    // too, and only the admin's Codex runs without one.
+    const WallCase looks[] = {{Harness::Codex, false}, {Harness::Codex, true},
+                              {Harness::Antigravity, false}, {Harness::Antigravity, true}};
+    for (const auto& seat : looks) {
+        const std::string vendor(harness_name(seat.harness));
+        const bool walled = !seat.admin || seat.harness == Harness::Antigravity;
+        SessionConfig look_cfg = seat.admin ? admin_cfg : cfg;
+        look_cfg.harness = seat.harness;
+        look_cfg.session_id = (seat.admin ? "look-admin-" : "look-walled-") + vendor;
+        look_cfg.binary = "/test/bin/" + vendor;
+        look_cfg.account_home = (vendor_fixture.path / look_cfg.session_id / "seat").string();
+        look_cfg.project_dir = (vendor_fixture.path / "checkout").string();
+        fs::create_directories(look_cfg.account_home);
+        CHECK(mgr->create_or_update_session(look_cfg).is_ok());
+        LookLaunch bare;
+        CHECK(mgr->look_launch(look_cfg.session_id, bare).is_ok() == !walled);
+
+        int calls = 0;
+        bool wraps = false;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>& argv, std::vector<int>&) {
+            CHECK(options.walled_by_engine && !options.wall.admin);
+            ++calls;
+            if (wraps) argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        LookLaunch noop;
+        CHECK(mgr->look_launch(look_cfg.session_id, noop).is_ok() == !walled);
+        wraps = true;
+        LookLaunch look;
+        CHECK(mgr->look_launch(look_cfg.session_id, look).is_ok());
+        mgr->set_wall_wrapper(nullptr);
+        CHECK(calls == (walled ? 2 : 0));
+        CHECK(!look.spec.argv.empty() && (look.spec.argv.front() == "/test/wall-exec") == walled);
+    }
 #endif
 
     std::printf("  PASS test_fail_closed_without_a_wall\n");
@@ -9476,9 +9559,11 @@ void test_midturn_restart() {
     CHECK(sends.front().prompt.find("The session was interrupted. Please continue") != std::string::npos);
     CHECK(sends.front().prompt.find(prompt) == std::string::npos);
     const auto& transcript = manager->session(id)->transcript;
-    CHECK(transcript.size() == 1);
+    CHECK(transcript.size() == 2);
     CHECK(transcript.front().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
     CHECK(transcript.front().text == prompt);
+    CHECK(transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(transcript.back().turn == 1 && transcript.back().text.find("could not confirm delivery") != std::string::npos);
 }
 
 void test_swap_recovers_lost_or_refused_driver() {

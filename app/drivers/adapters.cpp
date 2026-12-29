@@ -1841,7 +1841,7 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         had_person_steer_, has_pending_steers_, prompt_generating_, saw_prompt_reply_, last_reply_ms_,
         claude_steers_, claude_awaiting_steer_ack_, claude_boundary_result_ms_, claude_untaken_steers_,
         in_flight_steers_, delivered_steers_, refused_steers_, person_steers_, concurrent_steer_sent_,
-        claude_own_turn_lines_, claude_finished_, claude_finished_commands_, claude_own_turn_quelled_,
+        claude_own_turn_lines_, claude_finished_, claude_finished_stopped_, claude_finished_commands_, claude_own_turn_quelled_,
         claude_quelled_ends_turn_, claude_own_result_held_, claude_own_results_held_, claude_own_ends_,
         claude_prompt_waits_, claude_hand_over_ms_, refused_untaken_,
         own_turn_id_, own_turn_ids_, codex_turn_id_, codex_joining_, codex_agents_, muse_results_,
@@ -1870,6 +1870,7 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     concurrent_steer_sent_ = snap.concurrent_steer_sent;
     claude_own_turn_lines_ = snap.claude_own_turn_lines;
     claude_finished_ = snap.claude_finished;
+    claude_finished_stopped_ = snap.claude_finished_stopped;
     claude_finished_commands_ = snap.claude_finished_commands;
     claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
     claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
@@ -1917,6 +1918,7 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
         // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
         claude_had_turn_ = true;
         claude_finished_.clear();
+        claude_finished_stopped_ = false;
         claude_finished_commands_ = 0;
         if (harness_ == Harness::Claude) claude_hand_over_ms_.reset();  // Grok's result still gets a turn of its own
         // Own turns held for a wake that a turn of nexus's crossed: each ends first, inside that turn, which is given
@@ -2032,6 +2034,7 @@ std::vector<std::string> HarnessAdapter::take_own_turn_lines() {
     claude_own_result_held_ = false;
     claude_own_results_held_ = 0;
     own_turn_taken_ = true;
+    if (harness_ == Harness::Muse) muse_results_.clear();
     return std::exchange(claude_own_turn_lines_, {});
 }
 
@@ -2049,6 +2052,7 @@ void HarnessAdapter::give_back_refused(std::uint64_t steer_id) {
 }
 
 void HarnessAdapter::quell_own_turn() {
+    if (harness_ == Harness::Muse && !claude_own_turn_lines_.empty()) muse_results_.clear();
     // The rest of the own turn the manager dropped goes nowhere, up to its result; a result already held ends it.
     claude_own_turn_quelled_ = claude_own_turn_quelled_ || (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
     claude_own_turn_lines_.clear();
@@ -2092,7 +2096,12 @@ void HarnessAdapter::withdraw_untaken_steers() {
     claude_boundary_result_ms_ = 0;
 }
 
-bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
+bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64_t open_turn) {
+    // An adopted Codex turn names itself. If a prompt crossed it, only the
+    // turn/start answer tells us which turn took that prompt.
+    if (harness_ == Harness::Codex)
+        return !codex_joining_ && open_turn == reply_turn_ && !codex_turn_id_.empty() &&
+               (codex_turn_id_ == codex_reply_turn_id_ || own_turn_ids_.count(codex_turn_id_) != 0);
     // Muse takes one into the turn it names, so not before its answer named it (v1 muse_turn's steering, 2932).
     if (harness_ == Harness::Muse && turn_active_ && muse_reply_turn_id_.empty()) return false;
     if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return true;
@@ -2616,9 +2625,7 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
             if (harness_ == Harness::Muse) {
                 // v1 backends.py:2996-3000 and 3022-3026: an id of its own, and the turn it stops.
                 p["commandId"] = new_muse_command_id(muse_clock_ms_);
-                const std::string& runs = own_turn_running()              ? own_turn_id_
-                                          : !muse_reply_turn_id_.empty() ? muse_reply_turn_id_
-                                                                         : muse_turn_id_;
+                const auto& runs = muse_interrupt_turn_id();
                 if (!runs.empty()) p["turnId"] = runs;
             }
             stop_calls_.insert(req_id);
@@ -2796,9 +2803,9 @@ bool HarnessAdapter::acp_prompt_usage(const JsonValue& usage, proto::Usage& out)
 
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
-                                        std::uint64_t now_ms) {
+                                        std::uint64_t now_ms, bool predates_prompt, bool stopped_children) {
     stray_answer_ = false;
-    Status read = read_vendor_line(line, active_turn, events_out, now_ms);
+    Status read = read_vendor_line(line, active_turn, events_out, now_ms, predates_prompt, stopped_children);
     if (read.is_ok()) {
         settle_turn_end(active_turn, events_out, now_ms);
         if (harness_ == Harness::Grok) grok_wake_after_turn(active_turn, events_out);
@@ -2808,7 +2815,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
 Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
-                                        std::uint64_t now_ms) {
+                                        std::uint64_t now_ms, bool predates_prompt, bool stopped_children) {
     events_out.clear();
     last_line_fault_ = VendorLineFault::None;
     if (line.empty()) return Status::ok();
@@ -2859,6 +2866,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         claude_message_id_.clear();
         claude_reported_messages_.clear();
         codex_turn_id_.clear();
+        codex_reply_turn_id_.clear();
         codex_text_.clear();
         codex_error_notice_.reset();
         codex_images_.reset();
@@ -2891,6 +2899,13 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             return Status::ok();
         }
+        // The first result of this read can release a deferred prompt. Another
+        // result already in the same batch cannot finish it or acknowledge its steers.
+        if (predates_prompt && type == "result") {
+            claude_rejected_.reset();
+            (void)seal_text_block(active_turn, events_out);
+            return Status::ok();
+        }
         const bool requested = type == "result" ? std::exchange(claude_requested_, false) : claude_requested_;
         if (active_turn == 0 && claude_had_turn_ && turn_line) {
             if (claude_own_turn_lines_.empty()) {
@@ -2912,7 +2927,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 }
                 claude_finished_.clear();
                 claude_finished_commands_ = 0;
-                events_out.push_back(proto::Wake{std::move(prompt)});
+                events_out.push_back(proto::Wake{std::move(prompt), std::exchange(claude_finished_stopped_, false)});
             }
             claude_own_turn_lines_.emplace_back(line);
             claude_own_result_held_ = type == "result";
@@ -3061,6 +3076,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         // wake (adopts_own_turn). Only a stopped task wakes nothing (v1 driver.ts:2182-2201).
                         if (was_bg && status != "stopped") {
                             const auto summary = doc.get_str("summary").value_or(status);
+                            // The wake can come in another read, after the count reached zero.
+                            claude_finished_stopped_ = stopped_children && (claude_finished_.empty() || claude_finished_stopped_);
                             claude_finished_.push_back(summary.empty() ? label : label + ": " + summary);
                             if (was_command) ++claude_finished_commands_;
                             claude_hand_over_ms_ = now_ms;
@@ -3093,6 +3110,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         if (record_child_end(id)) changed = true;
                         claude_runs_.task_ended(id);
                     }
+                    // One roster can remove every old task and add replacements
+                    // without ever reporting zero. Labels and counts can be identical.
+                    const bool retired_group = !to_remove.empty() && active_children_.empty();
                     for (const auto& t : *tasks->as_array()) {
                         if (t.get_bool("ambient").value_or(false)) continue;
                         const auto tid = t.get_str("task_id").value_or("");
@@ -3113,8 +3133,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         changed = true;
                     }
                     if (changed) {
-                        (void)ended_bg;  // Claude's own turn is the wake (adopts_own_turn), never the count.
-                        events_out.push_back(make_child_agents_msg());
+                        // A background result can reach Claude without a task summary.
+                        if (ended_bg && claude_finished_.empty()) claude_finished_stopped_ = stopped_children;
+                        auto children = make_child_agents_msg();
+                        children.replaced_group = retired_group && children.count != 0 && !predates_prompt;
+                        events_out.push_back(std::move(children));
                     }
                 }
                 return Status::ok();
@@ -3494,9 +3517,12 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
 
     take_turn_start_answer(doc, active_turn);
+    // The request ID owns the answer, even when a steer failure sounds like a prompt failure.
+    const auto agy_steer = harness_ == Harness::Antigravity ? extract_steer_id_from_doc(doc) : std::nullopt;
+    if (agy_steer && in_flight_steers_.count(*agy_steer) == 0) return Status::ok();
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
-        if (cause.rfind("The driver failed the turn: ", 0) == 0) {
+        if (!agy_steer && cause.rfind("The driver failed the turn: ", 0) == 0) {
             // An exception's message may mention quota or rate limits. It is still a driver failure.
             if (active_turn != 0 && doc.get_u64("id") == p0_req_id_) {
                 proto::Error error;
@@ -3521,37 +3547,32 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             }
         }
         if (harness_ == Harness::Antigravity) {
-            if (const auto steer_id = extract_steer_id_from_doc(doc)) {
+            if (const auto steer_id = agy_steer) {
+                in_flight_steers_.erase(*steer_id);
                 const bool silent_ok = is_silent_turn_error_obj(*error_obj) &&
                                        (tools_used_ || person_steers_.count(*steer_id) == 0);
-                in_flight_steers_.erase(*steer_id);
                 if (silent_ok) {
                     // v1 driver.py:472-493: a steer's answer only marks it answered; its usage is never counted
                     // (only the prompt's own result is, backends.py:2730).
                     delivered_steers_.push_back(*steer_id);
                     steer_texts_.erase(*steer_id);
-                    if (!in_flight_steers_.empty()) {
-                        prompt_generating_ = true;
-                    } else {
-                        prompt_generating_ = false;
-                    }
-                    if (!ahead_ && in_flight_steers_.empty() && !has_pending_steers_) {
-                        (void)seal_text_block(active_turn, events_out);
-                        clear_antigravity_turn_children(&events_out);
-                        turn_active_ = false;
-                        active_mcp_calls_.clear();
-                        proto::Done dn;
-                        dn.turn = active_turn;
-                        dn.outcome = proto::Outcome::Ok;
-                        events_out.push_back(std::move(dn));
-                    }
                 } else {
                     give_back_refused(*steer_id);
                     person_steers_.erase(*steer_id);
                     refused_steers_.insert(*steer_id);
-                    if (!handoff_pending()) {
-                        prompt_generating_ = !in_flight_steers_.empty();
-                    }
+                }
+                prompt_generating_ = !in_flight_steers_.empty();
+                // The primary end may already have arrived. A refusal finishes
+                // the wait too, with its words given back at Done.
+                if (!ahead_ && in_flight_steers_.empty() && !has_pending_steers_) {
+                    (void)seal_text_block(active_turn, events_out);
+                    clear_antigravity_turn_children(&events_out);
+                    turn_active_ = false;
+                    active_mcp_calls_.clear();
+                    proto::Done dn;
+                    dn.turn = active_turn;
+                    dn.outcome = proto::Outcome::Ok;
+                    events_out.push_back(std::move(dn));
                 }
                 return Status::ok();
             }
@@ -3624,6 +3645,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     }
                 }
             }
+        }
+        if (harness_ == Harness::Codex && active_turn && p0_req_id_ && doc.get_u64("id") == p0_req_id_) {
+            if (const auto* turn = result->get("turn")) codex_reply_turn_id_ = turn->get_str("id").value_or("");
         }
         if (harness_ == Harness::Muse && active_turn && p0_req_id_ &&
             doc.get_u64("id") == p0_req_id_) {
@@ -3754,8 +3778,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
             if (harness_ == Harness::Antigravity) {
-                const auto steer_id = extract_steer_id_from_doc(doc);
+                const auto steer_id = agy_steer;
                 const auto num_id = doc.get_u64("id");
+                // Numeric prompt IDs increase across turns. A repeated end cannot retire a
+                // later prompt or its unanswered steers, even during the handoff.
+                if (num_id && agy_last_prompt_end_ != 0 && *num_id <= agy_last_prompt_end_) return Status::ok();
                 if (steer_id.has_value()) {
                     // v1 driver.py:472-493: a steer's answer is never counted; only the prompt's result is.
                     has_usage = false;
@@ -3779,6 +3806,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     }
                     clear_antigravity_turn_children(&events_out);
                 } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
+                    agy_last_prompt_end_ = *num_id;
                     ahead_ = false;
                     if (!in_flight_steers_.empty()) {
                         (void)seal_text_block(active_turn, events_out);
@@ -3836,7 +3864,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
 
     if (harness_ == Harness::Codex && params &&
         (method == "turn/started" || method == "turn/completed" ||
-         method == "item/agentMessage/delta" || method == "item/completed" || method == "error")) {
+         method == "item/agentMessage/delta" || method == "item/started" || method == "item/completed" ||
+         method == "error")) {
         if (!active_turn) return Status::ok();
         const auto thread = params->get_str("threadId").value_or("");
         if (!thread.empty() && !vendor_sid_.empty() && thread != vendor_sid_) return Status::ok();
@@ -3846,6 +3875,15 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             if (id == codex_last_closed_id_ || (!codex_turn_id_.empty() && id != codex_turn_id_))
                 return Status::ok();
             if (method == "turn/started") codex_turn_id_ = id;
+        }
+        if (method == "item/started" || method == "item/completed") {
+            const auto* item = params->get("item");
+            const auto kind = item ? item->get_str("type").value_or("") : "";
+            if (!vendor_sid_.empty() && thread == vendor_sid_ && !codex_reply_turn_id_.empty() && id == codex_reply_turn_id_ &&
+                (kind == "commandExecution" || kind == "fileChange" || kind == "mcpToolCall" ||
+                 kind == "dynamicToolCall" || kind == "webSearch")) {
+                events_out.push_back(proto::Tool{active_turn, {}, {}, true});
+            }
         }
         if (method == "error" && params->get_bool("willRetry") == false) {
             const auto* notice = params->get("error");
@@ -4349,7 +4387,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 events_out.push_back(make_child_agents_msg());
                 if (active_children_.empty() && active_turn == 0) {
                     events_out.push_back(proto::Busy{false});
-                    events_out.push_back(proto::Wake{params->get_str("summary").value_or("Background sub-agent finished.")});
+                    events_out.push_back(proto::Wake{params->get_str("summary").value_or("Background sub-agent finished."),
+                                                     stopped_children});
                 }
             }
         }
@@ -4364,13 +4403,22 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                harness_ == Harness::Muse) {
         if (const JsonValue* item = params->get("item"); item && item->is_object()) {
             const auto ikind = item->get_str("kind").value_or("");
+            const auto session = params->get_str("sessionId");
+            if (ikind == "toolCall" && active_turn != 0 && session &&
+                !vendor_sid_.empty() && *session == vendor_sid_ && !muse_reply_turn_id_.empty() &&
+                item->get_str("turnId") == muse_reply_turn_id_) {
+                events_out.push_back(proto::Tool{active_turn, {}, {}, true});
+                if (!predates_prompt && method == "item/completed" && item->get_str("status") == "completed" &&
+                    item->get_str("tool") == "subagent_send_message") {
+                    retask_muse_child(*item);
+                }
+            }
             if (method == "item/completed" && ikind == "agentMessage") {
                 // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
                 // answer gave) in this session (2935) is one reply block, Turn.block (driver.py:1569-1571). An
                 // older turn's or a replayed one's never is; one seen before the answer is kept until the answer says
                 // whose it is. item/delta is not reply text in v1, so it is not here. The turn Muse begins by itself
                 // to give a sub-agent's results is named by its own turn/started (take_own_turn_line).
-                const auto session = params->get_str("sessionId");
                 const auto text = item->get_str("text");
                 const bool ours = active_turn != 0 && session && (vendor_sid_.empty() || *session == vendor_sid_) &&
                                   text && !text->empty();
@@ -4385,6 +4433,16 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             } else if (ikind == "subagent" || ikind == "reminderChild") {
                 if (const auto key_opt = item->get_str("itemId"); key_opt && !key_opt->empty()) {
                     const std::string& key = *key_opt;
+                    if (session && *session == vendor_sid_) {
+                        if (ikind == "subagent") {
+                            if (const auto child = item->get_str("subagentId"); child && !child->empty())
+                                muse_child_items_[*child] = key;
+                        }
+                        const auto reassigned = muse_retask_parents_.find(key);
+                        const auto parent = reassigned == muse_retask_parents_.end()
+                                                ? item->get_str("turnId").value_or("") : reassigned->second;
+                        if (stopped_muse_parent_ids_.count(parent) != 0) stopped_result_ids_.insert(key);
+                    }
                     bool live = (method != "item/completed") &&
                                 (item->get_str("status").value_or("inProgress") == "inProgress");
                     if (live && ikind == "subagent" && item->get("controlStatus") != nullptr) {

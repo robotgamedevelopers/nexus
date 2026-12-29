@@ -2744,13 +2744,13 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
             // First write succeeds inside the transaction...
             auto s1 = tx.put("cmds", "partial-" + std::to_string(cmd.cmd_seq), bytes_of("should-rollback"));
             if (!s1.is_ok()) return s1;
-            // ...the second exceeds max_payload_for_test while `fail` is set: the whole tx aborts.
+            // Both puts stage successfully. While `fail` is set, the whole batch is refused before append.
             store_ns::Bytes second = fail ? store_ns::Bytes(8192, static_cast<std::uint8_t>('x')) : bytes_of("ok");
             auto s2 = tx.put("cmds", "second-" + std::to_string(cmd.cmd_seq), second);
             if (!s2.is_ok()) return s2;
-            r.accepted = true;
+            r.accepted = cmd.name != "explicit-refusal";
             r.code = 0;
-            r.payload = bytes_of("committed");
+            r.payload = bytes_of(r.accepted ? "committed" : "handler refused");
             return store_ns::Status::ok();
         };
     };
@@ -2778,6 +2778,7 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
         CHECK(acks.size() == 1);
         CHECK(acks[0].cmd_seq == 1 && !acks[0].accepted);
         CHECK(acks[0].code == static_cast<std::uint32_t>(sync_ns::Code::Failed));
+        CHECK(str_of(acks[0].payload).find("journal transaction payload (") == 0);
         CHECK(win.pending_command_count() == 0);
     }
 
@@ -2823,6 +2824,7 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
         CHECK(acks.size() == 1);
         CHECK(acks[0].cmd_seq == 5 && !acks[0].accepted);
         CHECK(acks[0].code == static_cast<std::uint32_t>(sync_ns::Code::Failed));
+        CHECK(str_of(acks[0].payload).find("journal transaction payload (") == 0);
     }
     CHECK(win.send_command("op", bytes_of("six"), &seq).is_ok());
     CHECK(seq == 6);
@@ -2831,7 +2833,87 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
         auto acks = win.take_command_results();
         CHECK(acks.size() == 1 && acks[0].cmd_seq == 6 && acks[0].accepted);
     }
+
+    fail = true;
+    CHECK(win.send_command("explicit-refusal", {}, &seq).is_ok() && seq == 7);
+    pump(*srv, win);
+    const auto acks = win.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 7 && !acks[0].accepted);
+    CHECK(str_of(acks[0].payload) == "handler refused");
+    CHECK(!store->get("cmds", "partial-7"));
     srv->stop();
+}
+
+void test_failed_refusal_dedup_sends_no_ack() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "failed-refusal", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync server(*store, channels.server_side());
+    server.set_command_handler([&](const auto&, store_ns::Transaction& tx, auto&) {
+        CHECK(tx.put("cmds", "would-be-written", bytes_of("effect")).is_ok());
+        // The handler refuses before committing. Only the fallback write can hit the fault.
+        fs.fail_next_write();
+        return store_ns::Status::refused("fixture refused the command");
+    });
+    CHECK(server.start().is_ok());
+    sync_ns::WindowOptions options;
+    options.client_id = "failed-refusal-window";
+    options.client_epoch = 21;
+    sync_ns::WindowSync window(channels.window_side(), options);
+    pump(server, window);
+
+    const auto seq_before = store->seq();
+    CHECK(window.send_command("op", bytes_of("try"), nullptr).is_ok());
+    const auto result = server.tick();
+    CHECK(store->failed() && !store->outcome_uncertain());
+    CHECK(store->seq() == seq_before && !store->get("cmds", "would-be-written"));
+    CHECK(server.client_last_cmd_seq(options.client_id) == 0);
+    std::uint8_t frame[4096];
+    std::size_t got = 0;
+    CHECK(channels.window_side().receive(sync_ns::kChannelCmd, frame, sizeof(frame), got).is_ok());
+    CHECK(got == 0 && window.pending_command_count() == 1);
+    CHECK(result.code == sync_ns::Code::Failed);
+}
+
+void test_failed_hello_watermark_sends_no_state() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "failed-watermark", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync server(*store, channels.server_side());
+    server.set_command_handler([](const auto&, store_ns::Transaction&, auto&) { return store_ns::Status::ok(); });
+    CHECK(server.start().is_ok());
+    sync_ns::WindowOptions options;
+    options.client_id = "failed-watermark-window";
+    options.client_epoch = 22;
+    sync_ns::WindowSync window(channels.window_side(), options);
+    pump(server, window);
+    CHECK(window.send_command("op", bytes_of("try"), nullptr).is_ok());
+    CHECK(server.tick().is_ok() && window.tick().is_ok());
+    const auto acks = window.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].accepted && acks[0].cmd_seq == 1);
+    CHECK(server.held_ack_bytes(options.client_id) > 0);
+    channels.drop_channel_queues(sync_ns::kChannelCmd);
+    channels.drop_channel_queues(sync_ns::kChannelState);
+
+    store_ns::Writer hello;
+    hello.str(options.client_id);
+    hello.u64(0);  // applied sequence
+    hello.u64(1);  // acknowledgment watermark
+    hello.u8(1);   // fetch a fresh snapshot
+    hello.u64(options.client_epoch);
+    const auto frame = sync_ns::wire::encode_frame(options.version, sync_ns::wire::MsgType::WindowHello, hello.out());
+    const auto seq_before = store->seq();
+    fs.fail_next_write();
+    channels.inject_window_to_server(sync_ns::kChannelState, frame);
+    const auto result = server.tick();
+    CHECK(store->failed() && !store->outcome_uncertain() && store->seq() == seq_before);
+    std::uint8_t response[4096];
+    std::size_t got = 0;
+    CHECK(channels.window_side().receive(sync_ns::kChannelState, response, sizeof(response), got).is_ok());
+    CHECK(got == 0);
+    CHECK(result.code == sync_ns::Code::Failed);
 }
 
 // Finding 4 (PR #1303 review): durable dedup records are bounded. A new epoch of a client_id
@@ -4058,6 +4140,8 @@ int main(int argc, char** argv) {
         test_h1_command_lost_in_outage_runs_once_after_restart();
         test_h1_epochless_session_then_hello_runs_pending_command();
         test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
+        test_failed_refusal_dedup_sends_no_ack();
+        test_failed_hello_watermark_sends_no_state();
         test_dedup_records_superseded_by_new_epoch();
         test_dedup_records_have_no_count();
         test_lost_answers_over_the_ack_bound_are_recovered();
