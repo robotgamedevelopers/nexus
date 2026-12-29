@@ -83,6 +83,8 @@ int run_app_host(int argc, char** argv) {
     if (rc != 0 && opts.error_buf[0] != '\0') {
         std::fprintf(stderr, "nexus core app %s: %s\n", role, opts.error_buf);
     }
+    // A detached paste reader may still be in this library after the window returns.
+    lib.keep_loaded();
     return rc;
 }
 
