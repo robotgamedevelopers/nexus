@@ -45,6 +45,9 @@ int main(int argc, char** argv) {
         if (!mutated && fault == "--faulty-lostready" && !ready.empty()) {
             ready.clear();
             mutated = true;
+        } else if (!mutated && fault == "--faulty-wrongfirst" && ready.size() == 1 && ready.count("c2")) {
+            ready = {"c1"};  // same counts, wrong identity
+            mutated = true;
         } else if (fault == "--faulty-nointerrupt" && own && interrupted) {
             interrupted = false;
             mutated = true;

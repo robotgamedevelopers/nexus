@@ -19,7 +19,7 @@ bool play_muse_results(rpc_rig::Rig& r, int scenario, const std::function<void(c
     };
     const auto ready = [&](int n) {
         const std::string child = std::to_string(n);
-        return step("agentends", r.say(
+        return step(n == 1 ? "agentends1" : "agentends2", r.say(
             R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c)" + child +
             R"(","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark",)" +
             R"("result":{"summary":"RESULT-)" + child + R"("},"turnId":"mine-)" + child + R"("}}})"));
@@ -60,6 +60,13 @@ bool play_muse_results(rpc_rig::Rig& r, int scenario, const std::function<void(c
             if (scenario == 7 && !hold()) return false;
             if (!ready(1) || !ready(2)) return false;
             if (scenario == 6 && !finish(2)) return false;
+            break;
+        case 8:
+        case 9:
+            // Both mixed orders from the native regression: one result while
+            // the fresh parent runs, the other after its completion.
+            if (!finish(1) || !stop_and_lift() || !spawn(2)) return false;
+            if (!ready(scenario == 8 ? 2 : 1) || !finish(2) || !ready(scenario == 8 ? 1 : 2)) return false;
             break;
         default:
             return false;

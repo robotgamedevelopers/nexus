@@ -8,8 +8,9 @@ M == INSTANCE HarnessOwnTurn WITH Harness <- "muse", MaxOwn <- 1, MaxPrompts <- 
 Spawn == <<"submit", "minebegins", "agentstarts">>
 Finish == <<"mineends">>
 StopLift == <<"stop", "lift">>
-Ready == <<"agentends">>
-Batch == Ready \o Ready
+Ready == <<"agentends1">>
+Fresh == <<"agentends2">>
+Batch == Ready \o Fresh
 \* The same cancelled child completes before or after the parent and the stop.
 \* Mixed batches complete while idle, while active, or during a credit hold.
 Inputs == Spawn \o
@@ -19,7 +20,9 @@ Inputs == Spawn \o
        [] Scenario = 4 -> Finish \o StopLift \o Spawn \o Finish \o Batch
        [] Scenario = 5 -> Finish \o Ready \o StopLift
        [] Scenario = 6 -> Finish \o StopLift \o Spawn \o Batch \o Finish
-       [] Scenario = 7 -> Finish \o StopLift \o Spawn \o Finish \o <<"submit", "minerefused">> \o Batch)
+       [] Scenario = 7 -> Finish \o StopLift \o Spawn \o Finish \o <<"submit", "minerefused">> \o Batch
+       [] Scenario = 8 -> Finish \o StopLift \o Spawn \o Fresh \o Finish \o Ready
+       [] Scenario = 9 -> Finish \o StopLift \o Spawn \o Ready \o Finish \o Fresh)
     \o <<"ownbegins">>
 
 Step(op) ==
@@ -28,7 +31,8 @@ Step(op) ==
       [] op = "mineends" -> M!MineEnds
       [] op = "minerefused" -> M!MineRefused
       [] op = "agentstarts" -> M!AgentStarts
-      [] op = "agentends" -> M!AgentEnds
+      [] op = "agentends1" -> M!AgentEndsId(1)
+      [] op = "agentends2" -> M!AgentEndsId(2)
       [] op = "stop" -> M!Stop
       [] op = "lift" -> M!Lift
       [] op = "ownbegins" -> M!OwnBegins

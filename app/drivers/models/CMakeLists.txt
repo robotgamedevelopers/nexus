@@ -485,11 +485,11 @@ foreach(fault unread noend)
 endforeach()
 
 # Both sides of parent completion and stop, then mixed stopped/live batches.
-foreach(seed RANGE 1 7)
+foreach(seed RANGE 1 9)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_muse_result_${seed} MuseResultTrace MuseResultTrace.cfg pass
                     WALK app_drivers_muse_result_walk DATA MuseResultTraceData SEED ${seed} STEPS 1)
 endforeach()
-foreach(pair lostready:1 nointerrupt:3)
+foreach(pair lostready:1 nointerrupt:3 wrongfirst:8)
     string(REPLACE ":" ";" parts "${pair}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
