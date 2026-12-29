@@ -569,7 +569,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     const bool apart = first_kept != 0 && (kept_seq < out.snapshot_seq || first_kept > out.snapshot_seq + 1);
     // A store that has saved anything has a floor. With none, and nothing to read in a log that is not empty, this is a first
     // write that was cut short, or a store whose floor went too: what is there is kept, and that is said.
-    const bool no_floor = !has_floor_ && out.snapshot_seq == 0 && kept_seq == 0 && !log.empty();
+    const bool no_floor = !has_floor_ && out.snapshot_seq == 0 && kept_seq == 0 && !log.empty() && !hole;
     const bool damaged = !verified_floor || floor_unreadable || hole || apart || no_floor;
     if (damaged && fault_ != Fault::IgnoreMidCorrupt) {
         if (read_only_) {

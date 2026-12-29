@@ -536,6 +536,7 @@ void test_a_missing_floor_is_told() {
     MemFs mem = four_changes(0, ends);
     CHECK(mem.remove(kDir + "/log.floor").is_ok());
     CHECK(mem.sync_dir(kDir).is_ok());
+    CHECK(mem.truncate_and_sync(kDir + "/log", ends[1]).is_ok());
     mem.corrupt_durable(kDir + "/log", 9, 0x5Au);
     Bytes was, kept;
     CHECK(mem.read_whole(kDir + "/log", was).is_ok());
