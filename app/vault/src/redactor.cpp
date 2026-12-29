@@ -27,6 +27,14 @@ void wipe_prefix(std::string& s, std::size_t n) {
 
 void wipe_str(std::string& s) { wipe_prefix(s, s.size()); }
 
+struct WipeGuard {
+    explicit WipeGuard(std::string& s) : target(s) {}
+    ~WipeGuard() { wipe_str(target); }
+    WipeGuard(const WipeGuard&) = delete;
+    WipeGuard& operator=(const WipeGuard&) = delete;
+    std::string& target;
+};
+
 std::string url_encode(std::string_view s, bool upper) {
     const char* hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     std::string out;
@@ -302,8 +310,11 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     // A partial needle stays swallowed until the next byte can decide. A whole needle, or a
     // non-token character, leaves the swallow. Anything still held is dropped in finish().
     std::string carried;
+    WipeGuard carried_wipe{carried};
     auto walk_swallow = [&](std::string raw) -> bool {
+        WipeGuard raw_wipe{raw};
         std::string kept;
+        WipeGuard kept_wipe{kept};
         auto classify = [&](bool& exact, bool& longer) {
             exact = false;
             longer = false;
@@ -367,6 +378,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     };
     if (swallowing_secret_token_) {
         std::string raw;
+        WipeGuard raw_wipe{raw};
         raw.swap(swallow_hold_);
         raw.append(chunk.data(), chunk.size());
         if (walk_swallow(std::move(raw))) return {};
@@ -469,6 +481,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             }
             if (!whole && blocks_swallow(rest)) {
                 std::string suffix(rest);
+                WipeGuard suffix_wipe{suffix};
                 wipe_memory(buffer_.data() + emit_len, suffix.size());
                 buffer_.resize(emit_len);
                 if (!walk_swallow(std::move(suffix))) buffer_.append(carried);
