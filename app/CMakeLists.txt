@@ -106,6 +106,8 @@ add_library(nexus_app_broker STATIC
     broker/timer_tools.cpp
     broker/ui_tool.h
     broker/ui_tool.cpp
+    broker/ask_secret_tool.h
+    broker/ask_secret_tool.cpp
     broker/duty_tool.h
     broker/duty_tool.cpp
     broker/bus_mcp.cpp
@@ -869,6 +871,12 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_FILE:nexus_unified_client_app>" /tmp)
             set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 400)
 
+            # tools/nexus-update: one update of an installed nexus and the ways back, with states and copies of its own.
+            add_test(NAME macos_nexus_update
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_test.py"
+                    "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>" "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(macos_nexus_update PROPERTIES LABELS "functional" TIMEOUT 600)
+
             # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
             add_test(NAME macos_update_client_test
                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
@@ -1095,6 +1103,24 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
+        # process left over, a v2 that hangs or comes late, and a full disk.
+        if(NOT WIN32)
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again broken stuck
+                    drive_away stop_fails)
+                add_test(NAME app_engine_nexus_switch_${case}_test
+                         COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
+                                 $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                                 /tmp ${case})
+                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "functional" TIMEOUT 120)
+            endforeach()
+            # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
+            add_test(NAME app_nexus_update_faults_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
         target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
@@ -1244,6 +1270,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_kept_dashboard_walk engine/kept_dashboard_walk.cpp)
         target_link_libraries(app_engine_kept_dashboard_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_kept_dashboard_walk PRIVATE ${app_warnings})
+        # nexus_ask_secret's walk (app/engine/models/ToolAskTrace.tla).
+        add_executable(app_engine_tool_asks_walk engine/tool_asks_walk.cpp)
+        target_link_libraries(app_engine_tool_asks_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tool_asks_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         # Who gets a key (app/engine/models/EngineWindowKeysTrace.tla).
         add_executable(app_engine_window_keys_walk engine/window_keys_walk.cpp)
@@ -2326,6 +2356,19 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_account_homes_trace_bad AccountHomesTrace AccountHomesTrace.cfg invariant PROPERTY Matches
                            WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED 1 STEPS 150 FAULTY stay)
             endif()
+            # nexus_ask_secret's wait (engine/tool_asks.h).
+            engine_tlc(app_engine_tlc_tool_ask ToolAsk ToolAsk.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_tool_ask_kept ToolAsk witnesses/WToolAskKeptAtEnd.cfg
+                       invariant PROPERTY OpenInTurn NODEADLOCK)
+            engine_tlc(app_engine_tlc_tool_ask_any ToolAsk witnesses/WToolAskAnyAnswer.cfg
+                       invariant PROPERTY AnswerOwnAsk NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_tool_ask_trace_${seed} ToolAskTrace ToolAskTrace.cfg pass
+                           WALK app_engine_tool_asks_walk DATA ToolAskTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_tool_ask_trace_bad ToolAskTrace ToolAskTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_tool_asks_walk DATA ToolAskTraceData SEED 1 STEPS 200 FAULTY kept)
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
