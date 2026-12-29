@@ -482,6 +482,8 @@ int main(int argc, char** argv) {
                     record(emit_state("complete_ok"));
                     continue;
                 }
+                // Its child agents end first, or no update may start.
+                if (children_shadow > 0 && drain_and_switch(!has_fallback, cfg.harness)) continue;
                 const UpdateBook* ub = mgr->updater().book("mock");
                 if (ub != nullptr && ub->installed_version == "1.0.0" && snap->open_turn == 0 && snap->child_count == 0) {
                     // Drive the real CLI updater with a tampered/unverified candidate and verify real refusal.
@@ -734,7 +736,7 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"kept-wake"}));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             record(emit_state("driver_wake"));
-        } else if (c < 58 && (snap->wake_pending || (!snap->queue.empty() && snap->credits.out() && snap->driver_alive)) &&
+        } else if (c < 58 && ((snap->wake_pending && snap->queue.empty()) || (!snap->queue.empty() && snap->credits.out() && snap->driver_alive)) &&
                    snap->open_turn == 0 && !is_held && !snap->stopped_by_person && !snap->sign_in_held) {
             // Out of credits, the reset is the engine's own path (engine.cpp's tick: check_session_credit_reset), which
             // puts a kept wake first, else opens the limit's go-on. Any other owed wake, or one the reset no longer

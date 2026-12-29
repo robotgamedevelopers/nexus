@@ -55,7 +55,7 @@ VARIABLES
     durableLive,        \* [s -> BOOLEAN]: A2 durable driver-started mark (SessionSnapshot::durable_live)
     openTurns,          \* [s -> 0..2]: active open turn (SessionSnapshot::open_turn != 0)
     turnSeq,            \* [s -> Nat]: last turn seq assigned
-    queueLen,           \* [s -> 0..5]: queued prompts, a request that a limit refused included (SessionSnapshot::queue.size())
+    queueLen,           \* [s -> Nat]: queued prompts, a request that a limit refused included (SessionSnapshot::queue.size())
     children,           \* [s -> 0..2]: background child agents (SessionSnapshot::child_count)
     stoppedChildren,    \* [s -> BOOLEAN]: cancellation survives the session stop until the child group ends
     creditsOut,         \* [s -> BOOLEAN]: out of credits (SessionCredits::exhausted)
@@ -126,7 +126,7 @@ TypeOK ==
     /\ durableLive \in [Sessions -> BOOLEAN]
     /\ openTurns \in [Sessions -> 0..2]
     /\ turnSeq \in [Sessions -> 0..MaxTurns]
-    /\ queueLen \in [Sessions -> 0..5]
+    /\ queueLen \in [Sessions -> 0..2 * MaxTurns]
     /\ children \in [Sessions -> 0..2]
     /\ stoppedChildren \in [Sessions -> BOOLEAN]
     /\ \A s \in Sessions : stoppedChildren[s] => children[s] > 0
