@@ -758,6 +758,9 @@ public:
     // limit_moves.cpp. With a chooser, a session at a limit waits for it to say what it goes on on; without one it is left.
     void set_limit_chooser(bool there) { limit_chooser_ = there; }
     [[nodiscard]] std::vector<std::string> limits_to_choose() const;
+    // Whether the account's last limit, in any session, gave no reset time and is less than `for_ms` old. In memory alone,
+    // as in v1: a refused request keeps the accounts it has tried, so one tried again after a restart is tried once.
+    [[nodiscard]] bool refused_lately(const std::string& account, std::uint64_t now_ms, std::uint64_t for_ms) const;
     // The session's model becomes `model` by the server's choice, its line in the same commit, and its request goes on.
     Status switch_model_after_limit(const std::string& session_id, const std::string& model, const std::string& notice,
                                     std::uint64_t now_ms);
@@ -1265,6 +1268,7 @@ private:
     void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
     static bool release_limit(SessionSnapshot& snap);
     bool only_fable_is_out(const Runtime& rt) const;
+    void note_refused(const Runtime& rt, const proto::Error& limit, std::uint64_t now_ms);
     static void owe_whole_summary(SessionSnapshot& snap);     // session_account.cpp: what came after the request too
     bool requeue_deferred_person_prompt(Runtime& rt);
     bool requeue_deferred_bus_prompt(Runtime& rt);
@@ -1567,6 +1571,7 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     bool limit_chooser_ = false;
+    std::map<std::string, std::uint64_t> refused_ms_;       // when an account was refused with no reset time given
     std::string usage_report_of(const SessionSnapshot& s, const std::string& account, Harness harness) const;
     std::uint64_t usage_cards_ = 0;  // the number of the last usage card
     UsageBook usage_book_; // usage per account, in memory and in the store (usage_book.h)

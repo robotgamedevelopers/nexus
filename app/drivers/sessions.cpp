@@ -5179,6 +5179,7 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     const std::string& account = rt.snap.config.account;
     if (!account.empty()) (void)usage_book_.answered(account); // v1 Hub::reportAnswered
+    refused_ms_.erase(account);
     if (!release_account) {
         rt.snap.credits.answered();  // committed by the caller, with the turn's end
         return Status::ok();
@@ -5473,6 +5474,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                 if (!rt.snap.config.account.empty()) {
                     (void)usage_book_.limit_reached(rt.snap.config.account, !rt.snap.config.api_billed, now_ms);
                 }
+                note_refused(rt, *er, now_ms);
                 rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
                 rt.snap.credits.exhausted();
                 if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {
@@ -5536,6 +5538,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                 (void)usage_book_.limit_reached(rt.snap.config.account, !rt.snap.config.api_billed,
                                                 now_ms); // v1 drivers.cpp:3382
             }
+            note_refused(rt, *er, now_ms);
             rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
             rt.snap.credits.exhausted();
             if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {

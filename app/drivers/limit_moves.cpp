@@ -82,6 +82,17 @@ bool DriverSessionManager::only_fable_is_out(const Runtime& rt) const {
     return fable && week && !hours;
 }
 
+void DriverSessionManager::note_refused(const Runtime& rt, const proto::Error& limit, std::uint64_t now_ms) {
+    const std::string& account = rt.snap.config.account;
+    if (limit.resets_at) refused_ms_.erase(account);    // the credits book has it until then
+    else refused_ms_[account] = now_ms != 0 ? now_ms : last_now_ms_;
+}
+
+bool DriverSessionManager::refused_lately(const std::string& account, std::uint64_t now_ms, std::uint64_t for_ms) const {
+    const auto at = refused_ms_.find(account);
+    return at != refused_ms_.end() && now_ms < at->second + for_ms;
+}
+
 std::vector<std::string> DriverSessionManager::limits_to_choose() const {
     std::vector<std::string> out;
     for (const auto& [id, rt] : sessions_) {
