@@ -44,6 +44,7 @@ public:
             std::string result = "{}";
             if (method == "account/read") result = R"({"account":{"type":"chatgpt","planType":"plus"}})";
             else if (method == "thread/start") result = "{\"thread\":{\"id\":\"thread-" + std::to_string(++threads) + "\"}}";
+            else if (method == "thread/resume") result = "{\"thread\":{\"id\":\"" + (doc.get("params") ? doc.get("params")->get_str("threadId").value_or("") : "") + "\"}}";
             else if (method == "turn/start") result = R"({"turn":{"id":"t"}})";
             else if (method != "initialize") return {};
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}"};
@@ -278,6 +279,43 @@ void the_windows_account_command() {
     s.eng->stop_sync_channel();
 }
 
+// The person types /account and the name of the AI's second Codex account: the next prompt runs on it, the conversation goes
+// on there from prompt to prompt, and the next morning's server has the tab on it still, in the same conversation.
+void the_next_morning_still() {
+    Server s("morning");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");
+    s.answer(id);
+    {
+        sync::MemoryChannelPair link;
+        CHECK(s.eng->start_sync_channel(link.server_side()).ok());
+        sync::WindowSync window(link.window_side());
+        const auto pump = [&] {
+            for (int n = 0; n < 8; ++n) {
+                s.eng->pump_sync();
+                CHECK(window.tick().is_ok());
+            }
+        };
+        pump();
+        CHECK(window.send_command(sync::kCmdSessionSetAccount, sync::encode_session_action_payload({id, "two"})).is_ok());
+        pump();
+        s.run();
+        s.eng->stop_sync_channel();
+    }
+    if (s.snap(id).open_turn != 0) s.answer(id);    // it was asked to go on
+    s.prompt(id, "second-words");
+    CHECK_MSG(s.host.home() == s.home("two"), s.host.home());
+    const std::string thread = s.snap(id).vendor_session_id;
+    CHECK(!thread.empty());
+    s.answer(id);
+    s.start();
+    CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two"));
+    s.prompt(id, "morning-words");
+    CHECK_MSG(s.host.home() == s.home("two") && s.host.sent("morning-words") == 1, s.host.home());
+    CHECK_MSG(s.snap(id).vendor_session_id == thread, "a fresh conversation instead of the one it had");
+    s.logins_stay();
+}
+
 // Two tabs of one AI on two accounts of one kind work beside each other, each in its own account's home.
 void two_tabs_beside_each_other() {
     Server s("tabs");
@@ -430,6 +468,7 @@ int main() {
     between_two_of_one_kind();
     a_turn_is_not_cut();
     the_windows_account_command();
+    the_next_morning_still();
     two_tabs_beside_each_other();
     between_kinds();
     a_stopped_ai_stays_stopped();
