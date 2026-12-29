@@ -6,7 +6,8 @@ EXTENDS Naturals, Sequences, TLC
 \* the recovery prompt. The person's token in 8103 has no bus owner.
 Cases == 8101..8107
 
-Offer(ids, split) == [ids |-> ids, split |-> split]
+Offer(ids, split) == [ids |-> ids, split |-> split, busy |-> split # "none"]
+Wait(ids) == [ids |-> ids, split |-> "none", busy |-> TRUE]
 Take(ids) == Offer(ids, "none")
 
 \* The same two bodies exceed the line limit together on cold replay,
@@ -21,8 +22,10 @@ Expected(n) ==
              writes |-> <<<<1, 2>>>>]
       [] n = 8102 ->
             \* While Muse waits for its model, only the external prefix parks.
+            \* The next dispatch sees its turn still open. The self wake
+            \* must wait without emitting until that turn has completed.
             [owners |-> <<"external", "self">>,
-             calls  |-> <<Offer(<<1, 2>>, "owner"), Take(<<1>>), Take(<<2>>)>>,
+             calls  |-> <<Offer(<<1, 2>>, "owner"), Take(<<1>>), Wait(<<2>>), Take(<<2>>)>>,
              writes |-> <<<<1>>, <<2>>>>]
       [] n = 8103 ->
             \* Both replay claims precede the already queued person.

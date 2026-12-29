@@ -29,18 +29,18 @@ CheckTake(j) ==
        /\ a.attempt > 0
        /\ a.fresh = IF j = 1 THEN ~Replaying ELSE Plan.calls[j-1].split # "none" /\ ~Replaying
        /\ Scenario = 8101 => a.emitted = 1
-       /\ Scenario = 8102 => a.emitted = IF j = 3 THEN 1 ELSE 0
+       /\ Scenario = 8102 => a.emitted = IF j = 4 THEN 1 ELSE 0
        /\ (Scenario = 8105 /\ j = 4) => a.emitted = 1
        /\ Replaying => a.emitted = 0
        /\ j > 1 => a.attempt > Attempts[j-1].attempt
        /\ (a.rank > 0) = Replaying
        /\ a.rank = Attempts[1].rank
        /\ a.split = spec.split
-       /\ a.accepted = (spec.split = "none")
-       /\ a.busy = (spec.split # "none")
+       /\ a.accepted = ~spec.busy
+       /\ a.busy = spec.busy
+       /\ spec.busy => a.emitted = 0
        /\ (a.bytes > Limit) = (Large(1) /\ {1,2} \subseteq ids)
        /\ spec.split # "none" =>
-           /\ a.emitted = 0
            /\ j < Len(Attempts)
            /\ LET next == Attempts[j+1]
                   n == Len(next.ids)
@@ -56,7 +56,7 @@ CheckTake(j) ==
 CheckReceipt(id) ==
     LET row == Rows[id]
         took == {j \in DOMAIN Plan.calls :
-                    Plan.calls[j].split = "none" /\ id \in InBatch(Plan.calls[j].ids)}
+                    ~Plan.calls[j].busy /\ id \in InBatch(Plan.calls[j].ids)}
     IN /\ row.token = id /\ row.owner = Plan.owners[id]
        /\ row.stage = 3 /\ row.attempt > 0
        /\ row.marked = Replayed(id)
