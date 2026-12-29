@@ -28,3 +28,10 @@ foreach(shard RANGE 1 8)
     set_tests_properties(app_engine_days_nightly_${shard} PROPERTIES LABELS "functional;e2e;nightly" TIMEOUT 0)
 endforeach()
 unset(seeds)
+
+foreach(picture IN ITEMS 301 302 303 304 305 306)
+    add_test(NAME app_engine_day_picture_${picture} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/pictures.py" "$<TARGET_FILE:app_engine_days_test>"
+             "${CMAKE_CURRENT_SOURCE_DIR}/.." ${picture})
+    set_tests_properties(app_engine_day_picture_${picture} PROPERTIES LABELS "functional;e2e" TIMEOUT 60)
+endforeach()
