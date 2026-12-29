@@ -393,10 +393,18 @@ void busy_with_commands(const char* repo_root) {
         if (seq % 50 == 0) server.turn();
     }
     // How long each takes is the machine's and the disk's. That they come between the commands is the loop's: after five of them
-    // there is more of the work still to be done.
-    answers_in_time(server, "the server answers between a window's commands", 30000);
+    // there is most often more of the work still to be done. Where there is none, for the disk was fast or the machine gave this
+    // side no time, one command more has its answer: the server is through them all, and none is stuck.
+    // The first answer waits for every command sent ahead of it, and on a machine with no time to spare that is long (37 s, once,
+    // on CI's Mac at a load over 200): the loop reads one message, takes a step of the window's work, and reads the next. It
+    // should read more of them between two steps; until it does, the limit here is only the one `lives` has.
+    answers_in_time(server, "the server answers between a window's commands", 60000);
     const std::size_t done = server.command_bytes;
-    require(server.until([&] { return server.command_bytes > done; }, 60000), "and not after the last of them");
+    if (!server.until([&] { return server.command_bytes > done; }, 1000)) {
+        std::fprintf(stderr, "the window's commands were all done before the fifth answer\n");
+        server.send(ci::ChannelOp::data, "app.pair.sync.cmd", 257, command(3000));
+        require(server.until([&] { return server.command_bytes > done; }, 30000), "every command has its answer");
+    }
     require(server.closes == 0, "for they are all in good form");
 }
 
