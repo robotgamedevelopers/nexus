@@ -159,7 +159,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
             request["subtype"] = "apply_flag_settings";
             request["settings"] = JsonValue(std::move(settings));
             if (const Status ws = rt.proc->write_line(claude_control(id, std::move(request))); !ws.is_ok()) return ws;
-            used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort, on.model};
+            used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort};
         }
     }
     if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) {
@@ -239,7 +239,7 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
                 rt.proc->write_line(rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, on.effort));
             !ws.is_ok())
             return ws;
-        used.asked[id] = Runtime::Settings::Asked{false, used.effort, on.effort, on.model};
+        used.asked[id] = Runtime::Settings::Asked{false, used.effort, on.effort};
         ++rt.next_req_id;
         used.effort = on.effort;
         return Status::ok();
@@ -275,17 +275,13 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
     return Status::ok();
 }
 
-// What the harness refused goes back to what it was, unless the person has chosen anew since it was asked. An effort is
-// refused of a model: the same one chosen since for another model stands, however late the refusal comes.
+// What the harness refused goes back to what it was, unless the person has chosen anew since the turn opened. An effort is
+// refused of a model: the same one chosen since for another model stands.
 void DriverSessionManager::take_back_choice(Runtime& rt, const Runtime::Settings::Asked& was, std::string& chosen) {
     auto& on = rt.settings.opened_on;
-    if (chosen == was.chosen && (was.model || rt.snap.config.model == was.of)) chosen = was.before;
+    if (chosen == was.chosen && (was.model || rt.snap.config.model == on.model)) chosen = was.before;
     std::string& opened = was.model ? on.model : on.effort;
-    if (opened == was.chosen && (was.model || on.model == was.of)) opened = was.before;
-    // An effort asked beside a model that is refused is judged of the model that stays.
-    for (auto& [id, pending] : rt.settings.asked) {
-        if (was.model && !pending.model && pending.of == was.chosen) pending.of = was.before;
-    }
+    if (opened == was.chosen) opened = was.before;
 }
 
 void DriverSessionManager::refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was,
