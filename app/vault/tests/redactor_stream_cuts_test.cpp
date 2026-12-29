@@ -68,5 +68,24 @@ int main() {
             expect(red, in, body, token);
         }
     }
+    // A mark inside the tail that a long token moves aside is delivered with that output.
+    {
+        Redactor pw;
+        pw.add_secret_view("PW", "ABCDEFG@secret1");
+        StreamRedactor s(pw);
+        const std::string prefix = std::string(16381, 'q') + "AB";
+        CHECK(s.feed(prefix).empty());
+        CHECK(s.mark_cut());
+        const std::string out = s.feed("CDEFG");
+        const auto cuts = s.take_cuts();
+        CHECK(cuts.size() == 1);
+        CHECK(cuts[0] == out.size());
+        CHECK(contains(out, "[REDACTED:TOKEN]"));
+        std::string rest = s.feed("\nkeep-me\n");
+        rest += s.finish();
+        CHECK(contains(rest, "keep-me\n"));
+        CHECK(!contains(rest, "ABCDEFG"));
+        CHECK(!contains(out + rest, "@secret"));
+    }
     return check::finish("redactor_stream_cuts_test");
 }
