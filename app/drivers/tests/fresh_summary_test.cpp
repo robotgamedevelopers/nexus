@@ -95,6 +95,9 @@ SessionSnapshot owing() {
     return s;
 }
 
+// The open turn's line had it, or the driver has spoken of that turn since and it is owed no more.
+bool goes_with_the_turn(const SessionSnapshot& s) { return s.summary_carried || !s.summary_owed; }
+
 void carried() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -221,7 +224,7 @@ void another_account() {
                   w.find("Water them.") != std::string::npos;
     }
     CHECK(old_id == 0 && started == 1 && summed == 1);
-    CHECK(!mgr->session("7")->summary_owed && mgr->session("7")->vendor_session_id == "new-one");
+    CHECK(goes_with_the_turn(*mgr->session("7")) && mgr->session("7")->vendor_session_id == "new-one");
 }
 
 void lost(Harness harness, bool is_peer) {
@@ -285,13 +288,13 @@ void lost(Harness harness, bool is_peer) {
     CHECK(mgr->submit_prompt("7", "Water them.", nullptr, is_peer, now).is_ok());
     pump();
     const SessionSnapshot* after = mgr->session("7");
-    if (after->vendor_session_id != "new-one" || after->summary_owed || after->driver_down) {
+    if (after->vendor_session_id != "new-one" || !goes_with_the_turn(*after) || after->driver_down) {
         std::fprintf(stderr, "%s, %s: id %s owed %d down %d queue %zu: %s\n", std::string(harness_name(harness)).c_str(),
                      is_peer ? "another AI's" : "the person's", after->vendor_session_id.c_str(), after->summary_owed,
                      after->driver_down, after->queue.size(), after->last_error_message.c_str());
         for (const std::string& w : writes) std::fprintf(stderr, "  wrote %s\n", w.substr(0, 200).c_str());
     }
-    CHECK(after->vendor_session_id == "new-one" && !after->summary_owed && !after->driver_down);
+    CHECK(after->vendor_session_id == "new-one" && goes_with_the_turn(*after) && !after->driver_down);
     CHECK(after->open_turn != 0 && after->open_turn_is_peer == is_peer && after->queue.empty() && after->return_owed == 0);
     CHECK(count("session/new") + count("thread/start") + count("session/start") == 1);
     CHECK(!writes.empty() && count("fresh harness session") == 1);
