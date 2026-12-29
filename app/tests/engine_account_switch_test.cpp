@@ -278,6 +278,37 @@ void back_before_the_old_driver_has_gone() {
     }
 }
 
+// Prompted at once on the account it went to: its own driver starts there, and the one before, which may be storing a login,
+// is not cut for it and keeps its seconds. Its end, when it comes, is not the new driver's.
+void the_old_driver_keeps_its_seconds() {
+    Server s("seconds");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");
+    s.answer(id);
+    s.host.ignore_term = true;
+    CHECK(s.choose(id, "two").empty());
+    CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.run(5);
+    CHECK_MSG(s.host.running() == 2, "the driver of the account before was killed: " + std::to_string(s.host.running()) + " run");
+    CHECK(s.host.home() == s.home("two") && s.snap(id).open_turn != 0);
+    s.run(60);      // past its seconds: it is ended, and the new one goes on
+    CHECK(s.host.running() == 1 && s.snap(id).open_turn != 0 && s.snap(id).driver_alive && s.snap(id).durable_live);
+    // Another tab of the AI's on the account that was left waits for it too.
+    s.answer(id);
+    CHECK(s.choose(id, "one").empty());
+    std::uint64_t sid = 0;
+    CHECK(s.eng->bus().open_session("bo", sid, {}, "local", true).ok);
+    drv::SessionConfig cfg = s.snap(id).config;
+    cfg.session_id = std::to_string(sid);
+    CHECK(s.eng->drivers().create_or_update_session(cfg).is_ok() && s.choose(cfg.session_id, "two").empty());
+    const std::size_t started = s.host.spawned_specs().size();
+    CHECK(s.eng->drivers().submit_prompt(cfg.session_id, "other-words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.run(5);
+    CHECK(s.host.spawned_specs().size() == started && s.host.sent("other-words") == 0);
+    s.run(60);
+    CHECK(s.host.spawned_specs().size() == started + 1 && s.host.sent("other-words") == 1 && s.host.home() == s.home("two"));
+}
+
 // The account is known to be out: the person's prompt goes all the same, as the check, also when it was given while the
 // driver of the account before still ended.
 void the_persons_prompt_is_the_check() {
@@ -343,5 +374,6 @@ int main() {
     the_first_account_leaves();
     back_before_the_old_driver_has_gone();
     the_persons_prompt_is_the_check();
+    the_old_driver_keeps_its_seconds();
     return check::finish("engine_account_switch_test");
 }
