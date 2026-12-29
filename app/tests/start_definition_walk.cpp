@@ -26,7 +26,8 @@ using Wait = drv::DriverSessionManager::DefinitionWait;
 int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
-    if (!args.faulty.empty() && args.faulty != "extra-spawn" && args.faulty != "disabled-step") {
+    if (!args.faulty.empty() && args.faulty != "extra-spawn" && args.faulty != "disabled-step" &&
+        args.faulty != "ends-stays-down") {
         std::fprintf(stderr, "start_definition_walk: unknown fault '%s'\n", args.faulty.c_str());
         return 1;
     }
@@ -91,14 +92,18 @@ int main(int argc, char** argv) {
     int extra = 0;
     std::uint64_t now = 1000;
     bool handed_over = false;  // by the step before
+    bool fault_reached = false;
     auto snap = [&]() -> const drv::SessionSnapshot& { return *mgr->session("s1"); };
     auto emit = [&](const char* op) {
-        const Wait w = mgr->definition_wait("s1");
         for (int i = 0; i < 4; ++i) (void)mgr->poll_session("s1", 0, now);  // the driver's own answers are read
+        const Wait w = mgr->definition_wait("s1");
         const auto& s = snap();
+        const bool stale_down = args.faulty == "ends-stays-down" && !fault_reached &&
+                                std::string_view(op) == "ends" && w == Wait::Wanted && !s.driver_down;
+        if (stale_down) fault_reached = true;
         records.push_back(std::string("[op |-> \"") + op + "\", wait |-> \"" +
                           (w == Wait::None ? "none" : w == Wait::Wanted ? "wanted" : w == Wait::Loading ? "loading" : "fresh") +
-                          "\", alive |-> " + walk::boolean(s.driver_alive) + ", down |-> " + walk::boolean(s.driver_down) +
+                          "\", alive |-> " + walk::boolean(s.driver_alive) + ", down |-> " + walk::boolean(s.driver_down || stale_down) +
                           ", stopped |-> " + walk::boolean(s.stopped_by_person) + ", turn |-> " +
                           walk::boolean(s.open_turn != 0) + ", q |-> " + std::to_string(s.queue.size()) + ", sent |-> " +
                           std::to_string(sent) + ", spawns |-> " +
@@ -117,7 +122,6 @@ int main(int argc, char** argv) {
     };
 
     walk::Random rnd(args.seed);
-    bool fault_reached = false;
     int idle = 0;
     emit("init");
     while (static_cast<int>(records.size()) < args.steps + 1 && idle < 2000) {
