@@ -23,6 +23,7 @@ class WindowEditsWriter;
 
 // Gives a web address to the system's browser; false when it could not.
 using OpenUrl = std::function<bool(const std::string& url)>;
+class WindowTerminals;
 
 // What an action may act on.
 struct WindowActionContext {
@@ -32,6 +33,7 @@ struct WindowActionContext {
     UnifiedWindowEngine* engine = nullptr;    // null in a test without one
     const WindowEditsWriter* clips = nullptr;                    // what the elements handed over with this event
     const OpenUrl* open_url = nullptr;        // null, or empty: this window opens none
+    WindowTerminals* terminals = nullptr;     // null: no server
 };
 
 struct WindowActionResult {

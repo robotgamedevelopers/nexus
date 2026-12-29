@@ -238,7 +238,7 @@ struct Rig {
     Edits edits;
     std::uint64_t session = 1, serial = 0, focus = 0;
     std::string what, query, layer = "{}";
-    bool find = false, transcript = true, selected = false;
+    bool find = false, transcript = true, selected = false, loading = false;
     double time = 1.0;
     std::vector<std::string> events;
 
@@ -262,7 +262,7 @@ struct Rig {
         const std::string state =
             "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"modal\":{\"open\":\"" + modal + "\"},\"find\":{\"open\":" +
             std::string(find ? "true" : "false") + ",\"query\":\"" + query + "\",\"focus\":" + std::to_string(focus) +
-            ",\"current\":0,\"total\":0,\"capped\":false},\"transcript\":{\"serial\":" + std::to_string(serial) +
+            ",\"current\":0,\"total\":0,\"capped\":false,\"loading\":" + (loading ? "true" : "false") + "},\"transcript\":{\"serial\":" + std::to_string(serial) +
             ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":" + (selected ? "true" : "false") + "}}";
         std::string children = call("find_bar", state);
         children.pop_back();
@@ -630,6 +630,77 @@ void a_find_with_no_match_pulls_nothing_later() {
     check(std::fabs(r.top(30) - held) < 0.5f, "a match that arrives later moves nothing");
 }
 
+// While older entries are coming, the match may be among them: it is brought into view as it arrives, and nothing else is.
+void a_match_in_history_is_waited_for() {
+    const auto search = [](Rig& r) {
+        lines(r.facts, 1, 80);
+        r.tree();
+        r.frame();
+        r.loading = true;
+        r.find = true;
+        r.query = "rare";
+        r.ask("find_open");
+        for (int i = 0; i < 5; ++i) r.frame();
+    };
+    const auto arrives = [](Rig& r) {
+        history(r.facts, 1, 40);
+        r.facts.sessions[1][10].text = "a rare word";
+        for (int i = 0; i < 5; ++i) r.frame();
+    };
+    {
+        Rig r;
+        search(r);
+        check(r.seen(79), "nothing found yet, nothing moves");
+        arrives(r);
+        check(r.seen(10), "the match that history brings is shown");
+    }
+    {
+        Rig r;
+        search(r);
+        (void)r.input(InputKind::scroll, 200, 150, 300);
+        r.frame();
+        const float held = r.top(40);
+        arrives(r);
+        check(std::fabs(r.top(80) - held) < 1.0f, "not once the person scrolled");
+    }
+    {
+        Rig r;
+        lines(r.facts, 1, 80);
+        r.tree();
+        r.frame();
+        (void)r.input(InputKind::scroll, 200, 150, 900);
+        r.loading = r.find = true;
+        r.query = "rare";
+        r.ask("find_open");
+        r.frame();
+        const float held = r.top(30);
+        r.said("");
+        r.facts.add(1, "a rare word, said now");
+        for (int i = 0; i < 5; ++i) r.frame();
+        check(r.said("find_count").find("\"total\":1") != std::string::npos, "what is said now is counted");
+        check(std::fabs(r.top(30) - held) < 1.0f, "nor for what is said since the search began");
+        ++r.focus;
+        r.ask("find_open");
+        r.frame();
+        check(r.seen(80), "opened again, the bar goes to it");
+    }
+    {
+        Rig r;
+        search(r);
+        (void)r.input(InputKind::scroll, 200, 150, 900);
+        r.frame();
+        r.ask("find_next");
+        r.frame();
+        const float held = r.top(30);
+        r.facts.add(1, "a rare word, said now");
+        for (int i = 0; i < 5; ++i) r.frame();
+        check(std::fabs(r.top(30) - held) < 1.0f, "nor after a step with nothing to step to");
+        r.ask("find_next");
+        r.frame();
+        check(r.seen(80), "the next step goes to it");
+    }
+}
+
 void the_field_keeps_to_itself() {
     Rig r;
     r.facts.add(1, "words");
@@ -754,6 +825,15 @@ void a_drag_selects_and_copies() {
     const auto copied = r.edits.copied;
     check(!r.said("image_copied").empty() && copied.image != nullptr && copied.image_type == "image/png", "the row copies the image");
     check(!r.window.box("image-menu"), "and closes the menu");
+    r.edits.refuse = true;
+    (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
+    (void)r.input(InputKind::pointer_up, image.x + 5, image.y + 5, 0, 1);
+    if (const auto again = r.window.box("image-menu")) {
+        (void)r.input(InputKind::pointer_down, again->x + 10, again->y + 20);
+        (void)r.input(InputKind::pointer_up, again->x + 10, again->y + 20);
+    }
+    check(r.said("image_not_copied").find("\"image\":\"/ai/ada/chart.png\"") != std::string::npos, "a refused copy says which image");
+    r.edits.refuse = false;
     (void)r.input(InputKind::pointer_down, image.x + 5, image.y + 5, 0, 1);
     check(!r.input(InputKind::scroll, 200, 150, 40) && !r.window.box("image-menu"), "a scroll closes it, and scrolls");
 
@@ -892,6 +972,7 @@ int main() {
     each_session_keeps_its_place();
     find_shows_each_match();
     a_find_with_no_match_pulls_nothing_later();
+    a_match_in_history_is_waited_for();
     the_field_keeps_to_itself();
     a_drag_selects_and_copies();
     a_selection_is_its_own();

@@ -11,8 +11,6 @@
 
 namespace nexus::app::drivers {
 
-namespace {
-
 std::string utc_of(std::uint64_t now_ms) {
     const std::time_t secs = static_cast<std::time_t>(now_ms / 1000);
     std::tm tm{};
@@ -25,8 +23,6 @@ std::string utc_of(std::uint64_t now_ms) {
     const std::size_t n = std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
     return std::string(buf, n);
 }
-
-}  // namespace
 
 void DriverSessionManager::look_at_jobs(Runtime& rt) {
     if (!rt.proc || rt.proc->pid() <= 1) return;
@@ -126,6 +122,7 @@ void DriverSessionManager::kill_and_reap(Runtime& rt) {
 
 void DriverSessionManager::take_back_ended_notice(Runtime& rt) {
     if (rt.snap.open_turn != 0 && rt.snap.ended.turn == rt.snap.open_turn) rt.snap.ended.turn = 0;
+    if (rt.snap.open_turn != 0 && rt.snap.told_turn == rt.snap.open_turn) rt.snap.told_turn = rt.snap.note_carried = 0;
 }
 
 void DriverSessionManager::sweep_jobs(std::uint64_t now_ms, bool all) {

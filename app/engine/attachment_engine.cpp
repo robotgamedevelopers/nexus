@@ -19,7 +19,7 @@ sync::ServerSync::UploadDecision refuse(std::string code) {
 
 }  // namespace
 
-sync::ServerSync::UploadDecision UnifiedServerEngine::receive_window_upload(sync::ServerSync::Upload upload) {
+sync::ServerSync::UploadDecision UnifiedServerEngine::receive_window_upload(std::uint64_t window, sync::ServerSync::Upload upload) {
     const std::string sid = upload.session;
     if (!drivers_ || !window_session_allowed(sid, window_prompt_routes())) return refuse("unknown-session");
     if (!attachment_name_ok(upload.name)) return refuse("bad-name");
@@ -49,17 +49,18 @@ sync::ServerSync::UploadDecision UnifiedServerEngine::receive_window_upload(sync
         return std::string("ok");
     };
     // Answered by its ticket: the link, and the window with its ids, may be another by the time the job ends.
-    spec.on_reply = [this, ticket = upload.ticket, placed](std::string outcome) {
-        if (!server_sync_) return;
+    spec.on_reply = [this, window, ticket = upload.ticket, placed](std::string outcome) {
+        sync::ServerSync* const asker = window_sync(window);
+        if (asker == nullptr) return;
         if (outcome == "ok" && placed->ok) {
-            (void)server_sync_->place_upload(ticket, placed->path);
+            (void)asker->place_upload(ticket, placed->path);
             return;
         }
         // The reason on the wire: the code, then a space and the system's words when it has them, for the
         // person's sentence (scripts/views/attachments.star attachment_upload_failed_text).
         std::string reason = outcome == "ok" ? placed->refusal : std::string("unwritable");
         if (outcome == "ok" && !placed->detail.empty()) reason += " " + placed->detail;
-        (void)server_sync_->refuse_upload(ticket, reason);
+        (void)asker->refuse_upload(ticket, reason);
     };
     if (!jobs->submit(std::move(spec)).ok()) return refuse("unwritable");
     sync::ServerSync::UploadDecision later;

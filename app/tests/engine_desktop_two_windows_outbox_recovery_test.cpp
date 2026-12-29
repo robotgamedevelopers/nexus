@@ -116,18 +116,27 @@ private:
     std::vector<std::uint8_t> rgba_;
 };
 
-void require_two_turns(WindowPeer& peer, std::uint64_t sid,
+// The prompt whose server died handing it over, before the driver had it: it goes once, by itself (v1 stores a prompt in the
+// step that counts it).
+constexpr char kCrashedDispatchPrompt[] = "A prompt whose server died before the driver had it.";
+constexpr char kCrashedPartial[] = "Not lost, ";
+constexpr char kCrashedTail[] = "sent once.";
+constexpr char kCrashedAnswer[] = "Not lost, sent once.";
+
+void require_all_turns(WindowPeer& peer, std::uint64_t sid,
                        std::string_view p1, std::string_view a1,
                        std::string_view p2, std::string_view a2,
                        const char* context) {
     const auto* view = peer.transcript(sid);
     test::require(view != nullptr && view->streaming_text().empty(), context);
     const auto& entries = view->committed_entries();
-    test::require(entries.size() == 4 &&
+    test::require(entries.size() == 6 &&
                       entries[0].kind == window::TranscriptEntryKind::Person && entries[0].text == p1 &&
                       entries[1].kind == window::TranscriptEntryKind::Ai && entries[1].closed && entries[1].text == a1 &&
-                      entries[2].kind == window::TranscriptEntryKind::Person && entries[2].text == p2 &&
-                      entries[3].kind == window::TranscriptEntryKind::Ai && entries[3].closed && entries[3].text == a2,
+                      entries[2].kind == window::TranscriptEntryKind::Person && entries[2].text == kCrashedDispatchPrompt &&
+                      entries[3].kind == window::TranscriptEntryKind::Ai && entries[3].closed && entries[3].text == kCrashedAnswer &&
+                      entries[4].kind == window::TranscriptEntryKind::Person && entries[4].text == p2 &&
+                      entries[5].kind == window::TranscriptEntryKind::Ai && entries[5].closed && entries[5].text == a2,
                   context);
 }
 
@@ -141,8 +150,6 @@ void test_two_windows_outbox_recovery(const char* repo_root) {
     constexpr char kTurn1Partial[] = "Baseline turn one ";
     constexpr char kTurn1Tail[] = "settled.";
     constexpr char kTurn1Answer[] = "Baseline turn one settled.";
-
-    constexpr char kCrashedDispatchPrompt[] = "Uncertain dispatching prompt that must NEVER auto-replay.";
 
     constexpr char kTurn2Prompt[] = "Window B explicit follow-up after outbox recovery.";
     constexpr char kTurn2Partial[] = "Explicit follow-up ";
@@ -290,14 +297,17 @@ void test_two_windows_outbox_recovery(const char* repo_root) {
                       "1 Dispatching outbox row persisted before simulated crash");
     }
 
-    // Phases 3 & 4a: Reopen server + both windows -> uncertain Dispatching row NEVER auto-replayed;
+    // Phases 3 & 4a: Reopen server + both windows -> the prompt being handed over goes once;
     //                Window B submits explicit Turn 2 -> both windows settle identically.
     {
         test::PerSessionMockHost reopen_host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
             if (seat != "alpha") return {};
             if (line.find(kCrashedDispatchPrompt) != std::string_view::npos) {
                 ++crashed_req_sends;
-                return {};
+                return {
+                    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"two-crashed"}}})",
+                    test::make_text_delta(kCrashedPartial),
+                };
             }
             if (line.find(kTurn2Prompt) != std::string_view::npos) {
                 ++turn2_sends;
@@ -367,25 +377,27 @@ void test_two_windows_outbox_recovery(const char* repo_root) {
         win_a.select(alpha_a, [&] { pump_all(4); });
         win_b.select(alpha_b, [&] { pump_all(4); });
 
-        // Phase 3: Uncertain Dispatching row NEVER auto-replayed; 0 pending outbox rows; both windows show uncertain status + Turn 1.
+        // Phase 3: it goes by itself, once; both windows show it and its answer, and neither a delivery in doubt.
         test::require(pump_until([&] {
-                          const auto* sa = win_a.status(alpha_id);
-                          const auto* sb = win_b.status(alpha_id);
-                          const auto ba = win_a.banner(alpha_id);
-                          const auto bb = win_b.banner(alpha_id);
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
-                          return count_pending_outbox_rows(server.store()) == 0u &&
-                                 sa && sa->uncertain_dispatch && sa->uncertain_request_id == req_a_id &&
-                                 sb && sb->uncertain_dispatch && sb->uncertain_request_id == req_a_id &&
-                                 ba.has_value() && ba->active && !ba->summary.empty() &&
-                                 bb.has_value() && bb->active && !bb->summary.empty() &&
-                                 va && va->committed_entries().size() == 2 && va->committed_entries()[1].text == kTurn1Answer &&
-                                 vb && vb->committed_entries().size() == 2 && vb->committed_entries()[1].text == kTurn1Answer;
+                          return crashed_req_sends == 1u && count_pending_outbox_rows(server.store()) == 0u &&
+                                 va && test::is_visible_stream_prefix(va->streaming_text(), kCrashedPartial) &&
+                                 vb && test::is_visible_stream_prefix(vb->streaming_text(), kCrashedPartial);
                       }),
-                      "both windows observed recovered uncertain_dispatch status + Turn 1 verbatim with 0 pending outbox rows");
-        test::require(reopen_host.spawned_specs().empty() && crashed_req_sends == 0u,
-                      "uncertain Dispatching row was NEVER auto-resubmitted on reopen");
+                      "both windows see the answer to the prompt that was being handed over");
+        test::enqueue_completion(reopen_host, "alpha", kCrashedTail, kCrashedAnswer);
+        test::require(pump_until([&] {
+                          const auto* va = win_a.transcript(alpha_id);
+                          const auto* vb = win_b.transcript(alpha_id);
+                          return va && va->streaming_text().empty() && va->committed_entries().size() == 4 &&
+                                 vb && vb->streaming_text().empty() && vb->committed_entries().size() == 4;
+                      }),
+                      "both windows settled it");
+        for (auto* win : {&win_a, &win_b}) {
+            const auto* status = win->status(alpha_id);
+            test::require(!status || !status->uncertain_dispatch, "nothing is said of a delivery in doubt");
+        }
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
@@ -403,16 +415,16 @@ void test_two_windows_outbox_recovery(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
-                          return va && va->streaming_text().empty() && va->committed_entries().size() == 4 &&
-                                 vb && vb->streaming_text().empty() && vb->committed_entries().size() == 4;
+                          return va && va->streaming_text().empty() && va->committed_entries().size() == 6 &&
+                                 vb && vb->streaming_text().empty() && vb->committed_entries().size() == 6;
                       }),
                       "both windows settled Turn 2 identically");
-        require_two_turns(win_a, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
+        require_all_turns(win_a, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
                           "Window A settled both turns");
-        require_two_turns(win_b, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
+        require_all_turns(win_b, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
                           "Window B settled both turns");
-        test::require(crashed_req_sends == 0u && turn1_sends == 1u && turn2_sends == 1u,
-                      "zero replay of crashed Dispatching prompt");
+        test::require(crashed_req_sends == 1u && turn1_sends == 1u && turn2_sends == 1u,
+                      "each prompt went once");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
     }
@@ -460,12 +472,12 @@ void test_two_windows_outbox_recovery(const char* repo_root) {
         test::require(win_a.ready() && win_b.ready(), "both final reopened windows reached ready sync state");
         pump_all(4);
 
-        require_two_turns(win_a, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
+        require_all_turns(win_a, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
                           "final reopened Window A preserved full transcript verbatim");
-        require_two_turns(win_b, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
+        require_all_turns(win_b, alpha_id, kTurn1Prompt, kTurn1Answer, kTurn2Prompt, kTurn2Answer,
                           "final reopened Window B preserved full transcript verbatim");
         test::require(final_host.spawned_specs().empty() && count_pending_outbox_rows(server.store()) == 0u &&
-                          crashed_req_sends == 0u && turn1_sends == 1u && turn2_sends == 1u,
+                          crashed_req_sends == 1u && turn1_sends == 1u && turn2_sends == 1u,
                       "final reopen caused zero driver spawns or duplicate sends");
         win_a.verify_render_clean();
         win_b.verify_render_clean();

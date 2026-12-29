@@ -189,8 +189,16 @@ private:
         }
         const std::string result = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
         if (!into_.empty() && below(2) == 0) {
+            // The turn's own end, before the harness reads what was written in. A turn the person stopped is over with it; any
+            // other goes on until the harness has answered that too.
+            const std::uint64_t ending = snap().open_turn;
+            host_.enqueue_stdout_all(result);
+            poll();
+            if (snap().open_turn != ending) {
+                if (!stopping_) fail("a turn ended with a message in it that was not taken in");
+                return;
+            }
             given_back_ = true;
-            host_.enqueue_stdout_all(result);   // the turn's own end, before the harness reads what was written in
         } else {
             for (const auto& uuid : into_uuids_) {
                 host_.enqueue_stdout_all(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + uuid +

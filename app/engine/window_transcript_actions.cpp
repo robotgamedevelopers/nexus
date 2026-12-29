@@ -1,6 +1,8 @@
 #include "app/engine/window_transcript_actions.h"
 
+#include "app/engine/attachment_receive.h"
 #include "app/engine/window_facts_reader.h"
+#include "app/window/composer.h"
 #include "app/window/quote_text.h"
 
 #include <algorithm>
@@ -50,9 +52,6 @@ bool shown(const WindowActionContext& c, std::string& why) {
     why = "no conversation is shown";
     return false;
 }
-
-// v1.0.80 src/view.h kPromptBytes: what a prompt holds, as much as the server takes.
-constexpr std::size_t kPromptBytes = 32 * 1024;
 
 }  // namespace
 
@@ -121,18 +120,38 @@ bool quote_clip(const WindowActionContext& c, const JsonValue& action, std::stri
         image.header = window::inspect_image_header(image.original_bytes);
         draft.quoted_images.push_back(std::move(image));
     } else {
-        std::string quote = window::quoteForPrompt(clip->text, draft.text);
+        const std::string quote = window::quoteForPrompt(clip->text, draft.text);
         if (quote.empty()) return true;   // nothing to quote: the draft and its caret stay
         c.shell.end_prompt_history();
-        const std::size_t room = draft.text.size() < kPromptBytes ? kPromptBytes - draft.text.size() : 0;
-        if (quote.size() > room) {
-            std::size_t n = room;   // cut before a character's first byte
-            while (n > 0 && (static_cast<unsigned char>(quote[n]) & 0xC0) == 0x80) --n;
-            quote.resize(n);
+        const std::size_t room = draft.text.size() < window::kPromptBytes ? window::kPromptBytes - draft.text.size() : 0;
+        const auto kept = window::cut_to_room(quote, room);
+        draft.text += kept;
+        if (kept.size() != quote.size()) {
+            c.shell.prompt_was_cut(c.shell.transcript_control().session(), quote.size(), kept.size());
         }
-        draft.text += quote;
     }
     draft.caret = draft.selection_anchor = draft.text.size();
+    return true;
+}
+
+bool attach_text(const WindowActionContext& c, const JsonValue& action, std::string& why) {
+    const auto* clip = handed_over(c, action, why);
+    if (clip == nullptr || !shown(c, why)) return false;
+    if (clip->text.empty() || clip->text.size() > kMaxAttachmentBytes) {
+        why = "a file holds 1 byte to 32 MiB";
+        return false;
+    }
+    window::QuotedImageRef file;
+    file.path = window::kPastedName;
+    file.original_bytes.assign(clip->text.begin(), clip->text.end());
+    c.shell.end_prompt_history();
+    c.shell.draft_for_session(c.shell.transcript_control().session()).quoted_images.push_back(std::move(file));
+    return true;
+}
+
+bool image_not_copied(const WindowActionContext& c, const JsonValue& action, std::string& why) {
+    if (!shown(c, why)) return false;
+    c.shell.prompt_notes().image_not_copied(c.shell.transcript_control().session(), text(action, "image"));
     return true;
 }
 
