@@ -9,6 +9,7 @@
 #include "nexus/vault/wrap.h"
 #include "nexus/vault/wrap_platform.h"
 #include "check.h"
+#include "../../../core/tests/cases.h"
 #include "wrap_fake.h"
 
 #include <cstring>
@@ -908,28 +909,31 @@ void test_load_without_recover_changes_nothing() {
 
 } // namespace
 
-int main() {
-    test_fresh_vault_writes_only_wrapped_keys();
-    test_first_open_migrates_plaintext_keys();
-    test_old_plaintext_key_put_back_opens_nothing();
-    test_missing_wrapping_key_is_refused_never_regenerated();
-    test_wrong_key_and_unreadable_store_are_refused();
-    test_lost_marker_over_wrapped_keys_is_refused();
-    test_unwrapped_open_of_wrapped_vault_refuses();
-    test_wrapped_key_is_bound_to_its_seat();
-    test_failure_at_each_step_resumes();
-    test_staged_key_that_cannot_be_read_is_kept();
-    test_seat_file_that_does_not_open_waits();
-    test_rekey_writes_wrapped_key();
-    test_marker_round_trip_and_malformed();
-    test_file_store();
-    test_resolve_wrap_location();
-    test_unreadable_seat_key_marks_only_that_seat();
-    test_wrapped_vault_keeps_the_mas_owner_rule();
-    test_load_without_recover_changes_nothing();
+int main(int argc, char** argv) {
+    const int asked = cases::run(argc, argv, {
+        {"fresh_vault_writes_only_wrapped_keys", test_fresh_vault_writes_only_wrapped_keys},
+        {"first_open_migrates_plaintext_keys", test_first_open_migrates_plaintext_keys},
+        {"old_plaintext_key_put_back_opens_nothing", test_old_plaintext_key_put_back_opens_nothing},
+        {"missing_wrapping_key_is_refused_never_regenerated", test_missing_wrapping_key_is_refused_never_regenerated},
+        {"wrong_key_and_unreadable_store_are_refused", test_wrong_key_and_unreadable_store_are_refused},
+        {"lost_marker_over_wrapped_keys_is_refused", test_lost_marker_over_wrapped_keys_is_refused},
+        {"unwrapped_open_of_wrapped_vault_refuses", test_unwrapped_open_of_wrapped_vault_refuses},
+        {"wrapped_key_is_bound_to_its_seat", test_wrapped_key_is_bound_to_its_seat},
+        {"failure_at_each_step_resumes", test_failure_at_each_step_resumes},
+        {"staged_key_that_cannot_be_read_is_kept", test_staged_key_that_cannot_be_read_is_kept},
+        {"seat_file_that_does_not_open_waits", test_seat_file_that_does_not_open_waits},
+        {"rekey_writes_wrapped_key", test_rekey_writes_wrapped_key},
+        {"marker_round_trip_and_malformed", test_marker_round_trip_and_malformed},
+        {"file_store", test_file_store},
+        {"resolve_wrap_location", test_resolve_wrap_location},
+        {"unreadable_seat_key_marks_only_that_seat", test_unreadable_seat_key_marks_only_that_seat},
+        {"wrapped_vault_keeps_the_mas_owner_rule", test_wrapped_vault_keeps_the_mas_owner_rule},
+        {"load_without_recover_changes_nothing", test_load_without_recover_changes_nothing},
 #if !defined(_WIN32)
-    test_server_store_follows_env();
-    test_key_is_durable_before_the_marker_names_it();
+        {"server_store_follows_env", test_server_store_follows_env},
+        {"key_is_durable_before_the_marker_names_it", test_key_is_durable_before_the_marker_names_it},
 #endif
+    });
+    if (asked != 0) return asked;
     return check::finish("vault_wrap_test");
 }

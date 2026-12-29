@@ -14,6 +14,9 @@
 #include <poll.h>
 #include <unistd.h>
 
+#ifdef TOOL_DAY
+#include "tool_day.h"
+#endif
 #include "day_protocol.h"
 #if __has_include("app/engine/import_hold.h")
 #include "app/engine/import_hold.h"
@@ -71,6 +74,10 @@ static int driver(const S &seat) {
             log << "KILLED " << getpid() << std::endl;
             std::raise(SIGKILL);
         }
+#ifdef TOOL_DAY
+        if (fs::remove(flag(seat, "delegate")))
+            emit(seat == "claude" ? day_child(seat, false) : mock.delegate());
+#endif
         if (fs::remove(flag(seat, "startchild")))
             emit(day_child(seat, false));
         if (fs::remove(flag(seat, "endchild")))
@@ -167,6 +174,16 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     cfg.driver_process_host_override = &host;
     cfg.local_roster_window = true;
     day_options(cfg);
+#ifdef TOOL_DAY
+    cfg.build_id = "tool-day";
+    cfg.app_dir = (state / "build").string();
+    cfg.nova_bin_dir = (state / "bin").string();
+    cfg.project_shell_path = cfg.nova_bin_dir;
+    cfg.ssh_home_override = cfg.login_home;
+    cfg.walled_process_backend_override = std::make_shared<ToolDayRunner>();
+    cfg.fleet_registry_runner_override = std::make_shared<ToolRegistry>();
+    cfg.registry_runner = cfg.fleet_registry_runner_override.get();
+#endif
     if (limit_trial) cfg.window_painter = window_prax::make_prax_painter();
     engine::UnifiedServerEngine server(cfg);
     auto status = server.open(after);
@@ -269,6 +286,9 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     auto start_key = [&](const S &seat) { return "HELLO_" + std::to_string(seed) + "_" + seat + "_END"; };
     const S suffix = "_" + std::to_string(seed) + "_END";
     const S cut = "CUT" + suffix;
+#ifdef TOOL_DAY
+#include "tool_day.inc"
+#endif
     if (limit_trial) {
 #include "limits.inc"
     }

@@ -164,6 +164,7 @@ set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 # ---- Standing app runtime hygiene checks ----
 
 include(cmake/app_inputs.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../core/cmake/test_parts.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_seat_streams)
@@ -1909,10 +1910,9 @@ if(NEXUS_UNIFIED_ENGINE)
         if(TARGET nexus-wall-exec)
             add_dependencies(app_engine_seat_endpoint_test nexus-wall-exec)
         endif()
-        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_test)
-        add_test(NAME app_engine_seat_endpoint_test COMMAND app_engine_seat_endpoint_test
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_test)
-        set_tests_properties(app_engine_seat_endpoint_test PROPERTIES LABELS unit TIMEOUT 60)
+        test_in_parts(app_engine_seat_endpoint_test LABEL unit TIMEOUT 60 PARTS
+            drivers=a_harness_that_asks_is_allowed_what_its_endpoint_serves,the_ai_is_told_its_tools_came_back,all_five_harnesses_receive_per_seat_endpoints
+            calls=transport_caller_context_child_refusals_and_spoof_resistance,slash_stop_cancels_only_target_seat_async_jobs,deferred_async_reply_never_leaks_other_seat_starlark_error,removed_and_demoted_ais_json_seats_across_reopen,clear_session_context_releases_parent_and_child_endpoints)
 
         # engine_tools: nexus_health, nexus_version, nexus_tools, the bus tools and the house's tools from a caller's own
         # session through the engine. swap_tools: a driver held across a live swap keeps its nexus tools
@@ -1931,10 +1931,17 @@ if(NEXUS_UNIFIED_ENGINE)
             if(TARGET nexus-wall-exec)
                 add_dependencies(app_${name}_test nexus-wall-exec)
             endif()
-            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
-            add_test(NAME app_${name}_test COMMAND app_${name}_test
-                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
-            set_tests_properties(app_${name}_test PROPERTIES LABELS unit TIMEOUT 60)
+            if(name STREQUAL "engine_tools")
+                test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
+                    offered=each_harness_is_offered_v1s_tools
+                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
+                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart)
+            else()
+                file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+                add_test(NAME app_${name}_test COMMAND app_${name}_test
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+                set_tests_properties(app_${name}_test PROPERTIES LABELS unit TIMEOUT 60)
+            endif()
         endforeach()
         set_tests_properties(app_engine_swap_tools_test PROPERTIES
             LABELS "unit;expected-fail"

@@ -418,7 +418,9 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
     const std::string outcome = res.ok ? "ok" : (res.refused ? "refused" : "error");
 
     BrokerInfraResult scrubbed = res;
-    scrubbed.text = redactor().redact(res.text);
+    // An AI's own command prints its files and diffs, which it edits by what it reads: text that only looks like a secret is
+    // left as it is there, as in v1.
+    scrubbed.text = tool_name == kProjectShell ? redactor().redact_known(res.text) : redactor().redact(res.text);
     if (tool_name == kProjectShell) {
         // A failed command's answer is its output, which is the AI's own: the record keeps how it ended.
         BrokerInfraResult ended = scrubbed;
