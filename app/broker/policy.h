@@ -256,9 +256,12 @@ struct SshCopyLocalTarget {
 // the root no component may be .git, .ssh, .gnupg, .aws, .kube, .nexus, vault, or .config/nova-bus or
 // .config/nova-secrets (compared without case); the root itself may lie under .nexus (an AI's work dir does). The check is advisory against a racing
 // caller: the copy reaches the file again from the root with confined_io.h, which follows no symlink.
+// `remote`: the path a copy_from fetches. A destination that is a folder (it ends in '/', or is there as one) then takes
+// the file under the remote file's own name, as in v1. A copy_from's folders that are not there yet are no refusal: the
+// check makes nothing, and confined_commit_copy_from makes them.
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
                                   SshCopyLocalTarget& out, std::string& why,
-                                  const SshCopyFence& fence = SshCopyFence{});
+                                  const SshCopyFence& fence = SshCopyFence{}, std::string_view remote = {});
 
 bool is_nova_bridge_tool_name(std::string_view tool_name);
 

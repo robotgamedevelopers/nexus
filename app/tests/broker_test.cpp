@@ -23,7 +23,9 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1990,6 +1992,39 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
             ::unlink(staged.c_str());
         }
 
+        // The folders on the way are made, never through a link; and a copy that fails half-way leaves the old file whole
+        // (#1714), with nothing beside it.
+        {
+            std::string why;
+            const std::string staged = base + "/staged-new", at = ws + "/kept";
+            write_file(staged, std::string(200000, 'n'));
+            CHECK(confined_commit_copy_from(staged, ws, "kept/deep/f.bin", why));
+            CHECK(read_file(at + "/deep/f.bin").size() == 200000);
+            CHECK(::symlink(outside.c_str(), (at + "/out").c_str()) == 0);
+            CHECK(!confined_commit_copy_from(staged, ws, "kept/out/made/f.bin", why));
+            CHECK(!exists(outside + "/made"));
+            write_file(at + "/deep/f.bin", "the old one\n");
+            CHECK(::chmod((at + "/deep/f.bin").c_str(), 0640) == 0);
+            struct rlimit was {};
+            CHECK(::getrlimit(RLIMIT_FSIZE, &was) == 0);
+            struct rlimit little = was;
+            little.rlim_cur = 100000;  // as a disk with too little room: the write fails part of the way
+            void (*const on_limit)(int) = ::signal(SIGXFSZ, SIG_IGN);
+            CHECK(::setrlimit(RLIMIT_FSIZE, &little) == 0);
+            CHECK(!confined_commit_copy_from(staged, ws, "kept/deep/f.bin", why));
+            CHECK(::setrlimit(RLIMIT_FSIZE, &was) == 0);
+            (void)::signal(SIGXFSZ, on_limit);
+            CHECK(read_file(at + "/deep/f.bin") == "the old one\n");
+            const auto files = [&] { return std::distance(fs::directory_iterator(at + "/deep"), fs::directory_iterator()); };
+            CHECK(files() == 1);
+            CHECK(confined_commit_copy_from(staged, ws, "kept/deep/f.bin", why) && files() == 1);
+            CHECK(read_file(at + "/deep/f.bin").size() == 200000);
+            struct stat st {};
+            CHECK(::stat((at + "/deep/f.bin").c_str(), &st) == 0 && (st.st_mode & 0777) == 0640);
+            fs::remove_all(at);
+            ::unlink(staged.c_str());
+        }
+
         // A symlink as the last name, a hard link to an outside file, a FIFO: all refused, nothing outside changes.
         {
             std::string why;
@@ -2278,6 +2313,32 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
             R"({"action":"copy_from","host":"vision","path":"sub/got.txt","remote":"/tmp/r"})"), is_err);
         CHECK(!is_err);
         CHECK(read_file(work + "/emma/sub/got.txt") == "remote-bytes\n");
+        // v1 target_folder: a folder that is there, or one named with a last '/', takes the file under its remote name,
+        // and the folders on the way are made.
+        const auto fetch = [&](const std::string& path, const std::string& remote) {
+            return extract_text(call_tool_json(srv, emma, 7, "nexus_ssh",
+                R"({"action":"copy_from","host":"vision","path":")" + path + R"(","remote":")" + remote + R"("})"), is_err);
+        };
+        (void)fetch("sub", "/tmp/build.log");
+        CHECK(!is_err && read_file(work + "/emma/sub/build.log") == "remote-bytes\n");
+        (void)fetch("logs/today/", "out/run.log");
+        CHECK(!is_err && read_file(work + "/emma/logs/today/run.log") == "remote-bytes\n");
+        (void)fetch(work + "/emma/a/b/c.txt", "/tmp/r");
+        CHECK(!is_err && read_file(work + "/emma/a/b/c.txt") == "remote-bytes\n");
+        const int fetched = runner.runs;
+        CHECK(fetch("sub/", "~/") == "The remote path names no file: give the file's name in path." && is_err);
+        // Refused before anything is fetched or made: outside the roots, through a file, through a link to nothing.
+        (void)fetch(work + "/nova/new/x.txt", "/tmp/r");
+        CHECK(is_err && !exists(work + "/nova/new"));
+        (void)fetch("mine.txt/x/y.txt", "/tmp/r");
+        CHECK(is_err);
+        CHECK(::symlink((work + "/nova/none").c_str(), (work + "/emma/loose").c_str()) == 0);
+        (void)fetch("loose/x.txt", "/tmp/r");
+        CHECK(is_err && !exists(work + "/nova/none"));
+        (void)fetch(".claude/x/y.json", "/tmp/r");
+        CHECK(is_err && !exists(work + "/emma/.claude"));
+        CHECK(runner.runs == fetched);
+        runner.runs = 1;
         (void)extract_text(call_tool_json(srv, emma, 2, "nexus_ssh",
             std::string(R"({"action":"copy_from","host":"vision","path":")") + work +
                 R"(/nova/planted.txt","remote":"/tmp/r"})"), is_err);

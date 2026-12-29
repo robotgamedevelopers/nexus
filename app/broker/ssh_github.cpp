@@ -1002,7 +1002,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)"));
         }
         if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), stage->target, why,
-                                          ssh_copy_fence_for(dir, caller))) {
+                                          ssh_copy_fence_for(dir, caller), action == "copy_from" ? remote : "")) {
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, why));
         }
         path = stage->target.resolved;

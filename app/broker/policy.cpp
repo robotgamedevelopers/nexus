@@ -578,11 +578,13 @@ SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext&
 }
 
 static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
-                                     SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence);
+                                     SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence,
+                                     std::string_view remote);
 
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
-                                  SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence) {
-    if (!find_ssh_copy_local_path(raw_path, is_copy_to, roots, out, why, fence)) return false;
+                                  SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence,
+                                  std::string_view remote) {
+    if (!find_ssh_copy_local_path(raw_path, is_copy_to, roots, out, why, fence, remote)) return false;
     const std::string at = ssh_copy_fence_canon(out.resolved);
     const std::string root = ssh_copy_fence_canon(out.root);
     for (const std::string& kept : fence.kept_out) {
@@ -598,7 +600,8 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
 }
 
 static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
-                                     SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence) {
+                                     SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence,
+                                     std::string_view remote) {
     why.clear();
     out = SshCopyLocalTarget{};
     // Only the roots that grant this copy's access take part: a read-only root is never a copy_from destination.
@@ -652,7 +655,22 @@ static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_t
         why = "SEC REFUSED: relative nexus_ssh copy path but the caller's own workspace root is unavailable";
         return false;
     }
-    const std::string candidate = (raw_path.front() == '/') ? raw_path : (first_root + "/" + raw_path);
+    std::string candidate = (raw_path.front() == '/') ? raw_path : (first_root + "/" + raw_path);
+    // v1 target_folder (broker_tools.py:684-705): a folder takes the file under the remote file's own name.
+    struct stat dir_st {};
+    if (!is_copy_to && !remote.empty() &&
+        (candidate.back() == '/' || (::stat(candidate.c_str(), &dir_st) == 0 && S_ISDIR(dir_st.st_mode)))) {
+        while (!remote.empty() && remote.back() == '/') remote.remove_suffix(1);
+        const std::size_t cut = remote.rfind('/');
+        const std::string_view name = cut == std::string_view::npos ? remote : remote.substr(cut + 1);
+        const bool plain = std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 0x20u && c != 0x7Fu; });
+        if (name.empty() || name == "." || name == ".." || name == "~" || !plain) {
+            why = "The remote path names no file: give the file's name in path.";
+            return false;
+        }
+        while (!candidate.empty() && candidate.back() == '/') candidate.pop_back();
+        candidate += "/" + std::string(name);
+    }
 
     std::string canon_target;
     if (is_copy_to) {
@@ -673,23 +691,35 @@ static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_t
             why = "SEC REFUSED: copy_from destination must name a file inside an allowed workspace";
             return false;
         }
-        const std::string parent = (slash == 0) ? "/" : candidate.substr(0, slash);
+        std::string parent = (slash == 0) ? "/" : candidate.substr(0, slash);
         const std::string fname = candidate.substr(slash + 1);
         if (fname.empty() || fname == "." || fname == ".." || fname == ".git") {
             why = "SEC REFUSED: invalid copy_from destination filename";
             return false;
         }
+        // The deepest folder on the way that is there; what is below it is made when the file is (v1 _deepest_folder,
+        // broker_tools.py:732-751). A name that is there and leads nowhere (a link to nothing) is not one to make.
         char pbuf[PATH_MAX];
-        if (::realpath(parent.c_str(), pbuf) == nullptr) {
-            why = "SEC REFUSED: copy_from destination parent directory does not exist";
-            return false;
+        std::string missing;
+        while (::realpath(parent.c_str(), pbuf) == nullptr) {
+            const bool gone = errno == ENOENT;
+            struct stat there {};
+            const std::size_t up = parent.rfind('/');
+            if (!gone || up == std::string::npos || up + 1 > parent.size() || ::lstat(parent.c_str(), &there) == 0) {
+                why = "SEC REFUSED: the folder of the copy_from destination cannot be made: something on its way is not a "
+                      "folder";
+                return false;
+            }
+            const std::string name = parent.substr(up + 1);
+            if (!name.empty() && name != ".") missing = "/" + name + missing;
+            parent = up == 0 ? "/" : parent.substr(0, up);
         }
         struct stat pst {};
         if (::stat(pbuf, &pst) != 0 || !S_ISDIR(pst.st_mode)) {
             why = "SEC REFUSED: copy_from destination parent is not a directory";
             return false;
         }
-        canon_target = std::string(pbuf) + "/" + fname;
+        canon_target = (std::string(pbuf) == "/" ? std::string() : std::string(pbuf)) + missing + "/" + fname;
     }
     return ssh_copy_place(canon_target, canon_roots, false, out, why);
 #else
