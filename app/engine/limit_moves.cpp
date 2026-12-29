@@ -119,7 +119,9 @@ bool UnifiedServerEngine::go_to_account(const std::string& sid, const drivers::S
                                                                           jl::json_escape(email) + ",\"label\":" + jl::json_escape(label));
     // Where the email ends, or the label starts, as choose_account marks it.
     const auto at = notice.rfind(!email.empty() ? email : label.empty() ? account : label);
-    drivers::DriverSessionManager::AccountChange change{*account_launch(was.ai_name, account), notice};
+    drivers::DriverSessionManager::AccountChange change;
+    change.next = *account_launch(was.ai_name, account);
+    change.notice = notice;
     change.email_end = at == std::string::npos ? 0 : at + email.size();
     change.after_limit = true;
     if (const auto moved = drivers_->set_account(sid, std::move(change), now_ms); !moved.is_ok()) {
