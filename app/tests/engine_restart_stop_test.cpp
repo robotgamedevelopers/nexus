@@ -2129,8 +2129,8 @@ bool says(const std::string& text, const char* words) {
 }
 
 // An AI with fleet admin restarts another whose turn does not answer (v1.0.80 tests/server/notes_test.cpp
-// stalledTurnShownAndRestarted): the person's stop, then its stop ended, so that the mail that waits, and the mail its
-// harness never took in, goes to a fresh driver, which reads first who restarted it.
+// stalledTurnShownAndRestarted): the person's stop, then its stop ended, so that the mail that waits goes to a fresh driver,
+// which reads first who restarted it. (What its harness never took in: app/drivers/tests/restart_test.cpp.)
 void test_an_admin_restarts_a_friend() {
     Box box("mend", false);
     if (!box.open_engine()) { CHECK(false); return; }
@@ -2143,9 +2143,7 @@ void test_an_admin_restarts_a_friend() {
     box.settle();
     const auto turn = drivers.session(a)->open_turn;
     CHECK(turn != 0);
-    CHECK(!mid_of(box.eng->handle_rpc("ivy", R"({"op":"bus.send","to":"wren","subject":"q","body":"MAIL-NEVER-TAKEN-IN"})")).empty());
-    box.settle();
-    CHECK(box.count_from(0, "MAIL-NEVER-TAKEN-IN") == 1);
+    CHECK(drivers.submit_prompt(a, "MAIL-THAT-WAITS", nullptr, true, box.clock.now_ms()).is_ok());
     CHECK(drivers.submit_prompt(a, "PERSONS-QUEUED", nullptr, false, box.clock.now_ms()).is_ok());
     std::string own, why;
     CHECK(box.eng->broker().ledger().declare("wren", "a job elsewhere", "", "", own, why));
@@ -2159,7 +2157,7 @@ void test_an_admin_restarts_a_friend() {
     const std::string answer = mend(box, "ivy", true, "restart", "wren");
     CHECK(says(answer, "Restarting wren as the person's stop does"));
     CHECK(says(answer, ("turn " + std::to_string(turn) + " stopped").c_str()));
-    CHECK(says(answer, "1 queued prompt(s) of the person's dropped"));
+    CHECK(says(answer, "1 queued prompt(s) of the person's dropped; 1 message(s) from other AIs kept for its fresh driver"));
     CHECK(says(answer, "Its stop ends with the restart"));
     CHECK(says(mend(box, "ivy", true, "restart", "wren"), "already asked for"));
     CHECK(drivers.driver_pid(a) == old);  // the next pass does it, never the call
@@ -2172,7 +2170,7 @@ void test_an_admin_restarts_a_friend() {
     CHECK(now->driver_alive && !now->stopped_by_person && !now->await_person && now->open_turn != 0);
     CHECK(drivers.driver_pid(a) != old);
     CHECK(box.count_from(from, "ivy restarted you (nexus_bus_status restart) at ") == 1);
-    CHECK(box.count_from(from, "MAIL-NEVER-TAKEN-IN") == 1);
+    CHECK(box.count_from(from, "MAIL-THAT-WAITS") == 1);
     CHECK(box.count_from(from, "PERSONS-QUEUED") == 0);
     CHECK(box.eng->broker().ledger().list("wren").empty());
 }
