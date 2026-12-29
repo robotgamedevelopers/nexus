@@ -59,6 +59,15 @@ ProcessPeer::~ProcessPeer() {
     end_all();
 }
 
+namespace {
+bool gone(platform::Process& process) {
+    if (!process.running()) return true;
+    bool done = false;
+    platform::ExitStatus status{};
+    return !process.poll(done, status).ok() || done;
+}
+}  // namespace
+
 // Core's own ordinary end (boot/ordered_stop.h).
 void ProcessPeer::end_all() {
     struct Ending { Side* server; Side* window; boot::OrderedStop stop; boot::LoginSaveNotice notice{}; };
@@ -70,16 +79,10 @@ void ProcessPeer::end_all() {
         }
         ending.push_back({&kv.second.sides[0], &kv.second.sides[1], boot::OrderedStop(clock_.now_ms())});
     }
-    const auto gone = [](Side& side) {
-        if (!side.proc.running()) return true;
-        bool done = false;
-        platform::ExitStatus status{};
-        return !side.proc.poll(done, status).ok() || done;
-    };
     for (bool waiting = !ending.empty(); waiting;) {
         waiting = false;
         for (Ending& each : ending) {
-            const bool server = gone(*each.server), window = gone(*each.window);
+            const bool server = gone(each.server->proc), window = gone(each.window->proc);
             const auto saving = each.notice.read(each.server->said);
             const auto kill = each.stop.due(clock_.now_ms(), server, window, saving);
             if (kill.server) {
@@ -406,8 +409,26 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
     }
 }
 
+// The server of a pair that is stopped may be well, and in the middle of a login's renewal: the provider has taken the old
+// one, and the new one is not on the disk yet. It is asked to end, and says at once whether that is so. Core's loop waits
+// here meanwhile: another server cannot open the store before this one has ended.
+void ProcessPeer::let_login_be_saved(Side& server) {
+    if (!server.ready || server.ended || server.handed_over || !server.session || !server.proc.running()) return;
+    server.session.reset();
+    server.conn.reset();    // the ask
+    const boot::OrderedStop stop(clock_.now_ms());
+    boot::LoginSaveNotice notice;
+    while (!gone(server.proc)) {
+        const auto saving = notice.read(server.said);
+        if (stop.cut_after_failure(clock_.now_ms(), notice.heard(), saving)) return;
+        clock_.sleep_ms(5);
+    }
+}
+
 void ProcessPeer::stop(Pair& p) {
-    for (Side& side : p.sides) {
+    for (int r : {1, 0}) {      // the window first: nobody waits for it
+        Side& side = p.sides[r];
+        if (r == 0) let_login_be_saved(side);
         side.session.reset();
         side.conn.reset();
         side.said.reset();

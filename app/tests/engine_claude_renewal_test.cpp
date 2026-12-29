@@ -712,7 +712,7 @@ void a_stop_tells_the_parent_only_after_commit() {
         const auto jobs = r.eng->shared_async_jobs();
         if (!committed) {
             r.eng->stop(saving);
-            CHECK(notices.empty() && !jobs->run_next_manual_work());
+            CHECK((notices == std::vector<std::uint64_t>{0}) && !jobs->run_next_manual_work());
             CHECK(r.wire->provider.requests == 0 && r.grant() == 1);
             continue;
         }

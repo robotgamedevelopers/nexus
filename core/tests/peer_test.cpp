@@ -4,6 +4,8 @@
 //            heartbeats are answered, and it has all of it
 //   unread   the server sends more than core will ever hold to a window that reads nothing: core's loop goes on, and it
 //            is the window that is given up
+//   saves, nothing, silent    the window ends, and core stops the pair while the server is well: one that says it saves a
+//            login ends by itself, with it saved; one that says it saves nothing, or says nothing, is killed
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -12,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "boot/login_save_notice.h"
 #include "check.h"
 #include "supervisor/peer.h"
 
@@ -44,6 +47,20 @@ int application(const std::string& name, const std::string& root, const std::str
     ready.kind = interface::MessageKind::ready;
     ready.ready = {hello.side, "ready"};
     if (!session.send(conn, ready).ok()) return 1;
+    if (what == "saves" || what == "nothing" || what == "silent") {
+        if (!server) return 0;
+        for (;;) {
+            interface::Message m;
+            bool there = false;
+            if (!session.poll_recv(conn, m, there).ok()) break;     // asked to end
+            if (!there) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const platform::Handle status(platform::standard_handle(1));
+        if (what != "silent") boot::LoginSaveNotice::send(status, what == "saves" ? 20000 : 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(what == "saves" ? 2500 : 20000));
+        std::ofstream(root + "/saved") << "new login";
+        std::_Exit(0);
+    }
     const bool sends = server == (what == "unread");
     int sent = 0, got = 0;
     std::uint64_t round = 0;
@@ -117,11 +134,41 @@ void run(const std::string& what) {
     CHECK_OK(peer.stop_pair(1));
 }
 
+void a_window_fails(const std::string& what) {
+    std::printf("-- %s\n", what.c_str());
+    const auto root = std::filesystem::absolute("peer_test_root");
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    window::Presenter presenter;
+    supervisor::ProcessPeer peer(root.string(), presenter, boot::system_clock(), 100);
+    CHECK_OK(peer.start_pair(1, what, "", {}));
+    bool ready = false, lost = false;
+    for (const auto began = Clock::now(); !(ready && lost) && ms_since(began) < 20000;) {
+        std::vector<supervisor::AppEvent> events;
+        peer.poll_events(events);
+        for (const auto& e : events) {
+            const bool server = e.role == supervisor::AppRole::server;
+            ready |= server && e.kind == supervisor::AppEvent::Kind::ready;
+            lost |= !server && e.kind == supervisor::AppEvent::Kind::exited;
+            CHECK(!(server && e.kind == supervisor::AppEvent::Kind::exited));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(ready && lost);
+    const auto asked = Clock::now();
+    CHECK_OK(peer.stop_pair(1));
+    const auto took = ms_since(asked);
+    std::printf("   stopped in %lld ms\n", static_cast<long long>(took));
+    CHECK(std::filesystem::exists(root / "saved") == (what == "saves"));
+    CHECK(took < 15000);        // neither the 20 s it was told of, nor those the others would have taken
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc >= 5 && std::string(argv[1]) == "app") return application(argv[2], argv[3], argv[4]);
     run("flood");
     run("unread");
+    for (const char* what : {"saves", "nothing", "silent"}) a_window_fails(what);
     return check::finish("peer_test");
 }
