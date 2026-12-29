@@ -10,6 +10,8 @@
 #include "app/window/draft_edit.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
+#include "app/broker/json.h"
+#include "app/broker/project_shell.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/drivers/grok_batch.h"
@@ -1647,6 +1649,15 @@ public:
         {
             std::lock_guard<std::mutex> lock(mu_);
             out = redactor_.scrub(input);
+        }
+        broker::strip_control_and_bidi(out);
+        return out;
+    }
+    std::string redact_known(std::string_view input) const override {
+        std::string out;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            out = redactor_.scrub_known(input);
         }
         broker::strip_control_and_bidi(out);
         return out;
@@ -5936,6 +5947,21 @@ std::string attach_starlark_error(std::string reply, const std::string& err) {
 
 }  // namespace
 
+namespace {
+
+// Whether an AI asks for its own shell: what comes back is its files and diffs, which it edits by what it reads, so only what
+// the vault names is taken out of it (broker/mcp_server.cpp make_tool_response).
+bool asks_for_its_shell(std::string_view request_json) {
+    if (request_json.find(broker::kProjectShell) == std::string_view::npos) return false;
+    broker::JsonValue request;
+    std::string why, method, name;
+    if (!broker::parse_json(request_json, request, why, false, 1u << 26) || !request.get_string("method", method)) return false;
+    const broker::JsonValue* params = request.find("params");
+    return method == "tools/call" && params != nullptr && params->get_string("name", name) && name == broker::kProjectShell;
+}
+
+}  // namespace
+
 std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, std::string_view request_json) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
@@ -5970,12 +5996,15 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     }
     const AsyncConnectionTag resolved =
         (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
+    const auto scrubbed = [this, own = asks_for_its_shell(request_json)](const std::string& text) {
+        return own ? shared_redactor_->scrub_known(text) : shared_redactor_->scrub(text);
+    };
     broker::McpServer::Reply wrapped;
     if (on_reply) {
-        wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
+        wrapped = [this, scrubbed, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;
             if (shared_redactor_ && !late.empty()) {
-                late = shared_redactor_->scrub(late);
+                late = scrubbed(late);
             }
             user_reply(std::move(late));
         };
@@ -5986,7 +6015,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     if (!reply.empty()) {
         reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
-            reply = shared_redactor_->scrub(reply);
+            reply = scrubbed(reply);
         }
     }
     return reply;

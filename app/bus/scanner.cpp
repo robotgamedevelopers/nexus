@@ -1,5 +1,6 @@
 #include "scanner_detail.h"
 #include "traits.h"
+#include "common/structural_scan.h"
 
 #include <algorithm>
 #include <array>
@@ -73,15 +74,27 @@ bool is_bearer_char(char c) {
            c == '.' || c == '_' || c == '-' || c == '+' || c == '/' || c == '=';
 }
 
-bool looks_high_entropy_token(std::string_view tok) {
-    if (tok.size() < 16) return false;
-    bool has_digit = false, has_upper = false, has_lower = false;
-    for (char c : tok) {
-        if (c >= '0' && c <= '9') has_digit = true;
-        else if (c >= 'A' && c <= 'Z') has_upper = true;
-        else if (c >= 'a' && c <= 'z') has_lower = true;
+// Whether what a field named like a secret is set to is one, or a name, a call or a path that code sets it to, or a word.
+bool looks_like_secret_value(std::string_view val) {
+    while (!val.empty() && (val.front() == '=' || val.front() == '!')) val.remove_prefix(1);
+    if (val.size() < 12) return false;
+    constexpr std::string_view kCode = "()[]{}<>$`|\\&*";
+    const bool code = val.find_first_of(kCode) != std::string_view::npos || val.find("::") != std::string_view::npos ||
+                      val.find("//") != std::string_view::npos || val.find("->") != std::string_view::npos;
+    if (code) {     // a credential written out inside it is still one
+        std::size_t from = 0;
+        for (std::size_t i = 0; i <= val.size(); ++i) {
+            if (i < val.size() && is_bearer_char(val[i])) continue;
+            if (structural_scan::looks_like_credential(val.substr(from, i - from))) return true;
+            from = i + 1;
+        }
+        return false;
     }
-    return (has_digit && (has_upper || has_lower)) || (has_upper && has_lower);
+    if (structural_scan::looks_like_credential(val, 12)) return true;
+    // A password a person made: letters, digits and a sign no name has.
+    const auto has = [&](auto pred) { return std::any_of(val.begin(), val.end(), pred); };
+    return val.find_first_of("!@#%^?") != std::string_view::npos && has([](char c) { return c >= '0' && c <= '9'; }) &&
+           has([](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); });
 }
 
 void scan_pem_keys(std::string_view text, std::vector<ScanFinding>& out) {
@@ -143,7 +156,7 @@ void scan_bearer_and_kv(std::string_view text, std::vector<ScanFinding>& out) {
         while (tstart < text.size() && text[tstart] == ' ') ++tstart;
         std::size_t tend = tstart;
         while (tend < text.size() && is_bearer_char(text[tend])) ++tend;
-        if (tend > tstart && looks_high_entropy_token(text.substr(tstart, tend - tstart))) {
+        if (tend > tstart && structural_scan::looks_like_credential(text.substr(tstart, tend - tstart))) {
             out.push_back(ScanFinding{"bearer_token", tstart, tend - tstart});
         }
         pos = std::max(hit + 7, tend);
@@ -187,7 +200,7 @@ void scan_bearer_and_kv(std::string_view text, std::vector<ScanFinding>& out) {
                 ++vend;
             }
             const auto val = text.substr(p, vend - p);
-            if (val.size() >= 12 && val.rfind("[REDACTED", 0) != 0 && val != "<redacted>") {
+            if (looks_like_secret_value(val) && val.rfind("[REDACTED", 0) != 0 && val != "<redacted>") {
                 out.push_back(ScanFinding{rule, p, vend - p});
             }
             fpos = std::max(hit + key_sv.size(), vend);
