@@ -425,7 +425,7 @@ int held_replay_case(bool resume) {
     return 0;
 }
 
-int bus_owned_held_replay_case() {
+int bus_owned_held_replay_case(bool split) {
     bool refuse = true;
     unsigned start_checks = 0;
     World w;
@@ -435,10 +435,11 @@ int bus_owned_held_replay_case() {
     };
     if (!w.first_open()) return fail("cannot open fixture");
     w.settle();
-    constexpr auto mail = "BUS-OWNED-REPLAY-A";
+    const std::string mail = split ? "LARGE-REPLAY-A " + std::string(600 * 1024, 'a') : "BUS-OWNED-REPLAY-A";
+    const std::string steer = split ? "LARGE-STEER " + std::string(600 * 1024, 'b') : "";
     constexpr auto person = "PERSON-RESUMES-REFUSED-START";
     constexpr auto fresh = "NEW-RETRY-B";
-    const auto send = [&](const char* text) {
+    const auto send = [&](const std::string& text) {
         bus::SendRequest req;
         req.from_session = w.from;
         req.to = "wren";
@@ -452,6 +453,16 @@ int bus_owned_held_replay_case() {
     const auto turn = w.mgr->session(w.sid)->open_turn;
     if (turn == 0 || w.prompts.size() != 1 || w.prompts.front().find(mail) == std::string::npos)
         return fail("opener was not written");
+    std::string steer_id;
+    if (split) {
+        const auto receipt = send(steer);
+        if (!receipt.status.ok) return fail("large steer refused");
+        steer_id = receipt.message_id;
+        w.settle();
+        if (w.prompts.size() != 2 || w.prompts.back().find(steer) == std::string::npos ||
+            w.mgr->session(w.sid)->turn_gives.size() != 2) return fail("expected two separate deliveries");
+    }
+    const auto written = w.prompts.size();
     if (!w.bus->stop_by_person("wren").ok || !w.mgr->blank_slate(w.sid).is_ok() ||
         w.mgr->session(w.sid)->open_turn != turn || !w.restart(false))
         return fail("cannot cut the turn before its stop is answered");
@@ -470,23 +481,49 @@ int bus_owned_held_replay_case() {
     });
     if (!w.mgr->submit_prompt(w.sid, person, nullptr, false, w.clock.now_ms()).is_ok())
         return fail("could not accept the prompt that lifts stop");
+    const auto before = start_checks;
+    const auto spawns = w.host.spawned_specs().size();
     const auto& queue = w.mgr->session(w.sid)->queue;
     if (!w.mgr->start_is_refused(w.sid) || queue.size() != 1 || queue.front().text != person ||
         !queue.front().resumes_stopped_session || !w.bus->prompted_by_person("wren").ok)
         return fail("expected only the stop-lifting prompt to be queued after refusal");
+    // Startup already ran while stopped. Only ordinary dispatch can stage these
+    // claims now. Neither the oversized refusal nor the retry may start a driver.
+    const auto first = w.bus->dispatch_session(w.to);
+    if (!first.status.ok || first.delivered_messages != 1 || queue.size() != 2 ||
+        queue[0].text != person || queue[1].text.find(mail) == std::string::npos)
+        return fail("expected just the oldest replay behind the person");
+    if (split) {
+        const auto second = w.bus->dispatch_session(w.to);
+        if (!second.status.ok || second.delivered_messages != 1 || queue.size() != 3 ||
+            queue[2].text.find(steer) == std::string::npos || queue[2].give == queue[1].give ||
+            queue[1].replay_order != queue[2].replay_order) return fail("missing distinct second replay");
+    }
+    const auto staged = w.bus->snapshot();
+    const auto claimed = [&](const std::string& id, std::size_t i) {
+        return std::any_of(staged.messages.begin(), staged.messages.end(), [&](const auto& m) {
+            return m.id == id && m.stage == bus::MessageStage::Delivered && m.given_again &&
+                   m.attempt != 0 && m.attempt == queue[i].give && queue[i].replay_order == replay->replay_order;
+        });
+    };
+    if (!claimed(a.message_id, 1) || (split && !claimed(steer_id, 2)))
+        return fail("queue and bus disagree about replay ownership");
     w.settle();
-    const auto before = start_checks;
-    const auto spawns = w.host.spawned_specs().size();
+    if (before == 0 || start_checks != before || w.host.spawned_specs().size() != spawns ||
+        w.prompts.size() != written || !w.mgr->start_is_refused(w.sid))
+        return fail("staging spent a start during refusal");
     refuse = false;
     w.settle();
-    if (start_checks != before || w.prompts.size() != 1 || !w.mgr->start_is_refused(w.sid))
+    if (start_checks != before || w.host.spawned_specs().size() != spawns ||
+        w.prompts.size() != written || !w.mgr->start_is_refused(w.sid))
         return fail("old replay retried the refused start without fresh mail");
-    if (!send(fresh).status.ok) return fail("fresh mail refused");
+    const auto last = send(fresh);
+    if (!last.status.ok) return fail("fresh mail refused");
     w.settle();
     if (w.host.spawned_specs().size() != spawns + 1 || w.mgr->start_is_refused(w.sid))
         return fail("fresh mail did not retry the refused start once");
 
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         proto::Done done;
         done.turn = w.mgr->session(w.sid)->open_turn;
         if (!done.turn) break;
@@ -494,15 +531,29 @@ int bus_owned_held_replay_case() {
         w.host.enqueue_stdout_all(proto::encode_driver_message(done));
         w.settle();
     }
+    if (w.prompts.size() != written * 2 + 2 || w.host.spawned_specs().size() != spawns + 1)
+        return fail("unexpected extra start, wake or write");
+    const auto marked = [&](std::size_t i, const std::string& id, const std::string& body) {
+        const auto& line = w.prompts[i];
+        const auto header = line.find("(id " + id + ")");
+        const auto at = line.find(body);
+        const auto notice = line.find("this message is given to you again");
+        return header < at && at < notice && notice != std::string::npos && at == line.rfind(body);
+    };
+    if (w.prompts[written].find(person) == std::string::npos ||
+        !marked(written + 1, a.message_id, mail) || (split && !marked(written + 2, steer_id, steer)) ||
+        w.prompts.back().find("(id " + last.message_id + ")") == std::string::npos ||
+        w.prompts.back().find(fresh) == std::string::npos)
+        return fail("expected stop-lifting prompt, ordered warned replays, then fresh mail");
     std::string writes;
-    for (std::size_t i = 1; i < w.prompts.size(); ++i) writes += w.prompts[i] + "\n";
-    const auto p = writes.find(person);
-    const auto again = writes.find(mail);
-    const auto b = writes.find(fresh);
-    if (b == std::string::npos || p >= again || again >= b || writes.rfind(person) != p ||
-        writes.rfind(mail) != again || writes.rfind(fresh) != b ||
-        writes.find(a.message_id, p) >= b || writes.find("this message is given to you again", again) >= b)
-        return fail("expected one stop-lifting prompt, one warned replay, then one fresh message");
+    for (std::size_t i = written; i < w.prompts.size(); ++i) writes += w.prompts[i] + "\n";
+    for (const auto& token : {std::string(person), mail, std::string(fresh)})
+        if (writes.find(token) != writes.rfind(token)) return fail("repeated words after release");
+    if ((split && writes.find(steer) != writes.rfind(steer)) ||
+        writes.find("The session was interrupted. Please continue") != std::string::npos ||
+        w.prompts[written].find("this message is given to you again") != std::string::npos ||
+        w.prompts.back().find("this message is given to you again") != std::string::npos)
+        return fail("unexpected wake, duplicate steer or misplaced replay notice");
     return 0;
 }
 
@@ -515,7 +566,9 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
         return held_replay_case(false) || held_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--bus-owned-held-replay") == 0)
-        return bus_owned_held_replay_case();
+        return bus_owned_held_replay_case(false);
+    if (argc == 2 && std::strcmp(argv[1], "--refused-large-replay") == 0)
+        return bus_owned_held_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--order") == 0) {
         bool ok = true;
         for (bool held : {false, true}) {
