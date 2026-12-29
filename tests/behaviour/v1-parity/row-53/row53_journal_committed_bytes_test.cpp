@@ -104,6 +104,25 @@ bool read_cases(const char* path, std::vector<Case>& out) {
         SETUP(f.size() == 9, "fixture line has " + std::to_string(f.size()) + " fields, want 9: " + line);
         out.push_back(Case{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]});
     }
+    // v2's kept differences, beside the cases (overrides.tsv, each with its reason): what is wanted in place of v1's.
+    std::string other = path;
+    other.replace(other.rfind("cases.tsv"), 9, "overrides.tsv");
+    std::ifstream kept(other);
+    std::getline(kept, line);   // the header
+    while (std::getline(kept, line)) {
+        if (line.empty()) continue;
+        const auto f = split(line, '\t');
+        SETUP(f.size() == 5 && !f[4].empty(), "an override has five fields, the last its reason: " + line);
+        bool found = false;
+        for (Case& c : out) {
+            if (c.name != f[0]) continue;
+            c.expect = f[1];
+            c.files_after = f[2];
+            c.retry = f[3];
+            found = true;
+        }
+        SETUP(found, "an override of no case: " + line);
+    }
     return !out.empty();
 }
 
@@ -257,6 +276,13 @@ std::vector<std::string> run(const Case& c) {
         if (!(snapshot_after == damaged_snapshot)) {
             fails.push_back("the snapshot changed (v1 leaves state.json as it was)");
         }
+    } else if (c.files_after == "noted") {
+        std::vector<std::string> names;
+        bool noted = false;
+        if (fs.list(kDir, names).is_ok()) {
+            for (const auto& n : names) noted = noted || n.rfind("aside-note-", 0) == 0;
+        }
+        if (!noted) fails.push_back("what was lost is not noted");
     } else if (c.files_after == "log-present") {
         if (!log_after.present) {
             fails.push_back("no journal after the write");

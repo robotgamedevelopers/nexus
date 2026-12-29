@@ -73,6 +73,12 @@ int main() {
     // Claude is given its account's own token at each start.
     starts(r, tab(H::Claude, "moon"), __LINE__);
     starts(r, tab(H::Claude, "sun"), __LINE__);
+    auto unconfirmed = r;
+    const auto key = engine::home_key(H::Codex, "ivy");
+    unconfirmed.home_account.erase(key);
+    unconfirmed.unconfirmed_homes.insert(key);
+    refuses(unconfirmed, tab(H::Codex, "spare"), "whose account could not be confirmed", __LINE__);
+    starts(unconfirmed, tab(H::Claude, "moon"), __LINE__);
     CHECK(engine::login_in_home(H::Grok) && engine::login_in_home(H::Antigravity) && engine::login_in_home(H::Muse));
     CHECK(!engine::login_in_home(H::Claude) && !engine::login_in_home(H::Mock));
 
@@ -88,6 +94,13 @@ int main() {
     auto stranger = tab(H::Codex, "");
     stranger.ai_name = "nobody";
     starts(r, stranger, __LINE__);  // not the roster's to judge
+    // A roster with something set aside: who is not in it is not known, and nothing is started on what was.
+    auto incomplete = r;
+    incomplete.incomplete = true;
+    refuses(incomplete, stranger, "what ais.json says of nobody cannot be used", __LINE__);
+    refuses(incomplete, tab(H::Codex, "sub", "no-more"), "instance no-more, which ais.json does not name", __LINE__);
+    starts(incomplete, tab(H::Codex, "sub", "barn"), __LINE__);
+    starts(incomplete, tab(H::Codex, "sub"), __LINE__);
     starts(r, tab(H::Mock, ""), __LINE__);
 
     std::printf("app_engine_tab_start_unit_test: %d checks, %d failed\n", g_checks, g_fails);

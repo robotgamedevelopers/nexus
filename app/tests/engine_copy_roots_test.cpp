@@ -115,6 +115,25 @@ void test_engine_copy_roots_wiring() {
     CHECK(!reads(work + "/rowan/theirs.txt", dir, emma));
     CHECK(!writes(work + "/rowan/planted.txt", dir, emma));
     CHECK(!reads(work + "/emma/mine.txt", dir, rowan));
+    // The AI's own temporary directory, both ways, and no other AI's.
+    fs::create_directories(canon(state_dir) + "/tmp/emma");
+    fs::create_directories(canon(state_dir) + "/tmp/rowan");
+    write_file(canon(state_dir) + "/tmp/emma/note.txt", "emma\n");
+    write_file(canon(state_dir) + "/tmp/rowan/note.txt", "rowan\n");
+    CHECK(reads(canon(state_dir) + "/tmp/emma/note.txt", dir, emma));
+    CHECK(writes(canon(state_dir) + "/tmp/emma/new.txt", dir, emma));
+    CHECK(!reads(canon(state_dir) + "/tmp/rowan/note.txt", dir, emma));
+    // What the session's wall keeps out, inside the AI's own directory too; and what a harness reads as its settings.
+    {
+        broker::BrokerDirectory kept = dir;
+        fs::create_directories(work + "/emma/kept");
+        write_file(work + "/emma/kept/secret.txt", "kept\n");
+        CHECK(reads(work + "/emma/kept/secret.txt", kept, emma));
+        kept.resolve_ai_kept_out = [&](const broker::CallerContext&) { return std::vector<std::string>{work + "/emma/kept"}; };
+        CHECK(!reads(work + "/emma/kept/secret.txt", kept, emma) && !writes(work + "/emma/kept/new.txt", kept, emma));
+        CHECK(reads(work + "/emma/mine.txt", kept, emma) && dir.resolve_ai_kept_out != nullptr);
+        CHECK(!writes(work + "/emma/.mcp.json", dir, emma));
+    }
     // The engine feeds no shared roots: the repo is no root at all.
     CHECK(dir.allowed_workspace_roots.empty());
     CHECK(!reads(repo_root + "/src/main.cpp", dir, emma));

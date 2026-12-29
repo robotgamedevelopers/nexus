@@ -153,7 +153,7 @@ void run_suite() {
     run(open, 2);
     CHECK(eng.async_jobs().run_next_manual_work());
     CHECK(eng.drain_async_completions() == 1);
-    CHECK(replies.size() == 1 && replies[0].find("login key (bo-pq) could not be read") != std::string::npos);
+    CHECK(replies.size() == 1 && replies[0].find("nexus-ai-login/bo-pq) could not be read") != std::string::npos);
     CHECK(backend->calls == 0);
     write_file(base / "home" / ".ssh" / "nexus-ai-login" / "bo-pq", "fixture-login-key-of-bo\n");
     write_file(base / "home" / ".ssh" / "nova-fleet.known_hosts", "bench1 ssh-ed25519 AAAAfixture\n");

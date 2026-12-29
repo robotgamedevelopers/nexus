@@ -133,7 +133,8 @@ struct DriverHolds {
     std::string account = {};
     bool out_of_credits = false;  // until a reset time, or a provider's stated wait, still ahead
     std::uint64_t until_s = 0;    // when that ends, in seconds (0: not known)
-    // Sessions nexus has stopped starting after their failed starts (peer_start.h). It holds no message; a change of it
+    // Sessions nexus has stopped starting after their failed starts (peer_start.h), and tabs that are signed out or out of
+    // credits while another tab of the AI is not (driver_holds_feed.h). It holds no message; a change of it
     // is a change of what the bus waits for, so what waits is tried again (BusEngine::set_driver_holds).
     std::uint32_t starts_held = 0;
     bool operator==(const DriverHolds& o) const {
@@ -226,10 +227,16 @@ struct BusMessage {
     bool own_moved = false;
     bool stuck_told = false;
     bool unknown_told_to_ai = false;
+    // An earlier cut turn may have reached the recipient. Keep this even after acceptance because the new
+    // turn can hold the replay unwritten until another restart.
+    bool given_again = false;
+    std::uint64_t replay_order = 0;
+    std::uint64_t replay_position = 0;
     bool operator==(const BusMessage& o) const {
         return seq == o.seq && id == o.id && stage == o.stage && to_session == o.to_session &&
                attempt == o.attempt && turn == o.turn && vendor_turn == o.vendor_turn &&
-               hold_reason == o.hold_reason && wake_error == o.wake_error;
+               hold_reason == o.hold_reason && wake_error == o.wake_error && given_again == o.given_again &&
+               replay_order == o.replay_order && replay_position == o.replay_position;
     }
 };
 

@@ -19,6 +19,7 @@
 #include "app/migration/importer_gate.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
+#include "app/tests/claude_token_fixture.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -102,6 +103,9 @@ done
     }
     check(::chmod(child.c_str(), 0700) == 0, "the driver program is made");
 
+    // Its accounts are signed in: a message for an AI whose account is signed out is held (the sign-in itself is
+    // engine_sign_in_test's).
+    nexus::app::test::store_claude_fixture_tokens(fs::path(to) / "nexus-config");
     nexus::app::bus::ManualClock clock(t0 + 90'000);  // no real time: the clock is an argument
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = to;
@@ -133,6 +137,7 @@ done
 
         // No released timer before its time.
         (void)eng.tick_bus();
+        (void)eng.tick_bus();  // the first look settles what the old drivers had, the second starts what is owed
         bool timer = false;
         for (const auto& m : eng.bus().snapshot().messages) timer = timer || m.from_timer;
         check(!timer, "no timer fires before its time");
@@ -145,7 +150,7 @@ done
             dc.project_dir = base;
             check(eng.drivers().create_or_update_session(dc).is_ok(), "alder's session takes the driver program");
             const auto started = eng.drivers().admin_start("1", true, clock.now_ms());
-            check(started.is_ok(), "alder's driver starts: " + started.message());
+            check(started.is_ok() && !alder->sign_in_held, "alder's driver starts: " + started.message());
             const std::uint64_t first = alder->open_turn;
             check(first != 0 && items_with(*alder, "And the gate?") == 1,
                   "the person's queued prompt opens its turn with its entry");

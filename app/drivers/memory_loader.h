@@ -69,9 +69,10 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
                             const std::vector<std::string>& keep_out, std::string& content_out,
                             std::size_t max_bytes = kMaxMemoryMdBytes);
 
-// Composes final AI startup context with harness-specific tool & bus instructions + MEMORY.md section.
+// Composes final AI startup context with harness-specific tool & bus instructions + MEMORY.md section. A Grok AI is told of
+// nexus_child_batch only with `child_batches`: when its endpoint serves the tool.
 std::string compose_startup_context(Harness harness, std::string_view committed_prompt,
                                     std::string_view memory_markdown, std::string_view project_dir,
-                                    bool include_project_tools, bool native_bus_sender);
+                                    bool include_project_tools, bool native_bus_sender, bool child_batches);
 
 } // namespace nexus::app::drivers

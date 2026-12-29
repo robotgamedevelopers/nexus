@@ -658,19 +658,15 @@ void every_tab_is_settled() {
     const auto changed = eng.drivers().create_or_update_session(moved);
     CHECK(!changed.is_ok() && !eng.drivers().session(second)->driver_alive);
     CHECK(host2.launches.size() == 1);
+    moved.account = "codex-sub";
+    CHECK(eng.drivers().create_or_update_session(moved).is_ok());
     eng.close();
 
-    // The account the home was for is cx1's no more: the home goes aside whole, and cx1's tabs start on the other.
     const fs::path home = s.state / "harness" / "codex" / "cx1";
+    const fs::path aside = home.parent_path() / ".aside-cx1-codex-sub";
     fs::create_directories(home / ".codex", ec);
     write_file(home / ".codex" / "auth.json", "MADE-UP-LOGIN");
-    const fs::path ais = s.state / "nexus-config/ais.json";
-    std::string text = read_file(ais);
-    const std::string both = R"("accounts":["codex-sub","codex-spare"])";
-    CHECK(text.find(both) != std::string::npos);
-    text.replace(text.find(both), both.size(), R"("accounts":["codex-spare"])");
-    write_file(ais, text);
-    // One tab has talked: its conversation is in the home that goes aside, so its next start must not ask for it.
+    // One tab has talked: its conversation belongs to the login kept in this home.
     {
         auto files = nexus::app::store::make_os_fs();
         std::unique_ptr<nexus::app::store::Store> st;
@@ -687,10 +683,49 @@ void every_tab_is_settled() {
                           nexus::app::store::SchemaVersion{1, 1, 1});
         }).is_ok());
     }
+
+    // A malformed account is missing from the partial roster. The other account survives, but cannot use its login.
+    const fs::path accounts = s.state / "nexus-config/accounts.json";
+    const std::string good_accounts = read_file(accounts);
+    std::string broken_accounts = good_accounts;
+    const std::string codex = R"("name":"codex-sub","provider":"codex")";
+    const auto at = broken_accounts.find(codex);
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    broken_accounts.replace(at, codex.size(), R"("name":"codex-sub","provider":false)");
+    write_file(accounts, broken_accounts);
+    {
+        RecordingHost partial_host;
+        engine::UnifiedServerEngine partial(config_for(s, clock, &partial_host, config.wall_exec_bin));
+        const auto opened_partial = partial.open();
+        CHECK(opened_partial.ok());
+        if (!opened_partial.ok()) return;
+        CHECK(read_file(home / ".codex" / "auth.json") == "MADE-UP-LOGIN");
+        CHECK(!fs::exists(aside));
+        const auto bound = partial.store().get("roster", "home:codex/cx1");
+        CHECK(bound && std::string(bound->value.begin(), bound->value.end()) == "codex-sub");
+        const auto* kept_tab = partial.drivers().session(second);
+        CHECK(kept_tab && kept_tab->config.account == "codex-sub");
+        CHECK(kept_tab && kept_tab->vendor_session_id == "made-up-thread");
+        const auto refused = partial.drivers().start_driver(main_tab);
+        CHECK(!refused.is_ok());
+        CHECK(refused.message().find("cx1's codex login is the account codex-sub's") != std::string::npos);
+        CHECK(partial_host.launches.empty());
+        partial.close();
+    }
+
+    // A complete roster explicitly unlinks the account. The home goes aside and the old conversation is detached.
+    write_file(accounts, good_accounts);
+    const fs::path ais = s.state / "nexus-config/ais.json";
+    std::string text = read_file(ais);
+    const std::string both = R"("accounts":["codex-sub","codex-spare"])";
+    CHECK(text.find(both) != std::string::npos);
+    text.replace(text.find(both), both.size(), R"("accounts":["codex-spare"])");
+    write_file(ais, text);
     RecordingHost host3;
     engine::UnifiedServerEngine later(config_for(s, clock, &host3, config.wall_exec_bin));
     CHECK(later.open().ok());
-    CHECK(read_file(s.state / "harness" / "codex" / ".aside-cx1-codex-sub" / ".codex" / "auth.json") == "MADE-UP-LOGIN");
+    CHECK(read_file(aside / ".codex" / "auth.json") == "MADE-UP-LOGIN");
     CHECK(!fs::exists(home / ".codex" / "auth.json") && fs::is_directory(home));
     CHECK(later.drivers().session(second)->vendor_session_id.empty());
     for (const std::string& id : {main_tab, second, other_account}) {

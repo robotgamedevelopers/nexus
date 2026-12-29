@@ -111,6 +111,8 @@ public:
     int calls = 0;
     WalledPreparedSpawn last;
     std::map<std::string, std::string> last_secrets;
+    std::string hosts_seen, config_seen;  // gh's own files as it would read them
+    unsigned hosts_mode = 0;
     std::uint64_t last_deadline_ms = 0;
     std::string staged_name;           // the staged copy_to file: its name and mode
     unsigned staged_mode = 0;
@@ -130,6 +132,16 @@ public:
         for (const auto& [k, v] : secrets) last_secrets[k] = std::string(v.view_utf8());
         staged_seen.clear();
         key_seen.clear();
+        const auto whole = [&prepared](const char* name) {
+            std::ifstream in(prepared.scratch_dir + "/" + name, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        hosts_seen = whole("hosts.yml");
+        config_seen = whole("config.yml");
+#if !defined(_WIN32)
+        struct stat hosts {};
+        hosts_mode = ::stat((prepared.scratch_dir + "/hosts.yml").c_str(), &hosts) == 0 ? hosts.st_mode & 0777 : 0;
+#endif
         key_mode = 0;
         key_sealed = false;
 #if defined(__linux__)
@@ -335,13 +347,20 @@ void test_github_admin_token_injected_redacted_no_cap() {
     CHECK(rig.wall.last_broker.read_dirs.size() == 1 && contains(rig.wall.last_broker.read_dirs[0], "/broker/gh"));
     CHECK(rig.wall.last_broker.net_tcp == std::vector<std::string>{"443"});
     CHECK(contains(rig.backend->last.working_directory, "/broker/runs/ada-"));
-    // The token reaches gh only as an injected secret: never in argv, never in the planned environment.
-    CHECK(rig.backend->last_secrets.size() == 1 && rig.backend->last_secrets["GH_TOKEN"] == kFakeToken);
+    // The token reaches gh only in a file of the run's own directory, there while it runs: in no argument and no
+    // environment, planned or injected.
+    CHECK(rig.backend->last_secrets.empty());
+    CHECK(rig.backend->hosts_seen == std::string("github.com:\n    oauth_token: \"") + kFakeToken + "\"\n");
+    CHECK(rig.backend->config_seen.find("version: \"1\"") == 0);
+#if !defined(_WIN32)
+    CHECK(rig.backend->hosts_mode == 0600);
+#endif
+    CHECK(!fs::exists(rig.backend->last.scratch_dir));
     CHECK(!any_holds(rig.backend->last.argv, kFakeToken));
     CHECK(!any_holds(rig.backend->last.base_environment, kFakeToken));
     CHECK(!any_holds(rig.backend->last.base_environment, "host-token-must-not-pass"));
     CHECK(!any_holds(rig.backend->last.base_environment, "NEXUS_GITHUB_TOKEN_KEY"));
-    CHECK(any_holds(rig.backend->last.base_environment, "GH_CONFIG_DIR="));
+    CHECK(any_holds(rig.backend->last.base_environment, "GH_CONFIG_DIR=."));
     // Redacted on both streams by the runner's own redactor.
     CHECK(!contains(text, kFakeToken));
     CHECK(contains(text, "pr 42 open, token <GH_TOKEN>"));
@@ -422,7 +441,7 @@ void test_github_non_admin_runs_as_broker() {
     CHECK(rig.backend->calls == 1 && rig.wall.calls == 0 && rig.wall.broker_calls == 2);
     CHECK(rig.wall.last_broker.run_name == "bo");
     for (const std::string& rd : rig.wall.last_broker.read_dirs) CHECK(!contains(rd, "/work/"));
-    CHECK(rig.backend->last_secrets["GH_TOKEN"] == kFakeToken);
+    CHECK(contains(rig.backend->hosts_seen, kFakeToken));
     CHECK(contains(text, "rows <GH_TOKEN>") && !contains(text, kFakeToken));
     std::error_code ec;
     CHECK(!fs::exists(rig.backend->last.scratch_dir, ec));
@@ -639,8 +658,8 @@ void test_sync_path_and_plan() {
     const BrokerRunPlan plan = plan_github(ada, args, policy, dir, {"PATH=/usr/bin"});
     CHECK(plan.ready);
     CHECK(plan.timeout_ms == 86400ULL * 1000ULL);
-    CHECK(plan.secret_env.size() == 1 && plan.secret_env[0].first == "GH_TOKEN" &&
-          plan.secret_env[0].second == "GH_VAULT_NAME");
+    CHECK(plan.secret_env.empty() && plan.secret_files.size() == 2 && plan.secret_files[1].file == "hosts.yml" &&
+          plan.secret_files[1].name == "GH_TOKEN" && plan.secret_files[1].vault_name == "GH_VAULT_NAME");
     CHECK(!plan.spec.argv.empty() && plan.spec.argv[0] == "/fake/bin/gh");
     CHECK(!any_holds(plan.spec.env, "NEXUS_GITHUB_TOKEN_KEY"));
     CHECK(any_holds(plan.spec.env, "GH_NO_UPDATE_NOTIFIER=1"));
@@ -678,9 +697,27 @@ public:
     std::string key_types = "ssh-ed25519\nssh-mldsa44-ed25519\n";
     std::vector<CommandSpec> seen;
     std::vector<int> seen_timeouts;
+    std::string password_path, password_file, registry_password;  // libpq's file, as the program would read it
+    unsigned password_mode = 0, registry_mode = 0;
     CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view) override {
         seen.push_back(spec);
         seen_timeouts.push_back(timeout_seconds);
+        password_file.clear();
+        password_mode = 0;
+        for (const std::string& kv : spec.env) {
+            if (kv.rfind("PGPASSFILE=", 0) != 0) continue;
+            password_path = kv.substr(11);
+            std::ifstream in(password_path, std::ios::binary);
+            password_file.assign(std::istreambuf_iterator<char>(in), {});
+#if !defined(_WIN32)
+            struct stat st {};
+            if (::stat(password_path.c_str(), &st) == 0) password_mode = st.st_mode & 0777;
+#endif
+        }
+        if (spec.argv.size() >= 2 && spec.argv[1] == "machine") {
+            registry_password = password_file;
+            registry_mode = password_mode;
+        }
         if (spec.argv.size() >= 2 && spec.argv[1] == "-Q") {
             CommandOutput o;
             o.exit_code = 0;
@@ -868,10 +905,10 @@ struct FleetRig {
     std::string known_src;
     std::string known_dest;
     std::unique_ptr<Rig> rig;
-    FleetRig() {
+    explicit FleetRig(const std::string& password = {}) {
         fleet->registry.exit_code = 0;
         fleet->registry.stdout_text = kFleetJson;
-        rig = std::make_unique<Rig>([this](Rig& r, BrokerConfig& cfg) {
+        rig = std::make_unique<Rig>([this, &password](Rig& r, BrokerConfig& cfg) {
             const fs::path home_ssh = r.tmp.path / "home" / ".ssh";
             std::error_code ec;
             fs::create_directories(home_ssh, ec);
@@ -896,6 +933,11 @@ struct FleetRig {
             with.key_types = std::make_shared<std::set<std::string>>();
             with.key_types_mu = std::make_shared<std::mutex>();
             with.now_ms = [&r]() { return r.now_ms; };
+            if (!password.empty()) {
+                with.password = std::make_shared<nexus::app::vault::SecretBytes>();
+                with.password->assign_utf8(password);
+                with.private_dir = (r.tmp.path / "registry").string();
+            }
             cfg.ssh_fleet_read = [&r, with, dir = cfg.directory, env = cfg.inherited_env](
                                      const CallerContext& caller, const std::string& host,
                                      BrokerConfig::FleetReadDone done, std::string& why) {
@@ -911,6 +953,43 @@ std::string argv_after_dashdash(const std::vector<std::string>& argv) {
     }
     return {};
 }
+
+#if !defined(_WIN32)
+// The registry's password reaches nova-config by a file of the server's own for that run alone, and stands in no
+// environment, which another program of this login can read on macOS.
+void test_registry_password_by_a_file() {
+    FleetRig f("made:up\\pass");
+    bool deferred = false, is_err = false;
+    const char* call = R"({"action":"run","host":"bench2.tailfake.ts.net","command":"uptime"})";
+    (void)reply_text(f.rig->call(admin_named("ada"), 1, "nexus_ssh", call, deferred), is_err);
+    CHECK(f.fleet->registry_reads() == 1 && f.rig->backend->calls == 1);
+    CHECK(f.fleet->registry_password == "*:*:*:*:made\\:up\\\\pass\n");
+    CHECK(f.fleet->registry_mode == 0600);
+    CHECK(f.fleet->seen.back().argv[1] != "-Q" || f.fleet->password_file.empty());  // gone once nova-config has ended
+    for (const CommandSpec& c : f.fleet->seen) CHECK(!any_holds(c.env, "made:up") && !any_holds(c.argv, "made:up"));
+    CHECK(!f.fleet->password_path.empty() && !fs::exists(f.fleet->password_path));
+    // What the program says with it in is not the AI's to read.
+    f.fleet->registry.exit_code = 2;
+    f.fleet->registry.stderr_text = "refused made:up\\pass";
+    const std::string text = reply_text(f.rig->call(admin_named("ada"), 2, "nexus_ssh", call, deferred), is_err);
+    CHECK(is_err && contains(text, "refused <NOVA_PG_PASSWORD>") && !contains(text, "made:up"));
+    // Hidden before what it said is cut to 200 characters.
+    f.fleet->registry.stderr_text = std::string(195, 'x') + "made:up\\pass";
+    CHECK(!contains(reply_text(f.rig->call(admin_named("ada"), 3, "nexus_ssh", call, deferred), is_err), "made"));
+    // A password that is part of the words put in its place.
+    FleetRig small("PASS");
+    small.fleet->registry.exit_code = 2;
+    small.fleet->registry.stderr_text = "no PASS, PASS";
+    CHECK(contains(reply_text(small.rig->call(admin_named("ada"), 1, "nexus_ssh", call, deferred), is_err),
+                   "no <NOVA_PG_PASSWORD>, <NOVA_PG_PASSWORD>"));
+    // A login whose new directories others may write (umask 002): the runs after the first fleet read still have theirs.
+    const mode_t was = ::umask(0002);
+    FleetRig loose("made:up");
+    (void)reply_text(loose.rig->call(admin_named("ada"), 1, "nexus_ssh", call, deferred), is_err);
+    ::umask(was);
+    CHECK(loose.fleet->registry_mode == 0600 && loose.rig->backend->calls == 1);
+}
+#endif
 
 void test_ssh_hosts_from_registry() {
     FleetRig f;
@@ -1039,6 +1118,46 @@ bool env_has(const std::vector<std::string>& env, const std::string& prefix) {
     return false;
 }
 
+// v1's admin kept its key beside the login's own, ~/.ssh/<ai>-pq, not among the other AIs': found there when it is not in the
+// first place, for the admin alone, and never one others may read, nor a link. A key that is nowhere is named by its path.
+void test_the_admins_key_is_where_v1_had_it() {
+#if !defined(_WIN32)
+    std::string dot_ssh;
+    Rig rig([&](Rig& r, BrokerConfig& cfg) {
+        dot_ssh = (r.tmp.path / "home" / ".ssh").string();
+        std::error_code ec;
+        fs::create_directories(dot_ssh + "/nexus-ai-login", ec);
+        cfg.directory.ai_login_key_dir = dot_ssh + "/nexus-ai-login";
+        cfg.directory.admin_login_key_dir = dot_ssh;
+    });
+    bool deferred = false, is_err = false;
+    int id = 40;
+    const auto run = [&](const CallerContext& who) {
+        return reply_text(rig.call(who, ++id, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred), is_err);
+    };
+    const std::string mine = dot_ssh + "/ada-pq";
+    std::string said = run(admin_named("ada"));
+    CHECK(is_err && contains(said, mine) && rig.backend->calls == 0);
+    std::ofstream(mine) << kAdaKey;
+    fs::permissions(mine, fs::perms::owner_read | fs::perms::owner_write);
+    (void)run(admin_named("ada"));
+    CHECK(rig.backend->calls == 1 && rig.backend->key_seen == kAdaKey);
+    CHECK(any_holds(rig.backend->last.argv, "ConnectTimeout=15"));
+    // Not another AI's to be given, whatever lies there under its name.
+    std::ofstream(dot_ssh + "/bo-pq") << kBoKey;
+    fs::permissions(dot_ssh + "/bo-pq", fs::perms::owner_read | fs::perms::owner_write);
+    said = run(caller_named("bo"));
+    CHECK(is_err && contains(said, "nexus-ai-login/bo-pq") && rig.backend->calls == 1);
+    fs::permissions(mine, fs::perms::group_read, fs::perm_options::add);
+    said = run(admin_named("ada"));
+    CHECK(is_err && contains(said, "this login alone") && rig.backend->calls == 1);
+    fs::remove(mine);
+    fs::create_symlink(dot_ssh + "/bo-pq", mine);
+    (void)run(admin_named("ada"));
+    CHECK(is_err && rig.backend->calls == 1);
+#endif
+}
+
 void test_ssh_run_key_is_callers_only() {
     KeyRig k;
     Rig& rig = *k.rig;
@@ -1103,7 +1222,7 @@ void test_ssh_run_key_refusals() {
     std::string text = reply_text(
         rig.call(caller_named("bo"), 1, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
         is_err);
-    CHECK(deferred && is_err && contains(text, "login key (bo-pq) could not be read"));
+    CHECK(deferred && is_err && contains(text, "nexus-ai-login/bo-pq) could not be read"));
     CHECK(rig.backend->calls == 0);
 #if !defined(_WIN32)
     // A link in its place (to another AI's key) is never followed.
@@ -1113,7 +1232,7 @@ void test_ssh_run_key_refusals() {
     text = reply_text(
         rig.call(caller_named("bo"), 2, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
         is_err);
-    CHECK(deferred && is_err && contains(text, "login key (bo-pq) could not be read"));
+    CHECK(deferred && is_err && contains(text, "nexus-ai-login/bo-pq) could not be read"));
     CHECK(rig.backend->calls == 0);
 #endif
     CHECK(valid_ai_login_name("bo") && valid_ai_login_name("a-1"));
@@ -1466,6 +1585,9 @@ void test_deploy_login_refusals_run_nothing() {
 }  // namespace
 
 int main() {
+#if !defined(_WIN32)
+    test_registry_password_by_a_file();
+#endif
     test_github_admin_token_injected_redacted_no_cap();
     test_github_timeout_bounds_as_v1();
     test_github_timed_out_words();
@@ -1483,6 +1605,7 @@ int main() {
     test_read_fleet_for();
     test_ssh_hosts_from_registry();
     test_ssh_logins_by_machine_and_registry_failure();
+    test_the_admins_key_is_where_v1_had_it();
     test_ssh_run_key_is_callers_only();
     test_ssh_run_key_refusals();
     test_runner_key_rules();

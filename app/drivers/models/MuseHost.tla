@@ -43,19 +43,21 @@ VARIABLES
     prompts,  \* history: prompts given
     closing,  \* an idle old host being ended for recovery; no new turn can open
     spent,    \* the host let a session/setModel's 45 s pass: the next turn starts another
+    refused,  \* model whose refusal holds a queued opener; 0: none
     lost,     \* history: a turn that waited was closed with no word, by an end that was not its own
     wrong,    \* history: a prompt was written too early, or on another model than the one chosen
     stopped,  \* the person cancelled automatic work until they submit again
-    queuedWake  \* the bounded standalone queue has a GoOn at its head
+    wakePos,  \* position of bounded queue GoOn; 0: none
+    openWake  \* the current opener is a synthetic recovery wake
 
-vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, closing, spent, lost, wrong, stopped, queuedWake>>
+vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, closing, spent, refused, lost, wrong, stopped, wakePos, openWake>>
 
 CoreInit ==
     /\ phase = "none" /\ left = <<>> /\ told = FALSE /\ seen = FALSE /\ runs = 0 /\ asked = 0
     /\ chosen \in Models \cup {0} /\ used = 0 /\ turn = "none" /\ queue = 0 /\ prompts = 0 /\ spent = FALSE
-    /\ closing = FALSE /\ lost = FALSE /\ wrong = FALSE
+    /\ closing = FALSE /\ refused = 0 /\ lost = FALSE /\ wrong = FALSE
 
-Init == CoreInit /\ stopped = FALSE /\ queuedWake = FALSE
+Init == CoreInit /\ stopped = FALSE /\ wakePos = 0 /\ openWake = FALSE
 
 \* A prompt's line is written to the host now, which runs model r.
 Write(r) == wrong' = (wrong \/ phase' # "ready" \/ ~told' \/ ~seen' \/ (chosen # 0 /\ r # chosen))
@@ -85,11 +87,11 @@ Starts(p, l, t, s, r) ==
     ELSE phase' = p /\ left' = l /\ told' = t /\ seen' = s /\ runs' = r /\ used' = chosen /\ UNCHANGED spent
 
 Submit ==
-    /\ prompts < MaxPrompts /\ prompts' = prompts + 1
+    /\ prompts < MaxPrompts /\ prompts' = prompts + 1 /\ refused' = 0
     /\ UNCHANGED <<chosen, lost>>
     /\ IF phase = "none" \/ (spent /\ turn = "none" /\ ~closing)
        THEN Begin /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
-       ELSE IF phase = "ready" /\ turn = "none" /\ ~closing THEN Next1(1, runs)
+       ELSE IF phase = "ready" /\ turn = "none" /\ ~closing THEN Next1(queue + 1, runs)
        ELSE /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
             /\ IF phase = "ready" THEN UNCHANGED <<phase, left, told, seen, runs, used, spent>>
                ELSE Starts(phase, left, told, seen, runs)
@@ -102,13 +104,18 @@ Early ==  \* the prompt is written with the open (v2 before row 2.3, and before 
     IF queue > 0 THEN queue' = queue - 1 /\ turn' = "runs" /\ asked' = 0 /\ runs' = runs /\ Write(runs)
     ELSE UNCHANGED <<queue, turn, asked, runs, wrong>>
 
-Takes ==
+\* Initialize and account replies advance while the refused selection holds the settings drain.
+Takes(heldSettings) ==
     /\ phase \in {"initialize", "account", "usage"}
     /\ UNCHANGED <<chosen, prompts, lost>>
     /\ IF Fault = "early" /\ phase = "usage"
        THEN phase' = "open" /\ UNCHANGED <<left, told, seen, used, spent>> /\ Early
-       ELSE /\ Starts(CASE phase = "initialize" -> "account" [] phase = "account" -> "usage" [] OTHER -> "open",
-                      left, told \/ phase = "initialize", seen, runs)
+       ELSE /\ LET nextPhase == CASE phase = "initialize" -> "account" [] phase = "account" -> "usage"
+                                      [] OTHER -> "open"
+               IN IF heldSettings /\ nextPhase # "open"
+                  THEN /\ phase' = nextPhase /\ told' = (told \/ phase = "initialize")
+                       /\ UNCHANGED <<left, seen, runs, used, spent>>
+                  ELSE Starts(nextPhase, left, told \/ phase = "initialize", seen, runs)
             /\ UNCHANGED <<asked, turn, queue, wrong>>
 
 \* The open's answer: whether the session has nexus's approval mode, and whether it is on the model chosen.
@@ -118,20 +125,30 @@ Opens(mode, same) ==
                         \o <<"view", "list">>, told, seen, chosen)
     /\ UNCHANGED <<asked, chosen, turn, queue, prompts, lost, wrong>>
 
+HeldSelection == refused # 0 /\ chosen = refused
+
+\* Completing the roster makes the host ready even when the refused selection still holds the queue.
+FinishSettling ==
+    IF HeldSelection
+    THEN /\ phase' = "ready" /\ left' = <<>> /\ seen' = TRUE
+         /\ turn' = "none" /\ asked' = 0
+         /\ UNCHANGED <<queue, told, runs, used, spent, wrong>>
+    ELSE Next1(queue, runs)
+
 \* An answer to the one asked; c: how many children the roster holds that have not ended.
 Settles(c) ==
     /\ phase = "settle"
     /\ (Head(left) # "list" => c = 0)
     /\ LET l == Tail(left) \o [i \in 1..c |-> "close"] IN
        /\ UNCHANGED <<chosen, prompts, lost>>
-       /\ IF l = <<>> THEN Next1(queue, runs)
+       /\ IF l = <<>> THEN FinishSettling
           ELSE Starts(phase, l, told, seen \/ Head(left) = "view", runs) /\ UNCHANGED <<asked, turn, queue, wrong>>
 
 Refuses ==
     /\ phase \notin {"none", "ready"}
     /\ UNCHANGED <<chosen, prompts, lost>>
     /\ IF phase = "settle" /\ Head(left) \in {"list", "close"}
-       THEN IF Tail(left) = <<>> THEN Next1(queue, runs)
+       THEN IF Tail(left) = <<>> THEN FinishSettling
             ELSE Starts(phase, Tail(left), told, seen, runs) /\ UNCHANGED <<asked, turn, queue, wrong>>
        ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
             /\ runs' = 0 /\ UNCHANGED <<asked, used, turn, queue, spent, wrong>>
@@ -142,8 +159,17 @@ ModelTaken ==
     /\ IF turn = "waits" THEN UNCHANGED <<phase, left, told, seen, used, queue, spent>> /\ Send(runs)
        ELSE Next1(queue, runs)
 
-\* The turn fails, or was stopped; what waits asks again.
-ModelRefused == asked # 0 /\ UNCHANGED <<chosen, prompts, lost>> /\ Next1(queue, 0)
+\* A matched error returns the open prompt and keeps the same model from draining it on every poll.
+KeepDeferred == IF Fault = "dropdeferred" THEN queue ELSE queue + 1
+
+ModelRefused(retain) ==
+    /\ asked # 0 /\ UNCHANGED <<chosen, prompts>>
+    /\ IF retain
+       THEN /\ refused' = asked /\ lost' = (lost \/ KeepDeferred # queue + 1)
+            /\ IF chosen # asked THEN Next1(KeepDeferred, 0)
+               ELSE /\ turn' = "none" /\ asked' = 0 /\ runs' = 0 /\ queue' = KeepDeferred
+                    /\ UNCHANGED <<phase, left, told, seen, used, spent, wrong>>
+       ELSE Next1(queue, 0) /\ UNCHANGED <<refused, lost>>
 
 \* During close the old host stays in place, but no queued person prompt or recovery wake is left.
 Stop ==
@@ -154,11 +180,24 @@ Stop ==
 
 TurnEnds == turn = "runs" /\ phase = "ready" /\ UNCHANGED <<chosen, prompts, lost>> /\ Next1(queue, runs)
 
-\* 45 s without the answer: the turn fails, or was stopped, and what waits goes to a new host.
-ModelLate ==
+\* 45 s without the answer: the host cannot take another turn. Recovery has its own delay.
+ModelLate(retain) ==
     /\ asked # 0 /\ asked' = 0 /\ turn' = "none"
-    /\ UNCHANGED <<chosen, prompts, queue, lost, wrong>>
-    /\ IF queue > 0 THEN Begin ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
+    /\ queue' = (IF retain THEN KeepDeferred ELSE queue)
+    /\ lost' = (lost \/ (retain /\ queue' # queue + 1))
+    /\ UNCHANGED <<chosen, prompts, wrong>>
+    /\ IF ~retain /\ queue > 0 THEN Begin
+       ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
+
+\* A poll can release the queued head after a model change or once timeout recovery is due.
+PollRetained(recoveryDue) ==
+    IF phase = "ready" /\ turn = "none" /\ ~closing /\ queue > 0 /\ (spent \/ refused # 0)
+    THEN /\ UNCHANGED <<chosen, prompts, lost>>
+         /\ IF spent /\ recoveryDue
+            THEN Begin /\ UNCHANGED <<asked, turn, queue, wrong>>
+            ELSE IF ~spent /\ chosen # refused THEN Next1(queue, runs)
+                 ELSE UNCHANGED <<phase, left, told, seen, runs, asked, used, turn, queue, spent, wrong>>
+    ELSE UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong>>
 
 \* The end of a turn that is not the open one, which has not begun in Muse.
 Stray ==
@@ -167,9 +206,11 @@ Stray ==
     /\ IF Fault = "stray" THEN turn' = "none" /\ lost' = TRUE ELSE UNCHANGED <<turn, lost>>
 
 \* The host exits. An idle host can be replaced for waiting work in the same poll.
-Exits(restarts) ==
+Exits(restarts, retain) ==
     /\ phase # "none" /\ asked' = 0 /\ turn' = "none" /\ closing' = FALSE
-    /\ UNCHANGED <<chosen, queue, prompts, lost, wrong>>
+    /\ queue' = (IF retain THEN KeepDeferred ELSE queue)
+    /\ lost' = (lost \/ (retain /\ queue' # queue + 1))
+    /\ UNCHANGED <<chosen, prompts, wrong>>
     /\ IF restarts
        THEN /\ phase = "ready" /\ turn = "none" /\ queue > 0 /\ Begin
        ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
@@ -188,50 +229,67 @@ ExitPoll(restarts, q) ==
     /\ UNCHANGED <<asked, chosen, turn, prompts, lost, wrong>>
 
 \* Finish the old host's close. The trace checks the elapsed grace and the separate decision to start.
-FinishClose(restarts) == closing /\ Fault # "stuckclose" /\ Exits(restarts)
+FinishClose(restarts) == closing /\ Fault # "stuckclose" /\ Exits(restarts, FALSE)
 
-\* Ordinary actions can only preserve or consume a queued wake. Recovery inserts at most one.
-CarryWake == queuedWake' = (queuedWake /\ queue' >= queue)
+RetainsOpener == turn = "waits" /\ ~openWake
+Opened == turn' \in {"waits", "runs"}
+
+\* A returned person prompt shifts any queued wake. Only opening that wake consumes its marker.
+CarryWake(tookHead, prependedPerson) ==
+    LET pos == IF wakePos > 0 /\ prependedPerson THEN wakePos + 1 ELSE wakePos IN
+    /\ wakePos' = (IF tookHead /\ pos > 0 THEN pos - 1 ELSE pos)
+    /\ openWake' = (IF tookHead THEN pos = 1 ELSE turn' # "none" /\ openWake)
 
 Ordinary ==
     /\ UNCHANGED closing
-    /\ \/ queue < MaxPrompts /\ Submit /\ stopped' = FALSE /\ CarryWake
-       \/ Stop /\ stopped' = TRUE /\ queuedWake' = FALSE
-       \/ /\ UNCHANGED stopped
+    /\ \/ /\ queue + (IF RetainsOpener THEN 1 ELSE 0) < MaxPrompts
+          /\ Submit /\ stopped' = FALSE /\ CarryWake(turn = "none" /\ Opened, FALSE)
+       \/ Stop /\ stopped' = TRUE /\ wakePos' = 0 /\ UNCHANGED <<openWake, refused>>
+       \/ /\ ~closing /\ UNCHANGED stopped
+          /\ ModelRefused(RetainsOpener)
+          /\ CarryWake(Opened, RetainsOpener /\ Fault # "dropdeferred")
+       \/ /\ UNCHANGED <<stopped, refused>>
           /\ \/ \E m \in Models \cup {0} : Choose(m)
              \/ /\ ~closing
-                /\ \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ TurnEnds
-                   \/ Stray
+                /\ \/ Takes(HeldSelection) \/ Refuses \/ ModelTaken \/ TurnEnds \/ Stray
+                   \/ ~stopped /\ PollRetained(TRUE)
                    \/ \E a, b \in BOOLEAN : Opens(a, b)
                    \/ \E c \in 0..MaxChildren : Settles(c)
-          /\ CarryWake
+          /\ CarryWake(Opened /\ queue' < queue, FALSE)
+       \/ /\ ~closing /\ UNCHANGED <<stopped, refused>>
+          /\ ModelLate(RetainsOpener)
+          /\ CarryWake(FALSE, RetainsOpener /\ Fault # "dropdeferred")
 
 CompleteClose ==
-    /\ UNCHANGED <<stopped, queuedWake>>
+    /\ UNCHANGED <<stopped, wakePos, openWake, refused>>
     /\ \/ FinishClose(FALSE)
-       \/ ~stopped /\ queue > 0 /\ FinishClose(TRUE)
+       \/ ~stopped /\ ~HeldSelection /\ queue > 0 /\ FinishClose(TRUE)
 
 RecoverLiveHost ==
-    IF queuedWake /\ Fault # "duplicatewake"
-    THEN QueueRecovery(queue)
-    ELSE queue < MaxPrompts /\ QueueRecovery(queue + 1)
+    /\ ~(spent /\ queue > 0)
+    /\ IF wakePos = 1 /\ Fault # "duplicatewake"
+       THEN QueueRecovery(queue)
+       ELSE /\ wakePos = 0 \/ Fault = "duplicatewake"
+            /\ queue < MaxPrompts /\ QueueRecovery(queue + 1)
 
 RecoverWork ==
-    /\ ~stopped
-    /\ UNCHANGED stopped
-    /\ queuedWake' = TRUE
+    /\ ~stopped /\ ~HeldSelection
+    /\ UNCHANGED <<stopped, refused, openWake>>
+    /\ wakePos' = 1
     /\ \/ RecoverLiveHost
-       \/ ~queuedWake /\ queue < MaxPrompts
+       \/ wakePos = 0 /\ queue < MaxPrompts
           /\ UNCHANGED closing /\ (\E restarts \in BOOLEAN : ExitPoll(restarts, queue + 1))
 
 Next ==
     \/ Ordinary
     \/ CompleteClose
     \/ RecoverWork
-    \/ /\ UNCHANGED <<stopped, queuedWake>>
-       /\ \/ ~closing /\ Exits(FALSE)
-          \/ ~closing /\ ~stopped /\ Exits(TRUE)
-          \/ ~stopped /\ UNCHANGED closing /\ ExitPoll(TRUE, queue)
+    \/ /\ ~closing /\ UNCHANGED <<stopped, refused>>
+       /\ Exits(FALSE, RetainsOpener)
+       /\ CarryWake(FALSE, RetainsOpener /\ Fault # "dropdeferred")
+    \/ /\ ~stopped /\ ~closing /\ ~HeldSelection /\ UNCHANGED <<stopped, wakePos, openWake, refused>>
+       /\ \/ Exits(TRUE, FALSE)
+          \/ UNCHANGED closing /\ ExitPoll(TRUE, queue)
 
 \* Eventual completion is conditional on fair close polling. TLC here proves neither the 2 s deadline
 \* nor a requirement to start a replacement. The clocked trace checks the implementation's grace.
@@ -239,17 +297,17 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(CompleteClose)
 
 ClosingProgress == closing ~> ~closing
 
-\* A wake was held pending an external gate and is still queued when work recovery becomes due.
-\* Start at that boundary to check deduplication without modeling the gate or relaxing NothingStuck.
+\* An already queued GoOn can survive a recovery close without adding another.
 DedupEntry ==
     /\ phase = "ready" /\ left = <<>> /\ told = TRUE /\ seen = TRUE
     /\ runs = 0 /\ asked = 0 /\ chosen = 0 /\ used = 0 /\ turn = "none"
     /\ queue = 1 /\ prompts = 1 /\ closing = FALSE /\ spent = FALSE
-    /\ lost = FALSE /\ wrong = FALSE /\ stopped = FALSE /\ queuedWake = TRUE
+    /\ lost = FALSE /\ wrong = FALSE /\ stopped = FALSE /\ refused = 0
+    /\ wakePos = 1 /\ openWake = FALSE
 
 DedupSpec == DedupEntry /\ [][RecoverWork]_vars
 DedupCanClose == ~closing => ENABLED RecoverWork
-DedupQueueKept == queue = 1 /\ queuedWake
+DedupQueueKept == queue = 1 /\ wakePos = 1
 
 TypeOK ==
     /\ phase \in {"none", "initialize", "account", "usage", "open", "settle", "ready"}
@@ -263,11 +321,11 @@ WaitingTurnKept == ~lost
 \* The host is ready only when nothing is left to ask.
 ReadyIsSettled == phase = "ready" => left = <<>> /\ told /\ seen
 \* A prompt that waits has a host on its way or a turn ahead of it.
-NothingStuck == queue > 0 => phase # "ready" \/ turn # "none" \/ closing
+NothingStuck == queue > 0 => phase # "ready" \/ turn # "none" \/ closing \/ refused # 0 \/ spent
 CloseHasWork == closing => phase = "ready" /\ turn = "none" /\ asked = 0 /\ (queue > 0 \/ stopped)
 \* A host that did not answer has no turn.
-SpentHasNoTurn == spent => turn = "none" /\ (queue = 0 \/ closing)
+SpentHasNoTurn == spent => turn = "none" /\ asked = 0
 StoppedDoesNotRestart == stopped => phase \in {"none", "ready"} /\ queue = 0
-QueuedWakeHasPrompt == queuedWake => queue > 0
+QueuedWakeHasPrompt == wakePos \in 0..queue
 WaitsForAnAnswer == turn \in {"waits", "dropped"} <=> asked # 0
 =============================================================================

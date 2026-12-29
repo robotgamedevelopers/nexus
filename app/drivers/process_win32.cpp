@@ -141,8 +141,14 @@ public:
     }
 
     Status write_line(std::string_view line) override {
-        if (in_wr_ == INVALID_HANDLE_VALUE) return Status::failed("driver stdin closed");
-        if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
+        return write_line_with_evidence(line).status;
+    }
+
+    ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+        if (in_wr_ == INVALID_HANDLE_VALUE) return {Status::failed("driver stdin closed"), true};
+        if (line.size() > proto::kMaxWriteLineBytes) {
+            return {Status::refused("line exceeds kMaxWriteLineBytes"), true};
+        }
         std::string framed(line);
         framed.push_back('\n');
         std::size_t off = 0;
@@ -150,15 +156,18 @@ public:
             const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(framed.size() - off, 65536u));
             DWORD wrote = 0;
             if (!::WriteFile(in_wr_, framed.data() + off, chunk, &wrote, nullptr)) {
-                return Status::failed("WriteFile to driver stdin failed: win32 error " +
-                                      std::to_string(::GetLastError()));
+                const DWORD error = ::GetLastError();
+                // WriteFile initializes the byte count to zero before doing work. On failure that
+                // zero is no evidence that the pipe received nothing.
+                return {Status::failed("WriteFile to driver stdin failed: win32 error " +
+                                       std::to_string(error))};
             }
             if (wrote == 0) {
-                return Status::failed("WriteFile to driver stdin made zero progress");
+                return {Status::failed("WriteFile to driver stdin made zero progress"), off == 0};
             }
             off += static_cast<std::size_t>(wrote);
         }
-        return Status::ok();
+        return {Status::ok()};
     }
 
     Status close_stdin() override {

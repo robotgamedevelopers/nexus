@@ -312,6 +312,12 @@ jobs:
       - name: The nightly tier
         shell: bash
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^nightly$' -j "$TEST_JOBS" --output-on-failure
+      # Over a minute on the Mac, so not in its pull-request leg (v2-unified.yml mac_shared); the Linux legs run it.
+      - name: project_shell in the Mac's own wall
+        if: matrix.os == 'macOS'
+        shell: bash
+        run: |
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -R '^app_engine_project_shell_functional_test$' --output-on-failure
       # app/cutover is a project of its own (app-cutover.yml), outside the unified build: its nightly test,
       # cutover_t1_rtt (T1's live Starlark edit held to 100 ms), is built and run here, in a build directory of its own.
       - name: The cutover suite's nightly tier

@@ -160,6 +160,8 @@ public:
     void kill() { dead_ = true; }
     void corrupt_durable(const std::string& path, std::uint64_t offset, std::uint8_t xor_mask = 0x5Au);
     void fail_next_write(int count = 1) { fail_write_ = count; }
+    // As a full disk: the file is made, holds what fitted, and the write fails.
+    void fail_next_write_half() { fail_half_ = true; }
     void fail_sync_at(std::uint64_t call_no) { fail_sync_at_ = call_no; }
     void fail_next_sync(int count = 1) { fail_sync_ = count; }
     void fail_next_truncate(bool fail = true) { fail_truncate_ = fail; }
@@ -202,6 +204,7 @@ private:
     bool dead_ = false;
     bool unlockable_ = false;
     int fail_write_ = 0;
+    bool fail_half_ = false;
     int fail_sync_ = 0;
     std::uint64_t calls_ = 0;
     std::uint64_t fail_sync_at_ = 0;

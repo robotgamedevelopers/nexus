@@ -38,7 +38,7 @@ std::string stopped_hold_reason(std::string_view ai_name);
 std::string compute_hold_reason(const BusState& state, const SessionEndpoint& sess,
                                 const std::map<std::string, RuntimeAvailability>& avail_map,
                                 std::uint64_t now_ms, bool from_timer = false,
-                                std::string_view timer_author = {}, bool older_held = false);
+                                std::string_view timer_author = {}, bool older_held = false, bool cut_replay = false);
 
 class FriendNotes {
 public:

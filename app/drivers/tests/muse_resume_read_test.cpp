@@ -184,11 +184,34 @@ void test_the_settle_fills_the_read_and_writes_nothing_for_it() {
     CHECK(settle_muse_session_subagents(home.string(), kSid, {}, &locked).empty());
     CHECK(!locked.rewound.has_value() && locked.dangling.empty());
     CHECK(slurp(file) == g.text());
+    struct stat lock_stat{};
+    CHECK(::fstat(lock_fd, &lock_stat) == 0);
+    // Remember the next two free slots even if the test runner passed us non-consecutive descriptors.
+    const int second = ::dup(lock_fd);
+    const int third = ::dup(lock_fd);
+    CHECK(second >= 0 && third >= 0);
+    ::close(third);
+    ::close(second);
     (void)::flock(lock_fd, LOCK_UN);
     ::close(lock_fd);
 
     MuseResumeRead seen;
-    const auto closed = settle_muse_session_subagents(home.string(), kSid, {}, &seen);
+    // The reader holds the session directory, its lock and its log during the read.
+    bool saw_lock = false;
+    const auto inspect_lock = [&] {
+        if (saw_lock) return false;
+        for (int fd : {lock_fd, second, third}) {
+            struct stat info{};
+            if (::fstat(fd, &info) != 0 || info.st_dev != lock_stat.st_dev || info.st_ino != lock_stat.st_ino) continue;
+            const int flags = ::fcntl(fd, F_GETFD);
+            CHECK(flags >= 0 && (flags & FD_CLOEXEC) != 0);
+            saw_lock = true;
+            break;
+        }
+        return false;
+    };
+    const auto closed = settle_muse_session_subagents(home.string(), kSid, inspect_lock, &seen);
+    CHECK(saw_lock);
     // Each unfinished child closed once (subagent-136's two earlier records add it once).
     CHECK((closed == std::vector<std::string>{"subagent-131", "subagent-132", "subagent-134", "subagent-135",
                                               "subagent-136"}));

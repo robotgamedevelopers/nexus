@@ -34,6 +34,8 @@ public:
     bool refuse_writes = false;
     bool refuse_spawns = false;
     int spawn_tries = 0;
+    std::string reject_frame_once;
+    int rejected_frames = 0;
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
                  std::unique_ptr<ProcessHandle>& out) override {
         ++spawn_tries;
@@ -45,11 +47,23 @@ public:
     }
 
 private:
+    bool rejects(std::string_view line) {
+        if (reject_frame_once.empty() || line.find(reject_frame_once) == std::string_view::npos) return false;
+        reject_frame_once.clear();
+        ++rejected_frames;
+        return true;
+    }
+
     class Handle final : public ProcessHandle {
     public:
         Handle(std::unique_ptr<ProcessHandle> h, FaultyHost& host) : h_(std::move(h)), host_(host) {}
         Status write_line(std::string_view line) override {
-            return host_.refuse_writes ? Status::failed("driver stdin closed") : h_->write_line(line);
+            if (host_.refuse_writes || host_.rejects(line)) return Status::failed("driver stdin closed");
+            return h_->write_line(line);
+        }
+        ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+            if (host_.refuse_writes || host_.rejects(line)) return {Status::failed("driver stdin closed"), true};
+            return h_->write_line_with_evidence(line);
         }
         Status close_stdin() override { return h_->close_stdin(); }
         Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
@@ -157,6 +171,105 @@ void a_prompt_that_crosses_claudes_own_turn_keeps_its_turn() {
     CHECK(r.snap().open_turn == 0);
     CHECK(r.ai_text().find("THE-ANSWER") != std::string::npos);
     std::printf("  PASS a_prompt_that_crosses_claudes_own_turn_keeps_its_turn\n");
+}
+
+constexpr auto kFirstWaitingPrompt = "first prompt waiting for Claude";
+constexpr auto kLaterQueuedPrompt = "later prompt in the queue";
+
+std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r) {
+    claude_at_rest_with_a_result(r);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "Claude's own turn"), 1400);
+    CHECK(r.snap().open_turn == 0);
+
+    std::uint64_t original_turn = 0;
+    CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &original_turn, false, 1500).is_ok());
+    CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(kFirstWaitingPrompt) == 0);
+    CHECK(r.mgr->submit_prompt("s", kLaterQueuedPrompt, nullptr, false, 1510).is_ok());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == kLaterQueuedPrompt);
+    return original_turn;
+}
+
+void check_first_prompt_appears_once(const Rig& r, std::uint64_t original_turn) {
+    std::size_t entries = 0;
+    for (const auto& entry : r.snap().transcript) {
+        if (entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && entry.text == kFirstWaitingPrompt) {
+            CHECK(entry.turn == original_turn);
+            ++entries;
+        }
+    }
+    CHECK(entries == 1);
+}
+
+// A prompt accepted behind Claude's own turn is still owed if shutdown cuts the wait.
+void an_unwritten_person_prompt_survives_ordered_shutdown() {
+    for (const bool stopped : {true, false}) {
+        Rig r(Harness::Claude);
+        const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
+        if (stopped) CHECK(r.mgr->blank_slate("s").is_ok());
+
+        std::uint64_t clock = 2000;
+        r.mgr->end_drivers([&] { return clock; }, [&](int ms) { clock += static_cast<std::uint64_t>(ms); });
+        r.mgr->shutdown();
+        r.mgr.reset();
+        r.store.reset();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        r.mgr->set_admin_authority([](const std::string&) { return true; });
+        CHECK(r.mgr->poll_session("s", 0, clock + 10).is_ok());
+        CHECK(r.mgr->poll_session("s", 0, clock + 20).is_ok());
+
+        if (stopped) {
+            CHECK(r.snap().stopped_by_person && r.snap().open_turn == 0 && r.snap().queue.empty());
+            CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(kLaterQueuedPrompt) == 0);
+        } else {
+            // The separate own turn can still owe a wake. Finishing it must release the original prompt first.
+            if (r.snap().open_turn_is_wake) {
+                CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(kLaterQueuedPrompt) == 0);
+                r.out(kResult, clock + 21);
+            }
+            CHECK(r.snap().open_turn != 0 && r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
+            JsonValue frame;
+            CHECK(parse_json(r.written.back(), frame).is_ok());
+            const auto* message = frame.get("message");
+            CHECK(message != nullptr);
+            const auto content = message->get_str("content").value_or("");
+            const std::string_view first = kFirstWaitingPrompt;
+            CHECK(content.size() >= first.size() && content.compare(content.size() - first.size(), first.size(), first) == 0);
+            r.out(kResult, clock + 30);
+            CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 1);
+            r.out(kResult, clock + 40);
+            CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+        }
+
+        check_first_prompt_appears_once(r, original_turn);
+    }
+    std::printf("  PASS an_unwritten_person_prompt_survives_ordered_shutdown\n");
+}
+
+void an_unwritten_person_prompt_survives_driver_exit() {
+    Rig r(Harness::Claude);
+    const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
+
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("s", 0, 1600).is_ok());
+    // Allow the first driver-recovery backoff to expire (recovery.h).
+    CHECK(r.mgr->poll_session("s", 0, 6600).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, 6601).is_ok());
+    CHECK(r.host.spawned_specs().size() == 2);
+    if (r.snap().open_turn_is_wake) {
+        CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(kLaterQueuedPrompt) == 0);
+        r.out(kResult, 6602);
+    }
+    CHECK(r.snap().open_turn != 0 && r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
+
+    r.out(kResult, 6700);
+    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 1);
+    r.out(kResult, 6800);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+    check_first_prompt_appears_once(r, original_turn);
+    std::printf("  PASS an_unwritten_person_prompt_survives_driver_exit\n");
 }
 
 // A Claude whose own turn has begun while a credits hold keeps its wake.
@@ -385,6 +498,54 @@ void another_ais_unsent_prompt_goes_back() {
     std::printf("  PASS another_ais_unsent_prompt_goes_back\n");
 }
 
+void a_rejected_deferred_peer_frame_keeps_its_attempt() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    constexpr const char* mail = "PEER-MAIL-BEHIND-CLAUDES-OWN-TURN";
+    constexpr BusGive give{17, 42};
+    constexpr std::uint64_t now = 4000 * 1000ULL;
+    // Advance the manager's clock to the end of the throttle without polling
+    // Claude's own turn, which would adopt its wake before the mail arrives.
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("s", now, woke).is_ok() && !woke);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_bus_prompt("s", mail, give, &turn).is_ok());
+    CHECK(turn != 0 && r.snap().open_turn == turn && r.snap().open_turn_is_peer);
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{give.attempt});
+    CHECK(r.mgr->bus_given(give.bus_session).attempt == give.attempt && r.count(mail) == 0);
+
+    // Finishing the own turn releases the accepted frame. Reject it before
+    // handing any bytes to the mock, so only the durable queue can retry it.
+    r.faulty.reject_frame_once = mail;
+    r.out(kResult, now + 1);
+    CHECK(r.faulty.rejected_frames == 1 && r.count(mail) == 0);
+    const auto record = whole_session_record(*r.store, "s");
+    SessionSnapshot stored;
+    CHECK(record && decode_session_record(record->value, stored).is_ok());
+    CHECK(stored.queue.size() == 1 && stored.queue.front().is_peer && stored.queue.front().text == mail);
+    CHECK(stored.queue.front().give == give.attempt);
+    CHECK(stored.turn_gives.empty() && stored.unwritten_turn_gives.empty());
+    CHECK(stored.cut_gives.empty() && stored.unwritten_cut_gives.empty());
+    CHECK(r.mgr->bus_given(give.bus_session).attempt == give.attempt);
+
+    r.mgr.reset();
+    r.store.reset();
+    CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
+    CHECK(r.mgr->has_queued_bus_attempt(give.attempt));
+    CHECK(r.mgr->cut_gives("s").empty() && r.mgr->unwritten_cut_gives("s").empty());
+    CHECK(r.mgr->poll_session("s", 0, now + 10).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, now + 20).is_ok());
+    if (r.snap().open_turn_is_wake) r.out(kResult, now + 21);
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.snap().open_turn_is_peer && r.snap().turn_gives == std::vector<std::uint64_t>{give.attempt});
+    CHECK(r.snap().queue.empty() && r.count(mail) == 1 && r.count("this message is given to you again") == 0);
+    r.out(kResult, now + 30);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count(mail) == 1);
+    std::printf("  PASS a_rejected_deferred_peer_frame_keeps_its_attempt\n");
+}
+
 // The same empty Enter with another AI's message as the unwritten prompt: the bus counts it as given, so it is sent.
 void an_empty_enter_keeps_another_ais_unsent_prompt() {
     Rig r(Harness::Claude);
@@ -424,20 +585,45 @@ void an_empty_enters_stop_owes_no_limit_either() {
 
 // A model put back to the default ends an idle driver at the next turn; one in a turn of its own is not idle.
 void a_setting_never_ends_claudes_own_turn() {
+    for (const bool finished : {false, true}) {
+        Rig r(Harness::Claude);
+        const bool model = !finished;
+        CHECK(r.mgr->set_model_or_effort("s", model, model ? "opus" : "high").is_ok());
+        claude_with_a_held_own_turn(r);
+        if (finished) r.out(kResult, 1410);
+        CHECK(r.mgr->set_model_or_effort("s", model, "").is_ok());
+        CHECK(!r.mgr->starts_again_first("s"));
+        const int spawns = r.faulty.spawn_tries;
+        CHECK(r.mgr->submit_prompt("s", "the person's prompt", nullptr, false, 1500).is_ok());
+        CHECK(r.faulty.spawn_tries == spawns && r.ai_text().find("HELD-OWN") != std::string::npos);
+        CHECK(r.count("the person's prompt") == (finished ? 1u : 0u));
+        if (!finished) r.out(kResult, 1600);
+        r.out(kResult, 1700);
+        CHECK(r.snap().open_turn == 0 && r.count("the person's prompt") == 1 && r.faulty.spawn_tries == spawns);
+        CHECK(r.mgr->starts_again_first("s"));
+        (void)r.mgr->submit_prompt("s", "the next", nullptr, false, 1800);
+        for (std::uint64_t t = 1801; t < 1805; ++t) (void)r.mgr->poll_session("s", 0, t);
+        CHECK(r.faulty.spawn_tries == spawns + 1);  // idle now: the default takes a fresh driver
+    }
+    std::printf("  PASS a_setting_never_ends_claudes_own_turn\n");
+}
+
+void a_setting_waits_for_claudes_background_handover() {
     Rig r(Harness::Claude);
     CHECK(r.mgr->set_model_or_effort("s", true, "opus").is_ok());
-    claude_with_a_held_own_turn(r);
+    claude_at_rest_with_a_result(r);
+    r.out(kBgEnd, 1300);
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
     CHECK(r.mgr->set_model_or_effort("s", true, "").is_ok());
-    const int spawns = r.faulty.spawn_tries;
-    CHECK(r.mgr->submit_prompt("s", "the person's prompt", nullptr, false, 1500).is_ok());
-    CHECK(r.faulty.spawn_tries == spawns && r.ai_text().find("HELD-OWN") != std::string::npos);
+    CHECK(!r.mgr->starts_again_first("s"));
+    const auto pid = r.mgr->driver_pid("s");
+    CHECK(r.mgr->submit_prompt("s", "take the result", nullptr, false, 1400).is_ok());
+    CHECK(r.mgr->driver_pid("s") == pid && r.count("take the result") == 1);
+    r.out(says("mine", "THE-RESULT"), 1500);
     r.out(kResult, 1600);
-    r.out(kResult, 1700);
-    CHECK(r.snap().open_turn == 0 && r.count("the person's prompt") == 1 && r.faulty.spawn_tries == spawns);
-    (void)r.mgr->submit_prompt("s", "the next", nullptr, false, 1800);
-    for (std::uint64_t t = 1801; t < 1805; ++t) (void)r.mgr->poll_session("s", 0, t);
-    CHECK(r.faulty.spawn_tries == spawns + 1);  // idle now: the default takes a fresh driver
-    std::printf("  PASS a_setting_never_ends_claudes_own_turn\n");
+    CHECK(r.ai_text().find("THE-RESULT") != std::string::npos);
+    CHECK(r.mgr->starts_again_first("s"));
+    std::printf("  PASS a_setting_waits_for_claudes_background_handover\n");
 }
 
 // v1 driver.ts take() and syncBusy: a result queued during Claude's own turn is work after it, and one that a request
@@ -578,6 +764,8 @@ void starts_that_fail_before_a_process_are_counted() {
 
 int main() {
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
+    an_unwritten_person_prompt_survives_ordered_shutdown();
+    an_unwritten_person_prompt_survives_driver_exit();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
     what_a_rate_limit_left_goes_after_its_wait();
     an_empty_enter_before_the_prompt_is_written_loses_nothing();
@@ -586,9 +774,11 @@ int main() {
     a_stop_forgets_a_finished_own_turn();
     an_upgrade_keeps_the_limits_go_on();
     another_ais_unsent_prompt_goes_back();
+    a_rejected_deferred_peer_frame_keeps_its_attempt();
     an_empty_enter_keeps_another_ais_unsent_prompt();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();
+    a_setting_waits_for_claudes_background_handover();
     an_upgrade_waits_only_for_results_no_request_took();
     a_refused_steer_goes_back();
     a_held_wake_hides_no_exit();
