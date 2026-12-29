@@ -1312,7 +1312,6 @@ private:
     sync::Status link_status_;    // the last tick's
     std::optional<std::string> link_error_;
     sync::ChannelTransport* sync_transport_ = nullptr;
-    std::uint64_t sync_link_id_ = 0;    // the connection the window's sync is on
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
