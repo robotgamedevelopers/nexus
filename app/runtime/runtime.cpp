@@ -183,6 +183,8 @@ Status AppHost::validate_channel_outbound(const Channel& ch) const {
         }
         return Status{};
     }
+    // A send before this one found core's end gone: this one finds the same, and is no fault of the sender's.
+    if (phase_ == AppPhase::closed && link_closed_) return err_status(Code::closed, "app channel: core's end is closed");
     if (phase_ != AppPhase::ready) {
         return err_status(Code::invalid, std::string("app channel: cannot send in phase ") + app_phase_name(phase_));
     }
