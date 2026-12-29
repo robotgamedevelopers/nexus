@@ -633,6 +633,67 @@ void never_replaced(const std::string& root) {
     require(read(file("acct-one")) == login("of-one-again") && read(file("acct-two")) == login("of-two"), "the same homes after a restart");
 }
 
+// An AI whose directory ais.json's limit_keeps_out keeps out does not start, and no sign-in is run for it: its tab says why.
+// Another AI's is, for the same account too, and its own is once the file is mended, whatever a tab that was closed before
+// that still holds.
+void kept_out(const std::string& root) {
+    for (const std::string provider : {"codex", "claude"}) {
+        std::atomic<int> runs{0};
+        Rig r("engine-sign-in-kept-out-" + provider, provider, "exit 1", root, {}, false, false, [&](const signin::LoginJob&) {
+            ++runs;
+            return signin::LoginEnd{signin::LoginEnd::Kind::Ended, {}, {}, "it ran"};
+        }, true);
+        const fs::path roster = r.state / "nexus-config/ais.json";
+        const std::string entry = (r.state / "work/alpha").string();
+        const auto says = [&](bool wrong) {
+            r.desktop.reset();
+            r.server->close();
+            test::write_fixture(roster, std::string(R"({"version":2,)") + (wrong ? R"("limit_keeps_out":[")" + entry + "\"]," : "") +
+                                            R"("ais":[{"name":"alpha","accounts":["acct-one","acct-two"],"default":"acct-one","limit":true},)"
+                                            R"({"name":"beta","accounts":["acct-one","acct-two"],"admin":true}]})");
+            r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
+            require(r.server->open().ok(), "the next server");
+            r.desktop = std::make_unique<Desktop>(*r.server, r.config);
+        };
+        const auto lines = [&](const char* ai) {
+            int n = 0;
+            for (const auto& item : r.session(ai).transcript) {
+                n += item.text.find("The AI does not start: limit_keeps_out in ais.json names " + entry + ",") == 0 ? 1 : 0;
+            }
+            return n;
+        };
+        const auto press = [&](const char* ai) {
+            auto& hub = r.server->secrets()->hub();
+            hub.report_signed_in("acct-one", false);
+            r.until([&] { return hub.sign_ins().live("acct-one") && r.offered(); }, "the offer");
+            const auto tab = r.desktop->tab(ai);
+            r.desktop->select(tab);
+            r.desktop->window().secrets()->sign_in(tab.session_id, "acct-one", r.provider);
+        };
+        says(true);
+        press("alpha");
+        r.until([&] { return lines("alpha") != 0; }, "the line that says why, in its tab");
+        for (int n = 0; n < 50; ++n) r.desktop->pump(1);
+        require(runs == 0 && lines("alpha") == 1 && lines("beta") == 0, "said once, there alone, and nothing was run");
+        if (provider == "claude") {     // the account's login, whoever asks for it
+            press("beta");
+            r.until([&] { return runs == 1; }, "the sign-in the other AI's tab asked for");
+            require(lines("beta") == 0, "and nothing is said there of the first AI's directory");
+        }
+        // A second tab from before, closed: it keeps what it was given.
+        std::uint64_t id = 0;
+        require(r.server->bus().open_session("alpha", id, {}, "local", false).ok, "a second tab");
+        drivers::SessionConfig old = r.session("alpha").config;
+        old.session_id = std::to_string(id);
+        old.keep_out = {entry};
+        require(r.server->drivers().create_or_update_session(old).is_ok() && r.server->bus().archive_session(id).ok, "it is closed");
+        says(false);
+        const int before = runs;
+        press("alpha");
+        r.until([&] { return runs == before + 1; }, "the sign-in, now that the file is mended");
+    }
+}
+
 // The server ends in the middle of a second account's first sign-in. Nothing of it lands, the first account signs in to its
 // own home as ever, and the second one's next try goes to the second's.
 void cut_short(const std::string& root) {
@@ -931,6 +992,7 @@ int main(int argc, char** argv) {
     run("a start that waits", [&] { waiting_start(root); });
     run("a restart keeps the offer", [&] { restart_keeps_the_offer(root); });
     run("never replaced", [&] { never_replaced(root); });
+    run("a kept-out place", [&] { kept_out(root); });
     run("cut short", [&] { cut_short(root); });
     run("every end is heard", [&] { every_end_is_heard(root); });
     run("claude, a second account", [&] { claude_second(root); });

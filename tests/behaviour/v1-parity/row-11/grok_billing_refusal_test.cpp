@@ -4,13 +4,12 @@
 // "used up, no on-demand billing" leaves the refusal as it was.
 //
 // Drives the v2 home, app/drivers/adapters.cpp (HarnessAdapter, Harness::Grok), with the vendor lines of each case in
-// tests/fixtures/v1-parity/row-11/cases.json: the billing answer the turn read at its start, then the refusal. It
+// tests/fixtures/v1-parity/row-11/cases.json: the refusal, then the billing answer to the question v2 asks for it (v1
+// read it at the turn's start; with none in the case, no answer comes and the wait runs out). It
 // compares the turn's error event (code and resets_at) with v1's. Each case runs twice on one adapter, as v1's test
 // answers a second refused turn the same way.
 //
-// Expected on v2 at 2542e007f: the 'harness' cases pass (v2 already leaves an untyped refusal as a harness error),
-// and the 7 'usage-limit' cases fail, because v2 reads no Grok billing and maps -32603 "Internal error" to
-// ErrorCode::Harness (adapters.cpp, the JSON-RPC error branch of feed_vendor_line).
+// Met since app/drivers/grok_billing.cpp.
 //
 // Usage: v1_parity_row11_test [fixture-dir]  (default: V1_PARITY_ROW11_FIXTURE_DIR from the build)
 
@@ -46,6 +45,7 @@ const char* code_name(proto::ErrorCode c) {
         case proto::ErrorCode::ModelLimit: return "model-limit";
         case proto::ErrorCode::RateLimit: return "rate-limit";
         case proto::ErrorCode::Unreachable: return "unreachable";
+        case proto::ErrorCode::AccountVerification: return "account-verification";
         case proto::ErrorCode::Other: return "other";
     }
     return "?";
@@ -94,18 +94,27 @@ int main(int argc, char** argv) {
             const std::uint64_t now = 1796000000000ULL + turn * 1000;
             grok.begin_turn_context(p0, "hello", false, false, now);
             std::vector<proto::DriverMessage> evs;
-            // The turn's start read of Grok's billing (v1: the `_x.ai/billing` answer grok_quota reads).
-            if (billing && !billing->is_null()) {
-                if (!grok.feed_vendor_line(line(p0 - 1, "result", *billing), turn, evs, now).is_ok()) {
-                    ok = false, why = "billing line refused by the adapter";
-                    break;
-                }
-            }
             // The refusal: of the prompt itself (its id is p0), or of another request.
             const std::uint64_t refused_id = of_prompt ? p0 : p0 - 2;
             if (!refusal || !grok.feed_vendor_line(line(refused_id, "error", *refusal), turn, evs, now).is_ok()) {
                 ok = false, why = "refusal line refused by the adapter";
                 break;
+            }
+            // v2's own question about the billing, answered with the case's reading.
+            for (const std::string& asked : grok.take_agent_replies()) {
+                drv::JsonValue q;
+                if (!drv::parse_json(asked, q).is_ok() || q.get_str("method") != std::string("_x.ai/billing")) continue;
+                std::vector<proto::DriverMessage> more;
+                if (billing && !billing->is_null()) {
+                    drv::JsonValue::Object o;
+                    o["jsonrpc"] = drv::JsonValue("2.0");
+                    o["id"] = *q.get("id");
+                    o["result"] = *billing;
+                    (void)grok.feed_vendor_line(drv::JsonValue(std::move(o)).dump(), turn, more, now + 10);
+                } else {
+                    grok.check_grok_refusal(turn, now + drv::HarnessAdapter::kGrokBillingWaitMs, false, more);
+                }
+                for (auto& e : more) evs.push_back(std::move(e));
             }
             const proto::Error* err = nullptr;
             for (const auto& e : evs) {

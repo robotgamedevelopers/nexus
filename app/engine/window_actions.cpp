@@ -473,7 +473,7 @@ constexpr Action kActions[] = {
     {"set_account", set_account},
     {"vault_open", vault_open},
     {"vault_point", vault_point},
-    {"hide_window", hide_window},
+    {"hide_window", hide_window, true},
     {"restart_window", restart_window},
     {"quit_window", quit_window},
     {"none", none, true},

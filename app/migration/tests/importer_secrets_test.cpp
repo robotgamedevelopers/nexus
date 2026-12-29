@@ -453,7 +453,11 @@ void refusals() {
             "would be written in v1's directory", "a wrapping key inside v1");
     ::unsetenv("NEXUS_VAULT_WRAP_DIR");
     refused([&](const std::string&, const std::string&) { ::setenv("NEXUS_VAULT_WRAP", "keychain", 1); },
+#if defined(__APPLE__)
+            "asks for the keychain, which the import cannot reach", "the keychain");     // there is one, for the vault alone
+#else
             "the vault's wrapping key", "the keychain");
+#endif
     ::unsetenv("NEXUS_VAULT_WRAP");
     without([&](const std::string&, const std::string& v1) {
                 fs::remove(v1 + slot + "/owner.key");

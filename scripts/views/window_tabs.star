@@ -452,7 +452,8 @@ def event(state, event, layer = {}):
     if kind == "tab_chosen":
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_moved":
-        return _moved(state, event, layer, True)
+        # The tab already in front stays in front.
+        return _moved(state, event, layer, False)
     if kind == "tab_received":
         # Dropped on another group's strip. What shows stays, as in v1.
         return _moved(state, event, layer, False)
@@ -577,9 +578,9 @@ def test_strip_events():
     if event(state, {"kind": "tab_chosen", "id": "2"}) != [{"do": "select_tab", "id": "2"}]:
         fail("a tab chosen is selected")
     if event(state, {"kind": "tab_moved", "strip": "tabs:ais", "id": "1", "to": 2, "order": ["1", "2", "3"]}, _TEST_LAYER) != [
-        {"do": "move_tab", "id": "1", "to": 2, "strip": ["1", "2", "3"], "select": True},
+        {"do": "move_tab", "id": "1", "to": 2, "strip": ["1", "2", "3"]},
     ]:
-        fail("a tab dragged is moved")
+        fail("a tab dragged is moved, and the one in front stays")
     mixed = {"tabs": {"tabs": [{"id": "1"}, {"id": "4", "kind": "dashboard"}], "selected": "1"}}
     dropped = {"kind": "tab_received", "strip": "tabs:boards", "id": "1", "to": 0}
     if event(mixed, dropped, _TEST_LAYER) != []:
@@ -587,13 +588,14 @@ def test_strip_events():
     open_layer = dict(_TEST_LAYER, tab_groups = [{"id": "boards", "types": ["dashboard"], "accepts_from": ["ais"]}, {"id": "ais", "types": ["ai"]}])
     if event(mixed, dropped, open_layer) != [{"do": "arrange_tabs", "tabs": [["1", "boards"], ["4", ""]]}]:
         fail("one that accepts it has it where it was dropped")
-    # The dashboard in front, dragged among the tabs it now stands with, is not chosen again; another is chosen.
+    # A drag keeps the tab that was already in front.
     beside = {"tabs": dict(mixed["tabs"], layout = [["1", "boards"], ["4", ""]], selected = "4")}
     drag = {"kind": "tab_moved", "strip": "tabs:boards", "order": ["1", "4"]}
     if event(beside, dict(drag, id = "4", to = 0), open_layer) != [{"do": "arrange_tabs", "tabs": [["4", ""], ["1", "boards"]]}]:
         fail("a drag of the dashboard in front is no ask for its own address")
-    if event(beside, dict(drag, id = "1", to = 1), open_layer)[1:] != [{"do": "select_tab", "id": "1"}]:
-        fail("a tab dragged is chosen")
+    dragged = event(beside, dict(drag, id = "1", to = 1), open_layer)
+    if not dragged or any([a["do"] == "select_tab" for a in dragged]):
+        fail("a drag keeps the tab that was already in front")
     for change, want in [(_TEST_LAYER, False), (open_layer, True)]:
         if [s["exchange"] for s in header(mixed, change)["children"][0]["children"]] != [want, want]:
             fail("strips exchange tabs only where a group accepts some")

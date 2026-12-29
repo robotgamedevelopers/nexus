@@ -4,6 +4,7 @@
 #include "codex_agents.h"
 #include "agent_requests.h"
 #include "claude_child_runs.h"
+#include "agy_reply.h"
 #include "json.h"
 #include "meter.h"
 #include "tool_link.h"
@@ -27,6 +28,9 @@
 namespace nexus::app::drivers {
 
 namespace grok_batch { struct McpCommand; }
+
+// An RFC 3339 time as Unix seconds.
+std::optional<std::uint64_t> utc_seconds(std::string_view s);
 
 inline constexpr std::uint64_t kCatalogSweepIntervalMs = 24ULL * 60ULL * 60ULL * 1000ULL;
 
@@ -248,6 +252,15 @@ public:
         std::uint64_t steer_id = 0;
     };
     std::vector<UntakenSteer> take_untaken_steers();
+    // Each poll with a turn open: a refusal kept back for Grok's billing (grok_billing.cpp) is told at the latest now.
+    static constexpr std::uint64_t kGrokBillingWaitMs = 5000;  // v1 RESET_QUERY_SECONDS
+    bool grok_refusal_waits() const { return grok_refusal_.has_value(); }
+    bool grok_billing_asked() const { return !grok_billing_id_.empty(); }
+    void check_grok_refusal(std::uint64_t active_turn, std::uint64_t now_ms, bool last,
+                            std::vector<proto::DriverMessage>& events_out);
+    // The turn just failed while the harness still runs something for it (its prompt's answer never came): this process
+    // is done, as v1 ends its host after a failed turn, and what waits goes to a fresh one.
+    bool take_host_spent() { return std::exchange(host_spent_, false); }
     // Every steer written into the turn and not yet taken in is untaken from now on (the turn failed or the driver is
     // going): it joins what take_untaken_steers gives back.
     void withdraw_untaken_steers();
@@ -422,6 +435,24 @@ private:
     // Each active Claude child's {model, effort} again from claude_runs_; true when one changed.
     bool refresh_claude_child_runs();
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
+    // grok_billing.cpp. The billing's answer settles the refusal that waited for it: that is the prompt's answer.
+    static bool is_grok_billing_id(const JsonValue& doc);
+    void ask_grok_billing();
+    bool grok_billing_answered(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out);
+    // The included credits are used up: when they come back, and whether the account is out with them.
+    struct GrokUsedUp {
+        std::optional<std::uint64_t> resets_at;
+        bool account_out = false;
+    };
+    static std::optional<GrokUsedUp> read_grok_billing(const JsonValue& billing,
+                                                       std::vector<proto::DriverMessage>& events_out);
+    // True: the refusal waits for the billing's answer. False: it is told now.
+    bool hold_grok_refusal(proto::Error& refusal, const JsonValue* answer, std::uint64_t now_ms);
+    void settle_grok_refusal(const std::optional<GrokUsedUp>& up, std::vector<proto::DriverMessage>& events_out);
+    // Shows what Antigravity said, or fails the turn on it (agy_reply.h); true when it failed.
+    bool take_agy_said(AgyReply::Said said, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    // A step or the prompt ends: what is kept back is shown or fails the turn, and the text block ends.
+    bool end_agy_step(std::uint64_t active_turn, std::uint64_t now_ms, std::vector<proto::DriverMessage>& events_out);
     void note_claude_compaction(const JsonValue& doc, std::string_view subtype,
                                 std::vector<proto::DriverMessage>& events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
@@ -483,6 +514,15 @@ private:
     std::size_t grok_wake_count_ = 0;                        // and how many there were
     std::set<std::string> grok_own_ids_;                     // Grok's own prompts begun, until each one's end is read
     bool grok_wake_said_ = false;                            // the held own turn's wake went to the manager
+    std::string grok_billing_id_;                            // the billing question not answered yet
+    std::uint64_t grok_billing_seq_ = 0;
+    std::optional<proto::Error> grok_refusal_;               // the refusal that waits for the answer
+    std::uint64_t grok_refused_ms_ = 0;
+    std::optional<GrokUsedUp> grok_used_up_;                 // the last billing answer, until its reset time passes
+    std::optional<proto::Error> grok_completion_refusal_;    // a limit prompt_complete told, for the prompt's answer
+    mutable bool grok_stop_said_ = false;                    // the open turn was told to stop (encode_stop)
+    bool host_spent_ = false;
+    AgyReply agy_reply_;
     std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids

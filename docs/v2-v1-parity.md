@@ -211,3 +211,13 @@ v2 looks up a Claude, a Codex and an Antigravity account's usage by v1.0.82's ru
 | A paid Personal workspace of Codex (`personal_chatgpt_accounts`) | checked at the sign-in and again at each look | checked at the sign-in alone |
 | A Codex look beside a Codex driver of the same home | nothing keeps them apart. Codex may renew a login that is old while it is asked for its limits (not read in Codex's own code): then two programs renew at once, or the look is ended at its time limit before the new login is saved, and the account may ask for a sign-in | the same, as with two Codex tabs of one AI |
 | A look's program that starts a child in a session of its own | its process group is ended, the child is not | the same: a look's children are not followed as a driver's are (`app/drivers/ended_work.h`). It opens no turn, so none is known |
+
+## `limit_keeps_out` in v2: a difference on purpose
+
+An entry of ais.json's `limit_keeps_out` that is, or holds, a directory of the AI's own (its project, its memory, its
+account's home, its cairns, its temporary directory, or another directory it is given to write in) is a mistake in the configuration.
+
+| What | v1 | v2 |
+|---|---|---|
+| Such an entry | the AI starts. Its own directory stays readable inside the kept-out place (Claude's driver); for the harnesses that work in `project_shell`, the shell is refused | the AI does not start, on every system, and neither does its sign-in or a look at its usage. Its tab says in one line which entry and which directory contradict each other. Glenn, 2026-12-29: "this is not a real condition. in this circumstance, the AI should fail to load." and "it's a misconfiguration." (`app/wall/kept_out.h`) |
+| An entry inside a directory of the AI's own | denied there | the same on macOS. The Linux wall cannot hold a hole in a grant, so the start is refused there |
