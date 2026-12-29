@@ -1592,7 +1592,11 @@ void test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot() {
     CHECK(store->transact(put, &ack).is_ok());
     CHECK(!store->failed() && ack == 2 && watches == 1 && store->log_bytes() > snapshot.size());
     CHECK(fs.read_whole("headroom/snapshot", got).is_ok() && got == snapshot);
-    CHECK(store->compact().code() == Status::Code::Refused);
+    // Manual compaction bypasses the estimate but still reports an actual write failure.
+    fs.fail_next_write_half();
+    CHECK(store->compact().code() == Status::Code::Failed);
+    CHECK(!store->failed() && store->seq() == 2 && store->log_bytes() > snapshot.size());
+    CHECK(fs.read_whole("headroom/snapshot", got).is_ok() && got == snapshot);
     CHECK(fs.read_whole("headroom/snapshot.tmp", got).code() == Status::Code::NotFound);
     // A refused optional snapshot must not trigger another whole measurement on every small write.
     fs.available = 1024 * 1024;
@@ -1606,7 +1610,9 @@ void test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot() {
     const auto replayed = store->get("k", "b");
     CHECK(store->seq() == 3 && old && old->value == prior && replayed && replayed->value == value);
     CHECK(store->get("k", "c") && store->get("k", "c")->value == bytes_of("after pressure"));
+    fs.available = 0;  // the estimate still refuses, but the simulated disk accepts writes
     CHECK(store->compact().is_ok() && store->log_bytes() == 0);
+    fs.available = 1024 * 1024;
     CHECK(store->transact(put, &ack).is_ok() && ack == 4);
 }
 

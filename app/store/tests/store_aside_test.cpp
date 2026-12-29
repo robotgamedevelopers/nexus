@@ -58,10 +58,49 @@ void expect_log_notice(const RecoveryReport& rep, const std::string& path, std::
     CHECK(rep.notice.find(seq_range) != std::string::npos);
 }
 
+// The capacity estimate can disagree with actual snapshot writes on the same filesystem.
+class EstimateFs final : public MemFs {
+    class EstimatedLog final : public AppendFile {
+    public:
+        EstimatedLog(std::unique_ptr<AppendFile> log, const bool& underestimate)
+            : log_(std::move(log)), underestimate_(underestimate) {}
+        Status size(std::uint64_t& bytes) const override { return log_->size(bytes); }
+        Status append(ByteSpan data) override { return log_->append(data); }
+        Status sync() override { return log_->sync(); }
+        Status check_disk_headroom(std::uint64_t data, std::uint64_t scratch) const override {
+            return underestimate_ ? check_disk_blocks("aside/log", 0, 4096, data, scratch) : Status::ok();
+        }
+
+    private:
+        std::unique_ptr<AppendFile> log_;
+        const bool& underestimate_;
+    };
+
+public:
+    Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
+                       std::uint64_t* size_out) override {
+        std::unique_ptr<AppendFile> log;
+        const Status opened = MemFs::open_append(path, log, size_out);
+        if (opened.is_ok()) out = std::make_unique<EstimatedLog>(std::move(log), underestimate);
+        return opened;
+    }
+    Status write_new(const std::string& path, ByteSpan bytes) override {
+        if (underestimate && path == "aside/snapshot.tmp") {
+            ++recovery_writes;
+            if (fail_recovery_write) fail_next_write_half();
+        }
+        return MemFs::write_new(path, bytes);
+    }
+
+    bool underestimate = false;
+    bool fail_recovery_write = false;
+    unsigned recovery_writes = 0;
+};
+
 // A snapshot, then two batches, and the first payload CRC is flipped. The second frame stays whole.
 // Open keeps the snapshot and the unapplied bytes, and does not apply the hole.
-void test_damaged_batch_is_set_aside_and_open_succeeds() {
-    MemFs mem;
+void test_damaged_batch_is_set_aside_and_open_succeeds(bool real_write_failure) {
+    EstimateFs mem;
     std::unique_ptr<Store> s;
     CHECK(Store::open(mem, "aside", OpenOptions{}, s).is_ok());
     CHECK(s->transact([](Transaction& tx) { return tx.put("made", "base", bytes_of("zero")); }).is_ok());
@@ -89,12 +128,32 @@ void test_damaged_batch_is_set_aside_and_open_succeeds() {
     CHECK(!whole_batch_at(damaged, 0));
     CHECK(whole_batch_at(damaged, static_cast<std::size_t>(first_end)));
 
+    Bytes snapshot_before, floor_before;
+    CHECK(mem.read_whole("aside/snapshot", snapshot_before).is_ok());
+    CHECK(mem.read_whole("aside/log.floor", floor_before).is_ok());
+    mem.underestimate = true;
+    if (real_write_failure) {
+        mem.fail_recovery_write = true;
+        const auto failed = Store::open(mem, "aside", OpenOptions{}, s);
+        CHECK(failed.code() == Status::Code::Failed);
+        CHECK(!s && mem.recovery_writes == 1);
+        Bytes unchanged;
+        CHECK(mem.read_whole("aside/snapshot", unchanged).is_ok() && unchanged == snapshot_before);
+        CHECK(mem.read_whole("aside/log", unchanged).is_ok() && unchanged == damaged);
+        CHECK(mem.read_whole("aside/log.floor", unchanged).is_ok() && unchanged == floor_before);
+        CHECK(mem.read_whole("aside/snapshot.tmp", unchanged).code() == Status::Code::NotFound);
+        CHECK(mem.read_whole("aside/aside-log-0", unchanged).is_ok() && unchanged == damaged);
+        mem.clean_reboot();
+        mem.fail_recovery_write = false;
+    }
+
     RecoveryReport rep;
     Status st = Store::open(mem, "aside", OpenOptions{}, s, &rep);
     if (!st.is_ok()) {
         std::fprintf(stderr, "open failed: %s\n", st.message().c_str());
     }
     CHECK(st.is_ok());
+    CHECK(mem.recovery_writes == (real_write_failure ? 2u : 1u));
     CHECK(s != nullptr);
     CHECK(s->get("made", "base").has_value());
     CHECK(!s->get("made", "alpha").has_value());
@@ -550,7 +609,8 @@ void test_a_list_that_leaves_the_snapshot_out() {
 } // namespace
 
 int main() {
-    test_damaged_batch_is_set_aside_and_open_succeeds();
+    test_damaged_batch_is_set_aside_and_open_succeeds(false);
+    test_damaged_batch_is_set_aside_and_open_succeeds(true);
     test_good_prefix_is_applied_and_the_hole_is_not();
     test_damaged_snapshot_is_refused();
     test_no_saved_change_is_lost_silently();
