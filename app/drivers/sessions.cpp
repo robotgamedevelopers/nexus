@@ -3646,6 +3646,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         auto peer = std::exchange(rt.unsent_peer_text, {});
         const auto give = std::exchange(rt.unsent_peer_give, 0);
         const auto replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
+        // The committed give already covers a server cut. Fence results from this read too.
+        if (give != 0) rt.snap.deferred_write_turn = rt.snap.open_turn;
         ProcessWriteResult written;
         try {
             written = rt.proc->write_line_with_evidence(prompt);
