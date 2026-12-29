@@ -5,4 +5,6 @@ foreach(scene IN ITEMS answer restart two_tabs cancel stop reopen)
     add_test(NAME app_engine_days_ask_${scene}
              COMMAND app_engine_days_ask_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${scene})
     set_tests_properties(app_engine_days_ask_${scene} PROPERTIES LABELS "functional;e2e" TIMEOUT 60)
+    add_test(NAME app_engine_days_ask_control_${scene}
+             COMMAND app_engine_days_ask_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${scene} direct)
 endforeach()

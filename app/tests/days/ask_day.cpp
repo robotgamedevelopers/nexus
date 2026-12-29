@@ -39,11 +39,11 @@ std::string outcome(const std::string& line, std::int64_t request) {
     return text;
 }
 
-void run(const char* repo, const std::string& scene) {
+void run(const char* repo, const std::string& scene, bool direct) {
     Scratch state("desktop-ask");
     write_roster_fixtures(state.path, R"({"version":2,"ais":[
         {"name":"alpha","accounts":["fixture"],"admin":true},
-        {"name":"beta","accounts":["fixture"]}]})");
+        {"name":"beta","accounts":["fixture"],"admin":true}]})");
     PerSessionMockHost host([](const std::string&, std::string_view line) -> Replies {
         if (line.find("\"interrupt\"") != std::string_view::npos)
             return {R"({"type":"result","subtype":"success","is_error":false,"result":"done"})"};
@@ -55,6 +55,9 @@ void run(const char* repo, const std::string& scene) {
     bus::ManualClock clock;
     engine::EngineConfig cfg;
     cfg.state_dir = state.path.string();
+    cfg.login_home = (state.path / "login-home").string();
+    std::filesystem::create_directories(cfg.login_home);
+    cfg.login_reach_override = [](const std::string&) { return std::string{}; };
     cfg.game_dir = repo;
     cfg.day1_bridge_nova_clis = false;
     cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8d5";
@@ -78,6 +81,14 @@ void run(const char* repo, const std::string& scene) {
     };
     auto ask = [&](std::uint64_t sid, int id) {
         auto replies = std::make_shared<Replies>();
+        if (direct) {
+            const auto reason = server.secrets()->ask(sid, "fixture", "oauth-token", kReason,
+                [replies](const signin::SecretReply& r) {
+                    replies->push_back(r.stored ? "stored" : "refused: " + r.reason);
+                });
+            if (!reason.empty()) replies->push_back("refused: " + reason);
+            return replies;
+        }
         const std::string rpc = R"({"jsonrpc":"2.0","id":)" + std::to_string(id) +
             R"(,"method":"tools/call","params":{"name":"nexus_ask_secret","arguments":)"
             R"({"account":"fixture","what":"oauth-token","why":")" + kReason + R"("}}})";
@@ -119,7 +130,7 @@ void run(const char* repo, const std::string& scene) {
     auto expect = [&](const std::shared_ptr<Replies>& replies, int id, const char* text) {
         require(win->pump_until([&] { return !replies->empty(); }), "the waiting call was answered");
         win->pump();
-        require(replies->size() == 1 && outcome(replies->front(), id) == text, "one answer, in v1's words");
+        require(replies->size() == 1 && (direct ? replies->front() : outcome(replies->front(), id)) == text, "one answer, in v1's words");
     };
     auto kept = [&] {
         // Only the test fixture's disposable server seat, as in engine_desktop_secrets_test.
@@ -191,8 +202,8 @@ void run(const char* repo, const std::string& scene) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 3, "repo and scenario");
-        run(argv[1], argv[2]);
+        require(argc == 3 || argc == 4, "repo and scenario");
+        run(argv[1], argv[2], argc == 4);
         return 0;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "ask day: %s\n", ex.what());
