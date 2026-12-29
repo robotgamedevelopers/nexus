@@ -117,6 +117,19 @@ void quit_in_order() {
     check(k.done(), "its own end is the last");
 }
 
+void quit_saving_login() {
+    for (const auto left : {0, 1000, 17500, 50000}) {
+        auto k = running(10);
+        k.quit(20);
+        k.lost(Child::window, 21);
+        (void)orders(k);
+        check(k.turn(21) == Turn::server_let_go, "ask the server once");
+        const double end = 21 + (left <= 1000 ? 10.0 : left / 1000.0 + 2);
+        check(k.turn(end - 0.001, left) == Turn::nothing, "allow a login already being saved to finish");
+        check(k.turn(end, left) == Turn::server_late, "the deadline stays relative to the first ask");
+    }
+}
+
 void quit_window_and_open() {
     auto k = running(10);
     k.quit_window(20);
@@ -137,6 +150,7 @@ int main() {
     server_comes_back();
     restart_and_refusal();
     quit_in_order();
+    quit_saving_login();
     quit_window_and_open();
     if (failures == 0) std::printf("app keeper passed\n");
     return failures == 0 ? 0 : 1;

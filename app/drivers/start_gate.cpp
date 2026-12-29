@@ -5,12 +5,13 @@
 // start. In v2 both are answered off the engine's loop, so a start may have to wait for them with no driver:
 //
 //   start_driver -> pass_start_gate: 1. the AI's committed definition (set_definition_required)
-//                                    2. its account's login            (set_login_gate)
+//                                    2. its account's login            (set_login_gate; and sign_in.cpp, for a provider
+//                                       that cannot be reached)
 //                                    then the launch
 //
 //   A need that is not there yet: start_driver returns ok with no driver, and waits_to_start says so. Prompts wait in the
 //     session's queue meanwhile, and another AI's message stays the bus's (driver_not_ready).
-//   What was waited for has come (definition_landed, login_answered): start_arrived, which starts again from the first
+//   What was waited for has come (definition_landed, login_answered, login_reached): start_arrived, which starts again from the first
 //     need. A definition that landed is good for the one start it was read for, however long that waits for its login.
 //   Refused, at any need: refuse_start. The queue is kept and the reason is said once. A start that belongs to a /restart
 //     fails that restart instead (fail_pending_restart), which says it.
@@ -42,6 +43,10 @@ Status DriverSessionManager::pass_start_gate(Runtime& rt, bool& ready) {
     rt.login_wait = false;
     if (needs_definition(rt) && rt.definition != DefinitionWait::Fresh) {
         if (rt.definition == DefinitionWait::None) rt.definition = DefinitionWait::Wanted;
+        return Status::ok();
+    }
+    if (network_cut(rt)) {  // its provider cannot be reached: login_reached goes on from there (sign_in.cpp)
+        rt.login_wait = true;
         return Status::ok();
     }
     if (login_gate_ && rt.snap.config.harness != Harness::Mock) {
@@ -98,6 +103,7 @@ Status DriverSessionManager::end_waited_start(Runtime& rt, const Status& why) {
 Status DriverSessionManager::refuse_start(Runtime& rt, const Status& why) {
     if (closed_meanwhile(rt)) return Status::ok();
     end_start_wait(rt);
+    hold_if_no_login(rt, why);
     rt.snap.driver_down = true;
     rt.work_owed = false;  // not tried again by the polls (restart.cpp start_owed_work)
     if (rt.restart) {
@@ -110,6 +116,11 @@ Status DriverSessionManager::refuse_start(Runtime& rt, const Status& why) {
     rt.start_failed = false;
     Status ps = say_refused_wait(rt, why);
     return ps.is_ok() ? why : ps;
+}
+
+void DriverSessionManager::hold_if_no_login(Runtime& rt, const Status& why) {
+    if (rt.snap.open_turn != 0 || why.message().rfind("no-credential: ", 0) != 0) return;
+    hold_for_sign_in(rt, 0, last_now_ms_);
 }
 
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
@@ -148,6 +159,7 @@ bool DriverSessionManager::starts_again_first(const std::string& session_id) con
         return false;
     }
     return launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt) ||
+           login_wants_new_driver(rt) ||
            (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->settings_restart_waits(last_now_ms_));
 }
 

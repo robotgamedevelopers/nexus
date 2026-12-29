@@ -5,7 +5,7 @@
 //
 // The card (piece W7) shows ask() and draws nothing of a value: its field holds one, this gives it to the server. What
 // the game reads is facts_json(): codes and names, never a value, a URL or a code to type. The code a vendor's device
-// page asks for is shown to the person, so it is device_code()'s, which the card's element reads itself.
+// page asks for is shown to the person: device_code(), given to the game as its session's (window_sections/session.cpp).
 //
 // One step a tick, and nothing waits. A page opens in the browser only after the person pressed for that account in
 // this window, and only on an address its provider's sign-in may use (signin::parseOfferedSignInUrl).
@@ -45,6 +45,14 @@ public:
         // The email Claude's page is asked to choose before it authorizes, for a sign-in to `account` beside another
         // signed in already (v1 FrameHost::chooseAccountFirst); empty: the address is opened as it came.
         std::function<std::string(const std::string& account)> choose_email;
+        // The account a session is on now; the sign-in of another says nothing in its tab. Unset: not asked.
+        std::function<std::string(std::uint64_t session)> account_of;
+        // Whether the server says that `account` needs a sign-in; and whether this window holds the server's state. A link that
+        // drops is told by link_lost.
+        std::function<bool(const std::string& account)> needs;
+        std::function<bool()> connected;
+        // A sign-in this window was in ended, and the server says the account is signed in.
+        std::function<void()> signed_in;
         // A test's gate in place of a real one on this machine's loopback.
         std::function<std::unique_ptr<signin::SignInGate>(const signin::SignInTarget& target)> open_gate;
     };
@@ -54,8 +62,8 @@ public:
     WindowSecrets& operator=(const WindowSecrets&) = delete;
 
     void tick();
-    // The link to the server ended, for whoever makes a window go on over a new one (sync::WindowSync::
-    // on_link_reconnected's moment, which nothing calls yet). A new server under the same link says so itself.
+    // The link to the server ended, or is back after it did (UnifiedWindowEngine::tick_window_sync, before tick): nothing said
+    // over it stands. A new server under the same link says so itself.
     void link_lost();
     void lock();
     void unlock() { locked_ = false; }
@@ -84,6 +92,12 @@ public:
     // non-empty enrolls one of that AI's accounts and moves no session. Pressed again, it opens the page again.
     void sign_in(std::uint64_t session, const std::string& account, const std::string& provider,
                  const std::string& ai = std::string());
+    // Whether a press that would send a prompt signs `account` in instead (v1 FrameHost::signInTakesEnter): its provider
+    // refused it (Env::needs) and the server offers its sign-in, or this window is in that sign-in. With no link the press
+    // says so and keeps what is typed. Where the server can run no sign-in the prompt goes, and tries the login again.
+    bool takes_send(const std::string& account) const;
+    // Whether a code to type on a vendor's page may show (device_code): asked before anything of it is read.
+    bool in_a_sign_in() const { return !mine_.empty(); }
     // The person did something in the tab of `session`: its notice ends (signin::SignInNotices).
     void person_acted(std::uint64_t session) { notices_.personActed(session); }
     // The code to type on the vendor's page this window opened for `account`; empty for none.
@@ -143,6 +157,19 @@ private:
     std::map<std::uint64_t, SentCode> codes_sent_;                  // by flow
     std::set<std::uint64_t> codes_put_away_;                        // Escape, until Sign in is pressed again
     std::set<std::uint64_t> device_wait_said_;
+    std::map<std::string, std::uint64_t> mine_;                     // the flows this window is in, by account
+    std::set<std::uint64_t> declined_;                              // those it ended itself (choose)
+    // Those that ended with nothing offered after them: signed in once the server says so. An offer can also go because
+    // another ask for the login is open, or the login that came could not be kept.
+    std::map<std::string, std::uint64_t> gone_;                     // the account, and its tab's session
+    // Claude's page is asked for the account by its email, and after a try that did so and did not finish, opened as it
+    // came: no sign-in is ever stuck on a form of the address that does not work (v1 askedForAccount_, plainNext_).
+    std::set<std::string> asked_by_email_;
+    std::set<std::string> plain_next_;
+    void settle_flows();
+    void settle_gone();
+    bool connected() const { return link_.linked() && (!env_.connected || env_.connected()); }
+    bool still_on(const std::string& account) const;
     signin::SignInNotices notices_;                                 // each text a Notice as JSON
     std::uint64_t revision_ = 1;
     std::string last_facts_;

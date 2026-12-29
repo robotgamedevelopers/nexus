@@ -9,9 +9,11 @@
 #include "app/engine/window_actions.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
+#include "app/engine/window_secrets.h"
 #include "app/engine/window_sounds.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/session_action.h"
+#include "app/sync/session_info.h"
 
 #include <cstdio>
 #include <sstream>
@@ -91,6 +93,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);
     state += std::string(",\"uploading\":") + json_bool(uploading) + ",\"not_loaded\":" + jl::json_escape(image_not_loaded(draft));
+    state += std::string(",\"sign_in\":") + json_bool(sign_in_takes_send());
     state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft)) + "}";
     const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
     if (!said.ok) {
@@ -241,6 +244,11 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         }
         if (!sent.slash_position) continue;
         shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
+        // /signin was the person's press for the account of this tab: this window signs it in.
+        if (secrets_ && asks_for_sign_in(starlark_.get(), sent.text)) {
+            const auto info = sync::read_replicated_session_info(*win_sync_, sent.session);
+            if (info) secrets_->sign_in(sent.session, info->account, info->harness);
+        }
         const auto name = sync::decode_session_name_answer(result->payload);
         if (!name) continue;
         std::string unnamed;

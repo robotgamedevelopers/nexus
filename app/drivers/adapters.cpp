@@ -3206,6 +3206,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     }
                 }
                 if (auto login = claude_login_error(*code, said, active_turn)) {
+                    // The error ends the turn, and its driver stays when only the network failed: the rest of the turn, up to
+                    // its result, is no turn of Claude's own.
+                    if (login->code == proto::ErrorCode::Unreachable) claude_own_turn_quelled_ = true;
                     events_out.push_back(std::move(*login));
                     return Status::ok();
                 }

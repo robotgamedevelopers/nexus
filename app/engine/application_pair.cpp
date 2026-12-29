@@ -1,4 +1,5 @@
 #include "app/engine/application_pair.h"
+#include "core/boot/login_save_notice.h"
 
 #include "app/engine/client_channel.h"
 #include "app/engine/composer_caret_channel.h"
@@ -91,6 +92,8 @@ struct ApplicationPair::Process {
     bool greeted = false;
     ci::Session session{ci::Role::core, limits()};
     cp::Handle connection;
+    cp::Handle status;
+    core::boot::LoginSaveNotice notice;
     cp::Process process;    // destroyed first: it ends the child, whatever it still does
 };
 
@@ -125,12 +128,15 @@ void ApplicationPair::start(Child child, bool handover) {
     auto p = std::make_unique<Process>(side, handover);
     cp::SpawnOptions spawn;
     spawn.argv = options_.command(side, handover);
-    cp::Handle app_end;
+    cp::Handle app_end, status_end;
     cp::Status st = cp::local_pair(p->connection, app_end);
+    // This server-only pair survives the close that asks it to stop.
+    if (st.ok() && child == Child::server) st = cp::local_pair(p->status, status_end);
     if (st.ok()) {
         cp::give_room(p->connection);
         cp::give_room(app_end);
         spawn.handles = {{0, app_end.get()}};
+        if (status_end.valid()) spawn.handles.push_back({1, status_end.get()});
         if (const auto err = cp::standard_handle(2); err != cp::invalid_handle) spawn.handles.push_back({2, err});
         st = cp::Process::spawn(spawn, p->process);
     }
@@ -240,7 +246,9 @@ void ApplicationPair::carry_out() {
             }
         }
         const double now = AwakeClock::seconds();
-        const auto turn = keeper_.turn(now);
+        const auto saving = server_ && keeper_.life(Child::server) == Life::leaving
+            ? server_->notice.read(server_->status) : 0;
+        const auto turn = keeper_.turn(now, saving);
         if (turn == AppKeeper::Turn::nothing) return;
         const char* late = turn == AppKeeper::Turn::server_late ? "the application server"
             : turn == AppKeeper::Turn::window_late || turn == AppKeeper::Turn::next_late ? "the application window" : nullptr;
