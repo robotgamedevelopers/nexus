@@ -69,6 +69,8 @@ public:
     // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.
     // 512 of them for what one message may bring: with no room to install it, macOS drops it inside recvmsg, on the loop.
     static constexpr std::uint64_t kFdReserve = 64u + 512u;
+    // A connection is turned away while one message's worth more is free: those there are can still be read then.
+    static constexpr std::uint64_t kFdAcceptMore = 512u;
     static constexpr std::uint64_t kAcceptPauseMs = 100u;
     // Fairness within one pass of the loop (the rest are served on the next), not a limit.
     static constexpr std::size_t kMaxLinesPerClientPump = 64u;
@@ -127,9 +129,10 @@ public:
     void set_endpoint_memory_budget_for_test(std::size_t bytes) noexcept;
     [[nodiscard]] std::size_t endpoint_memory_budget() const noexcept { return endpoint_budget_bytes_; }
     // Tests only: the open-file limit and reserve the accept path judges by (the real limit is read at start).
-    void set_fd_limit_for_test(std::uint64_t soft_limit, std::uint64_t reserve) noexcept {
+    void set_fd_limit_for_test(std::uint64_t soft_limit, std::uint64_t reserve, std::uint64_t accept_more = kFdAcceptMore) noexcept {
         fd_soft_limit_ = soft_limit;
         fd_reserve_ = reserve;
+        fd_accept_more_ = accept_more;
     }
     [[nodiscard]] std::uint64_t fd_soft_limit() const noexcept { return fd_soft_limit_; }
 
@@ -179,9 +182,28 @@ private:
     friend class SocketHost;
     [[nodiscard]] SeatStreamLimits stream_limits() const noexcept;
     void close_stream(EndpointRecord& ep, SeatStream& s);
-    static void hand_own(EndpointRecord& ep, int fd);
-    static void hand_passed(EndpointRecord& ep, const std::vector<int>& fds);
+    void hand_own(EndpointRecord& ep, int fd);
+    void hand_passed(EndpointRecord& ep, const std::vector<int>& fds);
+    // The loop's time for what is queued in the sockets it hands to be closed: kMaxPassMs in an endpoint's pass, this for
+    // all of an endpoint's when it is closed.
+    static constexpr int kMaxTakeAtCloseMs = 100;
+    std::chrono::nanoseconds take_left_{};
+    // The descriptors this process keeps back for itself.
+    bool past_reserve(int fd, std::uint64_t more = 0) const {
+        return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ + more >= fd_soft_limit_;
+    }
+    bool has_room() const;  // whether the lowest free descriptor is not one of those
 #if !defined(_WIN32)
+    // How many more descriptors queued in an AI's sockets may wait to be closed on its lane.
+    static std::size_t may_take(const EndpointRecord& ep) {
+        constexpr std::size_t kMost = 4096u;
+        const std::size_t own = ep.closer->own();
+        return own < kMost ? kMost - own : 0u;
+    }
+    // Whether an AI's connections are read now: a message may bring descriptors.
+    bool may_read(const EndpointRecord& ep) const {
+        return ep.closer->passed() == 0 && ep.closer->own() < kMaxClientsPerEndpoint && has_room();
+    }
     // Whether the endpoint takes another connection now: not while one passed is being closed, nor with as many closes
     // waiting as it may have connections, so what an AI can pile up behind a close that waits is bounded.
     static bool may_accept(const EndpointRecord& ep) {
@@ -205,6 +227,7 @@ private:
     std::size_t endpoint_budget_bytes_ = kEndpointMemoryBudgetBytes;
     std::uint64_t fd_soft_limit_ = 0;  // 0: unknown (no reserve is kept)
     std::uint64_t fd_reserve_ = kFdReserve;
+    std::uint64_t fd_accept_more_ = kFdAcceptMore;
     bool pumped_once_ = false;
     std::map<EndpointKey, EndpointRecord> endpoints_;
 #if !defined(_WIN32)
