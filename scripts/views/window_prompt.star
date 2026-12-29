@@ -18,7 +18,7 @@ The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key p
                                    the conversation lost its login, and a send signs it in.
 
 The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft (after_files:
-once the files on their way are there), take_queue, clear_prompt, sign_in, prompt_notice (text), command_ran (remember),
+once the files on their way are there), take_queue, clear_composer, clear_prompt, sign_in, prompt_notice (text), command_ran (remember),
 picker_open (kind), set_account (name). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
@@ -134,7 +134,8 @@ def _secrets_command(words, config):
 def prompt_actions(state, layer = {}):
     """The actions of one press of a key of prompt_chords."""
     if state["key"] == "clear":
-        return (_sound("prompt_cleared") if state["waits"] else []) + [{"do": "clear_prompt"}]
+        # The same press as the window's clear_composer: the draft goes, and a goal is stopped at once.
+        return [{"do": "clear_composer"}]
     config = client_config(layer)
     text = state["text"]
     command = slash_command(text, config)
@@ -535,7 +536,7 @@ def test_the_locked_table():
             fail(what + ": " + str(got) + ", not " + str(want))
 
 def test_refusals_and_commands():
-    NUDGE_CUE, HOLD_CUE, SEND_CUE, CLEAR_CUE = [EVENT_CUES[e] for e in ["nudged", "prompt_held", "prompt_sent", "prompt_cleared"]]
+    NUDGE_CUE, HOLD_CUE, SEND_CUE = [EVENT_CUES[e] for e in ["nudged", "prompt_held", "prompt_sent"]]
     for what, got, want in [
         ("too long to hold", _press("Enter", "hi", held = True, too_long = True), ["prompt_notice"]),
         ("a full send too long", _press("Command+Enter", "hi", held = True, too_long = True), [NUDGE_CUE, "nudge", "prompt_notice"]),
@@ -558,13 +559,13 @@ def test_refusals_and_commands():
         ("the session closed", _press("Enter", "/close"), ["command_ran", "close_session"]),
         ("every session closed", _press("Enter", "/close all"), ["send_draft"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
-        ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),
+        ("clear", _press("clear", "hi"), ["clear_composer"]),
         ("signed out, Enter", _press("Enter", "hi", sign_in = True), ["sign_in"]),
         ("signed out, nothing typed", _press("Enter", sign_in = True), ["sign_in"]),
         ("signed out, a full send", _press("Command+Enter", "hi", held = True, sign_in = True), ["sign_in"]),
         ("signed out, a command", _press("Enter", "/info", sign_in = True), ["send_draft"]),
-        ("signed out, clear", _press("clear", "hi", sign_in = True), [CLEAR_CUE, "clear_prompt"]),
-        ("clear of nothing", _press("clear"), ["clear_prompt"]),
+        ("signed out, clear", _press("clear", "hi", sign_in = True), ["clear_composer"]),
+        ("clear of nothing", _press("clear"), ["clear_composer"]),
     ]:
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))
