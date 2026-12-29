@@ -120,8 +120,9 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
         rt.snap.take_queue_stopped_turn = previous_stopped_turn;
         return saved;
     }
-    Status ss = stop_open_turn(session_id);
-    if (ss.is_ok()) {
+    const ProcessWriteResult stopped = stop_open_turn(rt);
+    if (!stopped.definitely_unwritten) {
+        // An ambiguous write can still have interrupted the old turn.
         rt.take.stopped_turn = rt.snap.open_turn;
     } else {
         const auto stopped_turn = rt.snap.take_queue_stopped_turn;
@@ -131,7 +132,7 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
             return saved;
         }
     }
-    return ss;
+    return stopped.status;
 }
 
 Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join,

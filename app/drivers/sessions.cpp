@@ -1784,7 +1784,7 @@ Status DriverSessionManager::recover_from_store(
             s.deferred_write_is_self_timer = false;
             const bool interrupted = stopped_turn || (s.open_turn != 0 && s.take_queue_stopped_turn == s.open_turn);
             const bool cut_prompt = s.open_turn != 0 && !interrupted && !deferred && !replays_opener;
-            const bool cut_children = s.child_count != 0 && !interrupted && !s.stopped_children && !faults_.forget_children;
+            const bool cut_children = s.child_count != 0 && !stopped_turn && !s.stopped_children && !faults_.forget_children;
             const bool login_cut = s.sign_in_go_on_owed &&
                 std::none_of(s.queue.begin(), s.queue.end(), [](const auto& prompt) {
                     return !prompt.is_peer && !prompt.is_wake;
@@ -4467,8 +4467,11 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
 Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    Runtime& rt = it->second;
-    if (rt.snap.open_turn == 0 || !rt.proc) return Status::ok();
+    return stop_open_turn(it->second).status;
+}
+
+ProcessWriteResult DriverSessionManager::stop_open_turn(Runtime& rt) {
+    if (rt.snap.open_turn == 0 || !rt.proc) return {Status::ok()};
     // Even a closing driver still owns the prompt until its exit is observed.
     auto person = std::exchange(rt.snap.deferred_person_prompt, std::nullopt);
     auto bus_prompt = std::exchange(rt.snap.deferred_bus_prompt, std::nullopt);
@@ -4476,19 +4479,19 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             rt.snap.deferred_person_prompt = std::move(person);
             rt.snap.deferred_bus_prompt = std::move(bus_prompt);
-            return ps;
+            return {ps, true};
         }
     }
-    if (rt.closing_since_ms) return Status::ok();
+    if (rt.closing_since_ms) return {Status::ok()};
     drop_unsent_prompt(rt);
     if (rt.muse_model_req != 0) {
         const bool own_turn = rt.adapter->own_turn_running();
         rt.adapter->quell_own_turn();
-        if (!own_turn) return Status::ok();  // nothing runs in Muse yet
+        if (!own_turn) return {Status::ok()};  // nothing runs in Muse yet
     }
     arm_stop_deadline(rt);
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
-    return rt.proc->write_line(line);
+    return rt.proc->write_line_with_evidence(line);
 }
 
 Status DriverSessionManager::send_automated_wake(const std::string& session_id, std::string prompt,

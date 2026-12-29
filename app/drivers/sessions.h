@@ -1130,6 +1130,7 @@ private:
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
     bool turn_stopping(const Runtime& rt) const;
+    ProcessWriteResult stop_open_turn(Runtime& rt);
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that
     // is shown already, which opens a turn of its own.
     std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out,

@@ -226,13 +226,17 @@ void test_take_queue_exit_keeps_ranked_replay_first() {
     CHECK(r.count("cut mail") == 1 && r.count("later person") == 1 && r.snap().queue.empty());
 }
 
-void test_take_queue_survives_power_loss_without_resuming_old_turn() {
+void test_take_queue_survives_power_loss_without_resuming_old_turn(bool late_child) {
     Rig r(Harness::Mock);
     r.send("old turn");
     CHECK(r.mgr->submit_bus_prompt("1", "ranked replay", BusGive{1, 42, true, 7, true}).is_ok());
     r.send("later person");
     CHECK(r.mgr->take_queue("1", " + ", ++r.now).is_ok());
     CHECK(r.count("\"stop\"") == 1 && r.snap().open_turn != 0 && r.snap().queue.size() == 2);
+    if (late_child) {
+        r.say(proto::encode_driver_message(proto::ChildAgents{1, {"late child"}, false, {}, {}}));
+        CHECK(r.snap().child_count == 1 && !r.snap().stopped_children);
+    }
 
     r.mem.kill();  // The interrupt was sent, but its answer has not arrived.
     r.mgr.reset();
@@ -242,10 +246,16 @@ void test_take_queue_survives_power_loss_without_resuming_old_turn() {
     r.reopen();
 
     CHECK(!r.snap().stopped_by_person && r.snap().open_turn == 0);
-    CHECK(r.snap().queue.size() == 2);
-    CHECK(r.snap().queue[0].text == "ranked replay" && r.snap().queue[0].give == 42 &&
-          r.snap().queue[0].replay_order == 7);
-    CHECK(r.snap().queue[1].text == "later person");
+    const std::size_t replay = late_child ? 1 : 0;
+    CHECK(r.snap().queue.size() == replay + 2);
+    CHECK(r.snap().queue[replay].text == "ranked replay" && r.snap().queue[replay].give == 42 &&
+          r.snap().queue[replay].replay_order == 7);
+    CHECK(r.snap().queue[replay + 1].text == "later person");
+    if (late_child) {
+        CHECK(r.snap().queue.front().is_wake);
+        CHECK(r.snap().queue.front().text.find("Please continue") != std::string::npos);
+        return;
+    }
     for (int i = 0; i < 3 && r.snap().open_turn == 0; ++i) {
         r.now += 5000;
         CHECK(r.mgr->poll_session("1", 0, r.now).is_ok());
@@ -602,7 +612,8 @@ int main(int argc, char** argv) {
     test_joined_next_turn();
     test_a_stop_lifting_prompt_joins_up_to_ranked_replay();
     test_take_queue_exit_keeps_ranked_replay_first();
-    test_take_queue_survives_power_loss_without_resuming_old_turn();
+    test_take_queue_survives_power_loss_without_resuming_old_turn(false);
+    test_take_queue_survives_power_loss_without_resuming_old_turn(true);
     test_a_join_past_the_line_limit();
     test_one_shown_already_is_not_shown_again();
     test_a_failed_commit_stops_nothing();
