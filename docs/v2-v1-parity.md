@@ -188,8 +188,9 @@ half holds by construction — v2 has no pending/wait mechanism. Not a divergenc
 bundle) — the one-binary design may obsolete it, but nothing in the tree states that, so it stays MISSING.
 Broker schema: ROADMAP-CARRIED, not a gap — the reduced bridge is the documented interim
 (`docs/design/nexus-2-nova-bus-bridge.md`: "The bridge is temporary: A9 replaces nova-bus"), with
-`t-v2-a9`/`t-v2-a7` doing and the Starlark native tools carried; `nexus_duty`/`nexus_ask_secret` are
-driver-served by design, never broker items. The literal tool name `nexus_child_batch` (#2044) was
+`t-v2-a9`/`t-v2-a7` doing and the Starlark native tools carried. `nexus_ask_secret`, which each v1 driver
+served, is the broker's in v2 (`app/broker/ask_secret_tool.h`, `SecretService::ask_for_tool`), with v1's words, and
+so is `nexus_duty` (`app/broker/duty_tool.h`). The literal tool name `nexus_child_batch` (#2044) was
 never specified for v2 and stays MISSING above.
 
 ### Pending branches (verdicts above are at baseline `ab213fd2`)
