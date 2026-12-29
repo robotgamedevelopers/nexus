@@ -37,4 +37,18 @@ BusGiven bus_given(const store::Store& store, std::uint64_t bus_session) {
     return given;
 }
 
+Status put_person_given(store::Transaction& tx, const std::string& session_id, const std::string& request) {
+    return tx.put(std::string(kPersonGivenKind), session_id, Bytes(request.begin(), request.end()),
+                  store::SchemaVersion{1, 1, 1});
+}
+
+Status erase_person_given(store::Transaction& tx, const std::string& session_id) {
+    return tx.erase(std::string(kPersonGivenKind), session_id);
+}
+
+std::string person_given(const store::Store& store, const std::string& session_id) {
+    const auto rec = store.get(kPersonGivenKind, session_id);
+    return rec ? std::string(rec->value.begin(), rec->value.end()) : std::string();
+}
+
 }  // namespace nexus::app::drivers

@@ -38,22 +38,33 @@
 namespace nexus::app::drivers {
 
 Status DriverSessionManager::set_model_or_effort(const std::string& session_id, bool model, std::string_view text) {
+    return model ? set_model_and_effort(session_id, text, std::nullopt) : set_model_and_effort(session_id, std::nullopt, text);
+}
+
+Status DriverSessionManager::set_model_and_effort(const std::string& session_id, std::optional<std::string_view> model,
+                                                  std::optional<std::string_view> effort) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     auto& cfg = rt.snap.config;
-    std::string& setting = model ? cfg.model : cfg.effort;
-    std::string next = scrub_text(text);
-    if (setting == next) return Status::ok();
-    std::swap(setting, next);
+    // On its way to another harness, a choice is that one's (session_account.cpp).
+    const bool next = rt.snap.harness_changes();
+    std::string& its_model = next ? rt.snap.next_account->model : cfg.model;
+    std::string& its_effort = next ? rt.snap.next_account->effort : cfg.effort;
+    std::string next_model = model ? scrub_text(*model) : its_model;
+    std::string next_effort = effort ? scrub_text(*effort) : its_effort;
+    if (its_model == next_model && its_effort == next_effort) return Status::ok();
+    std::swap(its_model, next_model);
+    std::swap(its_effort, next_effort);
     const Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        std::swap(setting, next);
+        std::swap(its_model, next_model);
+        std::swap(its_effort, next_effort);
         return ps;
     }
-    if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
-    log_line("nexus drivers[" + session_id + "]: model: " + (cfg.model.empty() ? "default" : cfg.model) + ", effort " +
-             (cfg.effort.empty() ? "default" : cfg.effort));
+    if (rt.adapter && !next) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+    log_line("nexus drivers[" + session_id + "]: model: " + (rt.snap.shown_model().empty() ? "default" : rt.snap.shown_model()) +
+             ", effort " + (rt.snap.shown_effort().empty() ? "default" : rt.snap.shown_effort()));
     return Status::ok();
 }
 
@@ -76,6 +87,7 @@ bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
 }
 
 Status DriverSessionManager::apply_settings(Runtime& rt) {
+    if (Status as = apply_next_account(rt, last_now_ms_); !as.is_ok()) return as;
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     // A saved conversation still loading names its session already, but its options have not arrived: a set sent
     // now would judge the effort by no levels, or tell a session not yet open. Grok and Antigravity settings wait
@@ -85,7 +97,11 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
         return Status::ok();
     auto& cfg = rt.snap.config;
     auto& used = rt.settings;
-    if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
+    // With no model chosen Claude runs on the first it offers: a driver started before that was known, or on another, is
+    // told now, once (v1 catalog.ts modelAfterStart).
+    const std::string wanted = cfg.harness == Harness::Claude ? model_given(rt) : std::string();
+    const bool learned = used.model.empty() && cfg.model.empty() && !wanted.empty() && wanted != used.given;
+    if (used.model == cfg.model && used.effort == cfg.effort && !learned) return Status::ok();
     // Retire only when Claude has finished handing over its output (start_gate.cpp asks the same).
     if (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->settings_restart_waits(last_now_ms_)) {
         stop_for_wall_change(rt);
@@ -95,14 +111,17 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     bool tell_model = used.model != cfg.model && !cfg.model.empty();
     bool tell_effort = used.effort != cfg.effort && !cfg.effort.empty();
     if (cfg.harness == Harness::Claude) {
-        if (tell_model) {
+        if (tell_model || learned) {
             const std::string id = "model-" + std::to_string(rt.next_req_id++);
             JsonValue::Object request;
             request["subtype"] = "set_model";
-            request["model"] = cfg.model;
+            request["model"] = wanted;
             if (const Status ws = rt.proc->write_line(claude_control(id, std::move(request))); !ws.is_ok()) return ws;
-            used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
-            used.turn_changed = Runtime::Settings::Asked{true, used.model, cfg.model};
+            used.given = wanted;
+            if (tell_model) {
+                used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
+                used.turn_changed = Runtime::Settings::Asked{true, used.model, cfg.model};
+            }
         }
         if (tell_effort) {
             const std::string id = "effort-" + std::to_string(rt.next_req_id++);

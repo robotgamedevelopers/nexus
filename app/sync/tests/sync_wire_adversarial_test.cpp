@@ -303,6 +303,28 @@ void test_session_cursor_decoders_adversarial() {
             sync_ns::encode_session_credits_record({9u, false, 1800000000u, ""}), out));
         CHECK(!sync_ns::decode_session_credits_record(
             sync_ns::encode_session_credits_record({9u, false, 0u, "main"}), out));
+        // With the account's email or its label: another format, held to the same.
+        for (const sync_ns::SessionCreditsRecord& named :
+             {sync_ns::SessionCreditsRecord{9u, true, 0u, "main", "ada@example.com", ""},
+              sync_ns::SessionCreditsRecord{9u, true, 0u, "main", "", "Work"}}) {
+            const store_ns::Bytes bytes = sync_ns::encode_session_credits_record(named);
+            CHECK(bytes[0] == 2u && valid[0] == 1u);
+            CHECK(sync_ns::decode_session_credits_record(bytes, out) && out == named);
+            for (std::size_t cut = 0; cut < bytes.size(); ++cut) {
+                CHECK(!sync_ns::decode_session_credits_record(store_ns::ByteSpan(bytes.data(), cut), out));
+            }
+        }
+        CHECK(!sync_ns::decode_session_credits_record(
+            sync_ns::encode_session_credits_record({9u, false, 0u, "", "ada@example.com", ""}), out));
+        std::uint64_t sid = 0;
+        store_ns::Bytes compacting = sync_ns::encode_session_compacting_record(9u);
+        CHECK(sync_ns::decode_session_compacting_record(compacting, sid) && sid == 9u);
+        for (std::size_t cut = 0; cut < compacting.size(); ++cut) {
+            CHECK(!sync_ns::decode_session_compacting_record(store_ns::ByteSpan(compacting.data(), cut), sid));
+        }
+        compacting.push_back(static_cast<std::uint8_t>(0u));
+        CHECK(!sync_ns::decode_session_compacting_record(compacting, sid));
+        CHECK(!sync_ns::decode_session_compacting_record(sync_ns::encode_session_compacting_record(0u), sid));
     }
 
     // --- decode_session_agents_record ---

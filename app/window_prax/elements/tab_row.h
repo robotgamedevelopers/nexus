@@ -8,6 +8,10 @@
 //   trailing             {"text", "role", "tone", "ink", "size", "margin_left", "margin_right", "margin_top"}: one line,
 //                        cut and never wrapped; `size` sets its role's face at another size
 //
+// A tab dropped on another of its strips (tab_strip.h "exchange") is said to the game, and moves nowhere until the game's
+// next tree has it there:
+//   {"kind": "tab_received", "strip", "id", "to"}    `strip` is the one it was dropped on, `to` its place there
+//
 // What only the layout knows is decided here, with v1's arithmetic:
 //   - the selected tab is scrolled into sight when it, its place or the room for the tabs changed, and only then, so
 //     that the row never fights the person's own scrolling;

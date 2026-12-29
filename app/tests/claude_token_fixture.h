@@ -7,6 +7,7 @@
 // server's vault seat, the seat the token search asks after the AI's own. Call it once the config files are written
 // and before the engine opens the state directory. The engine finds the server's seat there and keeps it.
 
+#include "app/engine/claude_grant.h"
 #include "app/engine/claude_token.h"
 #include "app/migration/v1_json.h"
 #include "nexus/vault/vault.h"
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -33,6 +35,7 @@ inline std::string claude_fixture_token(std::string_view account) {
 
 inline void store_claude_fixture_tokens(const std::filesystem::path& config_dir) {
     std::set<std::string> accounts;
+    std::map<std::string, std::string> emails;      // of those that sign in with the renewed login (claude_token.h)
     std::string owner;
     {
         migration::JsonValue doc;
@@ -40,7 +43,10 @@ inline void store_claude_fixture_tokens(const std::filesystem::path& config_dir)
             if (const auto* o = doc.find("owner"); o != nullptr && o->is_string()) owner = o->s;
             if (const auto* list = doc.find("accounts"); list != nullptr && list->is_array()) {
                 for (const auto& a : list->arr) {
-                    if (const auto* n = a.find("name"); n != nullptr && n->is_string()) accounts.insert(n->s);
+                    const auto* n = a.find("name");
+                    if (n == nullptr || !n->is_string()) continue;
+                    accounts.insert(n->s);
+                    if (const auto* mail = a.find("email"); mail != nullptr && mail->is_string() && !mail->s.empty()) emails[n->s] = mail->s;
                 }
             }
         }
@@ -75,6 +81,14 @@ inline void store_claude_fixture_tokens(const std::filesystem::path& config_dir)
         if (!store.accept_secret("server", engine::claude_token_secret_name(account),
                                  vault::SecretBytes(claude_fixture_token(account)), server).ok()) {
             throw std::runtime_error("fixture: cannot store a made-up Claude login");
+        }
+    }
+    for (const auto& [account, email] : emails) {
+        const std::string record = R"({"version":1,"email":")" + email + R"(","credential":{"accessToken":")" + claude_fixture_token(account) +
+                                   R"(","refreshToken":"made-up-fixture-refresh-not-real","expiresAt":4102444800000,"scopes":["user:inference"]}})";
+        if (!store.accept_secret("server", engine::verified_claude_secret_name(account),
+                                 vault::SecretBytes(std::string_view(record)), server).ok()) {
+            throw std::runtime_error("fixture: cannot store a made-up renewed Claude login");
         }
     }
 }

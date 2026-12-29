@@ -56,4 +56,12 @@ Status erase_bus_given(store::Transaction& tx, const BusGive& give);
 // What the store records for this bus session.
 BusGiven bus_given(const store::Store& store, std::uint64_t bus_session);
 
+// The same for what the person sent: the window's outbox (sync/prompt_outbox.h) hands a prompt over in the same steps, and a
+// server that dies between them asks this at its next start. The record that first holds the prompt, in the queue or as the
+// open turn, holds the outbox's request too: key the session, value the request. The outbox hands over one at a time.
+inline constexpr std::string_view kPersonGivenKind = "driver_person_given";
+Status put_person_given(store::Transaction& tx, const std::string& session_id, const std::string& request);
+Status erase_person_given(store::Transaction& tx, const std::string& session_id);
+std::string person_given(const store::Store& store, const std::string& session_id);
+
 }  // namespace nexus::app::drivers

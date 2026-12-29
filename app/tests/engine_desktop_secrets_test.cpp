@@ -182,6 +182,50 @@ int run(const std::string& repo_root) {
                     server.secrets()->ask_vault(beta_id, "OAUTH_token", answered, false) == signin::refusal::kNameTaken,
                 "an entry never takes a login's or a key's place, nor its looks");
 
+        // The vault's pages: only of the session, AI and account that belong together now, whatever a window names.
+        {
+            signin::SecretValue reply;
+            signin::PrivateAction show;
+            show.kind = signin::PrivateActionKind::VaultShow;
+            show.session = beta_id;
+            show.ai = "beta";
+            show.account = "fixture";
+            show.name = "EXAMPLE_KEY";
+            require(server.secrets()->vault_page(show, reply).empty() && reply.bytes() == kValue, "beta's own");
+            reply.clear();
+            auto other = show;
+            other.session = alpha_id;
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "not through alpha's session");
+            other = show;
+            other.ai = "alpha";
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "nor as another AI");
+            other = show;
+            other.account = "another";
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "nor on another account");
+            other = show;
+            other.name = entry;
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "never an account's login");
+            other.kind = signin::PrivateActionKind::VaultSet;
+            other.secret = signin::SecretValue("fake-other-value");
+            require(!server.secrets()->vault_page(other, reply).empty() && vault_value(server, "server", entry) == kValue, "nor over one");
+            // An account chosen while a turn runs is the tab's from then on, here as in the window.
+            require(server.drivers().submit_prompt(std::to_string(beta_id), "a turn", nullptr, false, clock.now_ms()).is_ok() &&
+                        desktop.pump_until([&] { return server.drivers().session(std::to_string(beta_id))->open_turn != 0; }), "a turn runs");
+            const auto was = server.drivers().session(std::to_string(beta_id))->config;
+            const auto choose = [&](const char* account) {
+                drivers::DriverSessionManager::AccountChange change;
+                change.next = {account, was.harness, was.binary, was.account_home, {}, {}, was.limited, was.api_billed};
+                require(server.drivers().set_account(std::to_string(beta_id), std::move(change), clock.now_ms()).is_ok(), "chosen");
+            };
+            choose("another");
+            other = show;
+            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "not on the account before");
+            other.account = "another";
+            require(server.secrets()->vault_page(other, reply).empty() && reply.bytes() == kValue, "but on the one chosen");
+            reply.clear();
+            choose("fixture");
+        }
+
         // A request left open when its window goes is shown by the next one.
         require(server.secrets()->ask(alpha_id, "fixture", "oauth-token", "", answered).empty(), "alpha asks once more");
         desktop.pump();

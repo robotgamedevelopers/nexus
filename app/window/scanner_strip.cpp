@@ -29,6 +29,13 @@ void ScannerStrips::nudge(std::uint64_t key, double now) {
     found->second.spans.clear();    // the sweep's cycles count again from the nudge
 }
 
+double ScannerStrips::clock(std::uint64_t key, double now) const {
+    const auto found = strips_.find(key);
+    if (found == strips_.end()) return now;
+    const Strip& strip = found->second;
+    return now - ScannerNudge{0, strip.rest, 0}.origin(strip.started, strip.nudged, now);
+}
+
 void ScannerStrips::adopt(std::uint64_t from, std::uint64_t to) {
     if (from == to || strips_.count(to) != 0) return;
     const auto page = strips_.find(from);
@@ -73,13 +80,6 @@ bool ScannerStrips::follow(std::uint64_t key, CursorLook away, unsigned agents, 
     }
     other.time = now;
     return waiting;
-}
-
-double ScannerStrips::clock(std::uint64_t key, double now, bool still, const ScannerStyle& style) const {
-    const auto found = strips_.find(key);
-    if (found == strips_.end()) return now;
-    const ScannerNudge nudge{style.nudge_peak, still ? 0 : style.nudge_seconds, still ? 0 : style.nudge_dark_seconds};
-    return now - nudge.origin(found->second.started, found->second.nudged, now);
 }
 
 ScannerFrame ScannerStrips::show(std::uint64_t key, CursorLook look, unsigned agents, double now, bool still,
@@ -148,6 +148,7 @@ ScannerFrame ScannerStrips::show(std::uint64_t key, CursorLook look, unsigned ag
     // restart the strip is the nudge's: its flash fading to dark, then dark. A still strip draws neither.
     const double until = busy ? now : strip.changed;
     const ScannerNudge nudge{style.nudge_peak, still ? 0 : style.nudge_seconds, still ? 0 : style.nudge_dark_seconds};
+    strip.rest = nudge.seconds + nudge.dark;
     const double since_nudge = now - strip.nudged;
     const bool nudging = strip.nudged <= now && nudge.holds(since_nudge);
     const double running = std::max(0.0, until - nudge.origin(strip.started, strip.nudged, until));

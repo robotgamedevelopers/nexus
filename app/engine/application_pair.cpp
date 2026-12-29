@@ -7,6 +7,7 @@
 
 #include <poll.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -71,6 +72,10 @@ ci::Limits limits() {
     ci::Limits l;
     l.io_timeout_ms = kGreetingMs;
     return l;
+}
+
+bool is_typed(ci::InputKind kind) {
+    return kind == ci::InputKind::key_down || kind == ci::InputKind::text || kind == ci::InputKind::paste;
 }
 
 }  // namespace
@@ -164,6 +169,14 @@ void ApplicationPair::lose(Child child, const std::string& why) {
         std::fprintf(stderr, "nexus: %s\n", why_.c_str());
     }
     if (child == Child::next) restart_why_ = "ended";
+    // The rest of a secret whose card went with the window is for nobody: the next one's prompt would take it.
+    // So is what was taken for it and not sent.
+    if (child == Child::window && was != Life::leaving && secret_input_) {
+        drop_typed_ = true;
+        held_input_.erase(std::remove_if(held_input_.begin(), held_input_.end(),
+                                         [](const ci::Message& m) { return is_typed(m.input.kind); }),
+                          held_input_.end());
+    }
     close(child);
     at(child).reset();
     keeper_.lost(child, AwakeClock::seconds());
@@ -535,9 +548,12 @@ cp::Status ApplicationPair::frame(ci::Message& m) {
     const cw::TextCaret caret_at = window_->session.agreed_minor() >= 1
         ? cw::TextCaret{s.caret_x, s.caret_y, s.caret_width, s.caret_height} : caret_;
     const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride,
-                               cw::pixel_format(s.format), caret_at, s.cursor, s.color_space, s.frame_number};
+                               cw::pixel_format(s.format), caret_at, s.cursor, s.color_space, s.frame_number,
+                               s.secret_input, s.text_epoch};
     if (auto st = presenter.submit_surface(owner_, desc, nullptr, std::move(m.handle)); !st.ok()) return st;
     if (!pacer_.answered(s.frame_number, Answer::surface)) return {cp::Code::invalid, 0, "it answered a frame it was not asked for"};
+    secret_input_ = s.secret_input;
+    drop_typed_ = false;
     if (recovering_) {
         // The window is back: the rescue view goes with its first frame.
         recovering_ = false;
@@ -604,7 +620,9 @@ void ApplicationPair::take_input() {
         }
         if (!received) return;
         if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) continue;
-        const bool moves = input.input.kind == ci::InputKind::pointer_move;
+        const auto kind = input.input.kind;
+        if (drop_typed_ && is_typed(kind)) continue;
+        const bool moves = kind == ci::InputKind::pointer_move;
         if (moves && !held_input_.empty() && held_input_.back().input.kind == ci::InputKind::pointer_move) held_input_.pop_back();
         held_input_.push_back(std::move(input));
     }

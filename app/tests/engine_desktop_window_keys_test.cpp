@@ -5,6 +5,10 @@
 //   4. a key changed in the script on disk acts at the next press, with no restart; a broken script changes nothing;
 //   5. with the Prax window's host in front (a painter that draws and takes nothing), the tab keys and hide mode go
 //      through window.star event: a number selects its tab, a held key does nothing more, the layer rebinds them.
+//   6. a font, a word, a width and a key of the layer are in the next frame and act at the next press, and a layer with one
+//      bad value in it is not taken at all;
+//   7. what is no layer (a dashboard's script, a damaged record) leaves the last good one, and one value v1 went on
+//      without is put aside alone.
 // It would catch: a chord table left in C++, a layer or a script read once at the start, and a bad layer that takes
 // every key away. Real ServerSync, WindowSync and WindowShell; no driver runs and nothing waits on time.
 #include "desktop_test_harness.h"
@@ -80,8 +84,14 @@ void edit(const fs::path& path, const std::string& text, int seconds) {
 // A window that draws the hand-drawn picture and takes no input of its own, so that every key reaches the game.
 class Bystander final : public engine::WindowPainter {
 public:
-    bool show(const std::string&, const std::string&, std::string&) override { return true; }
+    std::string theme, view;   // the last the game made
+    bool show(const std::string& of_theme, const std::string& of_view, std::string&) override {
+        theme = of_theme;
+        view = of_view;
+        return true;
+    }
     bool paint(const engine::WindowPaint& frame, Events&, std::string&) override {
+        comfort = frame.comfort;
         *frame.rgba = std::vector<std::uint8_t>(frame.legacy.rgba,
                                                 frame.legacy.rgba + std::size_t{frame.width_px} * frame.height_px * 4u);
         return true;
@@ -93,6 +103,8 @@ public:
     void forget() override {}
     engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }
+
+    engine::WindowComfort comfort;
 };
 
 void test_live_keys(const char* repo_root) {
@@ -113,12 +125,17 @@ void test_live_keys(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
-    config.window_painter = std::make_shared<Bystander>();
+    const auto painter = std::make_shared<Bystander>();
+    config.window_painter = painter;
+    config.window_comfort = [] { return engine::WindowComfort{true, true}; };
     engine::UnifiedServerEngine server(config);
     const auto opening = server.open();
     if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
     Desktop desktop(server, config);
     desktop.select(desktop.tab("alpha"));
+
+    desktop.render_once();
+    require(painter->comfort.reduced_motion && painter->comfort.saving_power, "what the system says of motion is drawn by");
 
     // 1. As shipped.
     press(desktop, kDown, kCommand, true);
@@ -234,6 +251,40 @@ void test_live_keys(const char* repo_root) {
     require(!menu_open(desktop), "no menu yet");
     press(desktop, 'h', ci::mod::control);
     require(menu_open(desktop), "a session key on a hand-drawn key's chord opens the menu");
+    press(desktop, kEscape);
+
+    // 6. A font, a word, a width and a key, set while the window runs: the next frame and the next press have them.
+    const auto has = [](const std::string& where, const std::string& what) { return where.find(what) != std::string::npos; };
+    put_layer(server, desktop, R"({"version":1,"settings":{"ui_fonts":{"mono":"Menlo"},"ui_text":{"show_details":"Look closer"},)"
+                               R"("prompt_style":{"width":77},"find_keys":{"Command+J":"open"}}})");
+    desktop.render_once();
+    require(has(painter->theme, "Menlo"), "the layer's font is in the theme");
+    require(has(painter->view, "Look closer"), "its word is in the view");
+    require(has(painter->view, "\"width_percent\":77"), "and its width");
+    press(desktop, 'j', kCommand);
+    require((desktop.shell().transcript_control().find_open || desktop.shell().transcript_find_open()), "and its key opens the find bar");
+    // One value the window cannot take: nothing of that layer is drawn, and the one before it stands.
+    put_layer(server, desktop, R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"message_card":{"radius":65},)"
+                               R"("window_keys":{"Command+Y":"next_session"}}})");
+    desktop.render_once();
+    press(desktop, 'y', kCommand);
+    require(!menu_open(desktop), "nor do its keys act");
+    require(has(painter->theme, "Menlo") && !has(painter->theme, "Courier"), "a layer v1 refused is not taken at all");
+
+    // 7. What the store holds is not always what nexus_ui wrote. A dashboard's script, and a record that is damaged or of
+    //    another version, are no layer: the last good one stands, its keys too.
+    for (const char* document : {R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"window_keys":{"Command+Y":"next_session"},)"
+                                 R"("dashboards":{"sprint":{"script":"globalThis.x = 1"}}}})",
+                                 R"({"version":2,"settings":{"ui_fonts":{"mono":"Courier"}}})", R"({"version":1,"settings":[]})", "not json"}) {
+        put_layer(server, desktop, document);
+        desktop.render_once();
+        require(has(painter->theme, "Menlo") && !has(painter->theme, "Courier"), "no layer: the last good font stands");
+        require(!has(desktop.window().window_layer(), "script"), "and no script comes with one");
+    }
+    //    A value v1 took and went on without is put aside alone.
+    put_layer(server, desktop, R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"lock_idle_minutes":241}})");
+    desktop.render_once();
+    require(has(painter->theme, "Courier") && !has(desktop.window().window_layer(), "241"), "the rest of the layer loads");
 }
 
 }  // namespace

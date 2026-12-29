@@ -157,6 +157,7 @@ std::optional<CommittedLoadView> CommittedDefinitionLoader::view(const std::stri
     v.phase = it->second.phase;
     v.runs = it->second.runs;
     v.in_flight = it->second.in_flight;
+    v.pronouns = it->second.def.pronouns;
     return v;
 }
 

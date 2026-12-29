@@ -1,4 +1,5 @@
 #include "desktop_test_harness.h"
+#include "app/engine/window_state.h"
 #include "app/sync/session_info.h"
 
 #include <cstdint>
@@ -43,7 +44,8 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-alpha"],"admin":true}]})");
     write_fixture(
         state.path / "nexus-config/accounts.json",
-        R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","provider":"claude","billing":"subscription"}]})");
+        R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","email":"ada@example.com","label":"Work","provider":"claude","billing":"subscription"}]})");
+    nexus::app::test::store_claude_fixture_tokens(state.path / "nexus-config");
 
     unsigned turn1_sends = 0;
     unsigned wake_sends = 0;
@@ -139,6 +141,12 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                            c->account == drv->credits.out_account();
                 }),
                 "the window holds out of credits, when they come back and on which account");
+        // And its bubble has them: the account by its email, and the time in this machine's clock.
+        const auto page = [&] {
+            return engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), 1000, 780});
+        };
+        require(page().find("\"email\":\"ada@example.com\",\"label\":\"Work\",\"resets\":{\"weekday\"") != std::string::npos,
+                ("the page's credits name the account's email and when they come back: " + page()).c_str());
         desktop.verify_render_clean();
 
         // Exercise the server poll at the last millisecond of the hold.
@@ -154,8 +162,11 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         desktop.verify_render_clean();
 
         clock.advance(1);
-        (void)server.tick_bus();
-        require(wake_sends == 1u, "engine dispatched one wake at the reset deadline");
+        // Its driver starts with the account's renewed login, which is looked at first.
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    return wake_sends != 0u;
+                }) && wake_sends == 1u, "engine dispatched one wake at the reset deadline");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* v = desktop.transcript(alpha_id);
