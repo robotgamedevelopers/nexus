@@ -398,6 +398,33 @@ void test_another_account_starts_afresh() {
     CHECK(r.lines.back().find("fresh harness session") == std::string::npos);
 }
 
+// Another AI's message that is shown already, in a session the person never typed in, is that AI's all the same: it goes to
+// the session that stays.
+void test_a_shown_message_is_handed_on() {
+    Rig r;
+    SessionConfig other = r.snap().config;
+    other.session_id = "2";
+    CHECK(r.mgr->create_or_update_session(other).is_ok());
+    CHECK(r.mgr->blank_slate("2").is_ok());
+    r.mgr->shutdown();
+    // As the importer leaves mail that v1 held: its entry is there, and it waits.
+    auto stored = r.store->get(DriverSessionManager::kSessionKind, "1");
+    CHECK(stored.has_value());
+    SessionSnapshot one;
+    CHECK(decode_session_record(st::ByteSpan(stored->value), one).is_ok());
+    SessionSnapshot::QueuedPrompt mail{"mail", true, false, true};
+    one.queue.push_back(mail);
+    one.transcript.push_back({Kind::Bus, 0, "bob\nmail"});
+    CHECK(r.store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "1", encode_session_record(one), st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    r.open();
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().shown);
+    CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
+    const auto& heir = *r.mgr->session("2");
+    CHECK(heir.queue.size() == 1 && heir.queue.front().text == "mail" && heir.queue.front().is_peer);
+}
+
 // Whether a summary is owed is true or false under its key, as the import writes it; its text has a key of its own. A record
 // that had the text under the first is read all the same.
 void test_a_summary_owed_is_true_or_false() {
@@ -433,6 +460,7 @@ int main() {
     test_mail_at_the_turns_end_asks_the_new_account();
     test_the_limit_goes_with_the_account();
     test_a_summary_owed_is_true_or_false();
+    test_a_shown_message_is_handed_on();
     test_another_account_starts_afresh();
     test_a_restart_takes_the_choice();
     test_a_restarted_ai_is_not_told_to_go_on();

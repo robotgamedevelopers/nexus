@@ -332,7 +332,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     for (auto& prompt : snap.queue) {
         // nexus's own words are nobody's to send again: a goal's clear, and what a new session opens with, which has no
         // entry (an import's prompt that is shown already has one, and is the person's).
-        const bool nexus_own = (prompt.command && prompt.text == kGoalClear) || (prompt.shown && !prompt.command && !person_said);
+        const bool nexus_own = (prompt.command && prompt.text == kGoalClear) || (prompt.shown && !prompt.command && !prompt.is_peer && !person_said);
         if (!prompt.is_wake && !nexus_own) leave(std::move(prompt.text), !prompt.is_peer, std::move(prompt.bus_shown));
     }
     snap.pending_steers.clear();
