@@ -291,7 +291,7 @@ void test_reset_in_words() {
         r.now = 1'800'000'000'000ULL;       // 15 January 2027, 08:00 UTC
         r.send("words-one");
         if (window) r.say(out("five_hour", 0));
-        r.say(R"({"type":"assistant","error":"rate_limit","message":{"id":"m","content":[{"type":"text","text":"You've hit your session limit · resets 11am (UTC)"}]}})");
+        r.say(R"j({"type":"assistant","error":"rate_limit","message":{"id":"m","content":[{"type":"text","text":"You've hit your session limit · resets 11am (UTC)"}]}})j");
         r.say(kFailed);
         const std::uint64_t at = 1'800'000'000ULL + 3 * 3600;
         CHECK(r.snap().credits.reset_at() == at && r.mgr->leave_at_limit("1").is_ok());
