@@ -1934,7 +1934,7 @@ if(NEXUS_UNIFIED_ENGINE)
             if(name STREQUAL "engine_tools")
                 test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
                     offered=each_harness_is_offered_v1s_tools
-                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
+                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,an_ai_is_told_the_names_of_its_own_secrets,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
                     kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
