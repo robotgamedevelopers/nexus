@@ -2434,7 +2434,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         const bool updateCommand = start != std::string::npos && text->compare(start, 7, "/update") == 0 &&
             (start + 7 == text->size() || text->find_first_of(" \t\r\n", start + 7) == start + 7);
-        // /usage on an account whose lookup runs with no reading to show is answered when the lookup ends (usageLooked,
+        // /usage on an account whose lookup runs is answered when the lookup ends, once (usageLooked,
         // or past its time limit: creditsTick), never with a wait.
         const std::string waitsFor = usageCommand ? usageState(action.session, session, state, true) : std::string();
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
@@ -3907,9 +3907,10 @@ void Hub::clearAccountCredits(const std::string& account, std::vector<SessionId>
 
 // /usage's rows for session `id` (applyMessage, answerPendingUsage): its account's readings, how its last lookup ended
 // and its session's own usage. `look`: the person asks now, so a lookup may start (CreditChecks::ask, at most one per
-// account per five minutes); false only reads. Returns the account whose answer waits for its lookup: one running now
-// with no reading to show, which the person is answered with when it ends (Glenn, 2026-12-07, of "Looking up usage now
-// (up to 15 s); ask /usage again in a moment": "that's also not OK"); empty when the answer is ready now.
+// account per five minutes); false only reads. Returns the account whose answer waits for its lookup: one running now,
+// which the person is answered with when it ends (Glenn, 2026-12-07, of "Looking up usage now (up to 15 s); ask /usage
+// again in a moment": "that's also not OK"), whatever older reading there is (Glenn, 2026-12-28: "first one was 0%
+// (stale) and i had to do it again to get the real values."); empty when the answer is ready now.
 std::string Hub::usageState(SessionId id, const StoredSession& session, policy::MessageState& state, bool look) {
     std::string waitsFor;
     if (accounts_) {
@@ -3924,13 +3925,6 @@ std::string Hub::usageState(SessionId id, const StoredSession& session, policy::
             const bool flying = signedIn && (look ? checks_.ask(row->name, creditsNow())
                                                   : checks_.flying().contains(row->name));
             const auto sample = quota_.find(row->name);
-            // A reading /usage shows: any window but the limit mark (window 0, which Drivers leaves at a usage-limit
-            // stop); for Claude its weekly window or a per-model one (conversation.star).
-            const bool reading = sample != quota_.end() && std::any_of(sample->second.begin(), sample->second.end(),
-                [&](const auto& w) {
-                    return w.first.first != 0 &&
-                        (row->provider != "claude" || !w.first.second.empty() || w.first.first == 10080);
-                });
             // How the account's last lookup ended, handed to the policy as state; the shipped usage card shows none of
             // it (AGENTS.md "The usage card", locked 2026-12-08): the server log has it. Grok and Muse have none.
             if (row->provider == "claude" || row->provider == "codex" || row->provider == "antigravity") {
@@ -3941,7 +3935,7 @@ std::string Hub::usageState(SessionId id, const StoredSession& session, policy::
                     lookup.why = "not_signed_in";
                 } else if (flying && look) {
                     lookup.state = "running";
-                    if (!reading) waitsFor = row->name;
+                    waitsFor = row->name;
                 } else if (flying) {
                     // Past its time limit and still not ended (answerPendingUsage from creditsTick): told as timed out.
                     lookup.state = "timed_out";

@@ -1675,6 +1675,9 @@ void usageCard(Server& s, const std::string& dir, const std::string& fake, const
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 2; }, 10));
     const std::size_t before = s.store.find(kAda)->transcript.size();
     s.send("/usage");
+    // The answer waits for the account's lookup, which this server has none of: it ends at once, with nothing read.
+    for (const std::string& name : s.hub->takeUsageAsked())
+        s.hub->usageLooked(name, std::nullopt, {sync::LookupEnd::NoLookup, 0, "not_rpc_driver"});
     s.serveUntil([] { return false; }, 0.2);
     const auto& transcript = s.store.find(kAda)->transcript;
     if (card.empty()) {

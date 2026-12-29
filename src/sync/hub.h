@@ -990,7 +990,7 @@ public:
     // hub's clock (goalsWith). A /usage still waiting past its lookup's time limit is answered. True when what a window
     // gets changed.
     bool creditsTick();
-    // The accounts a /usage waits on (its lookup runs, and it had no reading to show): answered when the lookup ends
+    // The accounts a /usage waits on (its lookup runs): answered when the lookup ends
     // (usageLooked) or past its time limit (creditsTick). models/OutOfCredits.tla asking.
     std::set<std::string> usageWaiting() const {
         std::set<std::string> out;

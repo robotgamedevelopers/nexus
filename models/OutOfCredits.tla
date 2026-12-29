@@ -136,13 +136,17 @@
 (*                                                                         *)
 (* /usage never answers with a wait (Glenn, 2026-12-07, of "Looking up    *)
 (* usage now (up to 15 s); ask /usage again in a moment": "that's also    *)
-(* not OK"; and "as long as it doesn't block me"). asking: the accounts   *)
-(* a /usage waits on, asked with no reading to show while its lookup runs *)
+(* not OK"; and "as long as it doesn't block me"), nor from an old        *)
+(* reading while a lookup runs (Glenn, 2026-12-28: "first one was 0%      *)
+(* (stale) and i had to do it again to get the real values."). asking:    *)
+(* the accounts a /usage waits on, asked while its lookup runs            *)
 (* (Hub::pendingUsage_): answered when that lookup ends (ResultWith), or  *)
 (* past its time limit (TimeWith), and by nothing else; nothing waits on  *)
 (* it.                                                                     *)
 (*   WCreditsUnanswered a lookup's end left the /usage waiting on it      *)
 (*                  unanswered: AnswerWaitsOnLookup rejects it.           *)
+(*   WCreditsOldAnswer  a /usage that started a lookup was answered at    *)
+(*                  once from an old reading: UsageWaits rejects it.      *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -478,12 +482,14 @@ SwitchWith(mode) ==
     /\ UNCHANGED modelVars
 
 \* The person asks for the account's usage (/usage): a lookup of it starts, when the rule lets it, or one runs already.
-\* With no reading to show, the answer waits for that lookup (asking: Hub::pendingUsage_), never a line that says to
-\* ask again (Glenn, 2026-12-07: "that's also not OK"); with one, it is answered at once. Nothing waits on it: no
-\* action of the session's turns reads asking (Glenn, 2026-12-07: "as long as it doesn't block me").
-Usage ==
+\* The answer waits for that lookup (asking: Hub::pendingUsage_), an old reading or none, never a line that says to
+\* ask again (Glenn, 2026-12-07: "that's also not OK"). One asked when the rule lets no lookup start and none runs is
+\* answered at once, which changes nothing here. Nothing waits on it: no action of the session's turns reads asking
+\* (Glenn, 2026-12-07: "as long as it doesn't block me"). "oldanswer": the hub that answered at once from an old
+\* reading while the lookup ran.
+UsageWith(mode) ==
     /\ flying' = flying \cup {account}
-    /\ asking' \in {asking, asking \cup {account}}
+    /\ asking' \in IF mode = "oldanswer" THEN {asking, asking \cup {account}} ELSE {asking \cup {account}}
     /\ UNCHANGED supVars
     /\ UNCHANGED <<known, kreset, fresh, watch, shownOn>>
     /\ UNCHANGED modelVars
@@ -546,7 +552,7 @@ LiftCreditHold ==
 
 NextWith(mode) ==
     Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
-    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
+    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ UsageWith(mode) \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
 Spec == Init /\ [][NextWith("fixed")]_vars
@@ -658,6 +664,9 @@ FreshIsKnown == \A a \in fresh : known[a] # "unknown"
 
 \* A /usage waits only on a lookup in flight: the end of each lookup answers every /usage waiting on it.
 AnswerWaitsOnLookup == asking \subseteq flying
+
+\* A /usage that starts a lookup waits for it: no other step starts one for the account the session stays on.
+UsageWaits == [][account' = account /\ account \in flying' \ flying => account \in asking']_vars
 
 \* Every /usage waiting is answered.
 UsageAnswered == \A a \in Accounts : (a \in asking) ~> (a \notin asking)

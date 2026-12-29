@@ -348,7 +348,8 @@ On a match, the helper writes the confirmed email and the grant together in the 
 `verified-claude.json`, with the time the grant was obtained. The trusted driver obtains an access token through the
 helper (`access`) before it starts Claude and before each prompt. `access` checks the stored email against the
 configured email and never renews: a token with less than a minute left is "ended" (exit 14), and the driver waits
-and asks again while the server renews it. A usage reading never renews either. A slot with a configured email cannot
+and asks again while the server renews it. A usage reading never renews either: a token past its end is exit
+14 there too, and the server renews the login before it reads once more (below). A slot with a configured email cannot
 be authorized by pasting a token or using a legacy `oauth-token` file. Use a window with browser sign-in support to
 enroll it.
 
@@ -367,8 +368,9 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   a start, a background agent or command; a driver held for a refused token holds none) the renewal waits until the
   token has ended, because a renewal ends the
   access token it replaces, which the running Claude holds alone. An account nobody uses is renewed when it is next
-  used. One race stays: a turn sent in the moment between the server reading the account idle and the helper's
-  request ends with the old token refused; the driver says to send it again, and the renewed token serves it.
+  used: by a driver, or by a usage lookup a person asked for (`/usage`, a switch of account) that found its token
+  ended, which is renewed for that lookup at once, once, by this same renewer (`UsageRenewals`). One race
+  stays: a turn sent in the moment between the server reading the account idle and the helper's request ends with the old token refused; the driver says to send it again, and the renewed token serves it.
 - **A refused token is checked before a sign-in is asked.** When a driver's token is refused on an account whose
   store holds a login, the server renews it at once (`--now`), and only the renewal's answer (`invalid_grant`, or an
   interrupted renewal) asks the person to sign in; an ended access token is no lost login. Every driver refused waits
@@ -410,8 +412,8 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   life (the next run renews it), and scopes without inference keep the old ones.
 - **A refresh token is presented at most twice, and never after its successor was saved.** A request whose outcome
   is unknown (a run cut after its journal, a timeout, a reset, a 5xx, a reply that could not be used) may or may not
-  have spent the token, and giving up loses the login for certain, so it is sent exactly once more, a minute later,
-  journalled `resending` first. Whatever answers that resend but a grant (refused as spent, refused for now, or no
+  have spent the token, and giving up loses the login for certain, so it is sent exactly once more, a minute later
+  (after a renewal made only for a usage lookup, not before the account is next used), journalled `resending` first. Whatever answers that resend but a grant (refused as spent, refused for now, or no
   answer at all), the account is interrupted: it says once "renewal could not be confirmed; sign in to continue", needs a sign-in, and
   the token is never sent a third time. A request that provably never left (the connection was refused or the name
   did not resolve), or that the endpoint refused without spending it (429, 503, another 4xx), is retried a minute

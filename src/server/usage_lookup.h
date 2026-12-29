@@ -15,11 +15,53 @@
 #include "command.h"
 #include "sync/credit_checks.h"
 
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace nexus {
+
+// nexus-claude-auth's exit for a stored access token past its end (`usage` as `access`): nothing was asked of the
+// provider.
+inline constexpr int kLoginTokenEnded = 14;
+
+// The lookups that found their login's access token ended (an account no driver has used for longer than the token
+// lives: Glenn, 2026-12-28, of /usage in an idle session: "i have to actually talk with the AI then it might do
+// something"). Each waits, still in flight for the hub, while the server's one renewer (Server::renewLogins; never the
+// lookup) renews the login, and is then run once more, once only. A renewal that does not leave a live token ends it.
+// No process and no time: the server says what ended.
+class UsageRenewals {
+public:
+    enum class Next { None, Wait, Again, Failed };
+
+    // The lookup of `account` ended as `r`. True: it is not over, and waits for the login's renewal. False: its end
+    // stands, the second lookup's whatever it says.
+    bool waits(const std::string& account, const std::string& provider, const CommandResult& r) {
+        if (at_.erase(account) != 0) return false;
+        if (provider != "claude" || r.end != CommandResult::End::Exited || r.code != kLoginTokenEnded) return false;
+        at_[account] = Next::Wait;
+        return true;
+    }
+    // Whether the renewer is to renew `account` for a lookup, now.
+    bool wanted(const std::string& account) const { return next(account) == Next::Wait; }
+    // A renewal of `account` ended with `outcome` (renewed, not-due, or anything else: no live token). One that ran
+    // already when the lookup ended answers it as well.
+    void renewed(const std::string& account, const std::string& outcome) {
+        if (const auto it = at_.find(account); it != at_.end() && it->second == Next::Wait)
+            it->second = outcome == "renewed" || outcome == "not-due" ? Next::Again : Next::Failed;
+    }
+    // What the lookup of `account` does next: None for one that waits for no renewal.
+    Next next(const std::string& account) const {
+        const auto it = at_.find(account);
+        return it == at_.end() ? Next::None : it->second;
+    }
+    // The lookup of `account` is over without a second one.
+    void over(const std::string& account) { at_.erase(account); }
+
+private:
+    std::map<std::string, Next> at_;    // Again stays until the second lookup ends (waits)
+};
 
 struct UsageLookupOutcome {
     std::optional<sync::UsageReading> reading;
@@ -110,7 +152,10 @@ inline std::string usageLookupLogLine(const std::string& account, const UsageLoo
     }
     case LookupEnd::ReadNothing: how = "answered with no usage window"; break;
     case LookupEnd::TimedOut: how = "timed out at " + std::to_string(sync::kUsageLookupSeconds) + " s"; break;
-    case LookupEnd::Failed: how = "failed: exited with code " + std::to_string(end.code); break;
+    case LookupEnd::Failed:
+        how = "failed: exited with code " + std::to_string(end.code) +
+            (end.code == kLoginTokenEnded ? " (the login's access token has ended)" : "");
+        break;
     case LookupEnd::CouldNotRun:
         how = end.why == "signal" ? "could not run: killed by signal " + std::to_string(end.code)
                                   : "could not run: " + std::string(end.why == "not_found" ? "program not found"

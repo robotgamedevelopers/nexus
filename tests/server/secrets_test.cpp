@@ -1200,8 +1200,8 @@ void logins() {
         CHECK(r.take("a1") && !r.asked("a1") && !r.take("a1"));
         CHECK(r.ended("a1", true, "renewed", t + m));           // answered: the held drivers start again
         // Refused while a run (not asked for it) is running: that run's answer serves it, and starts them again.
-        CHECK(r.refused("a1", true, t + 2 * m) && !r.asked("a1"));
-        CHECK(r.ended("a1", false, "not-due", t + 2 * m));
+        CHECK(!r.waits("a1") && r.refused("a1", true, t + 2 * m) && !r.asked("a1") && r.waits("a1"));
+        CHECK(r.ended("a1", false, "not-due", t + 2 * m) && !r.waits("a1"));
         // A timer run that renews starts held drivers again too; one not due, with no refusal waiting, does nothing.
         CHECK(r.ended("a1", false, "renewed", t + 2 * m) && !r.ended("a1", false, "not-due", t + 2 * m));
         // Two answers within the window: a third refusal is the login's end.

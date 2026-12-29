@@ -167,6 +167,9 @@ std::string cardOf(const Case& c, bool* loggedNothing) {
             w.hub.reportQuota("acct", quota->minutes, quota->usedPercent, quota->model);
         }
         CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+        // A harness with a lookup answers at its end; one that reads nothing leaves the driver's readings to show.
+        for (const std::string& name : w.hub.takeUsageAsked())
+            w.hub.usageLooked(name, std::nullopt, {LookupEnd::NoLookup, 0, "not_rpc_driver"});
     }
     *loggedNothing = false;
     for (const std::string& line : w.logged)

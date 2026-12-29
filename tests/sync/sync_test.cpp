@@ -1114,15 +1114,20 @@ void conversation_commands() {
     // The locked usage card (AGENTS.md "The usage card"; owner, 2026-12-08): Claude's is "Weekly x% used" and its Fable
     // window when supplied, and nothing else: no context, tokens, cost or API-rate line.
     hub.setSessionUsage(1, SessionUsage{42000, 1000000, 14, 1100, 760600, 0, true, 27.64});
-    CHECK(send("/usage"));
-    const auto summary = store.find(1)->transcript.back()->text;
-    CHECK(summary == "**Usage**\nWeekly 37% used\nFable 82% used");
-    CHECK(store.find(2)->transcript.size() == siblingSize);
+    const auto beforeCard = store.find(1)->transcript.size();
+    CHECK(send("/usage") && store.find(1)->transcript.size() == beforeCard);    // its lookup's end answers it
     // Only the account the person asked about is looked up: "one" (signed in, used by another session) and "two" (not
     // signed in) are not, and nothing is asked again until the person asks again (the owner, 2026-11-30).
     CHECK(hub.takeUsageAsked() == std::set<std::string>{"three"} && hub.takeUsageAsked().empty());
+    // A slot with no lookup: the server says so at once, and the readings its turns reported show.
+    hub.usageLooked("three", std::nullopt, {LookupEnd::NoLookup, 0, "no_verified_email"});
+    const auto summary = store.find(1)->transcript.back()->text;
+    CHECK(summary == "**Usage**\nWeekly 37% used\nFable 82% used");
+    CHECK(store.find(2)->transcript.size() == siblingSize);
     // Codex: one line, the most used of its windows (weekly 100%, five-hour 27%), with credits on: no API-rate line.
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
+    CHECK(hub.takeUsageAsked() == std::set<std::string>{"one"});
+    hub.usageLooked("one", std::nullopt, {LookupEnd::Failed, 1, {}});
     CHECK(store.find(2)->transcript.back()->text == "**Usage**\nUsage 100% used");
     CHECK(store.find(2)->queue.empty());
     // A usage-limit stop leaves a 100%-used mark (window 0), which Claude's card never shows.
