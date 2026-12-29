@@ -119,41 +119,41 @@ struct Rig {
 // The refused request goes on on another account, once and first, with what was said, v1's words before it, and one line.
 void test_goes_on_on_another_account() {
     Rig r;
-    r.send("one");
+    r.send("words-one");
     r.say(kHalf);
-    r.send("two");
+    r.send("words-two");
     r.limit(kResetS);
     CHECK(r.snap().open_turn == 0 && r.snap().limit.waits == Waits::Account);
     CHECK(r.snap().limit.tried == std::vector<std::string>{"work"});
-    CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].text == "one" && r.snap().queue[0].unfinished && r.snap().queue[1].text == "two");
+    CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].text == "words-one" && r.snap().queue[0].unfinished && r.snap().queue[1].text == "words-two");
     CHECK(r.mgr->limits_to_choose() == std::vector<std::string>{"1"});
     // Nothing opens a turn until the server has chosen.
     const auto before = r.lines.size();
-    r.send("three");
-    (void)r.mail("mail");
+    r.send("words-three");
+    (void)r.mail("words-mail");
     r.poll(5);
-    CHECK(r.lines.size() == before && r.snap().open_turn == 0 && r.snap().queue.front().text == "one");
+    CHECK(r.lines.size() == before && r.snap().open_turn == 0 && r.snap().queue.front().text == "words-one");
     CHECK(r.move("home").is_ok());
     CHECK(r.snap().config.account == "home" && r.snap().open_turn != 0 && r.snap().limit.waits == Waits::No);
     CHECK(r.snap().limit.tried == std::vector<std::string>{"work"});        // until a turn ends
     const std::string& line = r.lines.back();
     CHECK(line.find(kUnfinished) != std::string::npos && line.find("half done") != std::string::npos);
-    CHECK(line.find("fresh harness session") < line.find(kUnfinished) && line.rfind("one") > line.find(kUnfinished));
-    CHECK(r.shown() == "P:one|A:half done|N:Switched to home|");
+    CHECK(line.find("fresh harness session") < line.find(kUnfinished) && line.rfind("words-one") > line.find(kUnfinished));
+    CHECK(r.shown() == "P:words-one|A:half done|N:Switched to home|");
     r.say(kResult);
-    CHECK(r.snap().limit.idle() && r.lines.back().find("two") != std::string::npos);
+    CHECK(r.snap().limit.idle() && r.lines.back().find("words-two") != std::string::npos);
     CHECK(r.sent(kUnfinished) == 1);
 }
 
 // Another harness's account: its own model and effort, and the same request.
 void test_another_provider() {
     Rig r;
-    r.send("one");
+    r.send("words-one");
     r.limit(kResetS);
     CHECK(r.move("codex-1", Harness::Codex).is_ok());
     CHECK(r.snap().config.harness == Harness::Codex && r.snap().config.model.empty() && r.snap().config.effort.empty());
     CHECK(r.snap().limit.waits == Waits::No);
-    CHECK(r.snap().open_turn != 0 || (r.snap().queue.size() == 1 && r.snap().queue[0].text == "one"));  // or its thread opens first
+    CHECK(r.snap().open_turn != 0 || (r.snap().queue.size() == 1 && r.snap().queue[0].text == "words-one"));  // or its thread opens first
 }
 
 // None left: the request waits first, and each thing that may have changed sends it once.
@@ -161,7 +161,7 @@ void test_left() {
     for (const std::string by : {"person", "account", "reset", "mail"}) {
         const std::uint64_t reset = by == "mail" ? 0 : kResetS;
         Rig r;
-        r.send("one");
+        r.send("words-one");
         r.limit(reset);
         CHECK(r.mgr->leave_at_limit("1").is_ok());
         CHECK(r.snap().limit.waits == Waits::Left && r.snap().limit.tried.empty() && r.mgr->limits_to_choose().empty());
@@ -172,8 +172,8 @@ void test_left() {
         CHECK(r.lines.size() == before && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
         CHECK(r.mgr->session_activity("1", r.now) == SessionActivity::Down);
         if (by == "person") {
-            r.send("two");
-            CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "two");
+            r.send("words-two");
+            CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "words-two");
         } else if (by == "account") {
             CHECK(r.move("home").is_ok());
         } else if (by == "reset") {
@@ -182,28 +182,28 @@ void test_left() {
             CHECK(r.mgr->check_session_credit_reset("1", r.now, woke).is_ok() && woke);
             r.poll(3);
         } else {
-            CHECK(r.mail("mail").is_ok());
-            CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "mail");
+            CHECK(r.mail("words-mail").is_ok());
+            CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "words-mail");
         }
-        CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.lines.back().find("one") != std::string::npos);
+        CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.lines.back().find("words-one") != std::string::npos);
         // Refused again it waits again: what is behind it sends nothing by itself.
         r.limit(reset != 0 ? reset + 1000 : 0);
         CHECK(r.mgr->leave_at_limit("1").is_ok());
         const auto after = r.lines.size();
         r.poll(20);
-        CHECK(r.lines.size() == after && r.snap().queue.front().text == "one" && r.snap().queue.front().unfinished);
-        CHECK(r.shown().find("P:one") == r.shown().rfind("P:one"));
+        CHECK(r.lines.size() == after && r.snap().queue.front().text == "words-one" && r.snap().queue.front().unfinished);
+        CHECK(r.shown().find("P:words-one") == r.shown().rfind("P:words-one"));
     }
 }
 
 // While the account's reset is known to be ahead, another AI's message waits with its sender and sends nothing.
 void test_mail_before_the_reset() {
     Rig r;
-    r.send("one");
+    r.send("words-one");
     r.limit(kResetS);
     CHECK(r.mgr->leave_at_limit("1").is_ok());
     const auto before = r.lines.size();
-    for (int i = 0; i < 5; ++i) (void)r.mail("mail");
+    for (int i = 0; i < 5; ++i) (void)r.mail("words-mail");
     r.poll(5);
     CHECK(r.lines.size() == before && r.snap().open_turn == 0 && r.snap().limit.waits == Waits::Left);
 }
@@ -212,41 +212,37 @@ void test_mail_before_the_reset() {
 void test_stopped() {
     for (const bool left : {false, true}) {
         Rig r;
-        r.send("one");
+        r.send("words-one");
         r.limit();
         if (left) CHECK(r.mgr->leave_at_limit("1").is_ok());
         CHECK(r.mgr->blank_slate("1").is_ok());
         CHECK(r.snap().limit.idle() && r.snap().queue.empty() && r.mgr->limits_to_choose().empty());
         const auto before = r.lines.size();
-        (void)r.mail("mail");
+        (void)r.mail("words-mail");
         r.poll(5);
         r.open();
         r.poll(5);
         CHECK(r.lines.size() == before && r.snap().open_turn == 0);
-        r.send("two");
-        if (r.sent("two") != 1 || r.sent(kUnfinished) != 0) {
-            for (const auto& l : r.lines) std::fprintf(stderr, "  line: %s\n", l.substr(0, 400).c_str());
-            std::fprintf(stderr, "  open %llu, queued %zu, shown %s\n", static_cast<unsigned long long>(r.snap().open_turn), r.snap().queue.size(), r.shown().c_str());
-        }
-        CHECK(r.sent("two") == 1 && r.sent(kUnfinished) == 0);
+        r.send("words-two");
+        CHECK(r.sent("words-two") == 1 && r.sent(kUnfinished) == 0);
     }
 }
 
 // A model's limit: another model on the same account and in the same conversation, once for a request.
 void test_model() {
     Rig r;
-    r.send("one");
+    r.send("words-one");
     r.limit(kResetS, "seven_day_fable");
     CHECK(r.snap().limit.waits == Waits::Model && !r.snap().credits.out() && r.snap().config.account == "work");
     CHECK(r.mgr->switch_model_after_limit("1", "opus", "Switched to Opus. Out of Fable credits", ++r.now).is_ok());
     r.poll(2);
     CHECK(r.snap().config.model == "opus" && r.snap().open_turn != 0 && !r.snap().last_turn_errored);
     CHECK(r.sent(kUnfinished) == 1 && r.lines.back().find("fresh harness session") == std::string::npos);
-    CHECK(r.shown() == "P:one|N:Switched to Opus. Out of Fable credits|");
+    CHECK(r.shown() == "P:words-one|N:Switched to Opus. Out of Fable credits|");
     r.limit(kResetS, "seven_day_fable");
     CHECK(!r.mgr->switch_model_after_limit("1", "sonnet", "again", ++r.now).is_ok());
     CHECK(r.mgr->leave_at_limit("1").is_ok() && r.mgr->session_activity("1", r.now) == SessionActivity::Down);
-    r.send("two");
+    r.send("words-two");
     CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 2);
 }
 
@@ -255,7 +251,7 @@ void test_pinned() {
     for (const bool chooser : {true, false}) {
         Rig r(chooser);
         if (chooser) CHECK(r.mgr->pin_account("1", true).is_ok());
-        r.send("one");
+        r.send("words-one");
         r.limit(kResetS);
         CHECK(r.snap().limit.waits == Waits::Left && r.mgr->limits_to_choose().empty());
         r.open();
@@ -269,7 +265,7 @@ void test_dies_at_every_step() {
     int steps = 0;
     for (int at = 1;; ++at) {
         Rig r;
-        r.send("one");
+        r.send("words-one");
         r.say(kHalf);
         steps = 0;
         r.mem.set_step_observer([&](const char*, const std::string&) {
@@ -294,7 +290,7 @@ void test_dies_at_every_step() {
         if (given > 1 || given + told == 0) std::fprintf(stderr, "died at step %d: given %zu, told %zu\n", at, given, told);
         CHECK(given <= 1 && given + told >= 1);
         CHECK(r.snap().open_turn != 0 && r.snap().queue.empty());
-        CHECK(r.shown().find("P:one") == r.shown().rfind("P:one"));
+        CHECK(r.shown().find("P:words-one") == r.shown().rfind("P:words-one"));
     }
     CHECK(steps > 3);
     std::printf("died at each of %d steps\n", steps);
