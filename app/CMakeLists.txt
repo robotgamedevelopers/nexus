@@ -1941,6 +1941,29 @@ if(NEXUS_UNIFIED_ENGINE)
             PASS_REGULAR_EXPRESSION "SWAP-TOOLS held-driver V1-NOT-MET"
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
+        # The nexus tools as a session of v1.0.80 had them, through the whole engine.
+        foreach(name
+                parity_item12_cairn_roadmap_helpers
+                parity_item21_secret_names)
+            add_executable(app_${name}_test tests/${name}_test.cpp)
+            target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
+            target_include_directories(app_${name}_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_${name}_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_${name}_test PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_${name}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            if(TARGET nexus-wall-exec)
+                add_dependencies(app_${name}_test nexus-wall-exec)
+            endif()
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            add_test(NAME app_${name}_test COMMAND app_${name}_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            set_tests_properties(app_${name}_test PROPERTIES LABELS functional TIMEOUT 120)
+        endforeach()
+
         add_executable(app_engine_seat_endpoint_functional_test tests/engine_seat_endpoint_functional_test.cpp)
         target_link_libraries(app_engine_seat_endpoint_functional_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_seat_endpoint_functional_test PRIVATE
