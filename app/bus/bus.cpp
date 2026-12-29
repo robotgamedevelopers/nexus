@@ -2973,7 +2973,9 @@ ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {
         const ScanResult s1 = scan_text(req.subject, SecretPolicy::Refuse, active_redactor);
         const ScanResult s2 = scan_text(req.body, SecretPolicy::Refuse, active_redactor);
         if (!s1.clean || !s2.clean) {
-            rc.status = Status::Refused("secret_detected", "scheduled wake contains secret material",
+            std::string detail = "scheduled wake contains secret material (";
+            detail += !s1.clean ? "subject:" + s1.findings[0].rule : "body:" + s2.findings[0].rule;
+            rc.status = Status::Refused("secret_detected", detail + ")",
                                         "remove secret material before scheduling");
             return rc;
         }

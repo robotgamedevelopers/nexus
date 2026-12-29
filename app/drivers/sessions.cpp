@@ -742,7 +742,20 @@ private:
                 (prev_end > prev_start) &&
                 ((pem_scan::ci_starts_with(prev_word, "bearer") && prev_word.size() == 6) ||
                  (pem_scan::ci_starts_with(prev_word, "basic") && prev_word.size() == 5));
-            if (after_auth) {
+            // The credential after such a word is held whole, whatever is in it: only all of it says whether it is one.
+            std::size_t cred = buf_.size();
+            while (cred > 0 && structural_scan::is_token_char(static_cast<unsigned char>(buf_[cred - 1]))) --cred;
+            std::size_t blank = cred;
+            while (blank > 0 && (buf_[blank - 1] == ' ' || buf_[blank - 1] == '\t')) --blank;
+            std::size_t scheme = std::string::npos;
+            for (const std::string_view word : {std::string_view("bearer"), std::string_view("basic")}) {
+                if (blank < cred && cred < buf_.size() && blank >= word.size() && structural_scan::ci_match(buf_, blank - word.size(), word)) {
+                    scheme = blank - word.size();
+                }
+            }
+            if (scheme != std::string::npos && buf_.size() - scheme < 65536) {
+                emit_len = scheme;
+            } else if (after_auth) {
                 emit_len = prev_start;
             } else if (hold_tail) {
                 emit_len = tail_start;
@@ -755,12 +768,15 @@ private:
             const bool opens_pem = (pb != std::string_view::npos &&
                 pem_scan::scan_pem_span(slice, pb, pem_closed, at_end) == slice.size() - pb && !pem_closed);
             auto mapped = cuts_.prefix(emit_len);
+            opts.before = gave_;
             std::string out = structural_scan::scrub_structural(slice, opts, mapped.empty() ? nullptr : &mapped, at_end);
             cuts_.consume(emit_len, mapped);
             if (opens_pem) pem_.enter();
             buf_.erase(0, emit_len);
+            gave(out);
             return out;
         }
+        opts.before = gave_;
         std::string all = std::move(buf_);
         buf_.clear();
         auto mapped = cuts_.prefix(all.size());
@@ -769,7 +785,14 @@ private:
         return out;
     }
 
+    void gave(std::string_view out) {
+        constexpr std::size_t kLast = 64;
+        gave_.append(out.substr(out.size() - std::min(out.size(), kLast)));
+        if (gave_.size() > kLast) gave_.erase(0, gave_.size() - kLast);
+    }
+
     std::string buf_;
+    std::string gave_;  // the last of what was given on, for a header's name before a credential that is still to come
     StreamRedactionCuts cuts_;
     pem_scan::PemStreamState pem_;
 };

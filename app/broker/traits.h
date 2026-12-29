@@ -113,6 +113,8 @@ public:
     virtual ~SecretRedactor() = default;
     virtual void register_secret(std::string value) = 0;
     virtual std::string redact(std::string_view input) const = 0;
+    // The secrets it knows, and nothing for its look alone: for what an AI's own shell command printed.
+    virtual std::string redact_known(std::string_view input) const { return redact(input); }
 };
 
 struct AuditRecord {
