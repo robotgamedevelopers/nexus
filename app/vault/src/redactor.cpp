@@ -257,7 +257,8 @@ void Redactor::clear() {
 }
 
 void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                               std::string& out, std::vector<std::size_t>* cuts, bool at_end) const {
+                               std::string& out, std::vector<std::size_t>* cuts, bool at_end, bool shapes,
+                               std::string_view before) const {
     std::string_view cur = input;
     // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
     for (const auto& rule : tbl.rules) {
@@ -267,17 +268,19 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
             cur = scratch.work;
         }
     }
-    if (!cfg_.scrub_structural_keys) {
+    if (!cfg_.scrub_structural_keys || !shapes) {
         out.assign(cur.data(), cur.size());
         return;
     }
 
     // Pass 2: linear-time structural key & token scanner (no backtracking regex, zero-copy when clean).
+    structural_scan::StructuralOptions opts;
+    opts.before = before;
     RedactionCutMap map(cuts);
     std::size_t i = 0, copied = 0;
     bool any_hit = false;
     while (i < cur.size()) {
-        const std::size_t hit_len = might_start_structural(cur[i]) ? match_structural(cur, i, scratch.repl, {}, at_end) : 0;
+        const std::size_t hit_len = might_start_structural(cur[i]) ? match_structural(cur, i, scratch.repl, opts, at_end) : 0;
         if (hit_len > 0) {
             if (!any_hit) {
                 out.clear();
@@ -306,7 +309,14 @@ std::string Redactor::scrub(std::string_view input) const {
     return out;
 }
 
-std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const {
+std::string Redactor::scrub_known(std::string_view input) const {
+    RedactScratch scratch;
+    std::string out;
+    scrub_into_with(*snapshot(), input, scratch, out, nullptr, true, false);
+    return out;
+}
+
+std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_view tail, bool shapes) const {
     std::size_t hold = 0;
     auto check_prefix = [&](std::string_view needle) {
         for (std::size_t k = std::min(needle.size() - 1, tail.size()); k > hold; --k) {
@@ -317,7 +327,7 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
         }
     };
     for (const auto& rule : tbl.rules) check_prefix(rule.needle);
-    if (!cfg_.scrub_structural_keys) return hold;
+    if (!cfg_.scrub_structural_keys || !shapes) return hold;
     const std::size_t begin_pos = tail.rfind("-----BEGIN ");
     if (begin_pos != std::string_view::npos) {
         bool closed = false;
@@ -367,7 +377,22 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     return std::min(hold, tail.size());
 }
 
-StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {}
+StreamRedactor::StreamRedactor(const Redactor& redactor, bool shapes)
+    : redactor_(redactor), shapes_(shapes && redactor.cfg_.scrub_structural_keys) {}
+
+void StreamRedactor::gave(std::string_view out) {
+    constexpr std::size_t kLast = 64;
+    gave_.append(out.substr(out.size() - std::min(out.size(), kLast)));
+    if (gave_.size() > kLast) gave_.erase(0, gave_.size() - kLast);
+}
+
+std::string StreamRedactor::scrub_slice(const Redactor::NeedleTable& tbl, std::string_view slice, std::vector<std::size_t>* cuts,
+                                        bool at_end) const {
+    RedactScratch scratch;
+    std::string out;
+    redactor_.scrub_into_with(tbl, slice, scratch, out, cuts, at_end, shapes_, gave_);
+    return out;
+}
 
 StreamRedactor::~StreamRedactor() { wipe_str(buffer_); wipe_str(swallow_hold_); }
 
@@ -485,7 +510,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t window = std::max<std::size_t>(16384, max_lit);
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
-    std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
+    std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view, shapes_);
     // A cut that lands inside a registered needle stays on the earlier side of it.
     auto pull_back = [&](std::size_t cut) {
         bool moved = true;
@@ -548,12 +573,10 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t pb = slice.rfind("-----BEGIN ");
     bool pem_closed = false;
     const bool at_end = emit_len == buffer_.size();
-    const bool opens_pem = (pb != std::string_view::npos &&
+    const bool opens_pem = (shapes_ && pb != std::string_view::npos &&
         pem_scan::scan_pem_span(slice, pb, pem_closed, at_end) == slice.size() - pb && !pem_closed);
-    RedactScratch scratch;
-    std::string out;
     auto mapped = cuts_.prefix(emit_len);
-    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped, at_end);
+    std::string out = scrub_slice(*tbl, slice, mapped.empty() ? nullptr : &mapped, at_end);
     auto blocked_token = [&](std::size_t at) {
         if (at >= buffer_.size()) return false;
         return blocks_swallow(std::string_view(buffer_.data() + at, buffer_.size() - at));
@@ -587,25 +610,25 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     };
     if (opens_pem) {
         pem_.enter();
-    } else if (forced && out == slice) {
+    } else if (shapes_ && forced && out == slice) {
         std::size_t ts = buffer_.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(buffer_[ts - 1]))) --ts;
         if (buffer_.size() - ts >= 16384) {
             const std::size_t keep = std::min(ts, slice.size());
             mapped = cuts_.prefix(keep);
-            redactor_.scrub_into_with(*tbl, slice.substr(0, keep), scratch, out, mapped.empty() ? nullptr : &mapped,
-                                     keep == buffer_.size());
+            out = scrub_slice(*tbl, slice.substr(0, keep), mapped.empty() ? nullptr : &mapped, keep == buffer_.size());
             out.append("[REDACTED:TOKEN]");
             swallow_rest();
         }
         // Without the structural patterns, only whole values go: what follows one is the program's own output, and the
         // holdback already keeps a value split between two chunks whole.
-    } else if (redactor_.cfg_.scrub_structural_keys && forced && emit_len > 0 &&
+    } else if (shapes_ && forced && emit_len > 0 &&
                is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
         swallow_rest();
     }
     cuts_.consume(emit_len, mapped, out.size());
     wipe_prefix(buffer_, emit_len);
+    gave(out);
     return out;
 }
 
@@ -621,10 +644,8 @@ std::string StreamRedactor::finish() {
     }
     if (buffer_.empty()) return {};
     auto mapped = cuts_.prefix(buffer_.size());
-    RedactScratch scratch;
-    std::string out;
     const auto tbl = redactor_.snapshot();
-    redactor_.scrub_into_with(*tbl, buffer_, scratch, out, mapped.empty() ? nullptr : &mapped, true);
+    std::string out = scrub_slice(*tbl, buffer_, mapped.empty() ? nullptr : &mapped, true);
     std::size_t best = 0;
     const std::string* label = nullptr;
     const std::string_view outv(out);
