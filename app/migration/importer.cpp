@@ -1500,15 +1500,43 @@ Status ImportSink::write_file(std::string_view rel, std::string_view bytes) {
 ImportFile::ImportFile(std::unique_ptr<store::AppendFile> file, store::Fs& fs, std::string path, std::string dir)
     : file_(std::move(file)), fs_(fs), path_(std::move(path)), dir_(std::move(dir)) {}
 
+ImportFile::ImportFile(int fd, store::Fs& fs, std::string path) : fd_(fd), fs_(fs), path_(std::move(path)) {}
+
+#if defined(_WIN32)
 ImportFile::~ImportFile() = default;
+#else
+ImportFile::~ImportFile() {
+    if (fd_ >= 0) ::close(fd_);
+}
+#endif
 
 Status ImportFile::append(std::string_view bytes) {
     if (bytes.empty()) return Status::Ok();
+#if !defined(_WIN32)
+    while (fd_ >= 0 && !bytes.empty()) {
+        const ssize_t n = ::write(fd_, bytes.data(), bytes.size());
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return Status::IoError("import: write " + path_ + ": " + errno_text(errno));
+        bytes.remove_prefix(static_cast<std::size_t>(n));
+    }
+    if (fd_ >= 0) return Status::Ok();
+#endif
     const store::ByteSpan span{reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()};
     return from_store(file_->append(span), "import: write " + path_);
 }
 
 Status ImportFile::finish() {
+#if !defined(_WIN32)
+    if (fd_ >= 0) {
+        // Handed to the drive here, and made to stay there once for all of them (sync_all): the full sync of each took a switch of
+        // some thousand small files half a minute.
+        const bool ok = ::fsync(fd_) == 0;
+        const int why = errno;
+        const bool closed = ::close(std::exchange(fd_, -1)) == 0;
+        if (ok && closed) return Status::Ok();
+        return Status::IoError("import: sync " + path_ + ": " + errno_text(ok ? errno : why));
+    }
+#endif
     if (const Status st = from_store(file_->sync(), "import: sync " + path_); !st.ok()) return st;
     return from_store(fs_.sync_dir(dir_), "import: sync " + dir_);
 }
@@ -1517,6 +1545,20 @@ Status ImportSink::create_file(std::string_view rel, std::unique_ptr<ImportFile>
     out.reset();
     std::string path;
     if (const Status st = abs_path(rel, path); !st.ok()) return st;
+#if !defined(_WIN32)
+    if (placer_) {
+        int fd = -1;
+        if (const Status st = placer_(path, [&](int dir, const std::string& name) {
+                fd = ::openat(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                return fd >= 0 ? Status::Ok() : Status::IoError("import: make " + path + ": " + errno_text(errno));
+            });
+            !st.ok()) {
+            return st;
+        }
+        out = std::make_unique<ImportFile>(fd, fs_, path);
+        return Status::Ok();
+    }
+#endif
     // Made new and empty first (refused if anything is there), then opened to append to.
     if (const Status st = from_store(fs_.write_new(path, store::ByteSpan{}), "import: make " + path); !st.ok()) {
         return st;
@@ -1908,6 +1950,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         if (const Status st = v2_server_of(*written, report.server); !st.ok()) return st;
     }
 
+    if (const Status st = sink.sync_all(); !st.ok()) return st;
     if (const Status st = sink.write_file(kImportReceiptName, receipt_text(report)); !st.ok()) return st;
     tell(opts.observer, "seal");
     if (const Status st = from_store(rooted->remove(to + "/" + kImportMarkerName), "import: remove marker"); !st.ok()) {

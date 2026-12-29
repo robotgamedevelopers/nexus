@@ -374,15 +374,18 @@ std::unique_ptr<store::Fs> make_rooted_fs(store::Fs& inner, std::string root);
 class ImportFile {
 public:
     ImportFile(std::unique_ptr<store::AppendFile> file, store::Fs& fs, std::string path, std::string dir);
+    // One that ImportSink::place made, open to write: finish() gives it to the system, and the run's one sync_all() to the disk.
+    ImportFile(int fd, store::Fs& fs, std::string path);
     ~ImportFile();
     ImportFile(const ImportFile&) = delete;
     ImportFile& operator=(const ImportFile&) = delete;
     [[nodiscard]] Status append(std::string_view bytes);
-    // Syncs the file and its directory. A file never finished is left as it is (the run then fails: marked).
+    // Syncs the file and its directory (at the run's end when it was placed). A file never finished is left as it is (the run then fails: marked).
     [[nodiscard]] Status finish();
 
 private:
     std::unique_ptr<store::AppendFile> file_;
+    int fd_ = -1;
     store::Fs& fs_;
     std::string path_;
     std::string dir_;
