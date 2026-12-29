@@ -35,7 +35,7 @@ struct BusGive {
     std::uint64_t attempt = 0;
     bool contains_mail = true;  // a timer-only attempt is settled by the timer ledger
     std::uint64_t replay_order = 0;
-    bool startup_replay = false;
+    bool stage_replay = false;
 };
 
 enum class BusGivenAs { Sending, Queued };

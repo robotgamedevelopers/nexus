@@ -77,7 +77,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
             return out;
         }
-        if (held_start && !req.new_mail) {
+        if (held_start && !replay && !req.new_mail) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = wake_failed(req.recipient_ai);
             out.retry_at_ms = bus::kRetryOnNewMail;
@@ -100,9 +100,11 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.retry_at_ms = drivers::credits_hold_until_ms(*snap, clock_.now_ms());
         return out;
     }
-    // The driver's record that first holds this prompt carries the bus attempt (bus_given.h).
+    // A ranked replay can join the queue during a refused start. It spends no retry;
+    // fresh mail behind it can then reach the ordinary held-start retry path.
     const drivers::BusGive give{req.session_id, req.expected_attempt,
-                                req.peer_mail || req.includes_unknown_peer, req.replay_order, req.startup_replay};
+                                req.peer_mail || req.includes_unknown_peer, req.replay_order,
+                                req.startup_replay || (replay && held_start)};
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
             const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);

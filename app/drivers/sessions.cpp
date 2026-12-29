@@ -3157,12 +3157,6 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.muse_refused_model.clear();
         lift_hold_for_person(rt);
     }
-    // Any prompt, the person's or another AI's, tries a held start again from a count of 0 (v1 supervisor.cpp:927-932).
-    if (rt.snap.starts_held) {
-        rt.snap.starts_held = false;
-        rt.snap.failed_starts = 0;
-    }
-
     const auto give = unspent_give(session_id);
     const bool timer_only = give && !give->contains_mail;
     const auto attempt = give && give->contains_mail ? give->attempt : 0;
@@ -3183,9 +3177,15 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             return ps;
         }
         // Acceptance gives this queue the only copy. Existing driver readiness and account gates govern draining it.
-        if (give->startup_replay || rt.snap.driver_down) rt.work_owed = true;
+        if (give->stage_replay || rt.snap.driver_down) rt.work_owed = true;
         else (void)drain_queue_internal(rt, effective_now);
         return Status::ok();
+    }
+
+    // A new prompt tries a held start again from a count of 0 (v1 supervisor.cpp:927-932).
+    if (rt.snap.starts_held) {
+        rt.snap.starts_held = false;
+        rt.snap.failed_starts = 0;
     }
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
