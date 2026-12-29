@@ -38,6 +38,23 @@ app_store_tlc(app_store_tlc_compact_loss AppStore witnesses/WAppStoreCompactLoss
 app_store_tlc(app_store_tlc_break_major AppStore witnesses/WAppStoreBreakMajor.cfg invariant PROPERTY SchemaSafe)
 app_store_tlc(app_store_tlc_no_lock AppStore witnesses/WAppStoreNoLock.cfg invariant PROPERTY LockMutex)
 app_store_tlc(app_store_tlc_ignore_mid AppStore witnesses/WAppStoreIgnoreMidCorrupt.cfg invariant PROPERTY MidCorruptRefused)
+app_store_tlc(app_store_tlc_aside StoreAside StoreAside.cfg pass NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_notelast StoreAside witnesses/WStoreAsideNoteLast.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_noteheld StoreAside witnesses/WStoreAsideNoteHeld.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_nofloor StoreAside witnesses/WStoreAsideNoFloor.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_toldfirst StoreAside witnesses/WStoreAsideToldFirst.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_sameseq StoreAside witnesses/WStoreAsideSameSeq.cfg invariant PROPERTY NoNumberTwice NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_noaside StoreAside witnesses/WStoreAsideNoAside.cfg invariant PROPERTY KeptWhole NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_empties StoreAside witnesses/WStoreAsideEmpties.cfg invariant PROPERTY NotEmptied NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_refuse StoreAside witnesses/WStoreAsideRefuse.cfg temporal PROPERTY Settles NODEADLOCK)
+# The real store's steps, each read back from the disk: damage of every kind, and the power cut at every step of the open.
+foreach(seed 1 2 3 4 5 6)
+    app_store_tlc(app_store_tlc_aside_trace_${seed} StoreAsideTrace StoreAsideTrace.cfg pass
+                  WALK app_store_aside_walk DATA StoreAsideTraceData SEED ${seed} STEPS 150)
+endforeach()
+# A walk that hides a note is refused at that record.
+app_store_tlc(app_store_tlc_aside_trace_faulty StoreAsideTrace StoreAsideTrace.cfg deadlock
+              WALK app_store_aside_walk DATA StoreAsideTraceData SEED 1 STEPS 80 FAULTY note)
 # Row 3.8 (ENG-4): an uncertain commit answered as a definite Failed; a resend would write it twice.
 app_store_tlc(app_store_tlc_uncertain_as_failed AppStore witnesses/WAppStoreUncertainAsFailed.cfg invariant PROPERTY FailedMeansAbsent)
 # Row 3.8 (ENG-4): an engine that keeps answering after its store failed, instead of failing stop.

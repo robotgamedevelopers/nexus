@@ -363,7 +363,18 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
         return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
                             std::string(seat));
     }
+    const auto folded = [](std::string_view name) {
+        std::string out(name);
+        for (char& c : out) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return out;
+    };
     for (const auto& [existing_seat, rec] : seats_) {
+        // On a disk that ignores case its key's file would be the other seat's, and that one's vault never open again.
+        if (folded(existing_seat) == folded(seat)) {
+            return Status::fail(ErrorCode::duplicate_seat, "seat '" + std::string(seat) + "' is the seat '" + existing_seat +
+                                "' in other letters", std::string(seat), existing_seat, std::string(seat),
+                                "use the name '" + existing_seat + "'");
+        }
         if (rec.ai_name == ai_name) {
             return Status::fail(ErrorCode::duplicate_seat,
                                 "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +
