@@ -9,7 +9,7 @@ auto verify = [&](const S &seat, const S &key, bool ok) {
 };
 auto note = [&](const S &seat) {
     auto s = snap(seat);
-    require(s != nullptr, "missing seat " + seat);
+    if (!s) throw std::runtime_error("missing seat " + seat);
     return std::to_string(id(seat)) + "|" + s->config.ai_name + "|" + s->config.model + "|" +
            s->config.account + "|" + s->config.effort;
 };
@@ -39,6 +39,7 @@ if (phase_no == 0) {
     const unsigned last = phase_no - 1;
     pulse();
     record(last);
+    bool missing_file = false;
     if (scenario == "work") {
         const auto active = tag("ACTIVE", last), queued = tag("QUEUED", last);
         check(a, "queue_runs", [&] { return idle(a) && writes(a, queued) == 1; });
@@ -63,12 +64,13 @@ if (phase_no == 0) {
             kept = S(bytes.begin(), bytes.end()) == tag("FILE", last);
         }
         verify(a, "paste_bytes", kept);
+        missing_file = !kept;
     } else if (scenario == "login") {
         verify(a, "no_inherited_worker", !started && !server.secrets()->hub().sign_ins().live(account));
     }
     // Release each recovered draft explicitly. Never submit a file prompt with its file absent.
     for (const auto &seat : order) {
-        if (attachment && seat == a) continue;
+        if (missing_file && seat == a) continue;
         if (win->shell().draft_for_session(id(seat)).text != draft(seat, last)) continue;
         win->select(win->tab("ai-" + seat));
         ci::Input enter;
@@ -77,14 +79,14 @@ if (phase_no == 0) {
         send_with_enter(win->window(), enter);
         check(seat, "release_draft", [&] { return idle(seat) && writes(seat, draft(seat, last)) == 1; });
     }
-    if (attachment) {
+    if (missing_file) {
         win->select(win->tab("ai-" + a));
         auto &dft = win->shell().draft_for_session(id(a));
         dft = {};
     }
     pulse();
     for (const auto &seat : order) {
-        if (attachment && seat == a) continue;
+        if (missing_file && seat == a) continue;
         for (unsigned n = 0; n < phase_no; ++n)
             verify(seat, "still_one_submission", writes(seat, draft(seat, n)) == 1 &&
                    copies(view(seat), draft(seat, n)) == 1);
