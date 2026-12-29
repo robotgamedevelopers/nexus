@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -532,6 +533,87 @@ void test_landing_reader_cases() {
     CHECK(judge("sudo A=1 -u root b.c=2 ssh root@h").kind == Kind::ssh_identity);
     CHECK(judge("pkill '(a*)*\\1'").kind == Kind::unchecked);
     CHECK(judge("env a.b=1 ssh root@h").kind == Kind::ssh_identity);
+    // Lines inside the line that its shell runs: a here-document's substitutions when its delimiter has no quote, its whole
+    // body when a shell reads it, sh -c's and eval's words, env -S's. A body that is data stays data.
+    for (const auto& [text, kind] : std::vector<std::pair<std::string, Kind>>{{"pkill -f codex", Kind::kill}, {"ssh root@h", Kind::ssh_identity}}) {
+        for (const std::string& line : std::vector<std::string>{
+                 "cat <<EOF\n$(" + text + ")\nEOF", "cat <<EOF\nx `" + text + "` y\nEOF", "cat <<-EOF\n\t$(echo $(" + text + "))\n\tEOF\nls",
+                 "cat <<A <<B\n$(" + text + ")\nA\nb\nB", "cat <<EOF\n$(" + text, "bash <<EOF\n" + text + "\nEOF",
+                 "bash -s x <<'EOF'\n" + text + "\nEOF", "cat <<'EOF' | sudo sh\n" + text + "\nEOF", "sh /dev/stdin <<'EOF'\n" + text + "\nEOF",
+                 "bash -c '" + text + "'", "bash -lc '" + text + "'", "sh -c -o errexit '" + text + "' x", "zsh -c \"bash -c '" + text + "'\"",
+                 "eval '" + text + "'", "eval " + text, "sudo -n bash -c '" + text + "'", "env -S '" + text + "'",
+                 "env -iS '" + text + "'", "env --split-string='" + text + "'", "/usr/bin/env -S" + g::quoted_line({text}, 0),
+                 "echo $[1<<A]\n" + text + "\nA", "echo $[ (2<<A) + [3] ]; " + text,
+                 "sudo --made-up v " + text, "time -o f " + text, "time -f %e " + text, "xargs --process-slot-var N " + text,
+                 "sudo --made-up v -n " + text, "nice --made-up v env X=1 " + text, "timeout --made-up v 5 " + text}) {
+            CHECK_DETAIL(judge(line).kind == kind, line);
+        }
+        for (const std::string& line : std::vector<std::string>{
+                 "bash -O extglob -c '" + text + "'", "zsh --emulate sh -c '" + text + "'", "bash 2>/dev/null -c '" + text + "'",
+                 "bash -c 2>/dev/null '" + text + "'", "bash <<'EOF' > out.log\n" + text + "\nEOF",
+                 "bash 2>&1 <<'EOF'\n" + text + "\nEOF", "bash > out.log 2> err <<'EOF'\n" + text + "\nEOF",
+                 "env -S'" + text + "' bash", "env --split-string='" + text + "' sh", "env X=1 env -S '" + text + "'",
+                 "cat <<EOF\n$(echo \")\"; " + text + ")\nEOF", "bash <<< '" + text + "'", "cat <<< '" + text + "' | bash",
+                 "eval -- '" + text + "'", ". /dev/stdin <<'EOF'\n" + text + "\nEOF", "command -v bash; bash <<'EOF'\n" + text + "\nEOF",
+                 "echo \\>& " + text, "echo '>'& " + text, "ls 2>&1; " + text, "ls >& f; " + text, "ls &> f; " + text, "ls & " + text,
+                 "grep x <<< \"$(" + text + ")\"", "cat <<< \"`" + text + "`\"", "bash -ceuo pipefail '" + text + "'",
+                 "bash &> out.log <<'EOF'\n" + text + "\nEOF", "bash >| out.log <<'EOF'\n" + text + "\nEOF",
+                 "bash -s -- -c x <<'EOF'\n" + text + "\nEOF", "cat <<'EOF' | tee x | bash\n" + text + "\nEOF"}) {
+            CHECK_DETAIL(judge(line).kind == kind, line);
+        }
+        for (const std::string& line : std::vector<std::string>{
+                 "command -v bash; cat > run.sh <<'EOF'\n" + text + "\nEOF", "bash --version; cat > run.sh <<'EOF'\n" + text + "\nEOF",
+                 "command -v bash <<'EOF'\n" + text + "\nEOF", "cat > run.sh <<'EOF' || bash\n" + text + "\nEOF",
+                 "cat > run.sh <<'EOF'; ls | bash\n" + text + "\nEOF",
+                 "# cost $[5\ncat > x <<'EOF'\n" + text + "\nEOF", "cat <<< '" + text + "'", "bash run.sh > log <<< '" + text + "'"}) {
+            CHECK_DETAIL(judge(line).kind == Kind::allow, line);
+        }
+        for (const std::string& line : std::vector<std::string>{"cat <<'EOF'\n$(" + text + ")\nEOF", "cat <<EOF\n" + text + "\nEOF",
+                                        "cat <<\\EOF\n`" + text + "`\nEOF", "cat <<EOF\n\\$(" + text + ")\nEOF",
+                                        "bash script.sh <<EOF\n" + text + "\nEOF"}) {
+            CHECK_DETAIL(judge(line).kind == Kind::allow, line);
+        }
+    }
+    // Words after a known option are not taken for a program.
+    for (const char* line : {"find . | xargs -0 grep ssh", "ls | xargs -n1 grep ssh", "nice -10 grep ssh notes", "sudo -n grep pkill f",
+                             "time -p grep ssh notes", "bash -c 'echo ssh'", "bash build.sh", "env -i PATH=/bin ls"}) {
+        CHECK_DETAIL(judge(line).kind == Kind::allow, line);
+    }
+    // A fed script has the environment the line gives its shell, and this shell's variables only where they are put in it.
+    const std::string key = "-F /dev/null -i ~/.ssh/rowan -o IdentitiesOnly=yes";
+    CHECK(judge("GIT_SSH_COMMAND='ssh " + key + "' bash <<'EOF'\ngit push origin main\nEOF").kind == Kind::allow);
+    CHECK(judge("bash <<'EOF'\ngit push git@h:o/r.git main\nEOF").kind == Kind::ssh_identity);
+    CHECK(judge("K='" + key + "'; bash <<'EOF'\nssh $K root@h\nEOF").kind == Kind::ssh_identity);
+    CHECK(judge("K='" + key + "'; bash <<EOF\nssh $K root@h\nEOF").kind == Kind::allow);
+    CHECK(judge("cat <<'EOF' | bash\nK='" + key + "'\nssh $K root@h\nEOF").kind == Kind::allow);
+    // A redirection is no operand, pattern or pid, however it is joined to one.
+    for (const char* line : {"git push &>/dev/null", "git push >/dev/null", "git push > /dev/null 2>&1", "git push 2>/dev/null",
+                             "git push>/dev/null"}) {
+        CHECK_DETAIL(judge(line).kind == Kind::ssh_identity, line);
+    }
+    for (const char* line : {"pkill -f codex&>/dev/null", "pkill -f codex>/dev/null", "kill 90&>/dev/null", "kill 90 >/dev/null",
+                             "kill -9 90 2>/dev/null", "cat <<'EOF' |& bash\npkill -f codex\nEOF"}) {
+        CHECK_DETAIL(judge(line).kind == Kind::kill, line);
+    }
+    CHECK(judge("git status >/dev/null 2>&1").kind == Kind::allow);
+    CHECK(judge("echo \"\">f; ''>f; &>f").kind == Kind::allow);
+    CHECK(judge("echo a>b; [ 1 -lt 2 ] && echo $((3>2))").kind == Kind::allow);
+    // However it is nested, a line costs a bounded amount of reading, and one past it is refused.
+    std::string chain;
+    for (int i = 0; i < 250; ++i) chain += "env -S x ";
+    CHECK(judge(chain + "ls " + std::string(100000, 'y')).kind != Kind::allow);
+    std::string shells;
+    for (int i = 0; i < 3000; ++i) shells += "bash | ";
+    CHECK(judge("cat <<'EOF' | " + shells + "cat\n" + std::string(100000, 'y') + "\nEOF").kind == Kind::allow);
+    std::string strings;  // a here-string to each of eleven thousand commands: looked at once each
+    for (int i = 0; i < 11000; ++i) strings += "cat <<<a|";
+    CHECK(judge(strings + "cat").kind == Kind::allow);
+    std::string deep = "ssh root@h";
+    for (int i = 0; i < 14; ++i) deep = "bash -c " + g::quoted_line({"echo \"$(" + deep + ")\""}, 0);
+    CHECK(judge(deep).kind != Kind::allow);
+    std::string wide;
+    for (int i = 0; i < 3000; ++i) wide += "eval x;";
+    CHECK(judge(wide + "ls ssh").kind != Kind::allow);  // too many to read: refused, never let through unread
     // The supervisor above the server is nexus's; the shell above that is not.
     CHECK(judge("kill 90").kind == Kind::kill);
     CHECK(judge("kill 50").kind == Kind::allow);
