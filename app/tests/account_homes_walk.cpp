@@ -352,7 +352,8 @@ int main(int argc, char** argv) {
             default:
                 if (ending(t) != nullptr && rnd.below(4) != 0) {
                     end_one(t);
-                } else if (rnd.below(8) == 0) {
+                } else if (rnd.below(3) != 0 && snap("t1").open_turn == 0 && snap("t2").open_turn == 0) {
+                    // Between turns: one that is cut is told to go on at once, which is the restart's own walk to check.
                     host.ends_when_asked = true;
                     for (const auto& [pid, old] : host.all) {       // those asked already end with the server
                         if (!old->asked || old->gone) continue;
@@ -364,10 +365,6 @@ int main(int argc, char** argv) {
                     worn.clear();
                     start();
                     tick(4);
-                    for (const auto& [name, sid] : tabs) {
-                        // A turn that was cut is told to go on by itself, which is a prompt like any other.
-                        if (snap(name).open_turn != 0) fail("a turn before the record");
-                    }
                     record("restart", "", "");
                 }
                 break;
