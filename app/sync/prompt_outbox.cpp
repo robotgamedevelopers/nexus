@@ -305,11 +305,13 @@ bool read_replicated_session_transcript(const WindowSync& win,
     return read_session_transcript(win, session_id, out_open_turn_id, out_entries);
 }
 
+constexpr std::uint8_t kPutBack = 2;    // beside the state, in its byte
+
 store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec) {
     store::Writer w;
     w.u8(rec.action.empty() ? kPromptOutboxFormatVersion : kActionOutboxFormatVersion);
     w.u64(rec.enqueue_seq);
-    w.u8(static_cast<std::uint8_t>(rec.state));
+    w.u8(static_cast<std::uint8_t>(static_cast<std::uint8_t>(rec.state) | (rec.again ? kPutBack : 0u)));
     w.str(rec.request_id);
     w.str(rec.client_id);
     w.u64(rec.client_epoch);
@@ -327,8 +329,9 @@ bool decode_prompt_outbox_record(store::ByteSpan data, PromptOutboxRecord& out) 
     PromptOutboxRecord tmp;
     tmp.enqueue_seq = r.u64();
     const std::uint8_t st = r.u8();
-    if (st > static_cast<std::uint8_t>(PromptOutboxState::Dispatching)) return false;
-    tmp.state = static_cast<PromptOutboxState>(st);
+    if (st > (static_cast<std::uint8_t>(PromptOutboxState::Dispatching) | kPutBack)) return false;
+    tmp.state = static_cast<PromptOutboxState>(st & ~kPutBack);
+    tmp.again = (st & kPutBack) != 0;
     tmp.request_id = r.str();
     tmp.client_id = r.str();
     tmp.client_epoch = r.u64();
@@ -469,7 +472,8 @@ store::Status recover_prompt_outbox(store::Store& store,
         }
         rec.store_key = row.key;
         if (rec.state != PromptOutboxState::Dispatching) continue;
-        const PromptFate went = !rec.action.empty() ? PromptFate::Again : fate ? fate(rec) : PromptFate::Uncertain;
+        PromptFate went = !rec.action.empty() ? PromptFate::Again : fate ? fate(rec) : PromptFate::Uncertain;
+        if (rec.action.empty() && went == PromptFate::Again && std::exchange(rec.again, true)) went = PromptFate::Uncertain;
         if (went == PromptFate::Taken) {
             if (const auto done = complete_dispatching_prompt(store, rec.store_key); !done.is_ok()) return done;
             continue;
