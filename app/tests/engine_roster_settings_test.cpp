@@ -8,11 +8,10 @@
 //   (none)      every setting for every harness, over the mock host; and a reopen that keeps the session's model and
 //               effort while taking the roster's new settings
 //   api-billed  accounts.json's "billing" is what each session is told at every open
-//   acp-model   the part of the row still open, pinned exactly: Grok and Antigravity are not given the session's
-//               model (v1 sets it on the harness's session, session/set_model and session/set_config_option;
-//               drivers/rpc/nexus_rpc/backends.py:2084, 2342-2365, which needs the session id these harnesses do not
-//               wait for yet, row 2.3), and Muse is (its turn/start; v1 used session/setModel, backends.py:2897). It
-//               passes today; when Grok or Antigravity is given its model, its check fails by name and is flipped.
+//   acp-model   row 1.16 pinned exactly: Grok and Antigravity are given the session's model on the live
+//               session (v1 sets it on the harness's session, session/set_model and session/set_config_option;
+//               drivers/rpc/nexus_rpc/backends.py:2084, 2342-2365), and Muse is (its turn/start; v1 used
+//               session/setModel, backends.py:2897).
 //   real-wall   Linux only: the real wall and a real driver process (this binary, started as Grok). It reads a file in
 //               one of its old homes, and is refused a file in a keep-out; an AI with an old home inside a keep-out
 //               does not start (the plan refuses a grant inside a denied directory).
@@ -828,9 +827,8 @@ void every_tab_is_settled() {
     later.close();
 }
 
-// Grok and Antigravity are never told the session's model; Muse is (as its session starts). Each AI's answer is checked
-// exactly: Muse told, Grok and Antigravity not, so a crash or any other failure fails the test. The day Grok or
-// Antigravity is told its model, its "not told" check fails by name: flip it to "told" in that pull request.
+// Grok and Antigravity are told the session's model on the live session, as Muse is (as its session starts).
+// Each AI's answer is checked exactly: all three told, so a crash or any other failure fails the test.
 void acp_model() {
     Scratch s;
     write_roster(s, true_binary(), 7);
@@ -877,12 +875,12 @@ void acp_model() {
     };
     const auto muse = told_model("mu1");
     CHECK(muse.has_value() && *muse);
-    // EXPECTED TO FAIL in v1's terms (row 1.16, after row 2.3): v1 sets the model on the ACP session
+    // As v1 does (row 1.16, after row 2.3): v1 sets the model on the ACP session
     // (session/set_model, session/set_config_option; drivers/rpc/nexus_rpc/backends.py:2084, 2342-2365).
     const auto grok = told_model("gk1");
-    CHECK(grok.has_value() && !*grok);
+    CHECK(grok.has_value() && *grok);
     const auto agy = told_model("ag1");
-    CHECK(agy.has_value() && !*agy);
+    CHECK(agy.has_value() && *agy);
     eng.close();
 }
 
