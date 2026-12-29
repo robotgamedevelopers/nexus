@@ -17,6 +17,7 @@
 (*             wait. A connecting one can still be cancelled ("none").     *)
 (*             "run": a sign-in's program runs. It is told to end, and may *)
 (*             have finished its login at that very moment.                *)
+(*   quiet     it hung before it was asked: it has the shorter wait         *)
 (*   told      the engine told core, as it was asked, of a login to save   *)
 (*   hung      the engine does not end by itself                           *)
 (*   next      another core was started in this one's place                *)
@@ -29,14 +30,15 @@
 EXTENDS Integers, TLC
 
 CONSTANTS Bug, EngineEnds, WindowWait, ServerWait, SaveWait, CoreWait
-VARIABLES t, core, server, window, drivers, step, hung, next, how, told
-vars == <<t, core, server, window, drivers, step, hung, next, how, told>>
-kept == <<how, told>>
+VARIABLES t, core, server, window, drivers, step, hung, next, how, told, quiet
+vars == <<t, core, server, window, drivers, step, hung, next, how, told, quiet>>
+kept == <<how, told, quiet>>
 
-\* With nothing told, a server whose pair failed is killed at once, or, when it says nothing at all, within the next three.
+\* A server whose pair failed is killed at once when it says that it saves nothing. One that hangs says nothing at all: it has
+\* 5 s, or 1 s when it was quiet already, which is seen at the next unit.
 Server == IF Bug = "kill_at_once" \/ (Bug = "window_cuts" /\ how = "fails") THEN 0
-          ELSE IF told THEN SaveWait ELSE IF how = "fails" THEN 0 ELSE ServerWait
-ServerDue == IF how = "fails" /\ ~told THEN 3 ELSE Server
+          ELSE IF told THEN SaveWait ELSE IF how = "stop" THEN ServerWait
+          ELSE IF ~hung THEN 0 ELSE IF quiet THEN 1 ELSE 3
 Tells(s) == s = "spent" \/ (s = "run" /\ Bug # "counted_late")
 FinishBy == IF step = "none" THEN EngineEnds ELSE SaveWait - 1
 Launcher == IF Bug = "short_launcher" THEN 1 ELSE CoreWait
@@ -46,12 +48,13 @@ TypeOK ==
     /\ core \in {"waits", "gone"} /\ next \in BOOLEAN /\ hung \in BOOLEAN
     /\ server \in {"ending", "gone", "killed"} /\ window \in {"ending", "gone", "killed"}
     /\ drivers \in {"run", "gone"} /\ step \in {"none", "run", "spent", "whole"}
-    /\ how \in {"stop", "fails"} /\ told \in BOOLEAN
+    /\ how \in {"stop", "fails"} /\ told \in BOOLEAN /\ quiet \in BOOLEAN
 
 Init ==
     /\ t = 0 /\ core = "waits" /\ server = "ending" /\ drivers = "run"
     /\ how \in {"stop", "fails"} /\ window = (IF how = "stop" THEN "ending" ELSE "gone")
     /\ step \in {"none", "run", "spent"} /\ told = Tells(step) /\ hung \in BOOLEAN /\ next = FALSE
+    /\ quiet \in {FALSE, hung}
 
 \* ---- The engine ----
 DriversEnd == server = "ending" /\ ~hung /\ drivers = "run" /\ drivers' = "gone"
@@ -82,7 +85,7 @@ StartNext == core = "gone" /\ ~next /\ next' = TRUE /\ UNCHANGED <<t, core, serv
 Due == \/ (server = "ending" /\ ~hung /\ t >= FinishBy)
        \/ (drivers = "run" /\ server = "ending" /\ ~hung /\ t >= EngineEnds)
        \/ (step = "run" /\ server = "ending" /\ ~hung /\ t >= 2)
-       \/ (core = "waits" /\ server = "ending" /\ t >= ServerDue)
+       \/ (core = "waits" /\ server = "ending" /\ t >= Server)
        \/ (core = "waits" /\ window = "ending" /\ t >= WindowWait)
        \/ (core = "waits" /\ server # "ending" /\ window # "ending")
        \/ (core = "waits" /\ t >= Launcher)
@@ -96,6 +99,8 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 -----------------------------------------------------------------------------
 \* Such a step is never cut, unless the engine hangs.
 StepIsWhole == server = "killed" /\ ~hung => how = "fails" /\ step \notin {"spent", "run"}
+\* Of that, the login alone: one that is there is on the disk before its server is killed.
+LoginIsSaved == server = "killed" /\ ~hung => step # "spent"
 \* The next core finds nothing of this one's: no engine, and no driver of an engine that ended by itself.
 \* After a failure the server may have been killed: the next one ends what drivers that left, as after any crash.
 NextFindsNothing == next /\ ~hung => /\ step \notin {"spent", "run"}

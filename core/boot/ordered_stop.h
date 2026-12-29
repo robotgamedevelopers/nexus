@@ -57,8 +57,8 @@ public:
         return out;
     }
 
-    // The same for a server whose pair failed. `heard`: it has said what it saves, 0 for nothing. `quiet`: it had said
-    // nothing for kQuietMs when it was asked.
+    // The same for a server whose pair failed. `heard`: it has said what it saves, 0 for nothing. `quiet`: it hung
+    // already when it was asked.
     bool cut_after_failure(std::int64_t now, bool heard, std::uint64_t saving_ms, bool quiet) const noexcept {
         if (!heard) return now - asked_ >= (quiet ? kSaveNoticeMs : kQuietMs);
         return saving_ms == 0 || now - asked_ >= server_end_ms(saving_ms);

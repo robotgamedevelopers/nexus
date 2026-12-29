@@ -26,6 +26,8 @@ constexpr std::int64_t kHandoverWaitMs = 1000;
 constexpr char kDrainChannel[] = "nexus.runtime.drain";
 // Frame ticks unanswered before core stops ticking a window (an application answers each with a heartbeat).
 constexpr int kMaxUnanswered = 8;
+// Heartbeats a server left unanswered when it is taken for hung: core sends five in the supervisor's heartbeat_timeout_ms.
+constexpr int kQuietBeats = 4;
 // What one side may say to the other before that one is ready: a greeting and what was typed.
 constexpr std::size_t kMaxKeptForSibling = 4096;
 
@@ -420,7 +422,7 @@ void ProcessPeer::let_login_be_saved(Side& server) {
     const boot::OrderedStop stop(clock_.now_ms());
     // By the heartbeats it left unanswered: core sends one only while its own loop goes on, so a time in which core did not
     // listen is not held against the server.
-    const bool quiet = (server.unanswered + 1) * beat_every_ms_ >= boot::kQuietMs;
+    const bool quiet = server.unanswered >= kQuietBeats;
     boot::LoginSaveNotice notice;
     while (!gone(server.proc)) {
         const auto saving = notice.read(server.said);

@@ -242,7 +242,7 @@ private: friend struct WalkFaultAccess;
     void refuse_last_good(const std::string& why, std::int64_t now);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
-    void begin_restart_last_good(const std::string& reason, std::int64_t now);
+    void begin_restart_last_good(const std::string& reason);
     Status validate_options() const;
     void perform_frame_switch(std::int64_t now);
     void perform_frame_rollback(std::int64_t now);

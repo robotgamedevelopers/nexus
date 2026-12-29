@@ -101,7 +101,7 @@ void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, cons
         if (ok) { record_.last_good = fb; lg_crash_times_.clear();
             Status ss = save_record_durable();
             if (!ss.ok()) { transition_rescue(fb, "failed to persist ring step-back: " + ss.what); return; }
-            begin_restart_last_good("step back good_ring to " + fb, now);
+            begin_restart_last_good("step back good_ring to " + fb);
             emit(Step::ring_step_back, fb, true, reason);
             return; } record_.good_ring.erase(record_.good_ring.begin()); } record_.last_good.clear();
     transition_rescue(failing_id, "last_good crash-looped (" + std::to_string(lg_crash_times_.size()) + " times): " + reason); }
@@ -146,17 +146,18 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
         if (!record_.good_ring.empty() && record_.good_ring.front() == first_bad) record_.good_ring.erase(record_.good_ring.begin());
         while (!record_.good_ring.empty()) { const std::string fb = record_.good_ring.front();
             if (validate_candidate("last_good", fb).ok()) { record_.last_good = fb; (void)save_record_durable();
-                begin_restart_last_good("fallback in good_ring at startup", now);
+                begin_restart_last_good("fallback in good_ring at startup");
                 emit(Step::ring_step_back, fb, true, why);
                 return Status{}; } record_.good_ring.erase(record_.good_ring.begin()); } transition_rescue(first_bad, why);
-        return Status{}; } begin_restart_last_good("initial startup of last_good", now);
+        return Status{}; } begin_restart_last_good("initial startup of last_good");
     return Status{}; }
 
-void Supervisor::begin_restart_last_good(const std::string& reason, std::int64_t now) { (void)reason; const PairId pid = next_pair_id_++;
+void Supervisor::begin_restart_last_good(const std::string& reason) { (void)reason; const PairId pid = next_pair_id_++;
     Status s = peer_.start_pair_with_window_handover(pid, record_.last_good, app_dir(record_.last_good),
                                                      unsaved_server_handover_.empty() ? record_.handover : unsaved_server_handover_,
                                                      rollback_window_handover_,
                                                      options_.candidate_limits);
+    const std::int64_t now = monotonic_now_ms();    // its time runs from here, whatever its caller waited for
     if (!s.ok()) {
         // A start that fails is a failed restart, judged at the next step as one is (fail_restart_last_good): tried
         // again below the crash-loop limit, then the ring steps back. Never straight to rescue on the first failure.
@@ -209,7 +210,7 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
     // From refused, what the last server and window handed over is still nobody's: the candidate has it.
     if (!swap_from_refused_) rollback_window_handover_.clear();
     auto abort_swap = [&](const Status& failure) {
-        if (terminal_drain_) begin_restart_last_good(failure.what, monotonic_now_ms());
+        if (terminal_drain_) begin_restart_last_good(failure.what);
         else if (!swap_from_refused_) rollback_window_handover_.clear();
         return failure;
     };
@@ -274,7 +275,7 @@ Status Supervisor::rollback_to(const std::string& build_id) { sync_external_shun
         record_.rescue_build.clear(); record_.rescue_reason.clear();
         if (Status s = save_record_durable(); !s.ok()) { record_ = prev_record; return s; }
         lg_crash_times_.clear();
-        begin_restart_last_good("operator rollback to " + target, monotonic_now_ms());
+        begin_restart_last_good("operator rollback to " + target);
         if (phase_ == Phase::rescue) return refuse(Code::os, record_.rescue_reason.empty() ? "rollback_to failed into rescue" : record_.rescue_reason);
         return Status{}; } return swap(target); }
 
@@ -321,7 +322,7 @@ void Supervisor::fail_checking_candidate(const std::string& reason, Step obs_ste
         } else if ((terminal_drain_ || !rollback_window_handover_.empty()) && !record_.last_good.empty()) {
             if (Status s = save_record_durable(); s.ok()) {
                 active_pair_ = 0;
-                begin_restart_last_good(reason, now);
+                begin_restart_last_good(reason);
             } else {
                 transition_rescue(failed_id, "failed to persist candidate rollback: " + s.what);
             }
@@ -358,7 +359,7 @@ void Supervisor::fail_restart_last_good(const std::string& reason, std::int64_t 
     stop_and_revoke(lg_pair_);
     active_pair_ = 0; restart_ready_to_present_ = false;
     record_lg_crash(now); const bool to_rescue = crash_loop_reached(now); if (to_rescue) advance_good_ring_or_rescue(failed_lg, reason, now);
-    else begin_restart_last_good("retry restart of last_good", now);
+    else begin_restart_last_good("retry restart of last_good");
     emit(Step::lg_restart_fail, failed_lg, !to_rescue, reason); }
 
 bool Supervisor::handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now, Step& fail_step, std::string& fail_reason) { switch (ev.kind) {
@@ -467,7 +468,7 @@ Status Supervisor::step() {
         case Phase::stopped: case Phase::rescue: return Status{};
         case Phase::refused:
             if (elapsed_at_least(now, refused_at_ms_, options_.refused_retry_ms)) {
-                begin_restart_last_good("its open was refused; tried again", now);
+                begin_restart_last_good("its open was refused; tried again");
                 emit(Step::lg_retry, record_.last_good);
             }
             return Status{};
@@ -600,7 +601,7 @@ Status Supervisor::step() {
                 record_lg_crash(now);
                 const bool to_rescue = crash_loop_reached(now);
                 if (to_rescue) advance_good_ring_or_rescue(failed_lg, death_why, now);
-                else begin_restart_last_good(death_why, now);
+                else begin_restart_last_good(death_why);
                 emit(Step::lg_crash, failed_lg, !to_rescue, death_why);
             }
             return Status{};
@@ -705,7 +706,7 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
     } else if (terminal_drain_ && !record_.last_good.empty()) {
         active_pair_ = 0;
         (void)save_record_durable();
-        begin_restart_last_good(failed_why, now);
+        begin_restart_last_good(failed_why);
         emit(Step::frame_rollback, record_.last_good);
     } else if (swap_from_refused_ && !record_.last_good.empty()) {
         (void)save_record_durable();
@@ -717,7 +718,7 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
         const std::string failed_lg = record_.last_good;
         active_pair_ = 0; record_lg_crash(now);
         if (crash_loop_reached(now)) advance_good_ring_or_rescue(failed_lg, "last_good died while idle and crash-looped", now);
-        else { (void)save_record_durable(); begin_restart_last_good("last_good died while idle during probation", now); }
+        else { (void)save_record_durable(); begin_restart_last_good("last_good died while idle during probation"); }
         emit(Step::frame_rollback, record_.last_good);
     }
 }

@@ -37,6 +37,7 @@ int application(const std::string& name, const std::string& root, const std::str
         while (!std::filesystem::exists(root + "/works")) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return 1;
     }
+    if (what == "hung-window" && !server) std::this_thread::sleep_for(std::chrono::seconds(60));    // it never speaks
     platform::Handle conn(platform::standard_handle(0));
     std::printf("IFACE\n");
     std::fflush(stdout);
@@ -53,7 +54,7 @@ int application(const std::string& name, const std::string& root, const std::str
     ready.ready = {hello.side, "ready"};
     if (!session.send(conn, ready).ok()) return 1;
     if (what == "no-window") std::ofstream(root + "/works") << "1";
-    if (what == "no-window" || what == "saves" || what == "nothing" || what == "silent") {
+    if (what == "no-window" || what == "hung-window" || what == "saves" || what == "nothing" || what == "silent") {
         if (!server) return 0;
         for (;;) {
             interface::Message m;
@@ -63,8 +64,9 @@ int application(const std::string& name, const std::string& root, const std::str
             if (!there) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         const platform::Handle status(platform::standard_handle(1));
+        if (what == "hung-window") std::this_thread::sleep_for(std::chrono::seconds(2));     // in the middle of a long step
         if (what != "silent") boot::LoginSaveNotice::send(status, what == "nothing" ? 0 : 20000);
-        std::this_thread::sleep_for(std::chrono::milliseconds(what == "saves" || what == "no-window" ? 2500 : 20000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(what == "saves" || what == "no-window" || what == "hung-window" ? 2500 : 20000));
         std::ofstream(root + "/saved") << "new login";
         std::_Exit(0);
     }
@@ -147,7 +149,7 @@ void a_window_fails(const std::string& what) {
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
     window::Presenter presenter;
-    supervisor::ProcessPeer peer(root.string(), presenter, boot::system_clock(), 100);
+    supervisor::ProcessPeer peer(root.string(), presenter, boot::system_clock(), 1000);
     CHECK_OK(peer.start_pair(1, what, "", {}));
     bool ready = false, lost = false;
     for (const auto began = Clock::now(); !(ready && lost) && ms_since(began) < 20000;) {
@@ -172,14 +174,15 @@ void a_window_fails(const std::string& what) {
 }
 
 // The window's start fails while the server is at work already: core has not heard it say that it is ready.
-void a_window_never_starts() {
-    std::printf("-- no-window\n");
+// One that hangs keeps core from reading the server for five seconds: that is no silence of the server's.
+void a_window_never_starts(const std::string& what) {
+    std::printf("-- %s\n", what.c_str());
     const auto root = std::filesystem::absolute("peer_test_root");
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
     window::Presenter presenter;
     supervisor::ProcessPeer peer(root.string(), presenter, boot::system_clock(), 100);
-    CHECK(!peer.start_pair(1, "no-window", "", {}).ok());
+    CHECK(!peer.start_pair(1, what, "", {}).ok());
     CHECK(std::filesystem::exists(root / "saved"));
 }
 
@@ -190,6 +193,6 @@ int main(int argc, char** argv) {
     run("flood");
     run("unread");
     for (const char* what : {"saves", "nothing", "silent"}) a_window_fails(what);
-    a_window_never_starts();
+    for (const char* what : {"no-window", "hung-window"}) a_window_never_starts(what);
     return check::finish("peer_test");
 }
