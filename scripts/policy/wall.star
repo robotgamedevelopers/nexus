@@ -16,7 +16,10 @@ SYSTEM_READS = [
     "/dev",
 ]
 
-PERSONAL_SUFFIXES = [
+# policy/wall_floor_gen.py writes the next line from policy/wall_floor.txt: do not edit it.
+NEXUS_DIRS = ["/.nexus", "/.nexus-v2", "/.nexus-vault-wrap", "/.nexus-v2-vault-wrap"]
+
+PERSONAL_SUFFIXES = [d for d in NEXUS_DIRS if d.endswith("-vault-wrap")] + [
     "/Music",
     "/Pictures",
     "/Movies",

@@ -1,6 +1,7 @@
 // nexus application, layer A7: access domains, PQ-crypto verification, owner key isolation, GitHub floor, auth, redactor.
 #include "app/broker/policy.h"
 #include "app/broker/github_api_rule.h"
+#include "app/wall/nexus_dirs.h"
 
 #include "app/broker/board_tools.h"
 #include "app/broker/ssh_fleet.h"
@@ -214,8 +215,11 @@ bool under_dir_prefix(std::string_view path, std::string_view root) {
 
 bool is_forbidden_cwd_tree(std::string_view canon) {
     if (canon.empty() || canon == "/") return true;
-    for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".nexus"}) {
+    for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube"}) {
         if (has_path_component(canon, comp)) return true;
+    }
+    for (const std::string_view own : wall::kNexusDirs) {
+        if (has_path_component(canon, std::string(own).c_str())) return true;
     }
     static constexpr std::array<const char*, 12> kBlockedTrees = {
         "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library",
@@ -425,7 +429,7 @@ bool ssh_copy_root_too_broad(std::string_view canon) {
     }
     const std::size_t last = low.find_last_of('/');
     const std::string_view leaf = std::string_view(low).substr(last == std::string::npos ? 0 : last + 1);
-    if (leaf == ".nexus" || leaf == "vault") return true;
+    if (wall::is_nexus_dir_name(leaf) || leaf == "vault") return true;
     for (const char* t : {"/etc", "/private/etc", "/usr", "/bin", "/sbin", "/system", "/library", "/root", "/proc",
                           "/sys", "/dev", "/boot"}) {
         if (under_dir_prefix(low, t)) return true;
@@ -459,8 +463,8 @@ bool ssh_copy_rel_forbidden(std::string_view rel) {
     for (std::size_t i = 0; i < comps.size(); ++i) {
         const std::string& c = comps[i];
         if (c.empty() || c == "." || c == "..") return true;
-        if (c == ".git" || c == ".claude" || c == ".mcp.json" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" || c == ".nexus" ||
-            c == "vault") {
+        if (c == ".git" || c == ".claude" || c == ".mcp.json" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" ||
+            wall::is_nexus_dir_name(c) || c == "vault") {
             return true;
         }
         if (c == ".config" && i + 1 < comps.size() && (comps[i + 1] == "nova-bus" || comps[i + 1] == "nova-secrets")) {

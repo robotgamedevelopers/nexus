@@ -211,6 +211,18 @@ int main() {
         refused(at_home, home + own + "/x.png", "denied", home + own);
     }
     shown(at_home, home + "/pictures/ok.png");
+    {   // A project the server keeps in its own state is the AI's; the state beside it is not, nor the key's folder.
+        const std::string state = home + "/.nexus-v2", mine = state + "/work/ada";
+        write(mine + "/own.png", png);
+        ReplyImageScope in_state;
+        in_state.roots = {mine};
+        in_state.denied = home_login_folders(home, state, mine);
+        shown(in_state, mine + "/own.png");
+        const auto custom = home_login_folders(home, "/srv/nexus", home + "/work");
+        for (const std::string& own : {std::string("/srv/nexus"), std::string("/srv/nexus-vault-wrap"), state}) {
+            CHECK(std::find(custom.begin(), custom.end(), own) != custom.end());
+        }
+    }
 
     // Not an image by its bytes, or past a bound.
     refused(scope, root + "/working/text.png", "not-image");

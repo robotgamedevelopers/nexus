@@ -382,8 +382,12 @@ func wallFor(h storeExecHost, project, dir, server string) (*execWall, string) {
 		}
 		return refuse("the working directory %q is outside this AI's own directories; give a cwd inside %s", dir, where)
 	}
-	denyInputs := []string{filepath.Join(home, ".nexus"), filepath.Join(homeReal, ".nexus"), server,
-		filepath.Join(home, ".config", "nova-secrets"), filepath.Join(home, ".config", "nova-bus"), filepath.Join(home, ".ssh")}
+	denyInputs := []string{server, server + "-vault-wrap"} // the running server's, and its key's folder beside it
+	for _, d := range nexusDirs {
+		denyInputs = append(denyInputs, filepath.Join(home, d), filepath.Join(homeReal, d))
+	}
+	denyInputs = append(denyInputs,
+		filepath.Join(home, ".config", "nova-secrets"), filepath.Join(home, ".config", "nova-bus"), filepath.Join(home, ".ssh"))
 	extraDenies, _ := wallList(h.wallEnv, wallDenyVariable)
 	denyInputs = append(denyInputs, extraDenies...)
 	for _, d := range denyInputs {

@@ -2,6 +2,7 @@
 // (app/engine/roster_settings.h). No clock, no sockets, no processes; the files it reads and makes are under its own
 // working directory (ctest runs it in run/app_engine_roster_settings_unit_test).
 #include "app/engine/roster_settings.h"
+#include "app/migration/v1_json.h"
 
 #include <cstdio>
 #include <filesystem>
