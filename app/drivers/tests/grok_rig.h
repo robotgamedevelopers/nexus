@@ -58,38 +58,44 @@ struct Rig {
     bool ok = false;
     std::vector<std::unique_ptr<DriverSessionManager>> graveyard;
 
-    Rig() {
-        host.set_reply_handler([this](std::string_view line) {
+    // room: the AI's working directory. Claude's stand-in takes each message in as it comes.
+    explicit Rig(Harness harness = Harness::Grok, std::string room = {}) {
+        host.set_reply_handler([this, harness](std::string_view line) {
             written.emplace_back(line);
             JsonValue v;
             std::vector<std::string> out;
+            if (harness == Harness::Claude) {
+                if (!parse_json(line, v).is_ok() || v.get_str("type") != "user") return out;
+                if (const auto uuid = v.get_str("uuid")) {
+                    out.push_back(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + *uuid + R"("})");
+                } else {
+                    prompts.push_back("claude");
+                }
+                return out;
+            }
             if (!parse_json(line, v).is_ok() || !v.get("id")) return out;
             const std::string id = v.get("id")->dump();
             const std::string method = v.get_str("method").value_or("");
             if (method == "session/prompt") prompts.push_back(id);
             else if (method == "session/new")
                 out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":")" + kSid + R"("}})");
+            else if (method == "session/load") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
             else if (method == "initialize") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"agentCapabilities":{"promptCapabilities":{"image":true}}}})");
             return out;
         });
         if (!store::Store::open(mem, "grok-rig", store::OpenOptions{}, store).is_ok()) return;
         if (!DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok()) return;
-        mgr->set_admin_authority([](const std::string&) { return true; });
-        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
-                                 std::vector<int>&) {  // the stand-in host starts nothing: that it would be walled is enough
-            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
-            return Status::ok();
-        });
+        allow();
         SessionConfig cfg;
         cfg.session_id = "s";
         cfg.ai_name = "ada";
-        cfg.harness = Harness::Grok;
+        cfg.harness = harness;
         cfg.binary = "/bin/driver";
         const auto home = std::filesystem::current_path() / "grok-rig-home";  // its start writes there
         std::filesystem::create_directories(home);
         cfg.account_home = home.string();
         cfg.include_project_tools = false;
-        cfg.project_dir = room;
+        if (!room.empty()) cfg.project_dir = room;
         ok = mgr->create_or_update_session(cfg).is_ok();
     }
     // The server dies, all it had only in memory with it, and another starts on the same store and a new Grok.
@@ -98,8 +104,20 @@ struct Rig {
         graveyard.emplace_back(lost);
         prompts.clear();
         if (!DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok()) return false;
-        mgr->set_admin_authority([](const std::string&) { return true; });
+        allow();
         return true;
+    }
+    void allow() {
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                 std::vector<int>&) {  // the stand-in host starts nothing: that it would be walled is enough
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+    }
+    std::size_t wrote(std::string_view words) const {
+        return static_cast<std::size_t>(std::count_if(written.begin(), written.end(),
+                                                      [&](const std::string& w) { return w.find(words) != std::string::npos; }));
     }
     const SessionSnapshot& snap() const { return *mgr->session("s"); }
     bool poll() { return mgr->poll_session("s", 0, now += 10).is_ok(); }
@@ -110,6 +128,7 @@ struct Rig {
     bool answer(std::string_view result) {
         const std::string id = prompts.front();
         prompts.pop_front();
+        if (id == "claude") return say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
         return say(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + std::string(result) + "}");
     }
     bool submit(std::string words) {

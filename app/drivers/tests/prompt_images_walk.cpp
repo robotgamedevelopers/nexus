@@ -49,8 +49,8 @@ int main(int argc, char** argv) {
         rng ^= rng << 17;
         return static_cast<int>(rng % n);
     };
-    // Grok's steer has a line of its own and no rule about when one may go: only this module's waits are walked.
-    grok_rig::Rig r(Harness::Grok);
+    // Claude takes a message into its turn whenever it comes: only this module's waits are walked.
+    grok_rig::Rig r(Harness::Claude);
     if (!r.ok || !r.submit("boot") || r.prompts.empty() || !r.answer(R"({"stopReason":"end_turn"})")) return 1;
     std::map<int, std::function<void(PromptImages)>> asked;
     const auto fitter = [&] {
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
         std::vector<int> out;
         bool right = true;
         for (const auto& w : r.written) {
-            if (w.find("session/prompt") == std::string::npos && w.find("_x.ai/interject") == std::string::npos) continue;
+            if (w.find(R"("type":"user")") == std::string::npos) continue;
             const int k = number_in(w);
             if (k == 0) continue;
             out.push_back(k);

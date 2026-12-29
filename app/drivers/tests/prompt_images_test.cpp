@@ -158,30 +158,43 @@ void what_is_read_and_what_is_refused() {
     std::printf("  PASS what_is_read_and_what_is_refused\n");
 }
 
+// A screenshot of a whole Retina display, 2880 x 1864: every harness is given it, no side over 2,000, and the AI is told.
 void each_harness_is_given_them_in_its_form() {
     Room room;
-    const std::string prompt = room.put("a.png", picture("image/png", 10, 20)) + "what is it?";
-    const auto line = [&](Harness h, bool steer) {
+    Rgba screen;
+    screen.width = 2880;
+    screen.height = 1864;
+    screen.data.assign(std::size_t{4} * screen.width * screen.height, 90);
+    const std::string prompt = room.put("a.png", encode_png(screen)) + "what is it?";
+    const auto line = [&](Harness h, bool steer, const char* says = R"({"promptCapabilities":{"image":true}})") {
         HarnessAdapter a(h);
         a.set_image_scope(CodexImageScope{room.path.string(), "", {}});
         std::vector<proto::DriverMessage> evs;
-        if (h == Harness::Grok) {
-            CHECK(!a.takes_images());  // until initialize says so
-            CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"promptCapabilities":{"image":true}}}})",
-                                     0, evs, 1).is_ok());
+        if (h == Harness::Grok || h == Harness::Antigravity) {
+            CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":)" + std::string(says) + "}}", 0,
+                                     evs, 1).is_ok());
         }
         return steer ? a.encode_steer(3, 1, 1, "sid", prompt) : a.encode_turn_start(3, 1, "sid", prompt);
     };
+    const char* scaled = "a.png is 2880 x 1864 pixels and ";
+    const char* to = "it was attached scaled to 2000 x 1294 (PNG, ";
+    const auto given = [&](const std::string& l, const char* form) {
+        return l.find(form) != std::string::npos && l.find(scaled) != std::string::npos && l.find(to) != std::string::npos;
+    };
     for (const bool steer : {false, true}) {
         const auto claude = line(Harness::Claude, steer);
-        const auto said = claude.find("what is it?"), block = claude.find(R"("media_type":"image/png")");
-        CHECK(said != std::string::npos && block != std::string::npos && said < block);
-        CHECK(line(Harness::Codex, steer).find(R"("url":"data:image/png;base64,)") != std::string::npos);
-        CHECK(line(Harness::Muse, steer).find(R"("mediaType":"image/png")") != std::string::npos);
-        CHECK(line(Harness::Antigravity, steer).find(R"("mimeType":"image/png")") != std::string::npos);
+        CHECK(given(claude, R"("media_type":"image/png")") && claude.find("what is it?") < claude.find(R"("media_type")"));
+        CHECK(given(line(Harness::Codex, steer), R"("url":"data:image/png;base64,)"));
+        const auto muse = line(Harness::Muse, steer);
+        CHECK(given(muse, R"("mediaType":"image/png")") && muse.find(R"("width":2000)") != std::string::npos);
+        CHECK(given(line(Harness::Antigravity, steer), R"("mimeType":"image/png")"));
     }
-    CHECK(line(Harness::Grok, false).find(R"("mimeType":"image/png")") != std::string::npos);
-    CHECK(line(Harness::Grok, true).find("a message into Grok's running turn carries only text") != std::string::npos);
+    CHECK(given(line(Harness::Grok, false), R"("mimeType":"image/png")"));
+    // One that says it takes none is told so, and given the path; a message into Grok's running turn is text alone, as v1's.
+    const auto none = line(Harness::Grok, false, "{}");
+    CHECK(none.find("mimeType") == std::string::npos && none.find("a.png: this harness takes no images from nexus") != std::string::npos);
+    const auto into = line(Harness::Grok, true);
+    CHECK(into.find("mimeType") == std::string::npos && into.find("(nexus:") == std::string::npos && into.find("what is it?") != std::string::npos);
     std::printf("  PASS each_harness_is_given_them_in_its_form\n");
 }
 
@@ -201,7 +214,7 @@ struct Waiting {
 
 void a_prompt_waits_for_its_pictures_and_keeps_its_place() {
     Room room;
-    Rig r(Harness::Antigravity, {}, room.path.string());
+    Rig r(Harness::Antigravity, room.path.string());
     Waiting w;
     w.on(r);
     const std::string with = room.put("a.png", picture("image/png", 9000, 3000)) + "FIRST";
@@ -224,7 +237,7 @@ void a_prompt_waits_for_its_pictures_and_keeps_its_place() {
 
 void a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere() {
     Room room;
-    Rig r(Harness::Grok, {}, room.path.string());
+    Rig r(Harness::Claude, room.path.string());
     CHECK(r.ok && r.submit("work"));
     Waiting w;
     w.on(r);
@@ -242,9 +255,32 @@ void a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere() {
     std::printf("  PASS a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere\n");
 }
 
+// The empty Enter with prompts queued, one with a picture: it goes into the turn, joined, once that is read, and the turn is
+// not stopped for it. A turn that ends first gives the next one all of them, joined.
+void the_queue_is_taken_once_its_pictures_are_read() {
+    Room room;
+    for (const bool ends : {false, true}) {
+        Rig r(Harness::Claude, room.path.string());
+        Waiting w;
+        w.on(r);
+        CHECK(r.ok && r.submit("work"));
+        const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
+        CHECK(r.submit(with) && r.submit("TWO") && r.snap().queue.size() == 2 && w.jobs.empty());
+        CHECK(r.mgr->take_queue("s", "\n\n", r.now += 10).is_ok() && r.poll());
+        CHECK(w.jobs.size() == 1 && r.wrote("ONE") == 0 && r.wrote("interrupt") == 0 && r.snap().queue.size() == 2);
+        if (ends) CHECK(r.answer(kEnd) && r.snap().open_turn == 0 && r.wrote("ONE") == 0);
+        PromptImages got;
+        got.images.push_back(image("image/png", 10, 10));
+        w.read(0, got);
+        CHECK(r.poll() && r.wrote("ONE") == 1 && r.wrote("TWO") == 1 && r.wrote("ONE\\n\\nTWO") == 1 && r.wrote("media_type") == 1);
+        CHECK(r.wrote("interrupt") == 0 && r.snap().queue.empty() && r.snap().open_turn != 0);
+    }
+    std::printf("  PASS the_queue_is_taken_once_its_pictures_are_read\n");
+}
+
 void a_steer_that_waits_outlives_the_server() {
     Room room;
-    Rig r(Harness::Grok, {}, room.path.string());
+    Rig r(Harness::Claude, room.path.string());
     CHECK(r.ok && r.submit("work"));
     Waiting w;
     w.on(r);
@@ -254,7 +290,7 @@ void a_steer_that_waits_outlives_the_server() {
     CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].text == with && !r.snap().queue[0].is_peer);
     CHECK(r.snap().queue[1].text == "TWO" && r.snap().queue[1].is_peer && r.wrote("ONE") == 0);
     // One that was written is not in the record any more: it is sent once.
-    Rig sent(Harness::Grok, {}, room.path.string());
+    Rig sent(Harness::Claude, room.path.string());
     CHECK(sent.ok && sent.submit("work"));
     Waiting s;
     s.on(sent);
@@ -303,6 +339,7 @@ int main() {
     each_harness_is_given_them_in_its_form();
     a_prompt_waits_for_its_pictures_and_keeps_its_place();
     a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere();
+    the_queue_is_taken_once_its_pictures_are_read();
     a_steer_that_waits_outlives_the_server();
 #if !defined(_WIN32)
     any_number_of_folders_takes_one_descriptor();
