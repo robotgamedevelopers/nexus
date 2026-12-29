@@ -242,8 +242,9 @@ public:
     }
 };
 
-dr::Status pass_through_wall(const dr::SessionConfig&, const dr::HarnessLaunchOptions&, std::vector<std::string>&,
+dr::Status pass_through_wall(const dr::SessionConfig&, const dr::HarnessLaunchOptions&, std::vector<std::string>& argv,
                              std::vector<int>&) {
+    argv.insert(argv.begin(), {"/test/wall-exec", "--"});
     return dr::Status::ok();
 }
 

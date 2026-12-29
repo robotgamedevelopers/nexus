@@ -1966,12 +1966,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                         ? wall_env_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds, spec.env)
                         : wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
-        // Claude's permission bypass is bound to this command having been wrapped, not to a wrapper being set: a
-        // wrapper that returns ok and leaves the command as it was would start an unwalled CLI with prompts off.
-        if (lopts.walled_by_engine && rt.snap.config.harness == Harness::Claude && !wraps_command(bare, spec.argv)) {
-            return Status::refused("driver refused for non-admin session " + session_id +
-                                   ": the wall wrapper returned without wrapping the command, and Claude's permission "
-                                   "bypass is given only inside the wall");
+        // A successful wrapper must cover the command we are about to spawn.
+        if (!wraps_command(bare, spec.argv)) {
+            const std::string seat = admin ? "admin" : "non-admin";
+            return Status::refused("driver refused for " + seat + " session " + session_id +
+                                   ": the wall wrapper returned without wrapping the command");
         }
     }
 
@@ -4616,6 +4615,8 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     // Whether the launch registers the shell guards' hook: a held driver started without it is stopped on adoption,
     // never adopted as if it asked nexus before each tool call.
     add(guarded_launch(c, admin) ? "guarded" : "unguarded");
+    // A running driver keeps its launch profile. Bump this version when a wall change requires a fresh process.
+    if (requires_engine_wall(c.harness, admin)) add("wall-v2");
     return k;
 }
 

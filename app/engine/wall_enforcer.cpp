@@ -1461,8 +1461,19 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         return ews;
     }
 
+    wall::WallPolicySpec compiled_spec = pspec;
+    if (held_req != nullptr) {
+        for (const auto& channel : held_req->channels) {
+            for (const int fd : channel.target_fds) {
+                if (fd >= 3) compiled_spec.preserve_fds.push_back(fd);
+            }
+        }
+    } else if (driver_preserve_fds != nullptr) {
+        compiled_spec.preserve_fds.insert(compiled_spec.preserve_fds.end(),
+                                         driver_preserve_fds->begin(), driver_preserve_fds->end());
+    }
     const wall::HostCapabilities host = wall::probe_host_wall();
-    wall::WallPlan plan = wall::build_plan(pspec, host);
+    wall::WallPlan plan = wall::build_plan(compiled_spec, host);
     if (post_build_plan_hook_for_test_) {
         post_build_plan_hook_for_test_(plan);
     }
@@ -1555,23 +1566,10 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
             return Status{Code::invalid, 0,
                           "wall refused: untrusted or missing nexus-wall-exec helper: " + trust_reason};
         }
-        // Preserve caller-requested fds >= 3 (dial_fds / held channels) across nexus-wall-exec close-all;
-        // the wall plan memfd itself is added AFTER this so it is always closed before execve.
-        wall::LinuxWallPlan linux_plan = plan.linux_plan;
-        if (held_req != nullptr) {
-            for (const auto& ch : held_req->channels) {
-                for (int tfd : ch.target_fds) {
-                    if (tfd >= 3) linux_plan.keep_fds.push_back(tfd);
-                }
-            }
-        } else if (driver_preserve_fds != nullptr) {
-            for (int pfd : *driver_preserve_fds) {
-                if (pfd >= 3) linux_plan.keep_fds.push_back(pfd);
-            }
-        }
+        // The plan descriptor itself is created after serialization and closes before the harness exec.
         std::string encoded;
         std::string ser_err;
-        if (!wall::serialize_linux_plan(linux_plan, encoded, &ser_err)) {
+        if (!wall::serialize_linux_plan(plan.linux_plan, encoded, &ser_err)) {
             return Status{Code::invalid, 0, "wall refused: " + ser_err};
         }
         const int mfd = make_plan_memfd(encoded);
