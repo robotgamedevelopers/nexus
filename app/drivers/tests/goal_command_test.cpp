@@ -684,10 +684,18 @@ void test_a_wake_that_waits_is_told_once() {
     CHECK(place(kGoalClear) == 0 && place("go on now") == 1 && place("cut mail") == 2 && place("mail") == 3);
 }
 
+void finish_turn(Rig& r) {
+    proto::Done d;
+    d.turn = r.snap().open_turn;
+    d.outcome = proto::Outcome::Ok;
+    r.say(proto::encode_driver_message(d));
+}
+
 void test_a_goal_does_not_name_the_session() {
     Rig r(Harness::Mock);
     r.goal("win");
     CHECK(called_name(*r.store).empty());
+    finish_turn(r);
     r.send("Hello there");
     CHECK(called_name(*r.store) == "Hello there");
 }
@@ -695,6 +703,7 @@ void test_a_goal_does_not_name_the_session() {
 void test_a_stored_line_names_the_session_before_this_prompt() {
     Rig r(Harness::Mock);
     r.send("Plant the tree");
+    finish_turn(r);
     CHECK(r.store->transact([&](st::Transaction& tx) {
         return tx.erase(nexus::app::sync::kKindSessionCalled, "1");
     }).is_ok());
@@ -706,6 +715,7 @@ void test_a_slash_line_does_not_name_the_session() {
     Rig r(Harness::Mock);
     r.send("/goal climb the hill");
     CHECK(called_name(*r.store).empty());
+    finish_turn(r);
     r.send("Hello there");
     CHECK(called_name(*r.store) == "Hello there");
 }
