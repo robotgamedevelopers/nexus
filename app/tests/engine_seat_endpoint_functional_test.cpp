@@ -1496,6 +1496,25 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         std::vector<std::string> lines, lines_other;
         pump_until_lines(eng, other, rx_other, lines_other, 1, 200);
         CHECK(lines_other.size() == 1u && lines_other[0].find("\"id\":82") != std::string::npos);
+        // In a socket of messages, behind an empty one: an empty message is not the end there.
+        int gl = -1, gp = -1, gram[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_DGRAM, 0, gram) == 0);
+        CHECK(::send(gram[1], "", 0, 0) == 0);
+        CHECK(send_with_fd(gram[1], "x", lingering_tcp(gl, gp)));
+        CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":84,\"method\":\"tools/list\"}\n", gram[0]));
+        ::close(gram[1]);
+        lines_passed.clear();
+        pump_until_lines(eng, cfd, rx_passed, lines_passed, 1);
+        CHECK(lines_passed.size() == 1u && lines_passed[0].find("\"id\":84") != std::string::npos);
+        for (const auto by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+             seps->passed_closing("51", false) != 0u && std::chrono::steady_clock::now() < by;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(seps->passed_closing("51", false) == 0u);
+#if !defined(__APPLE__)
+        CHECK(reset_within(gp, 5000));
+#endif
+        for (const int fd : {gl, gp}) ::close(fd);
         // The connection that passed it goes away too, and its endpoint with it, and one that was never accepted.
         ::close(cfd);
         eng.pump_seat_endpoints();
@@ -1533,6 +1552,38 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         ::close(other);
         seps->release("51", false);
         seps->release("62", false);
+    }
+
+    // ---- (s) With no descriptor free but those the server keeps back, none is taken from an AI: a request waits, and is
+    //          read when there is one; what is queued in a connection that is closed goes with it, its linger as it was ----
+    {
+        drivers::SessionConfig sc;
+        sc.session_id = "63";
+        sc.ai_name = "seat_a";
+        sc.harness = drivers::Harness::Claude;
+        drivers::DriverSessionManager::SeatMcpBinding bind;
+        CHECK(seps->acquire(sc, /*admin=*/true, /*is_child=*/false, bind).is_ok());
+        const int cfd = connect_with_the_lane_done(eng, bind.mcp_socket);
+        const std::uint64_t real_limit = seps->fd_soft_limit();
+        int l = -1, p = -1;
+        const int held = lingering_tcp(l, p, 3);
+        CHECK(write_line_fd(cfd, batch_call(85)));
+        seps->set_fd_limit_for_test(1u, 1u);  // every descriptor is one kept back
+        for (int i = 0; i < 8; ++i) eng.pump_seat_endpoints();
+        std::string rx;
+        std::vector<std::string> lines;
+        read_available_lines(cfd, rx, lines);
+        CHECK(lines.empty());
+        CHECK(!seps->wait_for_io(5));  // nor does the loop spin on it
+        seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
+        pump_until_lines(eng, cfd, rx, lines, 1);
+        CHECK(lines.size() == 1u && lines[0].find("\"id\":85") != std::string::npos);
+        CHECK(send_with_fd(cfd, "x", held));
+        seps->set_fd_limit_for_test(1u, 1u);
+        seps->release("63", false);
+        CHECK(!reset_within(p, 500));
+        seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
+        for (const int fd : {p, l, cfd}) ::close(fd);
     }
 
     // ---- (e) Live Antigravity room MCP configuration uses its child endpoint ----
