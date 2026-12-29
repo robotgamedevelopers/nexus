@@ -808,13 +808,15 @@ void test_an_old_title_does_not_land() {
 void test_a_move_does_not_reread_the_title() {
     Rig r(Harness::Claude, "claude-title-move");
     r.send("Title turn.");
-    proto::Session ses;
-    ses.id = "sess-old";
-    r.say(proto::encode_driver_message(ses));
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
+    CHECK(r.snap().open_turn != 0);
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-old"})");
+    CHECK(r.snap().vendor_session_id == "sess-old");
     const auto inflight = r.mgr->begin_claude_title("1");
     CHECK(inflight.has_value());
     CHECK(inflight->vendor_id == "sess-old");
-    finish_turn(r);
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 0);
     const auto home = r.snap().config.account_home;
     CHECK(r.mgr->set_account("1", {{"other", Harness::Claude, "/bin/driver", home, {}, {}}, "", "", {}, false},
                              ++r.now)
@@ -845,12 +847,14 @@ void test_a_move_does_not_reread_the_title() {
 void test_an_older_epoch_stays_due() {
     Rig r(Harness::Claude, "claude-title-epoch");
     r.send("Title turn.");
-    proto::Session ses;
-    ses.id = "sess-1";
-    r.say(proto::encode_driver_message(ses));
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
+    CHECK(r.snap().open_turn != 0);
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-1"})");
+    CHECK(r.snap().vendor_session_id == "sess-1");
     const auto first = r.mgr->begin_claude_title("1");
     CHECK(first.has_value());
-    finish_turn(r);
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 0);
     ClaudeTitleResult absent;
     absent.code = ClaudeTitleResult::Code::Absent;
     r.mgr->finish_claude_title("1", first->vendor_id, first->epoch, absent);
