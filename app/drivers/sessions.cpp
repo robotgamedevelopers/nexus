@@ -4885,8 +4885,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             const EndedWorkNotice before = rt.snap.ended;
             rt.snap.ended.confirm(rt.snap.next_turn);
             if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
+                // Keep the notice owed on a recoverable refusal. This read may already
+                // hold the only copy of the answer, including its completion behind it.
                 rt.snap.ended = before;
-                return ps;
+                if (store_.failed()) return ps;
             }
         }
     }

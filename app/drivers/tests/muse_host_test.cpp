@@ -817,6 +817,44 @@ void a_refused_answer_checkpoint_keeps_the_buffered_completion() {
     CHECK(!r.mem.refuse_next_commit && r.snap().open_turn == 0);
 }
 
+void a_refused_ended_work_confirmation_keeps_the_reply() {
+    Rig r("model-a");
+    CHECK(r.mgr->start_driver("s").is_ok());
+    r.polls();
+    CHECK(r.snap().durable_live && r.snap().open_turn == 0);
+
+    // A live idle driver lost to a power cut supplies the replacement's ended-work notice.
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    r.open(r.now);
+    CHECK(!r.snap().ended.empty() && r.snap().ended.turn == 0);
+
+    r.prompt("use a tool and reply after reopening");
+    r.polls();
+    const auto turn = r.snap().open_turn;
+    CHECK(turn != 0 && r.snap().ended.turn == turn && r.snap().deferred_write_turn == turn);
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"method":"item/started","params":{"sessionId":"root","item":{"turnId":"t1","itemId":"tool1","kind":"toolCall","tool":"project_shell","status":"inProgress"}}})");
+    // The tool has already committed delivery evidence. The next commit confirms ended work.
+    CHECK(r.snap().turn_answered && r.snap().ended.turn == turn);
+
+    r.host.enqueue_stdout_all(
+        R"({"method":"item/completed","params":{"sessionId":"root","item":{"turnId":"t1","itemId":"reply1","kind":"agentMessage","text":"Words already read from the driver."}}})");
+    r.host.enqueue_stdout_all(
+        R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.mem.refuse_next_commit = true;
+    r.polls(3);
+    CHECK(!r.mem.refuse_next_commit && !r.store->failed());
+    unsigned copies = 0;
+    for (const auto& entry : r.snap().transcript) {
+        if (entry.turn == turn && entry.text == "Words already read from the driver.") ++copies;
+    }
+    CHECK(copies == 1);
+    CHECK(r.snap().open_turn == 0);
+}
+
 void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     const std::string first = "acknowledged before the rejected write";
     const std::string later = "later prompt after rejected write";
@@ -1253,6 +1291,7 @@ int main() {
     RUN(a_tool_confirms_only_the_turn_that_started_it(true));
     RUN(a_tool_confirms_only_the_turn_that_started_it(false));
     RUN(a_refused_answer_checkpoint_keeps_the_buffered_completion());
+    RUN(a_refused_ended_work_confirmation_keeps_the_reply());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_retiring_host_gets_no_approval_reply());
     RUN(a_throw_after_the_deferred_prompt_write_retires_the_host());
