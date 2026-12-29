@@ -748,14 +748,15 @@ void test_cut_mail_waits_in_the_queue_during_a_credit_hold(bool clear) {
     const auto binding = before->global_id;
     const auto reset = box.clock.now_ms() / 1000 + 300;
     CHECK(dr::CreditsBook::record_out(box.eng->store(), account, reset).is_ok());
-    if (!cut()) { CHECK(false); return; }
     const auto from = box.host.writes().size();
     const auto spawns = box.host.inner().spawned_specs().size();
+    if (!cut()) { CHECK(false); return; }
     (void)box.eng->tick_bus();
     const auto* held = box.eng->drivers().session(sid);
     if (!held || held->queue.size() != 2) { CHECK(false); return; }
     const auto attempt = held->queue.front().give;
-    CHECK(attempt && attempt != original && held->queue.front().replay_order != 0);
+    const auto rank = held->queue.front().replay_order;
+    CHECK(attempt && attempt != original && rank != 0);
     CHECK(held->queue.front().text.find(id) != std::string::npos && marked_replay(held->queue.front().text, mail));
     CHECK(held->queue.back().text == person && !held->queue.back().is_peer);
     const auto state = box.eng->bus().snapshot();
@@ -764,9 +765,11 @@ void test_cut_mail_waits_in_the_queue_during_a_credit_hold(bool clear) {
     }));
     CHECK(held->driver_down && held->credits.held_out(box.clock.now_ms()) && held->credits.reset_at() == reset);
     CHECK(!held->driver_alive && held->open_turn == 0);
+    std::string fresh_id;
     if (clear) {
         // Fresh mail still belongs to the bus. Clearing a conversation must not discard it.
-        CHECK(!send(fresh).empty());
+        fresh_id = send(fresh);
+        CHECK(!fresh_id.empty());
         box.settle();
         CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/clear"));
     }
@@ -781,12 +784,21 @@ void test_cut_mail_waits_in_the_queue_during_a_credit_hold(bool clear) {
     CHECK(!held->driver_alive && !held->open_turn && box.host.inner().spawned_specs().size() == spawns);
     CHECK(box.count_from(from, mail) == 0 && box.count_from(from, person) == 0 && box.count_from(from, fresh) == 0);
     CHECK(box.eng->drivers().has_queued_bus_attempt(attempt) == !clear);
-    if (clear) CHECK(held->queue.empty());
-    else CHECK(held->queue.size() == 2 && held->queue.front().give == attempt && held->queue.back().text == person);
+    if (clear) {
+        CHECK(held->queue.empty());
+        const auto waiting = box.eng->bus().snapshot();
+        CHECK(std::any_of(waiting.messages.begin(), waiting.messages.end(), [&](const auto& m) {
+            return m.id == fresh_id && m.stage == bus::MessageStage::Held && !m.attempt && !m.replay_order;
+        }));
+    } else {
+        CHECK(held->queue.size() == 2 && held->queue.front().give == attempt &&
+              held->queue.front().replay_order == rank && held->queue.back().text == person);
+    }
 
     box.clock.advance(1);
     box.settle();
     if (clear) {
+        CHECK(box.eng->bus().delivery_status("ivy", fresh_id).find("DELIVERED") != std::string::npos);
         CHECK(box.count_from(from, fresh) == 1 && !saw_marked_replay(box, from, fresh));
         CHECK(box.count_from(from, mail) == 0 && box.count_from(from, person) == 0);
     } else {
