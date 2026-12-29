@@ -329,7 +329,8 @@ struct V1StoreState {
     std::uint64_t next_session = 1;
     std::uint64_t snapshot_seq = 0;
     std::uint64_t replayed_records = 0;
-    std::uint64_t cut_tail_bytes = 0;
+    std::uint64_t cut_tail_bytes = 0;    // at the log's end, no whole record: as after a crash
+    bool log_held_by_snapshot = false;   // the damage is inside what the snapshot holds: nothing is lost
     std::map<std::uint64_t, V1Session> sessions;
     std::map<std::string, std::uint64_t> raw_applied;
     std::vector<V1Ownership> ownerships;

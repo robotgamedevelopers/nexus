@@ -175,6 +175,13 @@ public:
         read_notices_.clear();
         if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
         if (!store_.present) return Status::Ok();
+        if (store_.log_held_by_snapshot) {
+            read_notices_.push_back("v1's store/log is damaged inside what its store/snapshot holds: taken from the snapshot, as v1 does. "
+                                    "Nothing is lost");
+        } else if (store_.cut_tail_bytes != 0) {
+            read_notices_.push_back("v1's store/log ends in " + std::to_string(store_.cut_tail_bytes) +
+                                    " bytes that are no whole record, as after a crash: they are left out, as v1 does");
+        }
         V1NotesState notes;
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;

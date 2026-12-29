@@ -8,6 +8,8 @@ What a directory it is not given would hold is said to be not looked at, never c
 It shares no code with the importer: it reads v1's files with its own reader, written from v1.0.80's
 src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the lines
 `app_engine_import_accept counts <v2 state dir>` prints for the import, so that the two outputs are compared with diff.
+With --as-v1 what v1 itself would open and an import must not is counted as v1 opens it, and said.
+With --log and that directory alone it only looks whether store/log goes on from the snapshot, whole: what is wrong, or nothing.
 It only reads. It never prints a name, a text or an address: counts and checksums only. Of the secret stores it reads the
 names, which sops leaves in the clear, and never a value or a key: that each value arrived is the import's own check.
 """
@@ -182,6 +184,61 @@ def framed(r, what, newest):
         raise ValueError(what + " is not in the format v1.0.80 writes")
 
 
+def record_at(log, at):
+    """(its number, where it ends) when a whole record begins here, else None."""
+    if at + 16 > len(log):
+        return None
+    size, crc, num = struct.unpack_from("<IIQ", log, at)
+    end = at + 16 + size
+    if size == 0 or end > len(log) or crc32c(log[at + 8:end], crc32c(log[at:at + 4])) != crc:
+        return None
+    return num, end
+
+
+def records(log, covers):
+    """[(number, where its payload begins, where it ends)] of the records of store/log that v1 opens with, for a snapshot that
+    stands for the first `covers`: src/store/journal.h, "Open recovers". ValueError where v1 does
+    not open it, and where it would go on without records that are whole: those only noted with --as-v1."""
+    run, at = [], 0
+    while (one := record_at(log, at)) and (not run or one[0] == run[-1][0] + 1):
+        run.append((one[0], at + 16, one[1]))
+        at = one[1]
+    last = run[-1][0] if run else 0
+    # Behind the first byte that is of no such record: a number that is nobody's here is not worth its checksum.
+    behind, from_ = [], at
+    while at + 16 <= len(log):
+        num = struct.unpack_from("<Q", log, at + 8)[0]
+        one = record_at(log, at) if min(abs(num - last), abs(num - covers)) <= len(log) else None
+        if one and num > last:
+            behind.append(one)
+        at = one[1] if one else at + 1
+    if any(num > covers for num, _end in behind):
+        said = "store/log is damaged at byte %d, and %d whole records are behind it, to number %d" % (
+            from_, len(behind), max(num for num, _end in behind))
+        if not AS_V1:
+            raise ValueError(said)
+        print(said + ": v1 keeps them in store/log.cut.* when it starts, and goes on without them", file=sys.stderr)
+        behind = [one for one in behind if one[0] <= covers]
+    if behind and behind[-1] == (covers, len(log)):
+        return []  # an old log the snapshot has all of
+    if (run and last < covers) or (behind and behind[-1][0] < covers):
+        raise ValueError("store/log ends at record %d, before the %d the snapshot stands for" % (max([last] + [n for n, _e in behind]), covers))
+    after = [r for r in run if r[0] > covers]
+    if after and after[0][0] != covers + 1:
+        raise ValueError("store/log has no record %d" % (covers + 1))
+    return after
+
+
+def log_alone(v1):
+    """store/log against the snapshot's number, and nothing read of what is in them."""
+    try:
+        with open(os.path.join(v1, "store", "snapshot"), "rb") as f:
+            covers = struct.unpack("<4sIQII", f.read(24))[2]
+    except FileNotFoundError:
+        covers = 0
+    records(read(os.path.join(v1, "store", "log")) or b"", covers)
+
+
 def store(v1):
     """(sessions, next session id, applied counters), as v1 replays its snapshot and its log."""
     sessions, applied, following, seq = {}, {}, 1, 0
@@ -210,15 +267,9 @@ def store(v1):
         for _ in range(r.u32()):
             name = r.str()
             applied[name] = r.u64()
-    log, at = read(os.path.join(v1, "store", "log")) or b"", 0
-    while len(log) - at >= 16:
-        n, crc, num = struct.unpack("<IIQ", log[at:at + 16])
-        if n == 0 or n > len(log) - at - 16 or crc32c(log[at + 8:at + 16 + n], crc32c(log[at:at + 4])) != crc:
-            break  # v1 cuts a torn tail
-        payload, at = log[at + 16:at + 16 + n], at + 16 + n
-        if num <= seq:
-            continue
-        r = Reader(payload)
+    log = read(os.path.join(v1, "store", "log")) or b""
+    for _num, at, end in records(log, seq):
+        r = Reader(log[at:end])
         framed(r, "a record of store/log", 3)
         sid = r.u64()
         for _ in range(r.u32()):
@@ -657,9 +708,18 @@ def homes(v1, sessions):
 
 
 QUICK = "--quick" in sys.argv
+AS_V1 = "--as-v1" in sys.argv
 
 
 def main():
+    if sys.argv[1:2] == ["--log"] and len(sys.argv) == 3:
+        try:
+            log_alone(sys.argv[2])
+        except (ValueError, struct.error) as e:
+            sys.exit(str(e) or "store/snapshot is not v1's")
+        return
+    if AS_V1:
+        sys.argv.remove("--as-v1")
     if QUICK:
         sys.argv.remove("--quick")
     if len(sys.argv) not in (2, 3, 4):

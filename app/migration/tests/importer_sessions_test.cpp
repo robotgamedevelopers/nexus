@@ -14,6 +14,7 @@
 //   no_epoch_mints           a v1 with sessions and no notes file (no epoch) gets a minted id, different on each
 //                            import, recorded as a notice in the report and the receipt
 //   no_store                 a v1 with no session store: count 0 and no v2 store made
+//   log_and_snapshot         a log damaged before whole records, or older than the snapshot, refuses; a torn end comes, and is said
 //   bad_store_refuses        a torn snapshot refuses before --to; a session whose harness v2 has no driver for is archived
 //                            exists
 //   stopped_stays_stopped    an AI the person stopped in v1 is stopped in v2, on the bus and in its session, also after
@@ -654,6 +655,74 @@ void harness_change_drops_model_and_effort() {
     check(b.config.harness == drivers::Harness::Claude, "birch's session keeps its harness");
     check(b.config.model.empty() && b.config.effort.empty(), "with nothing to clear");
 }
+// v1's log against its snapshot of record 10000 (v1.0.80 src/store/journal.h, "Open recovers"). The counter's reading of the same:
+// app/tests/engine_import_accept_log_test.py.
+void log_and_snapshot() {
+    const std::uint64_t at = 10000;
+    const auto whole = [](std::uint64_t seq) {
+        V1Change append;
+        append.kind = V1Change::Kind::Append;
+        append.entry = fixture_entry(1, "Record " + std::to_string(seq), kT0 + seq);
+        const auto rec = encode_v1_log_record(seq, encode_v1_record_payload(2, {append}));
+        return std::string(rec.begin(), rec.end());
+    };
+    const auto broken = [&](std::uint64_t seq) {
+        std::string rec = whole(seq);
+        rec.back() = static_cast<char>(rec.back() ^ 0x5a);
+        return rec;
+    };
+    const auto torn = [&](std::uint64_t seq) { return whole(seq).substr(0, whole(seq).size() - 3); };
+    struct Case {
+        const char* what;
+        std::string log, refused, notice;   // what the refusal says, or the notice; both empty: a healthy store
+        std::uint64_t replayed;
+    };
+    const std::string kTorn = "that are no whole record, as after a crash", kHeld = "Nothing is lost";
+    const Case cases[] = {
+        {"an empty log", "", "", "", 0},
+        {"a log that goes on from the snapshot", whole(at + 1) + whole(at + 2), "", "", 2},
+        {"a log older than the snapshot that goes on past it", whole(at - 1) + whole(at) + whole(at + 1), "", "", 1},
+        {"a torn end", whole(at + 1) + torn(at + 2), "", kTorn, 1},
+        {"a last record whose sum is wrong", whole(at + 1) + broken(at + 2), "", kTorn, 1},
+        {"the only record torn", torn(at + 1), "", kTorn, 0},
+        {"damage inside what the snapshot holds", whole(at - 2) + broken(at - 1) + whole(at), "", kHeld, 0},
+        {"the first record broken, a whole one behind it", broken(at + 1) + whole(at + 2),
+         "store/log is damaged at byte 0, its first record, with whole records behind the damage, up to record 10002", "", 0},
+        {"broken in the middle", whole(at + 1) + broken(at + 2) + whole(at + 3),
+         "store/log is damaged at byte " + std::to_string(whole(at + 1).size()) +
+             ", after record 10001, with whole records behind the damage, up to record 10003", "", 0},
+        {"a log that ends before the snapshot", whole(at - 9) + whole(at - 8),
+         "store/log ends at record 9992, and its store/snapshot stands for records up to 10000", "", 0},
+        {"the same, torn at its end", whole(at - 9) + torn(at - 8), "store/log ends at record 9991", "", 0},
+        {"the same, its first record broken", broken(at - 9) + whole(at - 8), "store/log ends at record 9992", "", 0},
+    };
+    for (const Case& c : cases) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", to = t.path + "/v2", what = c.what;
+        make_v1_with_sessions(v1);
+        const auto snap = encode_v1_snapshot_file(at, encode_v1_snapshot_payload(fixture_store()));
+        fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+        fixture_put(v1 + "/store/log", c.log);
+        V1StoreState read;
+        const std::vector<std::uint8_t> log(c.log.begin(), c.log.end());
+        const Status parsed = parse_v1_store_bytes(snap, true, log, true, read);
+        ImportReport rep;
+        const Status st = import(v1, to, rep);
+        if (!c.refused.empty()) {
+            check(!parsed.ok() && st.code == StatusCode::Refused && st.message.find(c.refused) != std::string::npos,
+                  what + " refuses, naming the file and the place: " + st.message);
+            check(!fs::exists(to), "and --to is never made");
+            continue;
+        }
+        check(parsed.ok() && st.ok(), what + " imports: " + st.message);
+        check(read.replayed_records == c.replayed, what + ": " + std::to_string(read.replayed_records) + " records after the snapshot");
+        std::string said;
+        for (const auto& [kind, line] : rep.notices) {
+            if (line.find("store/log") != std::string::npos) said += line;
+        }
+        check(c.notice.empty() ? said.empty() : said.find(c.notice) != std::string::npos, what + " says: " + said);
+    }
+}
 void bad_store_refuses() {
     TempDir t;
     const std::string v1 = t.path + "/v1";
@@ -805,6 +874,7 @@ int main() {
     no_epoch_mints();
     no_store();
     harness_change_drops_model_and_effort();
+    log_and_snapshot();
     bad_store_refuses();
     stopped_stays_stopped();
     too_long_is_no_length();

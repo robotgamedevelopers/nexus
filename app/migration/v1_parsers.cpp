@@ -1076,24 +1076,31 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
     return true;
 }
 
-bool whole_record_past_cut(const std::vector<std::uint8_t>& log, std::size_t cut_pos,
-                           std::uint64_t last_seq, std::uint64_t& max_seq_out) {
-    max_seq_out = 0;
-    bool found = false;
+// The whole records behind the place where the log's run of them breaks off.
+struct WholePast {
+    std::uint64_t highest = 0;   // the highest number among them; 0: there is none
+    std::size_t last_end = 0;    // where the last of them ends
+};
+
+// Every offset is tried, since the damage may have hit a header. A number is one of this log's only within the log's length of
+// where it broke off, or of the snapshot: the run may have broken off at the first record, and that one may follow the snapshot.
+WholePast whole_records_past(const std::vector<std::uint8_t>& log, std::size_t cut_pos, std::uint64_t last_seq, std::uint64_t snap_seq) {
+    WholePast out;
+    const auto near = [&log](std::uint64_t seq, std::uint64_t to) { return (seq > to ? seq - to : to - seq) <= log.size(); };
     for (std::size_t at = cut_pos; log.size() - at >= kV1RecordHdr; ++at) {
         const std::uint8_t* p = log.data() + at;
         const std::uint32_t n = get_u32_le(p);
         if (n == 0 || n > log.size() - at - kV1RecordHdr) continue;
         const std::uint64_t seq = get_u64_le(p + 8);
-        if (seq <= last_seq || seq - last_seq > log.size()) continue;
+        if (seq <= last_seq || !(near(seq, last_seq) || (snap_seq != 0 && near(seq, snap_seq)))) continue;
         std::uint32_t crc = v1_crc(p, 4);
         crc = v1_crc(p + 8, 8 + static_cast<std::size_t>(n), crc);
         if (crc != get_u32_le(p + 4)) continue;
-        found = true;
-        if (seq > max_seq_out) max_seq_out = seq;
-        at += kV1RecordHdr + n - 1;
+        out.highest = std::max(out.highest, seq);
+        out.last_end = at + kV1RecordHdr + n;
+        at = out.last_end - 1;
     }
-    return found;
+    return out;
 }
 
 } // namespace
@@ -1174,18 +1181,27 @@ Status parse_v1_store_bytes(const std::vector<std::uint8_t>& snapshot_bytes,
             pos += kV1RecordHdr + n;
         }
 
-        if (pos < log_bytes.size()) {
-            std::uint64_t max_past = 0;
-            if (whole_record_past_cut(log_bytes, pos, last_good_seq, max_past)) {
-                if (snap_seq == 0 || max_past > snap_seq) {
-                    return Status::Corrupt("v1 store/log has mid-log corruption before whole uncovered records");
-                }
-            }
-            out.cut_tail_bytes = log_bytes.size() - pos;
+        // What v1.0.80 makes of a log that does not end whole (src/store/journal.cpp open): a torn end is cut, and one that is
+        // damaged only inside what the snapshot holds is left for the snapshot. Whole records behind a broken one v1 puts aside
+        // in a file and goes on without them, and says so in its log; an import would lose them unsaid, so it stops.
+        const std::uint64_t held = std::max(snap_seq, last_good_seq);
+        const std::string place = "store/log is damaged at byte " + std::to_string(pos) +
+                                  (last_good_seq == 0 ? std::string(", its first record") : ", after record " + std::to_string(last_good_seq));
+        out.cut_tail_bytes = log_bytes.size() - pos;
+        const WholePast past = whole_records_past(log_bytes, pos, last_good_seq, snap_seq);
+        if (past.highest > held) {
+            return Status::Corrupt("v1's " + place + ", with whole records behind the damage, up to record " + std::to_string(past.highest) +
+                                   ": they would be lost");
         }
-
-        if (!recs.empty() && snap_seq > 0 && last_good_seq < snap_seq && out.cut_tail_bytes == 0) {
-            return Status::Corrupt("v1 store/log ends before snapshot sequence");
+        const std::uint64_t reached = std::max(last_good_seq, past.highest);
+        if (reached != 0 && reached < snap_seq) {
+            return Status::Corrupt("v1's store/log ends at record " + std::to_string(reached) + ", and its store/snapshot stands for records up to " +
+                                   std::to_string(snap_seq) + ": the two are not of one store as v1 left it");
+        }
+        out.log_held_by_snapshot = last_good_seq < snap_seq && past.highest == snap_seq;
+        if (out.log_held_by_snapshot && !recs.empty() && past.last_end != log_bytes.size()) {
+            return Status::Corrupt("v1's " + place + ", and does not end with the last record its store/snapshot holds: v1 itself does not "
+                                   "open such a store");
         }
 
         for (const auto& [seq, payload] : recs) {
