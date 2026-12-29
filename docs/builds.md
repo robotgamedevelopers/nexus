@@ -854,7 +854,8 @@ window over the link (`docs/ui-configuration.md`, "The UI comes from the server"
 The deploy is `tools/nexus-deploy-main [<commit>]` (`DRY_RUN=1` builds, tests, stages and places only), run from a copy
 kept outside the checkout it deploys from (`NEXUS_DEPLOY_SRC`, `NEXUS_DEPLOY_WORK`). The claude driver's non-compiled
 files are copied by the list in `drivers/claude/package.json` (`tools/nexus-deploy-driver-files.cmake`), never by a
-list in the script (`build_unit_deploy_driver_files`). It does not write, load or change a service unit.
+list in the script (`build_unit_deploy_driver_files`). It does not write, load or change a service unit. In v2's tree
+it says so and does nothing.
 
 The model (`models/Install.tla`) states install's own decisions above the handover, whose steps are
 `models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork` (a rollback too), `OkIsConfirmed`

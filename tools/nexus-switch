@@ -431,6 +431,10 @@ def name_it(f, name):
         pass
 
 
+class NotLooked(Stop):
+    """A look that could not be taken, which says nothing of what it was to look at."""
+
+
 class Run:
     now = None  # the one at work, as far as its beginning came
 
@@ -509,7 +513,7 @@ class Run:
         try:
             return subprocess.run(cmd, timeout=int(self.ways.get("limit", seconds)), **how)
         except subprocess.TimeoutExpired as e:
-            raise Stop("%s did not answer in %d s, and was ended" % (" ".join(map(str, cmd[:3])), e.timeout))
+            raise NotLooked("%s did not answer in %d s, and was ended" % (" ".join(map(str, cmd[:3])), e.timeout))
 
     def way(self, name, default):
         """A command of the system's, or what a test puts in its place (--way NAME=COMMAND)."""
@@ -544,7 +548,11 @@ class Run:
         return {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR", "USER", "LOGNAME")}
 
     def count_v1(self):
-        r = self.ask([sys.executable, "-I", self.program("engine_import_accept.py"), self.v1, self.home, self.client, "--quick"], 900,
+        try:
+            counter = self.program("engine_import_accept.py")
+        except Stop as e:
+            raise NotLooked(str(e))
+        r = self.ask([sys.executable, "-I", counter, self.v1, self.home, self.client, "--quick"], 900,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env())
         if r.returncode:
             lines = r.stderr.strip().splitlines() or ["(it said nothing)"]
@@ -1298,17 +1306,48 @@ class Run:
             keep = self.path("app-v2-%d.app" % time.time())  # v2's is in its place from an earlier run, and was built anew since
         self.exchange(keep, self.app)
 
-    def app_back(self):
-        """v1's app in its place again. Nothing to do when v2's never took it."""
+    def app_there(self):
+        """v1's app that is to take its place again, or None: v2's never took it, or it is back already."""
         kept, self.installed = self.s.get("kept"), self.s.get("installed")
-        if not kept or not os.path.isdir(kept) or self.version(self.installed) == self.s["v1_app"]:
+        if not kept or self.version(self.installed) == self.s["v1_app"] or not self.s["v1_app"]:
+            return None
+        return kept
+
+    def can_go_back(self, start_v1, cut):
+        """What would keep v1 from coming up, looked at before v2 is ended. Nothing else stops the way back: v2's own app and what
+        is only good to know are not among it. `cut`: a --restore was cut, and v1's programs are among what it has yet to bring."""
+        fault = lambda why: Stop(why + ". Nothing was changed, and " + (
+            "v2 is as it was" if self.v2_up() else "no nexus runs: mend it, and type `back` again"))
+        if not cut and not start_v1 and self.s.get("v1_ended") and "start-v1" not in self.ways and not os.path.isfile(self.v1_program()):
+            raise fault("v1's own program is not where it was (%s)" % self.v1_program())
+        kept = self.app_there()
+        if not kept:
             return
-        if self.version(kept) != self.s["v1_app"]:
-            raise Stop("%s is not the app v1 had (%s): put that in %s by hand" % (kept, self.s["v1_app"], self.installed))
-        if "kept_v2" not in self.s:
-            self.s["kept_v2"] = self.path("app-v2-%d.app" % time.time())
-            self.save()
-        self.exchange(self.s["kept_v2"], kept)
+        if not os.path.isdir(kept) or self.version(kept) != self.s["v1_app"]:
+            raise fault("%s is not there as the app v1 had (%s)" % (kept, self.s["v1_app"]))
+        try:
+            r = self.ask(self.way("codesign", ["/usr/bin/codesign"]) + ["--verify", "--deep", "--strict", kept], 300, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+        except (Stop, OSError) as e:
+            say("  whether v1's app is whole was not looked at: %s" % e)
+            return
+        if r.returncode:
+            raise fault("%s is not whole as it was signed, and macOS would not open it: %s" % (kept, r.stdout.strip()[-300:]))
+
+    def app_back(self):
+        """v1's app in its place again: what is there goes into WORK, whatever it is, and v1's takes its place. Cut in between, the
+        next run finds no app there, and goes on."""
+        kept = self.app_there()
+        if not kept:
+            return
+        if os.path.lexists(self.installed):
+            n = int(time.time())
+            while os.path.lexists(self.path("app-v2-%d.app" % n)):
+                n += 1
+            shutil.move(self.installed, self.path("app-v2-%d.app" % n))
+        shutil.move(kept, self.installed)
+        os.sync()
+        say("  %s is version %s again" % (self.installed, self.version(self.installed)))
 
     def end_v2(self):
         """The app's own process is named in its lock, and ends its server and its window in order. Never killed."""
@@ -1694,14 +1733,20 @@ class Run:
             return []
         if self.s.get("build") != self.build():
             say("  v1 has another build than at the backup (%s): it stays" % self.build())
-        changed = {n: c for n, c in self.changed().items() if c}
-        for n, c in changed.items():
+        try:
+            changed = {n: c for n, c in self.changed().items() if c}
+        except (OSError, ValueError) as e:
+            say("  what was changed in v1 since the switch is not known (%s): it stays as it is" % e)
+            changed = {"v1": []}
+        for n, c in ((n, c) for n, c in changed.items() if c):
             say("  %s: %d entries were changed since the switch, by something else than this, and stay as they are: %s" % (n, len(c), ", ".join(c[:8])))
         # Nothing of this writes in v1's directory or the login's own store: what is new there is somebody's work. It is asked
         # only that v1 can start on what is there, and not when nothing of it was changed: v1 started on it before.
         try:
             if "v1" in changed:
                 self.count_v1()
+        except NotLooked as e:
+            say("  whether v1's state reads was not looked at: %s" % e)
         except Stop as e:
             if not restore:
                 raise Stop("%s. --restore puts v1's directory back as it was at the switch, and keeps this one" % e)
@@ -1724,18 +1769,17 @@ class Run:
             elif locked(os.path.join(self.to, "store")):
                 pids = " ".join(self.v2_processes())
                 raise Stop("v2's server runs without its app (pids %s), and nothing else was changed: `back --stop-v2 'kill %s'`" % (pids, pids))
-        if os.path.isdir(os.path.join(self.to, "store")):
-            # v2's store lock is held while it runs; its own check of the store takes it.
-            r = self.ask([self.program("app_engine_import_accept"), "counts", self.to, "--quick"], 900, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.PIPE, text=True, env=self.env())
-            if r.returncode and "lock" in r.stderr.lower():
-                raise Stop("v2 is still running on %s (pids %s)" % (self.to, " ".join(self.v2_processes()) or "not known"))
+        if locked(os.path.join(self.to, "store")):
+            raise Stop("v2 is still running on %s (pids %s)" % (self.to, "not known" if self.rehearsal else " ".join(self.v2_processes()) or "not known"))
         if not self.rehearsal and os.path.lexists(self.to):
             left = self.v2_processes()
             if left:
                 raise Stop(self.left_of_v2(left))
         kept = self.s.setdefault("memories", {})
-        kept.update(self.take_back_memories())
+        try:
+            kept.update(self.take_back_memories())
+        except OSError as e:
+            say("  an AI's memory of v2 stays where it is: %s" % e)
         self.save()
         for p in (self.to, self.to + "-vault-wrap"):
             to = self.put_aside(p, "v2's state")
@@ -1780,6 +1824,7 @@ class Run:
         # v1 is looked at with v2 up: a fault there leaves v2 as it is. But for a restore that was cut, which comes first.
         cut = list(self.s.get("restoring", {}))
         changed = [] if cut else self.look_at_v1(restore)
+        self.can_go_back(start_v1, cut)
         self.v2_away(stop_v2)
         for n in cut:
             say("  a --restore was cut: going on with it")
@@ -1789,7 +1834,11 @@ class Run:
         if restore and "v1" in changed:
             self.restore("v1")
         kept = self.s.setdefault("memories", {})
-        new = {ai: n for ai, n in ((ai, self.bring(ai, look=True)) for ai in sorted(kept)) if n}
+        try:
+            new = {ai: n for ai, n in ((ai, self.bring(ai, look=True)) for ai in sorted(kept)) if n}
+        except OSError as e:
+            new = {}
+            say("  MEMORIES: what the AIs wrote in v2 is kept, and could not be compared (%s): look at it with `memories`" % e)
         if new:
             say("  MEMORIES: what the AIs wrote in v2 is kept, and v1 has theirs as at the switch: " + ", ".join("%s %d files" % x for x in new.items()))
             say("  Bring them into v1: %s memories%s" % (os.path.realpath(__file__), "" if self.work == os.path.realpath(default_work()) else " --work " + self.work))
@@ -1803,7 +1852,7 @@ class Run:
         self.s.pop("lifted", None)
         self.s.pop("made", None)
         self.s.pop("v2_app", None)
-        for k in ("kept", "kept_v2", "v1_app"):
+        for k in ("kept", "v1_app"):
             self.s.pop(k, None)
         self.save()
         if start_v1:
