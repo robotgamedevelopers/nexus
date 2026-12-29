@@ -77,7 +77,6 @@ private:
     // Puts `added` into the table; what is shown as `instead_of` and is not among them goes (empty: nothing goes).
     void put(std::vector<Candidate> added, const std::string& instead_of);
     std::shared_ptr<const NeedleTable> snapshot() const;
-    void add_rules(std::vector<Candidate> added);
     // at_end is false only when feed still holds bytes after this slice.
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                          std::string& out, std::vector<std::size_t>* cuts = nullptr,
