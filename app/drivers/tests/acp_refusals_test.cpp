@@ -447,7 +447,7 @@ void no_reset_failed_start_keeps_the_pass() {
             if (fail_open_once) {
                 fail_open_once = false;
                 out.push_back(R"({"jsonrpc":"2.0","id":)" + id +
-                              R"(,"error":{"code":-32603,"message":"Agent RPC failure: open refused (try again)"}})");
+                              R"json(,"error":{"code":-32603,"message":"Agent RPC failure: open refused (try again)"}})json");
             } else if (method == "session/new") {
                 out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":")" + kSid + R"("}})");
             } else {
