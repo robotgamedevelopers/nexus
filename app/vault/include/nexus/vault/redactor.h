@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -51,6 +52,11 @@ public:
 
     void add_secret(std::string_view name, const SecretBytes& value);
     void add_secret_view(std::string_view name, std::string_view value);
+    // `values` become the only secrets under `name`, in one step: what else it had is dropped and wiped. For a secret
+    // that changes again and again, so that the table does not grow without end.
+    void set_secret_views(std::string_view name, const std::vector<std::string_view>& values);
+    // The value itself and none of its other forms, however short it is.
+    void add_exact(std::string_view name, const SecretBytes& value);
     void clear();
 
     std::string scrub(std::string_view input) const;
@@ -64,9 +70,15 @@ private:
     };
     struct NeedleTable {
         std::vector<Candidate> rules;
+        // Index of needles of at least two bytes, by their first byte. Built with the rules, not on each feed.
+        std::array<std::vector<std::size_t>, 256> by_first{};
         ~NeedleTable();
     };
 
+    // Every form of `value` the scrub looks for, to be shown as <name>.
+    void add_candidates(std::string_view name, std::string_view value, std::vector<Candidate>& added) const;
+    // Puts `added` into the table; what is shown as `instead_of` and is not among them goes (empty: nothing goes).
+    void put(std::vector<Candidate> added, const std::string& instead_of);
     std::shared_ptr<const NeedleTable> snapshot() const;
     // at_end is false only when feed still holds bytes after this slice.
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,

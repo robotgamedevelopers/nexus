@@ -476,10 +476,6 @@ private:
                 }
             }
             const std::string name = canonical_vault_secret_name(acc.name, what);
-            if (verified) {
-                notices_.push_back("account " + acc.name + ": its sign-in is carried, and v2 does not read this kind yet: if its "
-                                   "first start says it is not signed in, sign in on v2");
-            }
             if (!seats_[kServerSeat].emplace(name, vlt::SecretBytes(text)).second) {
                 return Status::Refused("import: secrets: two accounts' sign-ins would both be " + name,
                                        "rename one of the two accounts in v1's accounts.json, and in ais.json where it is listed: the names differ only "

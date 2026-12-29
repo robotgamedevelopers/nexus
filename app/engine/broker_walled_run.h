@@ -59,7 +59,14 @@ struct BrokerFleetRead {
     std::shared_ptr<std::set<std::string>> key_types;
     std::shared_ptr<std::mutex> key_types_mu;
     std::function<std::uint64_t()> now_ms;
+    // The registry's password, given to its program by a file in `private_dir` (the server's own) for that run alone.
+    std::shared_ptr<vault::SecretBytes> password;
+    std::string private_dir;
 };
+// `spec` (nova-config) run once, the registry's password in a file of `private_dir` for that run, as submit_fleet_read
+// gives it. No password: as it is. Off the loop.
+broker::CommandOutput run_registry_read(broker::ProcessRunner& runner, broker::CommandSpec spec, int seconds,
+                                        const vault::SecretBytes* password, const std::string& private_dir);
 bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const std::string& host, const broker::BrokerDirectory& dir,
                        const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,

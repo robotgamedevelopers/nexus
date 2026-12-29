@@ -79,29 +79,27 @@ void DriverSessionManager::end_drivers(const std::function<std::uint64_t()>& now
     const std::uint64_t begun = now_ms(), origin = last_now_ms_;
     // Job notices use the session clock. Advance it by elapsed time, never by the steady clock's epoch.
     // Finish detached jobs before the engine joins its workers: a worker can block until core's deadline.
-    const auto waiting = [&] {
-        return !job_sweeps_.empty() ||
-               std::any_of(reaping_.begin(), reaping_.end(), [](const auto& row) { return row.ending.has_value(); });
-    };
+    const auto waiting = [&] { return !job_sweeps_.empty() || !reaping_.empty(); };
     while (waiting()) {
         last_now_ms_ = origin + (now_ms() - begun);
-        poll_reaps(last_now_ms_);
+        poll_reaps(last_now_ms_, /*ending_server=*/true);
         sweep_jobs(last_now_ms_);
         if (waiting()) wait_ms(10);
     }
 }
 
-void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
+void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) {
     std::vector<ReapingDriver> keep;
     keep.reserve(reaping_.size());
     // A look at each tick of a grace, one for all of them, before any exit is collected: what a driver started is found
     // by its pid until then.
+    const auto needs_look = [&](const auto& row) {
+        return row.looked_ms != now_ms || (ending_server && !row.ending);
+    };
     std::vector<JobRow> table;
-    if (std::any_of(reaping_.begin(), reaping_.end(), [&](const auto& row) { return row.looked_ms != now_ms; })) {
-        table = host_.processes();
-    }
+    if (std::any_of(reaping_.begin(), reaping_.end(), needs_look)) table = host_.processes();
     for (auto& row : reaping_) {
-        if (row.looked_ms != now_ms) end_late_jobs(row, table, now_ms);
+        if (needs_look(row)) end_late_jobs(row, table, now_ms);
         row.looked_ms = now_ms;
         if (row.ending) {
             std::vector<std::string> unread;
@@ -123,8 +121,11 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
         // POSIX poll_exit ends the group before reaping its leader. Never signal a collected number.
         if (row.proc->poll_exit().exited) continue;
         row.term_ms = std::min(row.term_ms, now_ms);  // a clock that stepped back keeps no driver alive longer
-        if (now_ms - row.term_ms >= kTermGraceMs) (void)row.proc->terminate(true);
-        if (!row.proc->poll_exit().exited) keep.push_back(std::move(row));
+        const bool grace_spent = now_ms - row.term_ms >= kTermGraceMs;
+        if (grace_spent) (void)row.proc->terminate(true);
+        // A final server stop has no replacement waiting on this handle. Release it after the force attempt
+        // and finish any detached job sweeps before joining workers, even if the process has not yet reaped.
+        if (!row.proc->poll_exit().exited && !(ending_server && grace_spent)) keep.push_back(std::move(row));
     }
     reaping_ = std::move(keep);
 }
@@ -146,6 +147,8 @@ Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& 
     Status ss = start_driver(session_id);
     // One that started and would not take its first line is not left running.
     if (!ss.is_ok() && rt.proc && !rt.codex_boot_reaping) end_driver_by_person(rt, now_ms, "");
+    // Refused for want of a login: held at once, so that the sign-in is offered before any other prompt.
+    if (!ss.is_ok() && !rt.proc && !store_.failed()) hold_if_no_login(rt, ss);
     return ss;
 }
 
@@ -382,6 +385,8 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;
+        rt.go_on_owed = false;  // a blank slate: nothing goes on by itself
+        rt.reach = {};
         rt.snap.driver_down = false;
         rt.snap.failed_starts = 0;
         rt.snap.starts_held = false;

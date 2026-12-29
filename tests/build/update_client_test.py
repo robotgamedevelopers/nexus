@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for tools/nexus-update-client: ad-hoc upgrade, signer pinning, --allow-resign, and per-folder TCC reset."""
+"""Unit tests for tools/nexus-update-client: ad-hoc upgrade, signer pinning, --allow-resign, and per-folder TCC reset, an app installed
+beside another, and v1 kept when v2 takes its place."""
 import os
 from pathlib import Path
 import shutil
@@ -46,7 +47,7 @@ def make_local_signer(base: Path, name: str):
     return cert_hash, kc, req
 
 
-def make_app(app: Path, marker_text: str, signer=None):
+def make_app(app: Path, marker_text: str, signer=None, version="2.0.0"):
     macos = app / "Contents" / "MacOS"
     res = app / "Contents" / "Resources"
     macos.mkdir(parents=True)
@@ -58,6 +59,7 @@ def make_app(app: Path, marker_text: str, signer=None):
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         '<plist version="1.0"><dict>\n'
         f'<key>CFBundleIdentifier</key><string>{IDENTIFIER}</string>\n'
+        f'<key>CFBundleShortVersionString</key><string>{version}</string>\n'
         '<key>CFBundleExecutable</key><string>Nexus</string>\n'
         '<key>LSUIElement</key><true/>\n'
         '</dict></plist>\n'
@@ -85,7 +87,7 @@ def main():
             f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{tcc_log}\"\n"
         )
         os.chmod(fake_tcc, 0o755)
-        env = dict(os.environ, NEXUS_TCCUTIL=str(fake_tcc))
+        env = dict(os.environ, NEXUS_TCCUTIL=str(fake_tcc), HOME=str(tmp / "home"))
 
         adhoc_app = tmp / "src-adhoc.app"
         s1_v1 = tmp / "src-s1-v1.app"
@@ -129,7 +131,75 @@ def main():
         calls2 = tcc_log.read_text().splitlines()
         assert calls2 == [f"reset {svc} {IDENTIFIER}" for svc in EXPECTED_TCC_SERVICES], calls2
 
-    print("update_client_test: all 5 macOS upgrade/TCC cases passed")
+        # 6. v2 beside a running v1, one identity for both: --beside names v1's app. The same signer installs, again and
+        #    again, with no reset: a reset by the identifier would take v1's own grants.
+        def marker(app):
+            return (app / "Contents/Resources/client-module.txt").read_text()
+
+        tcc_log.unlink()
+        apps = tmp / "Applications"
+        apps.mkdir()
+        v1 = apps / "nexus.app"
+        make_app(v1, "v1\n", signer1, version="1.0.80")
+        drive = apps / "Nexus v2.app"
+        for source in (s1_v1, s1_v2):
+            run(str(updater), "--beside", str(v1), str(source), str(drive), env=env)
+            assert marker(drive) == marker(source)
+        # Another signer, ad hoc too, would make macOS ask again and lose v1's grants: refused, even with --allow-resign.
+        for source in (adhoc_app, s2_v1):
+            fail = run(str(updater), "--allow-resign", "--beside", str(v1), str(source), str(drive), env=env, check=False)
+            assert fail.returncode != 0 and marker(drive) == "s1-v2\n", fail
+        # --beside forgotten, and the grants would be reset: not while v1's app is where apps are.
+        other = tmp / "other"
+        other.mkdir()
+        run(str(updater), str(adhoc_app), str(other / "drive.app"), env=dict(env, HOME=str(tmp)))
+        run(str(updater), str(s1_v1), str(other / "drive.app"), env=dict(env, HOME=str(tmp)))
+        assert marker(other / "drive.app") == "s1-v1\n" and not tcc_log.exists()
+        # Never in v1's own place, under any spelling of its name.
+        for place in (v1, apps / "Nexus.app"):
+            fail = run(str(updater), "--beside", str(v1), str(s1_v1), str(place), env=env, check=False)
+            assert fail.returncode != 0, fail
+        assert marker(v1) == "v1\n"
+        assert not tcc_log.exists()
+
+        # 7. v2 in v1's place, at the switch: refused until --keep says where v1's app goes, and then it is there whole.
+        fail = run(str(updater), str(s1_v1), str(v1), env=env, check=False)
+        assert fail.returncode != 0 and "--keep" in fail.stderr and marker(v1) == "v1\n", fail
+        kept = tmp / "kept.app"
+        run(str(updater), "--keep", str(kept), str(s1_v1), str(v1), env=env)
+        assert marker(v1) == "s1-v1\n" and marker(kept) == "v1\n"
+        run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(kept))
+        # Said again, as after a cut that hid the end, it touches nothing.
+        again = run(str(updater), "--keep", str(kept), str(s1_v1), str(v1), env=env)
+        assert "Already installed" in again.stdout and marker(v1) == "s1-v1\n" and marker(kept) == "v1\n", again
+        # Its own place, under any spelling, is no place to keep it, whatever is there; and a damaged app there is no app kept.
+        for own in (v1, apps / "Nexus.app"):
+            for source in (s1_v2, adhoc_app):
+                fail = run(str(updater), "--keep", str(own), str(source), str(v1), env=env, check=False)
+                assert fail.returncode != 0 and "is replaced" in fail.stderr and marker(v1) == "s1-v1\n", fail
+        broken = tmp / "broken.app"
+        run("/usr/bin/ditto", str(v1), str(broken))
+        (broken / "Contents/Resources/client-module.txt").write_text("damaged\n")
+        fail = run(str(updater), "--keep", str(broken), str(s1_v2), str(v1), env=env, check=False)
+        assert fail.returncode != 0 and marker(v1) == "s1-v1\n" and marker(broken) == "damaged\n", fail
+        # A kept app is never written over, and the way back is the same step.
+        fail = run(str(updater), "--keep", str(kept), str(s1_v2), str(v1), env=env, check=False)
+        assert fail.returncode != 0 and marker(v1) == "s1-v1\n" and marker(kept) == "v1\n", fail
+        run(str(updater), "--keep", str(tmp / "kept-v2.app"), str(kept), str(v1), env=env)
+        assert marker(v1) == "v1\n" and marker(tmp / "kept-v2.app") == "s1-v1\n"
+        # The switch again: v1 is kept there already.
+        run(str(updater), "--keep", str(kept), str(s1_v1), str(v1), env=env)
+        assert marker(v1) == "s1-v1\n" and marker(kept) == "v1\n"
+        run(str(updater), "--keep", str(tmp / "kept-v2.app"), str(kept), str(v1), env=env)
+        assert marker(v1) == "v1\n" and marker(tmp / "kept-v2.app") == "s1-v1\n"
+        # Cut before the two change places, the new app lies where the old one goes: the same command goes on.
+        cut = tmp / "cut.app"
+        run("/usr/bin/ditto", str(s1_v1), str(cut))
+        run(str(updater), "--keep", str(cut), str(s1_v1), str(v1), env=env)
+        assert marker(v1) == "s1-v1\n" and marker(cut) == "v1\n"
+        assert not tcc_log.exists()
+
+    print("update_client_test: all 7 macOS upgrade/TCC cases passed")
 
 
 if __name__ == "__main__":

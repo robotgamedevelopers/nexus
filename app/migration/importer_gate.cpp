@@ -632,6 +632,9 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
             return Status::Refused("release: the v2 store in " + opts.to + "/store has " + std::to_string(found.truncated_tail_bytes) +
                                        " bytes at its end that are no saved change: the import left none", kImportAgain);
         }
+        if (!found.notice.empty()) {
+            return Status::Refused("release: the v2 store in " + opts.to + "/store lost saved changes (" + found.notice + ")", kImportAgain);
+        }
         std::string server;
         if (const Status s = v2_server_of(*st, server); !s.ok()) return s;
         // One with no conversation is given its server's id by v2's first open, which its hold outlives (import_hold.h).

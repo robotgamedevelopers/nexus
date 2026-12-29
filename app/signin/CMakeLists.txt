@@ -31,8 +31,21 @@ add_library(nexus_app_signin STATIC
     signin_hub.h
     signin_hub.cpp
     signin_gate.h
-    signin_gate.cpp)
-target_include_directories(nexus_app_signin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    signin_gate.cpp
+    json_peek.h
+    json_peek.cpp
+    vendor_login.h
+    vendor_login.cpp
+    login_page.h
+    login_page.cpp
+    login_run.h)
+if(WIN32)
+    # The server runs on macOS and Linux (Windows: inside WSL): here a run only says that it cannot.
+    target_sources(nexus_app_signin PRIVATE login_run_win32.cpp)
+else()
+    target_sources(nexus_app_signin PRIVATE login_home.h login_home.cpp login_run.cpp)
+endif()
+target_include_directories(nexus_app_signin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(nexus_app_signin PUBLIC nexus_app_sync nexus_app_vault Threads::Threads)

@@ -11,6 +11,7 @@
 #include "app/engine/engine.h"
 #include "app/migration/v1_json.h"
 #include "app/engine/wall_enforcer.h"
+#include "app/drivers/rooms.h"
 
 #include <algorithm>
 #include <chrono>
@@ -287,19 +288,24 @@ int net_probe_driver_main() {
     return 96;
 }
 
-int listen_loopback(std::uint16_t& port) {
+#endif
+
+#if !defined(_WIN32)
+int listen_loopback(std::uint16_t& port, std::uint16_t at = 0) {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = 0;
+    a.sin_port = htons(at);
     if (fd < 0 || ::bind(fd, reinterpret_cast<struct sockaddr*>(&a), sizeof a) != 0 || ::listen(fd, 8) != 0) return -1;
     socklen_t len = sizeof a;
     (void)::getsockname(fd, reinterpret_cast<struct sockaddr*>(&a), &len);
     port = ntohs(a.sin_port);
     return fd;
 }
+#endif
 
+#if defined(__linux__)
 bool read_exact_timeout(int fd, char* buf, std::size_t n, int ms) {
     std::size_t got = 0;
     while (got < n) {
@@ -936,7 +942,10 @@ void test_walled_job_and_driver_enforcement() {
     {
         std::uint16_t ok_port = 0, bad_port = 0;
         const int ok_l = listen_loopback(ok_port);
-        const int bad_l = listen_loopback(bad_port);  // listening too: only the wall can refuse the connect
+        // Listening too: only the wall can refuse the connect. Below the range of ports the system gives, which Antigravity
+        // may connect to (its own language server listens there).
+        int bad_l = -1;
+        for (std::uint16_t at = 20000; bad_l < 0 && at < 20200; ++at) bad_l = listen_loopback(bad_port, at);
         CHECK(ok_l >= 0 && bad_l >= 0);
         int sp[2] = {-1, -1};
         CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0);
@@ -1339,6 +1348,65 @@ void test_walled_job_and_driver_enforcement() {
             CHECK(custom_enf.ensure_seat_tmp_dir("bob", bob_tmp_str).ok());
             write_file(fs::path(bob_tmp_str) / "secret.txt", "BOB_TMP_SECRET");
 
+#if defined(__APPLE__)
+            // Inspect the platform policy used by a confined project-shell request.
+            for (const bool gitfile : {false, true}) {
+                const fs::path project = ada_work / (gitfile ? "linked-fixture" : "repository-fixture");
+                fs::create_directories(project);
+                const std::string root = fs::canonical(project).string();
+                const std::string git = root + "/.git";
+                if (gitfile) write_file(git, "gitdir: ../gitfile-target\n");
+                else fs::create_directories(fs::path(git) / "hooks");
+
+                engine::SeatWallRequest shell_req;
+                shell_req.seat_name = "ada";
+                shell_req.working_directory = root;
+                shell_req.rw_paths = {root};
+                shell_req.own_command = true;
+                shell_req.deny_write = {git + "/hooks", git + "/config", git + "/commondir",
+                                        root + "/.mcp.json", root + "/.claude"};
+                bool seen = false;
+                custom_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
+                    seen = true;
+                    const auto rule_parameter = [&](std::string_view prefix, const std::string& path) {
+                        for (const std::string& param : plan.darwin.params) {
+                            const auto eq = param.find('=');
+                            if (eq != std::string::npos && param.compare(0, prefix.size(), prefix) == 0 &&
+                                param.substr(eq + 1) == path) return param.substr(0, eq);
+                        }
+                        return std::string{};
+                    };
+                    const std::string pin = rule_parameter("PIN", git);
+                    CHECK(!pin.empty());
+                    CHECK(plan.darwin.profile_text.find(
+                              "(deny file-write-unlink (literal (param \"" + pin + "\")))") !=
+                          std::string::npos);
+                    const auto read_only = [&](const std::string& path) {
+                        const std::string key = rule_parameter("NOWRITE", path);
+                        return !key.empty() &&
+                               plan.darwin.profile_text.find(
+                                   "(deny file-write* (subpath (param \"" + key + "\")))") != std::string::npos;
+                    };
+                    CHECK(read_only(git) == gitfile);
+                    if (!gitfile) {
+                        CHECK(read_only(git + "/hooks"));
+                        CHECK(read_only(git + "/config"));
+                        CHECK(read_only(git + "/commondir"));
+                        CHECK(!read_only(git + "/index"));
+                    }
+                    CHECK(read_only(root + "/.mcp.json"));
+                    CHECK(read_only(root + "/.claude"));
+                });
+                std::vector<std::string> argv{"/bin/sh", "-c", "true"};
+                std::vector<std::string> env{"PATH=/usr/bin:/bin"};
+                std::vector<int> fds;
+                const auto status = custom_enf.wrap_seat_argv(shell_req, argv, env, fds);
+                custom_enf.set_post_build_plan_hook_for_test(nullptr);
+                for (int fd : fds) ::close(fd);
+                CHECK(status.ok() && seen);
+            }
+#endif
+
             // Positive: ada job & ada driver wrap cleanly in production layout under both default & custom core_root.
             jobs::WallSpec ada_ws;
             ada_ws.profile_id = "ada";
@@ -1362,6 +1430,41 @@ void test_walled_job_and_driver_enforcement() {
             const auto dwrap_st = custom_enf.wrap_driver(ada_dcfg, ada_lopts, ada_dargv, ada_dfds);
             CHECK(dwrap_st.is_ok());
             for (int fd : ada_dfds) ::close(fd);
+
+            // git's settings in production (git_grant.h): the push guard, in either place, the helper and the AI's own way to
+            // the server's git are read; no other AI's way is, nor all of them, nor is the guard ever written.
+            {
+                const fs::path ways = prod_state / "drivers" / "git-ways";
+                const auto with_git = [&](const std::vector<fs::path>& dirs) {
+                    drv::HarnessLaunchOptions lopts;
+                    for (const fs::path& d : dirs) {
+                        fs::create_directories(d);
+                        lopts.wall.git.read_dirs.push_back(d.string());
+                    }
+                    std::vector<std::string> argv = {"/bin/sh"};
+                    std::vector<int> fds;
+                    const auto st = custom_enf.wrap_driver(ada_dcfg, lopts, argv, fds);
+                    for (int fd : fds) ::close(fd);
+                    if (!st.is_ok()) std::fprintf(stderr, "  with git's folders: %s\n", st.message().c_str());
+                    return st.is_ok();
+                };
+                CHECK(with_git({prod_state / "push-guard", prod_state / "drivers" / "git-grant", ways / "ada.home"}));
+                CHECK(with_git({prod_state / "server" / "push-guard", ways / "ada.any"}));
+                CHECK(with_git({prod_state / "studio-recovery" / "push-guard"}));  // where a link to a guard may lead
+                CHECK(!with_git({prod_state / "studio-recovery" / "other"}));
+                CHECK(!with_git({ways / "bob.any"}));
+                CHECK(!with_git({prod_state / "server" / "drivers" / "git-ways" / "bob.any"}));
+                CHECK(!with_git({ways / "ada.any2"}));
+                CHECK(!with_git({ways}));
+                for (const fs::path& guard : {prod_state / "push-guard", prod_state / "server" / "push-guard", prod_state / "studio-recovery" / "push-guard"}) {
+                    jobs::WallSpec writes = ada_ws;
+                    writes.rw_paths.push_back(guard.string());
+                    core::held::SpawnRequest req;
+                    req.directory = ada_work.string();
+                    req.argv = {"/bin/sh"};
+                    CHECK(!custom_enf.wrap(writes, req).ok());
+                }
+            }
 
             // Row 1.3: in production the seat endpoints' config lives in ~/.nexus/mcp/<seat>/<endpoint>. The driver's
             // wall reads its own seat's endpoint and nothing else there; wall_floor keeps no ~/.nexus/mcp (nor
@@ -2393,6 +2496,69 @@ done
                         "if mkdir -p \"" + (fs::canonical(prod_state) / "migration-squat").string() + "\" 2>/dev/null; then echo \"LEAK_MKDIR_MIG\"; exit 31; fi\n" +
                         "echo DRIVER_ACCOUNT_HOME_WALL_OK\n");
                     ::chmod(drv_probe_sh.c_str(), 0755);
+
+                    // Antigravity's own language server listens on the loopback, and agy connects to it (v1
+                    // antigravity_account.py:180-181, 315-321). No other harness's driver may listen at all.
+                    std::uint16_t held_port = 0;
+                    const int held_listener = listen_loopback(held_port);
+                    CHECK(held_listener >= 0);
+                    for (const drv::Harness h : {drv::Harness::Antigravity, drv::Harness::Claude, drv::Harness::Codex,
+                                                 drv::Harness::Grok, drv::Harness::Muse}) {
+                        const std::string harness(drv::harness_name(h));
+                        const fs::path home = prod_state / "harness" / harness / "ada";
+                        fs::create_directories(home, ec);
+                        ::chmod(home.c_str(), 0700);
+                        drv::SessionConfig lcfg;
+                        lcfg.session_id = "listens-" + harness;
+                        lcfg.ai_name = "ada";
+                        lcfg.account = "acct1";
+                        lcfg.harness = h;
+                        lcfg.binary = g_self_exe;
+                        lcfg.account_home = home.string();
+                        lcfg.project_dir = ada_work.string();
+                        lcfg.memory_dir = ada_mem.string();
+                        lcfg.read_dirs = {fs::path(g_self_exe).parent_path().string()};
+                        lcfg.include_project_tools = false;
+                        drv::HarnessLaunchOptions lo;
+                        lo.harness = h;
+                        lo.wall.read_dirs = lcfg.read_dirs;
+                        // Where its driver starts: the harness's private room, or the project.
+                        lo.wall.cwd = drv::driver_working_dir(h, lcfg.account_home, lcfg.project_dir, lcfg.session_id,
+                                                                      lcfg.include_project_tools);
+                        fs::create_directories(lo.wall.cwd, ec);
+                        ::chmod(lo.wall.cwd.c_str(), 0700);
+                        std::vector<std::string> largv = {g_self_exe, "--listen-probe", std::to_string(held_port)};
+                        std::map<std::string, std::string> lenv = {{"PATH", "/usr/bin:/bin"}};
+                        std::vector<int> lfds;
+                        const auto lst = custom_enf.wrap_driver(lcfg, lo, largv, lfds, &lenv);
+                        CHECK(lst.is_ok());
+                        if (!lst.is_ok()) {
+                            std::fprintf(stderr, "listen probe, %s: %s\n", harness.c_str(), lst.message().c_str());
+                            continue;
+                        }
+                        core::held::SpawnRequest lreq;
+                        lreq.directory = lcfg.project_dir;
+                        lreq.argv = largv;
+                        lreq.inherit_environment = false;
+                        for (const auto& [k, v] : lenv) lreq.environment.push_back(k + "=" + v);
+                        for (int fd : lfds) {
+                            lreq.channels.push_back(
+                                {{fd}, "plan", core::platform::Handle(::dup(fd)), core::platform::Handle(fd)});
+                        }
+                        std::string said;
+                        CHECK(run_wrapped_spawn(lreq, said) == 0);
+                        const bool may = h == drv::Harness::Antigravity;
+                        bool right = said.find(may ? "LISTENS=ok THROUGH=1" : "LISTENS=refused") != std::string::npos &&
+                                     said.find(may ? "HELD=ok" : "HELD=refused") != std::string::npos &&
+                                     said.find("SSH=refused") != std::string::npos;
+#if defined(__APPLE__)
+                        right = right && said.find(may ? "EVERY=ok" : "EVERY=refused") != std::string::npos;
+#endif
+                        CHECK(right);
+                        if (!right) std::fprintf(stderr, "listen probe, %s said: %s\n", harness.c_str(), said.c_str());
+                    }
+
+                    if (held_listener >= 0) ::close(held_listener);
 
                     fs::create_directories(ada_work / ".git/hooks", ec);
                     const fs::path git_config = ada_work / ".git/config";
@@ -3605,8 +3771,48 @@ done
 
 }  // namespace
 
+#if !defined(_WIN32)
+// A program that listens on a port the system gives it, on the loopback, and connects to itself, as Antigravity's agy does.
+// Then a listener on every address, which no other driver may bind (read on macOS; Landlock knows ports alone), port 22,
+// refused whoever asks, and, for a driver that may not listen, a program of this machine's that does: `held`, a port
+// with one.
+int listen_probe_main(const char* held) {
+    const auto call = [](bool bind_it, std::uint32_t address, std::uint16_t to) {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(address);
+        at.sin_port = htons(to);
+        const auto* p = reinterpret_cast<struct sockaddr*>(&at);
+        const int rc = fd < 0 ? -1 : bind_it ? ::bind(fd, p, sizeof at) : ::connect(fd, p, sizeof at);
+        const int why = rc == 0 ? 0 : errno;
+        if (fd >= 0) ::close(fd);
+        return why;
+    };
+    const auto word = [](int why) { return why == EPERM || why == EACCES ? "refused" : why == 0 ? "ok" : std::strerror(why); };
+    std::printf("HELD=%s\n", word(call(false, INADDR_LOOPBACK, static_cast<std::uint16_t>(std::atoi(held)))));
+    std::printf("SSH=%s\n", word(call(false, INADDR_LOOPBACK, 22)));
+    std::printf("EVERY=%s\n", word(call(true, INADDR_ANY, 0)));
+    std::uint16_t port = 0;
+    const int l = listen_loopback(port);
+    const int why = errno;
+    const int c = l >= 0 ? ::socket(AF_INET, SOCK_STREAM, 0) : -1;
+    struct sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(port);
+    bool through = c >= 0 && ::connect(c, reinterpret_cast<struct sockaddr*>(&a), sizeof a) == 0;
+    const int s = through ? ::accept(l, nullptr, nullptr) : -1;
+    char b = 0;
+    through = s >= 0 && ::write(c, "x", 1) == 1 && ::read(s, &b, 1) == 1 && b == 'x';
+    std::printf("LISTENS=%s THROUGH=%d\n", l >= 0 ? "ok" : word(why), through ? 1 : 0);
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
+    if (argc == 3 && std::strcmp(argv[1], "--listen-probe") == 0) return listen_probe_main(argv[2]);
     if (argc >= 2 && std::strcmp(argv[1], "--write-root-probe") == 0) {
         return write_root_probe_main(argc, argv);
     }

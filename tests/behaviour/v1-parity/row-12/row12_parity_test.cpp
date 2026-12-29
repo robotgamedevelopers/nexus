@@ -101,7 +101,7 @@ void refused_calls(const std::string& dir) {
 void tools_line(const std::string& dir) {
     JsonValue doc;
     SETUP(load(dir + "/grok_tools_line.json", doc), "fixture grok_tools_line.json unreadable");
-    const std::string ctx = compose_startup_context(Harness::Grok, "", "", "", true, false);
+    const std::string ctx = compose_startup_context(Harness::Grok, "", "", "", true, false, true);
     for (const auto& m : *doc.get("must_contain")->as_array()) {
         const std::string want = m.as_string() ? *m.as_string() : "";
         report(ctx.find(want) != std::string::npos, "line", "Grok startup says: " + want);

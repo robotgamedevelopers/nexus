@@ -195,6 +195,19 @@ app_bus_tlc(app_bus_tlc_restart_refusalretries AppRestart witnesses/WAppRestartR
 app_bus_tlc(app_bus_tlc_restart_nologin AppRestart witnesses/WAppRestartNoLogin.cfg invariant
             PROPERTY OnlyThroughGate)
 
+# Mail from a cut turn is recovered once, with a resend notice only where it may have been read.
+# The cold-crash walk is app/tests/cut_mail_walk.cpp, registered in app/CMakeLists.txt.
+app_bus_tlc(app_bus_tlc_cut_mail AppCutMail AppCutMail.cfg pass NODEADLOCK)
+app_bus_tlc(app_bus_tlc_cut_mail_holds AppCutMail AppCutMailHolds.cfg pass NODEADLOCK)
+foreach(w Dropped:OncePerCut ForgetsSteers:OncePerCut Unmarked:AgainSaysSo EndedToo:OncePerCut
+          WakesStopped:StoppedIsNotWoken TwoPlaces:OneOwner MarksUnwritten:NeverMarksFirst Late:ReplayFirst)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    app_bus_tlc(app_bus_tlc_cut_mail_${witness} AppCutMail witnesses/WAppCutMail${witness}.cfg invariant
+                PROPERTY ${property} NODEADLOCK)
+endforeach()
+
 # Another AI's message to an AI whose driver is not running (row 2.6, t-sp-peer-start): the rule, then each reversed
 # case, which must break the invariant named. The code is bound to it by the engine walk of the session manager and the
 # bus: AppRestart.tla carries the same start and the same count of failed starts (app/tests/restart_walk.cpp).

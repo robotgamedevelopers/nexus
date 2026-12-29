@@ -820,6 +820,13 @@ int main() {
     CHECK(cwd(Harness::Antigravity, false) == "/acct/room");
     CHECK(cwd(Harness::Antigravity, true) == "/acct/room/tab-42");
     CHECK(driver_working_dir(Harness::Antigravity, "/acct", "/project", "../invalid", true).empty());
+    // An AI's first home of a harness, and one beside it, not in it, for each further account.
+    CHECK(harness_home("/s", Harness::Codex, "ivy") == "/s/harness/codex/ivy");
+    CHECK(harness_home("/s", Harness::Codex, "ivy", "spare") == "/s/harness-accounts/codex/ivy/spare");
+    CHECK(harness_home("", Harness::Codex, "ivy").empty() && harness_home("/s", Harness::Codex, "").empty());
+    for (const char* bad : {".", "..", "a/b", "../x", "a\\b", "a\nb"}) {
+        CHECK(harness_home("/s", Harness::Codex, bad).empty() && harness_home("/s", Harness::Codex, "ivy", bad).empty());
+    }
     test_grok_profiles_are_v1s();
     test_grok_worker_types_are_v1s();
     test_antigravity_room_files_are_v1s();

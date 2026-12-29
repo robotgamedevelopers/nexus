@@ -20,11 +20,13 @@ namespace nexus::app::migration {
 [[nodiscard]] std::string claude_folder(std::string_view dir);
 [[nodiscard]] std::string grok_folder(std::string_view dir);
 
-// The home of an AI's harness under v2's state directory. The one place that names it.
-[[nodiscard]] std::string v2_harness_home(std::string_view provider, std::string_view ai);
+// The home of an AI's harness on an account, relative to v2's state directory (the paths of drivers/rooms.h harness_home): the
+// AI's first home for the account it starts on, `first` (first_accounts below), and for every other account one of that account's
+// own. Claude's is one for all: it is given its account's token at each start, and none is in its home. The one place here that names it.
+[[nodiscard]] std::string v2_harness_home(std::string_view provider, std::string_view ai, std::string_view account, std::string_view first);
 // The directory v2 starts a session's harness in, by which Claude and Grok file its conversation: the one place here that
 // says it.
-[[nodiscard]] std::string v2_start_dir(std::string_view provider, std::string_view ai, const std::string& to_root,
+[[nodiscard]] std::string v2_start_dir(std::string_view provider, const std::string& home, const std::string& to_root,
                                        const std::string& project_dir);
 
 // Whether a file of that name is a sign-in, or may be one: never copied, wherever it is. More names say so among the
@@ -52,6 +54,7 @@ struct HomeSession {
 struct HomeFile {
     std::string from;  // relative to v1's directory
     std::string ai;
+    std::string home;  // the AI's home it goes to (v2_harness_home)
     std::string head;  // relative to --to
     enum class Folder : std::uint8_t { None, Claude, Grok } folder = Folder::None;
     std::string dir;   // what the folder is named for; empty: <to>/work/<ai>
@@ -86,6 +89,10 @@ struct SessionAccount {
 [[nodiscard]] const V1Instance* other_instance(const V1Registry* roster, const V1SessionInfo& info);
 // The session each AI goes on in: its lowest-numbered open one on the default instance.
 [[nodiscard]] std::map<std::string, std::uint64_t> continuing_sessions(const V1StoreState& store, const V1Registry* roster);
+
+// The account each AI of the roster starts on: that of the conversation it goes on in, else ais.json's for it. It is of any
+// provider, or empty.
+[[nodiscard]] std::map<std::string, std::string> first_accounts(const V1StoreState& store, const V1Registry& roster);
 
 // Lists what it needs of v1's homes (read() only); reads no file but v1's config.
 [[nodiscard]] Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Registry* roster, HomesPlan& out);

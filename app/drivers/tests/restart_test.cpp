@@ -378,6 +378,44 @@ void test_restart_reports_a_failed_start() {
     std::printf("  PASS test_restart_reports_a_failed_start\n");
 }
 
+// A /restart whose start is refused at once for want of a login (no definition is waited for, so start_gate.cpp's
+// refuse_start is not asked) holds the session and its account, as any other start does: the sign-in is offered. Both ways
+// there: with no old driver to wait for, and at the poll that sees a slow one gone. The login's landing lifts the hold, and
+// the person's stop stays.
+void test_a_restart_with_no_login_asks_for_one() {
+    for (const bool slow : {false, true}) {
+        Rig r;
+        bool login = true;
+        r.mgr->set_claude_token_source([&](const SessionConfig&, int& fd) {
+            fd = -1;
+            return login ? Status::ok() : Status::refused("no-credential: the account team is not logged in");
+        });
+        SessionConfig cfg;
+        cfg.session_id = cfg.ai_name = "cl";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/driver";
+        cfg.account = "team";
+        CHECK(r.mgr->create_or_update_session(cfg).is_ok());
+        CHECK(r.mgr->start_driver("cl").is_ok());
+        CHECK(!r.mgr->account_signed_out("team"));
+        login = false;
+        r.ends.ignore_term = slow;
+        std::string notice;
+        CHECK(r.mgr->restart_driver("cl", 1000, &notice).is_ok());
+        CHECK((notice.find("the start failed: no-credential: ") != std::string::npos) == !slow);
+        for (std::uint64_t now = 1001; slow && now < 60'000; now += 1000) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+        const auto* snap = r.mgr->session("cl");
+        CHECK(snap->sign_in_held && r.mgr->account_signed_out("team"));
+        CHECK(snap->stopped_by_person && !snap->driver_alive && snap->failed_starts == 0);
+        CHECK(snap->last_error_message.find("team is not logged in") != std::string::npos);
+        CHECK(r.host.spawned_specs().size() == 1);
+        login = true;
+        (void)r.mgr->clear_account_sign_in_hold("team", 70'000);
+        CHECK(!snap->sign_in_held && !r.mgr->account_signed_out("team") && snap->stopped_by_person);
+    }
+    std::printf("  PASS test_a_restart_with_no_login_asks_for_one\n");
+}
+
 // Only the exact command restarts the AI. Words after it, including "window", restart nothing.
 void test_restart_with_words_after_restarts_nothing() {
     Rig r;
@@ -1142,9 +1180,77 @@ void test_server_stop_records_accepted_force_stop() {
     }
 }
 
+void test_a_persons_stop_survives_ordered_server_stop() {
+    constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
+    constexpr auto person_steer = "discard-this-person-steer";
+    constexpr auto peer_steer = "hold-this-peer-steer";
+    for (const bool result_buffered : {false, true}) {
+        Rig r;
+        r.add("cl", "cl", Harness::Claude);
+        const auto out = [&](std::string_view line, std::uint64_t now) {
+            r.host.enqueue_stdout_all(line);
+            CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+        };
+        const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("cl"); };
+        const auto times_written = [&](std::string_view text) {
+            return std::count_if(r.written.begin(), r.written.end(),
+                                 [&](const Written& frame) { return frame.line.find(text) != std::string::npos; });
+        };
+
+        CHECK(r.mgr->submit_prompt("cl", "start an agent", nullptr, false, 1000).is_ok());
+        out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})",
+            1100);
+        out(result, 1200);
+        CHECK(snap().open_turn == 0 && snap().child_count == 1);
+        CHECK(r.mgr->blank_slate("cl").is_ok());
+        out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})",
+            1300);
+        out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"agent result"}]}})", 1400);
+
+        // The prompt and both steers wait behind Claude's own turn.
+        CHECK(r.mgr->submit_prompt("cl", "prompt crossing the own turn", nullptr, false, 1500).is_ok());
+        CHECK(r.mgr->steer_open_turn("cl", person_steer, true, nullptr, 1510).is_ok());
+        CHECK(r.mgr->steer_open_turn("cl", peer_steer, false, nullptr, 1520).is_ok());
+        CHECK(snap().open_turn != 0 && snap().pending_steers.size() == 2);
+        CHECK(times_written(person_steer) == 0 && times_written(peer_steer) == 0);
+
+        DriverBlankSlate stop;
+        CHECK(r.mgr->blank_slate("cl", &stop).is_ok());
+        CHECK(stop.turn_stopped && stop.steers_dropped == 1 && stop.peer_prompts_kept == 1);
+        CHECK(snap().stopped_by_person && snap().pending_steers.empty());
+        if (result_buffered) {
+            r.host.enqueue_stdout_all(R"({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["interrupted"]})");
+        }
+        r.ends.ends_on_close = true;
+        std::uint64_t clock = 2000;
+        r.mgr->end_drivers([&] { return clock; }, [&](int ms) { clock += static_cast<std::uint64_t>(ms); });
+        CHECK(r.ends.running.empty());
+        r.mgr->shutdown();
+        r.mgr.reset();
+
+        CHECK(DriverSessionManager::open(*r.store, r.ends, "srv1", "/srv", r.mgr).is_ok());
+        r.mgr->set_wall_wrapper(pass_through_wall);
+        r.mgr->set_admin_authority([](const std::string&) { return true; });
+        CHECK(snap().stopped_by_person && snap().open_turn == 0);
+        CHECK(snap().queue.size() == 1 && snap().queue.front().is_peer && snap().queue.front().text == peer_steer);
+        CHECK(r.mgr->poll_session("cl", 0, 2100).is_ok());
+        CHECK(r.mgr->poll_session("cl", 0, 2200).is_ok());
+        CHECK(r.host.spawned_specs().size() == 1 && times_written(peer_steer) == 0);
+
+        CHECK(r.mgr->submit_prompt("cl", "fresh person prompt", nullptr, false, 2300).is_ok());
+        CHECK(r.written.back().line.find("fresh person prompt") != std::string::npos);
+        CHECK(times_written(peer_steer) == 0);
+        out(result, 2400);
+        CHECK(snap().open_turn_is_peer && snap().queue.empty());
+        CHECK(times_written(peer_steer) == 1 && times_written(person_steer) == 0);
+    }
+    std::printf("  PASS test_a_persons_stop_survives_ordered_server_stop\n");
+}
+
 int main() {
     test_the_servers_stop_gives_each_driver_its_time();
     test_server_stop_records_accepted_force_stop();
+    test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_restart_queues_person_prompt_for_replacement();
     test_restart_stops_then_starts_only_its_ai();
@@ -1152,6 +1258,7 @@ int main() {
     test_restart_keeps_the_conversation();
     test_person_restart_lifts_a_sign_in_hold();
     test_restart_reports_a_failed_start();
+    test_a_restart_with_no_login_asks_for_one();
     test_partial_start_leaves_every_session_stopped();
     test_drain_error_is_not_a_failed_start();
     test_restart_with_words_after_restarts_nothing();

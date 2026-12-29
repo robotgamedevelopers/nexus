@@ -9,23 +9,24 @@
 (*   drivers   the harnesses the engine started: "run", or "gone"          *)
 (*   step      a step of the engine's that must be whole: "none"; "spent", *)
 (*             begun and not to be undone; or "whole", when it is on the   *)
-(*             disk. A sign-in's renewal will be one: the vendor takes the *)
-(*             old token before the new one is written. v2 has only its    *)
-(*             decisions yet (app/drivers/claude_renewal.h)                *)
+(*             disk. A committed renewal has told core it needs the long  *)
+(*             wait. A connecting one can still be cancelled ("none").     *)
 (*   hung      the engine does not end by itself                           *)
 (*   next      another core was started in this one's place                *)
 (*                                                                         *)
 (* Times are in units of 2 s. The engine's own end, its drivers and the    *)
-(* rest, takes at most EngineEnds; one that takes longer is "hung".        *)
+(* rest, takes at most EngineEnds unless a login is being saved. That save *)
+(* overlaps the drivers and finishes before SaveWait.                      *)
 (* Bug names one change, "none" for none.                                  *)
 (***************************************************************************)
 EXTENDS Integers, TLC
 
-CONSTANTS Bug, EngineEnds, WindowWait, ServerWait, CoreWait
+CONSTANTS Bug, EngineEnds, WindowWait, ServerWait, SaveWait, CoreWait
 VARIABLES t, core, server, window, drivers, step, hung, next
 vars == <<t, core, server, window, drivers, step, hung, next>>
 
-Server == IF Bug = "kill_at_once" THEN 0 ELSE ServerWait
+Server == IF Bug = "kill_at_once" THEN 0 ELSE IF step = "none" THEN ServerWait ELSE SaveWait
+FinishBy == IF step = "none" THEN EngineEnds ELSE SaveWait - 1
 Launcher == IF Bug = "short_launcher" THEN 1 ELSE CoreWait
 
 TypeOK ==
@@ -61,7 +62,8 @@ StartNext == core = "gone" /\ ~next /\ next' = TRUE /\ UNCHANGED <<t, core, serv
 
 \* ---- The clock ----
 \* A second does not pass while something due in it has not been done: an engine that does not hang ends in its time.
-Due == \/ (server = "ending" /\ ~hung /\ t >= EngineEnds)
+Due == \/ (server = "ending" /\ ~hung /\ t >= FinishBy)
+       \/ (drivers = "run" /\ server = "ending" /\ ~hung /\ t >= EngineEnds)
        \/ (core = "waits" /\ server = "ending" /\ t >= Server)
        \/ (core = "waits" /\ window = "ending" /\ t >= WindowWait)
        \/ (core = "waits" /\ server # "ending" /\ window # "ending")

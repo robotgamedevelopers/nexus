@@ -54,6 +54,7 @@ const VendorLoginLayout* vendor_login_layout(std::string_view provider) noexcept
 struct SeededVendorLogin {
     std::string account_name;
     std::string ai_name;
+    std::string home;  // relative to --to: the AI's home for this account
     std::string provider;
     std::string dir_rel;
     std::string file_name;
@@ -120,25 +121,18 @@ public:
 
         std::vector<std::string> roster_ai_names;
         std::vector<std::string> roster_primary_accounts;
+        std::vector<std::vector<std::string>> roster_linked_accounts;
         roster_ai_names.reserve(reg.ais.size());
         roster_primary_accounts.reserve(reg.ais.size());
-        for (const V1Ai& ai : reg.ais) {
-            roster_ai_names.push_back(ai.name);
-            const std::string primary =
-                !ai.preferred.empty() ? ai.preferred : (!ai.accounts.empty() ? ai.accounts.front() : std::string{});
-            roster_primary_accounts.push_back(primary);
-        }
         // An AI that goes on in a session runs on that session's account (engine.cpp fill_launch_roster), so that is the
-        // login its home gets.
+        // login its first home gets.
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, name(), store); !st.ok()) return st;
-        for (const auto& [ai, id] : continuing_sessions(store, &reg)) {
-            const auto at = std::find(roster_ai_names.begin(), roster_ai_names.end(), ai);
-            if (at == roster_ai_names.end()) continue;
-            const SessionAccount on = session_account(&reg, store.sessions.at(id).info, true);
-            if (!on.account.empty()) {
-                roster_primary_accounts[static_cast<std::size_t>(at - roster_ai_names.begin())] = on.account;
-            }
+        const auto starts_on = first_accounts(store, reg);
+        for (const V1Ai& ai : reg.ais) {
+            roster_ai_names.push_back(ai.name);
+            roster_primary_accounts.push_back(starts_on.at(ai.name));
+            roster_linked_accounts.push_back(ai.accounts);
         }
 
         struct AccountCandidate {
@@ -160,17 +154,30 @@ public:
             }
 
             // F2: single shared authority over (ai_names, primary_accounts); no winner = no seed.
+            // Of those that only list it, one with a conversation open on it comes first: that one needs it at its next prompt.
+            std::vector<std::vector<std::string>> linked = roster_linked_accounts;
+            const auto works_on_it = [&](const std::string& ai) {
+                return std::any_of(store.sessions.begin(), store.sessions.end(), [&](const auto& s) {
+                    const V1SessionInfo& info = s.second.info;
+                    return info.ai_name == ai && !info.closed && !info.archived && session_account(&reg, info, false).account == acc.name;
+                });
+            };
+            if (std::any_of(roster_ai_names.begin(), roster_ai_names.end(), works_on_it)) {
+                for (std::size_t j = 0; j < linked.size(); ++j) {
+                    if (!works_on_it(roster_ai_names[j])) linked[j].clear();
+                }
+            }
             const std::string designated =
-                designated_login_seed_recipient(acc.name, roster_ai_names, roster_primary_accounts);
+                designated_login_seed_recipient(acc.name, roster_ai_names, roster_primary_accounts, linked);
             if (designated.empty()) {
-                // No AI starts on it, so no home is its own. Said when it has a login: a conversation held on it asks for one.
+                // It is no AI's, so no home is its own. Said when it has a login: a conversation held on it asks for one.
                 for (const std::string& rel : {"harness/" + acc.provider + "/" + acc.name + "/" + lay->dir_rel + "/" + lay->file_name,
                                                "accounts/" + acc.name + "/" + lay->dir_rel + "/" + lay->file_name}) {
                     std::uint64_t size = 0;
                     std::string stamp;
                     bool exists = false;
                     if (const Status st = v1.stamp_file(rel, size, stamp, exists); !st.ok() || !exists) continue;
-                    notices_.push_back("SIGN IN AGAIN: account " + acc.name + " (" + acc.provider + "): no AI starts on it, so its "
+                    notices_.push_back("SIGN IN AGAIN: account " + acc.name + " (" + acc.provider + "): it is no AI's, so its "
                                        "sign-in is not carried; sign in on v2 when a conversation goes on it");
                     break;
                 }
@@ -214,22 +221,18 @@ public:
             }
         }
 
-        for (std::size_t j = 0; j < reg.ais.size(); ++j) {
-            const V1Ai& ai = reg.ais[j];
-            const std::string& primary_acc = roster_primary_accounts[j];
-            if (primary_acc.empty()) continue;
-            const auto it = acct_candidates.find(primary_acc);
-            if (it == acct_candidates.end() || it->second.designated_ai != ai.name) continue;
-            const VendorLoginLayout* lay = vendor_login_layout(it->second.provider);
+        // Each account's login, to one home of one AI.
+        for (const auto& [name, one] : acct_candidates) {
+            const VendorLoginLayout* lay = vendor_login_layout(one.provider);
             if (lay == nullptr) continue;
-            if (!it->second.unseeded_ais.empty()) {
+            if (!one.unseeded_ais.empty()) {
                 std::string others;
-                for (const std::string& name : it->second.unseeded_ais) others += (others.empty() ? "" : ", ") + name;
-                notices_.push_back("SIGN IN AGAIN: account " + it->second.account_name + " (" + it->second.provider + "): its sign-in goes "
-                                   "to " + ai.name + " alone, for two that renew one login end it; " + others + " signs in on v2");
+                for (const std::string& other : one.unseeded_ais) others += (others.empty() ? "" : ", ") + other;
+                notices_.push_back("SIGN IN AGAIN: account " + name + " (" + one.provider + "): its sign-in goes "
+                                   "to " + one.designated_ai + " alone, for two that renew one login end it; " + others + " signs in on v2");
             }
-            seeded_logins_.push_back({it->second.account_name, ai.name, lay->provider, lay->dir_rel, lay->file_name,
-                                      it->second.bytes, it->second.unseeded_ais});
+            seeded_logins_.push_back({name, one.designated_ai, v2_harness_home(lay->provider, one.designated_ai, name, starts_on.at(one.designated_ai)),
+                                      lay->provider, lay->dir_rel, lay->file_name, one.bytes, one.unseeded_ais});
         }
         return Status::Ok();
     }
@@ -253,8 +256,7 @@ public:
                 summed.update(*bytes);
             }
             for (const SeededVendorLogin& sl : seeded_logins_) {
-                const std::string home_rel = v2_harness_home(sl.provider, sl.ai_name);
-                const std::string login_dir_rel = home_rel + "/" + sl.dir_rel;
+                const std::string login_dir_rel = sl.home + "/" + sl.dir_rel;
                 const std::string login_file_rel = login_dir_rel + "/" + sl.file_name;
                 const std::string marker_dir_rel = "migration/login-seeded";
                 const std::string marker_rel = marker_dir_rel + "/" + sl.account_name;

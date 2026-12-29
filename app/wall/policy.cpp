@@ -1128,7 +1128,9 @@ void assemble_bpf(const std::vector<SymInsn>& src, std::vector<BpfInsn>& out) {
 }
 
 // allow_udp (egress ports, v1's --net-tcp): inet UDP datagram sockets too, for the resolver; TCP stays Landlock's.
-void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool no_ssh, LinuxWallPlan& dst) {
+// own_listener (net_listen_tcp): listen and accept too, on a port Landlock let it bind.
+void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool own_listener, bool no_ssh,
+                   LinuxWallPlan& dst) {
     const ArchNums a = arch_nums_for(arch);
     NetSecMode mode = NetSecMode::open;
     if (net_deny && has_ports) mode = NetSecMode::tcp_only;
@@ -1163,10 +1165,14 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
         p.push_back({"", kBpfJeqK, a.sendmmsg, "flags3", ""});
         p.push_back({"", kBpfJeqK, a.sendmsg, "flags2", ""});
-        p.push_back({"", kBpfJeqK, a.listen, "eperm", ""});
-        p.push_back({"", kBpfJeqK, a.accept, "eperm", ""});
-        p.push_back({"", kBpfJeqK, a.accept4, "eperm", ""});
-        dst.seccomp_descriptions.push_back("eperm: MSG_FASTOPEN, listen, accept, accept4");
+        if (own_listener) {
+            dst.seccomp_descriptions.push_back("eperm: MSG_FASTOPEN");
+        } else {
+            p.push_back({"", kBpfJeqK, a.listen, "eperm", ""});
+            p.push_back({"", kBpfJeqK, a.accept, "eperm", ""});
+            p.push_back({"", kBpfJeqK, a.accept4, "eperm", ""});
+            dst.seccomp_descriptions.push_back("eperm: MSG_FASTOPEN, listen, accept, accept4");
+        }
     }
     p.push_back({"", kBpfJmpJA, 0, "allow", ""});
 
@@ -1396,6 +1402,20 @@ bool EnvArgvGuard::check(const std::vector<std::string>& argv, const std::vector
     return out_findings.empty();
 }
 
+bool push_guard_place(const std::string& path, const std::string& nexus_dir) {
+    if (nexus_dir.empty() || !under_path_casefolded(path, nexus_dir) || path.size() <= nexus_dir.size() + 1) return false;
+    const std::string rel = path.substr(nexus_dir.size() + 1);
+    const std::size_t end = std::min(rel.find('/'), rel.size());
+    const std::string first = rel.substr(0, end);
+    if (eq_casefolded(first, "push-guard")) return true;
+    for (const char* own : {"work", "tmp", "ais", "mcp", "harness", "accounts", "vault", "broker", "nexus-config", "profile"}) {
+        if (eq_casefolded(first, own)) return false;
+    }
+    if (end == rel.size()) return false;
+    const std::string rest = rel.substr(end + 1);
+    return eq_casefolded(rest.substr(0, std::min(rest.find('/'), rest.size())), "push-guard");
+}
+
 std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
                                     const std::string& login_home, const std::vector<std::string>& extra_protected,
                                     std::vector<std::string>* dropped) {
@@ -1481,6 +1501,7 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                            under_releases_drivers(base_root + "/releases");
                 };
                 const bool allowed_nx =
+                    push_guard_place(cand, nexus_dir) ||
                     under_ro_bin_tree(nexus_dir + "/server") ||
                     under_ro_bin_tree(nexus_dir) ||
                     under_harness_account ||
@@ -1684,6 +1705,9 @@ const std::vector<std::string>& darwin_system_roots() {
         "/private/var/select",
         "/private/var/db/timezone",
         "/dev",
+        // Read and run, never written, as every root here. xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts
+        // here (com.apple.MobileAsset.MetalToolchain-*), beside Apple's other sealed images; v1 891ecba74. The rest of /private/var/run stays unlisted: only its metadata is read on the way down.
+        "/private/var/run/com.apple.security.cryptexd/mnt",
     };
     return roots;
 }
@@ -1772,6 +1796,17 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         } else if (std::find(plan.net_egress_ports.begin(), plan.net_egress_ports.end(), port) ==
                    plan.net_egress_ports.end()) {
             plan.net_egress_ports.push_back(port);
+        }
+    }
+    if (!spec.net_listen_tcp.empty() && spec.net_egress_tcp.empty() && !spec.listen_without_egress) {
+        plan.refusals.push_back({"bad_net", "net_listen_tcp requires net_egress_tcp"});
+    }
+    for (std::uint16_t port : spec.net_listen_tcp) {
+        if (port != 0 && port < 1024) {
+            plan.refusals.push_back({"bad_net", "net_listen_tcp wants 0 or a port from 1024 up"});
+        } else if (std::find(plan.net_listen_ports.begin(), plan.net_listen_ports.end(), port) ==
+                   plan.net_listen_ports.end()) {
+            plan.net_listen_ports.push_back(port);
         }
     }
 
@@ -2012,42 +2047,51 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         return cand;
     };
+    // <harness_root>/<driver>/<this seat>, and nothing below or beside it.
+    auto is_seat_home_of = [&](const std::string& cand, const std::string& harness_root) -> bool {
+        if (!under_os_path(cand, harness_root) || cand.size() <= harness_root.size() + 1) return false;
+        const std::string rel = cand.substr(harness_root.size() + 1);
+        const std::size_t slash = rel.find('/');
+        return slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
+               rel.find('/', slash + 1) == std::string::npos && eq_os_path(rel.substr(slash + 1), spec.seat_name);
+    };
+    // <root>/<driver>/<this seat>/<account>: the home of a further account of the seat's (drivers/rooms.h harness_home).
+    // A sign-in's seat is the directory beside such a home, <root>/<driver>/<ai>/.signin-<account> (signin/login_home.h).
+    const bool sign_in_seat = spec.seat_name.rfind(".signin-", 0) == 0;
+    auto is_account_home_of = [&](const std::string& cand, const std::string& accounts_root) -> bool {
+        const std::size_t slash = cand.rfind('/');
+        if (slash == std::string::npos || slash + 1 >= cand.size()) return false;
+        if (!sign_in_seat) return is_seat_home_of(cand.substr(0, slash), accounts_root);
+        const std::size_t ai = slash == 0 ? std::string::npos : cand.rfind('/', slash - 1);
+        return ai != std::string::npos && ai + 1 < slash && eq_os_path(cand.substr(slash + 1), spec.seat_name) &&
+               under_os_path(cand, accounts_root) && cand.substr(0, ai).rfind('/') == accounts_root.size();
+    };
     auto is_valid_server_harness_seat_shape = [&](const std::string& raw_cand) -> bool {
         const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
         if (spec.seat_name.empty()) return false;
-        for (const std::string& lh : login_home_forms) {
-            if (lh.empty()) continue;
-            const std::string harness = lh + "/.nexus/server/harness";
-            if (under_os_path(cand, harness) && cand.size() > harness.size() + 1) {
-                const std::string rel = cand.substr(harness.size() + 1);
-                const std::size_t slash = rel.find('/');
-                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
-                    rel.find('/', slash + 1) == std::string::npos &&
-                    eq_os_path(rel.substr(slash + 1), spec.seat_name)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return std::any_of(login_home_forms.begin(), login_home_forms.end(), [&](const std::string& lh) {
+            return !lh.empty() && (is_seat_home_of(cand, lh + "/.nexus/server/harness") ||
+                                   is_account_home_of(cand, lh + "/.nexus/server/harness-accounts"));
+        });
     };
+    // The running server's own state directory, as named and as it is on disk.
+    std::vector<std::string> state_dir_forms;
+    if (is_abs(spec.state_dir)) {
+        for (const std::string& raw : {trim_trailing_slashes(lexically_clean_posix(spec.state_dir)), real_if_exists(spec.state_dir)}) {
+            if (!raw.empty() && raw != "/") push_unique(state_dir_forms, host.os == TargetOS::macos ? fold_firmlink(raw) : raw);
+        }
+    }
     auto is_valid_harness_seat_shape = [&](const std::string& raw_cand) -> bool {
         if (spec.seat_name.empty()) return false;
         const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
         if (is_valid_server_harness_seat_shape(cand)) return true;
-        for (const std::string& lh : login_home_forms) {
-            if (lh.empty()) continue;
-            const std::string harness = lh + "/.nexus/harness";
-            if (under_os_path(cand, harness) && cand.size() > harness.size() + 1) {
-                const std::string rel = cand.substr(harness.size() + 1);
-                const std::size_t slash = rel.find('/');
-                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
-                    rel.find('/', slash + 1) == std::string::npos &&
-                    eq_os_path(rel.substr(slash + 1), spec.seat_name)) {
-                    return true;
-                }
-            }
+        for (const std::string& state : state_dir_forms) {
+            if (is_seat_home_of(raw_cand, state + "/harness") ||
+                is_account_home_of(raw_cand, state + "/harness-accounts")) return true;
         }
-        return false;
+        return std::any_of(login_home_forms.begin(), login_home_forms.end(), [&](const std::string& lh) {
+            return !lh.empty() && is_seat_home_of(cand, lh + "/.nexus/harness");
+        });
     };
     auto has_nested_secret_entry_on_disk = [&](const std::string& dir) -> bool {
 #if !defined(_WIN32)
@@ -2205,6 +2249,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     under_os_path(cand, srv + "/harness-binaries") ||
                     strict_child_os(srv + "/current/drivers") ||
                     strict_child_os(srv + "/drivers") ||
+                    push_guard_place(cand, lh + "/.nexus") ||
                     under_rel_drivers_os(srv + "/releases")) {
                     return true;
                 }
@@ -2332,7 +2377,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     if (lh.empty()) continue;
                     const std::string nx = lh + "/.nexus";
                     for (const char* ro_sub : {"/builds", "/harness-binaries", "/current", "/drivers", "/releases"}) {
-                        if (match_os_under(norm_clean, nx + ro_sub) || match_os_under(norm_real, nx + ro_sub)) {
+                        if (match_os_under(norm_clean, nx + ro_sub) || match_os_under(norm_real, nx + ro_sub) ||
+                            push_guard_place(norm_clean, nx) || push_guard_place(norm_real, nx)) {
                             plan.refusals.push_back({"grant_inside_deny",
                                                      "write grant " + real + " targets read-only binary/build root"});
                             return;
@@ -2841,13 +2887,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 }
             }
         }
+        // /dev is among the roots, and a terminal there is somebody's: the person's own windows, or one a sign-in's code is
+        // typed into, which whoever reads it first would get. A program's own is given back below (WallPolicySpec::terminal).
+        sb << "(deny file-read-data (regex #\"^/dev/(ttys|pty)[0-9a-z]+$\"))\n";
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
               "(literal \"/System/Volumes/Preboot\") (literal \"/Library\") (literal \"/opt\") "
-              "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
-        // The Metal SDK is mounted by cryptexd. Its parent directories only need path metadata.
-        sb << "(allow file-read-metadata (literal \"/private/var/run\") "
-              "(literal \"/private/var/run/com.apple.security.cryptexd\"))\n"
-           << "(allow file-read* (subpath \"/private/var/run/com.apple.security.cryptexd/mnt\"))\n";
+              "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\") "
+              "(literal \"/private/var/run\") (literal \"/private/var/run/com.apple.security.cryptexd\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
             if (sbpl_path_ok(opt, "darwin opt root")) {
                 sb << "(allow file-read* process-exec* (subpath \"" << opt << "\"))\n"
@@ -2938,6 +2984,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             for (std::uint16_t port : plan.net_egress_ports) {
                 sb << "(allow network-outbound (remote tcp \"*:" << port << "\"))\n";
             }
+        }
+        if (!spec.terminal.empty()) {
+            const std::string digits = spec.terminal.rfind("/dev/ttys", 0) == 0 ? spec.terminal.substr(9) : std::string();
+            if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) {
+                plan.refusals.push_back({"bad_terminal", "terminal is not a /dev/ttysN path"});
+            } else {
+                sb << "(allow file-ioctl file-read* file-write-data (literal \"/dev/tty\") (literal \"" << spec.terminal
+                   << "\"))\n";
+            }
+        }
+        for (std::uint16_t port : plan.net_listen_ports) {
+            const std::string at = "\"localhost:" + (port == 0 ? std::string("*") : std::to_string(port)) + "\"";
+            sb << "(allow network-bind network-inbound (local tcp " << at << "))\n";
+            if (port == 0) sb << "(allow network-outbound (remote tcp " << at << "))\n";
         }
         // Seatbelt is last-match-wins:
         // 1) Emit implicit ~/.nexus/server denies first.
@@ -3183,6 +3243,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     plan.linux_plan.connect_ports.push_back(ep);
                 }
             }
+            plan.linux_plan.bind_ports = plan.net_listen_ports;
+            if (std::find(plan.net_listen_ports.begin(), plan.net_listen_ports.end(), 0) != plan.net_listen_ports.end()) {
+                if (host.ephemeral_low == 0 || host.ephemeral_high < host.ephemeral_low) {
+                    plan.refusals.push_back({"net_unenforceable",
+                                             "net_listen_tcp 0 needs the system's ephemeral port range "
+                                             "(/proc/sys/net/ipv4/ip_local_port_range), which could not be read"});
+                }
+                std::vector<std::uint16_t>& to = plan.linux_plan.connect_ports;
+                const std::vector<std::uint16_t> named = to;
+                for (int p = host.ephemeral_low; p != 0 && p <= host.ephemeral_high; ++p) {
+                    const auto port = static_cast<std::uint16_t>(p);
+                    if (std::find(named.begin(), named.end(), port) == named.end()) to.push_back(port);
+                }
+            }
         } else if (abi >= 4 && plan.no_ssh) {
             plan.linux_plan.handled_net = kNetConnectTCP;
             plan.linux_plan.connect_ports.reserve(65534);
@@ -3238,7 +3312,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         plan.linux_plan.keep_fds = std::move(preserve_fds);
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
-                      !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
+                      !plan.net_egress_ports.empty(), !plan.net_listen_ports.empty(), plan.no_ssh, plan.linux_plan);
     }
 
     // 12. Format WALL audit summary line.
@@ -3263,6 +3337,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             line += " egress=tcp:";
             for (std::size_t i = 0; i < plan.net_egress_ports.size(); ++i) {
                 line += (i ? "," : "") + std::to_string(plan.net_egress_ports[i]);
+            }
+        }
+        if (!plan.net_listen_ports.empty()) {
+            line += " listen=tcp:";
+            for (std::size_t i = 0; i < plan.net_listen_ports.size(); ++i) {
+                line += (i ? "," : "") +
+                        (plan.net_listen_ports[i] == 0 ? std::string("ephemeral") : std::to_string(plan.net_listen_ports[i]));
             }
         }
         if (plan.no_ssh) line += " ssh=denied";

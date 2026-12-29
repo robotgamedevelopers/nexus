@@ -13,6 +13,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -40,6 +41,7 @@ namespace {
 constexpr unsigned long kLandlockCreateVersion = 1u << 0;
 constexpr unsigned long kRulePathBeneath = 1;
 constexpr unsigned long kRuleNetPort = 2;
+constexpr std::uint64_t kNetBindTCP = 1ull << 0;
 constexpr std::uint64_t kNetConnectTCP = 1ull << 1;
 constexpr int kLinuxOPath =
 #ifdef O_PATH
@@ -84,6 +86,21 @@ std::string detect_resolver_dir() {
         }
     }
     return dir;
+}
+
+// The ports a bind to port 0 is given one of: two numbers on one line. Left at 0, 0 when it does not read as that.
+void read_ephemeral_range(HostCapabilities& hc) {
+    const int fd = ::open("/proc/sys/net/ipv4/ip_local_port_range", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    char buf[64];
+    const ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+    ::close(fd);
+    if (n <= 0) return;
+    buf[n] = '\0';
+    unsigned low = 0, high = 0;
+    if (std::sscanf(buf, "%u %u", &low, &high) != 2 || low == 0 || high < low || high > 65535) return;
+    hc.ephemeral_low = static_cast<std::uint16_t>(low);
+    hc.ephemeral_high = static_cast<std::uint16_t>(high);
 }
 
 std::uint64_t file_mask_for_abi(int abi) {
@@ -164,6 +181,7 @@ HostCapabilities probe_host_os() {
     hc.landlock_available = hc.landlock_abi >= 1;
     hc.seccomp_available = probe_seccomp();
     hc.resolver_dir = detect_resolver_dir();
+    read_ephemeral_range(hc);
     hc.note = "Landlock ABI " + std::to_string(hc.landlock_abi) +
               (hc.seccomp_available ? "; seccomp available" : "; no seccomp");
     return hc;
@@ -282,6 +300,15 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
             close_pinned();
             ::close(static_cast<int>(ruleset_fd));
             write_err(err_fd, "landlock_add_rule net port failed\n");
+            return false;
+        }
+    }
+    for (std::uint16_t port : lp.bind_ports) {
+        NetPortAttr np{kNetBindTCP, static_cast<std::uint64_t>(port)};
+        if (::syscall(SYS_landlock_add_rule, ruleset_fd, kRuleNetPort, &np, 0) != 0) {
+            close_pinned();
+            ::close(static_cast<int>(ruleset_fd));
+            write_err(err_fd, "landlock_add_rule bind port failed\n");
             return false;
         }
     }

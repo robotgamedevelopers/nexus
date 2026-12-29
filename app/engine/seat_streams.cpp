@@ -258,7 +258,10 @@ SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i)
     } else {
         bool answer_later = false;
         const std::string answer = host.dispatch(s, std::string_view(s.rx).substr(start, len), answer_later);
-        if (answer_later) ++s.open_calls;  // its answer's room is held until it comes
+        if (answer_later) {  // the request, and its answer's room, are held until it comes
+            ++s.open_calls;
+            s.open_bytes += len;
+        }
         queue_answer(host, s, answer);
     }
     compact_rx(s);
@@ -291,11 +294,15 @@ bool SeatStreams::closable(std::size_t i) const {
     return s.eof && s.pending_tx() == 0u && !s.lines_ready() && s.open_calls == 0u;
 }
 
-void SeatStreams::answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload, bool closes_call) {
+void SeatStreams::answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload, bool closes_call,
+                         std::size_t request_bytes) {
     SeatStream* s = find(id);
     if (s == nullptr) return;
     const Counted before = counted(*s);
-    if (closes_call && s->open_calls > 0u) --s->open_calls;  // its held room is given back to its answer
+    if (closes_call && s->open_calls > 0u) {  // what it held is given back, to its answer
+        --s->open_calls;
+        s->open_bytes -= std::min(s->open_bytes, request_bytes);
+    }
     if (s->err == SeatStream::Closed::no) {
         queue_answer(host, *s, payload);
     }

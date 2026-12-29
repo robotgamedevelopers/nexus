@@ -68,11 +68,25 @@ int main() {
     refuses(r, tab(H::Codex, "gone"), "no longer one of ivy's accounts", __LINE__);
     refuses(r, tab(H::Codex, "moon"), "whose provider is claude, but the session's driver is codex's", __LINE__);
 
-    // The login in ivy's Codex home is sub's: a tab on spare would work, and be billed, as sub.
-    refuses(r, tab(H::Codex, "spare"), "ivy's codex login is the account sub's", __LINE__);
+    // Each account has a home of its own: ivy's first Codex home is sub's, and spare's is beside it, not in it.
+    starts(r, tab(H::Codex, "spare"), __LINE__);
+    const auto home = [&](const engine::LaunchRoster& of, H h, const char* account) {
+        return engine::home_of_account("/s", of, h, "ivy", account);
+    };
+    CHECK(home(r, H::Codex, "sub") == "/s/harness/codex/ivy");
+    CHECK(home(r, H::Codex, "spare") == "/s/harness-accounts/codex/ivy/spare");
+    CHECK(home(r, H::Grok, "any") == "/s/harness-accounts/grok/ivy/any");  // nobody's first home is not taken for one
+    CHECK(home(r, H::Claude, "moon") == "/s/harness/claude/ivy" && home(r, H::Claude, "sun") == home(r, H::Claude, "moon"));
+    CHECK(home(r, H::Codex, "../x").empty() && home(r, H::Codex, "a/b").empty());
     // Claude is given its account's own token at each start.
     starts(r, tab(H::Claude, "moon"), __LINE__);
     starts(r, tab(H::Claude, "sun"), __LINE__);
+    auto unconfirmed = r;
+    const auto key = engine::home_key(H::Codex, "ivy");
+    unconfirmed.home_account.erase(key);
+    unconfirmed.unconfirmed_homes.insert(key);
+    refuses(unconfirmed, tab(H::Codex, "spare"), "whose account could not be confirmed", __LINE__);
+    starts(unconfirmed, tab(H::Claude, "moon"), __LINE__);
     CHECK(engine::login_in_home(H::Grok) && engine::login_in_home(H::Antigravity) && engine::login_in_home(H::Muse));
     CHECK(!engine::login_in_home(H::Claude) && !engine::login_in_home(H::Mock));
 
@@ -84,10 +98,17 @@ int main() {
     refuses(no_program, tab(H::Codex, "sub"), "names no program for it", __LINE__);
     no_program.programs.clear();  // no drivers file at all: the tab has the program it was made with
     starts(no_program, tab(H::Codex, "sub"), __LINE__);
-    refuses(no_program, tab(H::Codex, "spare"), "ivy's codex login is the account sub's", __LINE__);
+    starts(no_program, tab(H::Codex, "spare"), __LINE__);
     auto stranger = tab(H::Codex, "");
     stranger.ai_name = "nobody";
     starts(r, stranger, __LINE__);  // not the roster's to judge
+    // A roster with something set aside: who is not in it is not known, and nothing is started on what was.
+    auto incomplete = r;
+    incomplete.incomplete = true;
+    refuses(incomplete, stranger, "what ais.json says of nobody cannot be used", __LINE__);
+    refuses(incomplete, tab(H::Codex, "sub", "no-more"), "instance no-more, which ais.json does not name", __LINE__);
+    starts(incomplete, tab(H::Codex, "sub", "barn"), __LINE__);
+    starts(incomplete, tab(H::Codex, "sub"), __LINE__);
     starts(r, tab(H::Mock, ""), __LINE__);
 
     std::printf("app_engine_tab_start_unit_test: %d checks, %d failed\n", g_checks, g_fails);

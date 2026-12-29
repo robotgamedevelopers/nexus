@@ -2,6 +2,8 @@
 #include "app/engine/broker_walled_run.h"
 
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <string>
@@ -10,7 +12,32 @@
 
 #include "app/broker/confined_io.h"
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace nexus::app::engine {
+
+namespace {
+
+// A regular file of this login's that no one else may read, never a link. What is not there is the read's to say.
+bool login_alone_reads(const std::string& path, std::string& why) {
+#if !defined(_WIN32)
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0) return true;
+    if (S_ISREG(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & 0077) == 0) return true;
+    why = "it is not a file that this login alone may read (mode 0600)";
+    return false;
+#else
+    (void)path;
+    (void)why;
+    return true;
+#endif
+}
+
+}  // namespace
 
 WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncConnectionTag conn,
                                     const broker::BrokerRunPlan& plan) {
@@ -26,6 +53,12 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
     if (req.argv.empty()) req.argv.push_back(plan.spec.program);
     else req.argv[0] = plan.spec.program;
     req.server_env = plan.spec.env;
+    if (plan.as_admin) {
+        // The runner checks the admin mark itself, on the seat of this connection.
+        req.mode = WalledRunMode::AdminUnwalled;
+        req.working_directory = plan.spec.cwd;
+        req.output_cap_override = OutputCapSpec{1024 * 1024, 0, false, false};  // v1's storeExecOutput, here for each stream
+    }
     req.broker_grant.read_dirs = plan.grant_read_dirs;
     req.broker_grant.net_tcp = plan.grant_net_tcp;
     if (plan.copy_in_scratch && plan.action == "copy_to") {
@@ -55,17 +88,26 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
         // directory with no link followed, and given to ssh only as the run's key file
         // (WalledRunRequest::broker_key_secret). Its name is the connection's caller's (plan_ssh); nothing in the
         // call's arguments names it.
-        req.broker_key_secret = [root = plan.login_key_root, rel = plan.login_key_name](vault::SecretBytes& out) {
+        req.broker_key_secret = [root = plan.login_key_root, rel = plan.login_key_name,
+                                 second = plan.login_key_else_root](vault::SecretBytes& out) {
             std::string bytes;
             bool too_large = false;
             std::string why;
-            const bool ok = broker::confined_read_bytes(root, rel, std::numeric_limits<std::uint64_t>::max(), bytes,
-                                                        too_large, why);
+            std::string at = root;
+            std::error_code there;
+            if (!second.empty() &&
+                std::filesystem::symlink_status(std::filesystem::path(root) / rel, there).type() == std::filesystem::file_type::not_found) {
+                at = second;
+            }
+            // The admin's own lies among the login's other keys: only one the login alone may read is taken for it.
+            const bool own = at == root || login_alone_reads(at + "/" + rel, why);
+            const bool ok = own && broker::confined_read_bytes(at, rel, std::numeric_limits<std::uint64_t>::max(), bytes,
+                                                               too_large, why);
             if (ok) out.assign_utf8(bytes);
             if (!bytes.empty()) vault::wipe_memory(bytes.data(), bytes.size());
             if (ok) return core::platform::Status{};
             return core::platform::Status{core::platform::Code::invalid, 0,
-                                          "SSH REFUSED: this AI's login key (" + rel + ") could not be read: " + why};
+                                          "SSH REFUSED: this AI's login key (" + at + "/" + rel + ") could not be read: " + why};
         };
     }
     req.timeout_ms = plan.timeout_ms;
@@ -104,18 +146,25 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         return false;
     }
     WalledRunRequest req = broker_run_request(caller, conn, plan);
+    const auto from_vault = [&](const std::string& vault_name, vault::SecretBytes& value) {
+        std::string lookup_why;
+        if (secrets && secrets(vault_name, value, lookup_why) && !value.empty()) return true;
+        value.clear();
+        why = "the secret " + vault_name + " for " + plan.tool + " is not in the server's vault" +
+              (lookup_why.empty() ? std::string() : (": " + lookup_why));
+        if (plan.tool == "nexus_github") {
+            why += ". A GitHub token must be in the server's vault under that name (" + vault_name +
+                   "), or the admin names another secret in nexus-config/credentials.json: a login under \"logins\" with its "
+                   "\"secret\", and that login as \"github\" under \"default\"";
+        }
+        return false;
+    };
     // Read here, on the loop: the vault is the loop's alone, and a missing secret is this call's answer. The run's start
     // takes them (WalledRunRequest::fetch_secrets); a run that never starts wipes them with its request.
     auto held = std::make_shared<std::vector<std::pair<std::string, vault::SecretBytes>>>();
     for (const auto& [env_name, vault_name] : plan.secret_env) {
         vault::SecretBytes value;
-        std::string lookup_why;
-        if (!secrets || !secrets(vault_name, value, lookup_why) || value.empty()) {
-            value.clear();
-            why = "the secret " + vault_name + " for " + plan.tool + " is not in the server's vault" +
-                  (lookup_why.empty() ? std::string() : (": " + lookup_why));
-            return false;
-        }
+        if (!from_vault(vault_name, value)) return false;
         req.secret_names.push_back(env_name);
         held->emplace_back(env_name, std::move(value));
     }
@@ -126,6 +175,26 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
             return core::platform::Status{};
         };
     }
+    for (const auto& f : plan.secret_files) {
+        WalledRunRequest::BrokerSecretFile out{f.file, f.name, f.before, f.after, {}};
+        if (!f.vault_name.empty()) {
+            if (!from_vault(f.vault_name, out.value)) return false;
+            // As every value handed over: one the redactor could not hide is not given out.
+            if (out.value.size() < vault::RedactorConfig{}.min_secret_len) {
+                why = "the secret " + f.vault_name + " for " + plan.tool + " is too short to be one";
+                return false;
+            }
+            // It stands between quotes there.
+            for (const char c : out.value.view_utf8()) {
+                if (c <= ' ' || c > '~' || c == '"' || c == '\\') {
+                    why = "the secret " + f.vault_name + " for " + plan.tool + " is not a token: it has a space, a quote or "
+                          "another character no token has";
+                    return false;
+                }
+            }
+        }
+        req.broker_secret_files.push_back(std::move(out));
+    }
     const core::platform::Status st = runner.submit(
         std::move(req), [done = std::move(done)](WalledRunResult r) { done(broker_output_from(r)); });
     if (!st.ok()) {
@@ -133,6 +202,76 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         return false;
     }
     return true;
+}
+
+namespace {
+
+// libpq's and pgx's password file (PGPASSFILE), for one run of nova-config: 0600, in a directory only the server reaches,
+// gone when this is. nova-config takes it when NOVA_PG_PASSWORD is not set; the environment of a program is every other
+// program's of this login to read on macOS.
+class PasswordFile {
+public:
+    ~PasswordFile() { remove(); }
+    void remove() {
+        std::error_code ec;
+        if (!path_.empty()) std::filesystem::remove(path_, ec);
+        path_.clear();
+    }
+    const std::string& path() const { return path_; }
+    bool make(const std::string& dir, std::string_view password, std::string& why) {
+        if (dir.empty()) {
+            why = "there is no private place for its password";
+            return false;
+        }
+#if !defined(_WIN32)
+        struct stat st {};
+        (void)::mkdir(dir.c_str(), 0700);
+        if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077) != 0) {
+            why = "the place for its password is not the server's alone";
+            return false;
+        }
+        std::string made = dir + "/pg-XXXXXX";
+        const int fd = ::mkostemp(made.data(), O_CLOEXEC);  // 0600
+        if (fd < 0) {
+            why = "its password file could not be made";
+            return false;
+        }
+        path_ = made;
+        core::platform::Handle h(fd);
+        std::string text;
+        text.reserve(2 * password.size() + 16);  // it never grows, so no part of it is left behind in freed memory
+        text = "*:*:*:*:";
+        for (const char c : password) {
+            if (c == ':' || c == '\\') text.push_back('\\');
+            text.push_back(c);
+        }
+        text.push_back('\n');
+        const bool ok = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+        vault::wipe_memory(text.data(), text.size());
+        if (!ok) why = "its password file could not be written";
+        return ok;
+#else
+        (void)password;
+        why = "a password file is not made on this platform";
+        return false;
+#endif
+    }
+
+private:
+    std::string path_;
+};
+
+}  // namespace
+
+broker::CommandOutput run_registry_read(broker::ProcessRunner& runner, broker::CommandSpec spec, int seconds,
+                                        const vault::SecretBytes* password, const std::string& private_dir) {
+    PasswordFile file;
+    if (password != nullptr && !password->empty()) {
+        broker::CommandOutput out;
+        if (!file.make(private_dir, password->view_utf8(), out.spawn_error)) return out;
+        spec.env.push_back("PGPASSFILE=" + file.path());
+    }
+    return runner.run(spec, seconds, {});
 }
 
 bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
@@ -174,8 +313,19 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
             std::lock_guard<std::mutex> lock(*with.key_types_mu);
             want_types = with.key_types->empty();
         }
+        PasswordFile password;
+        if (with.password && !with.password->empty()) {
+            std::string said;
+            if (!password.make(with.private_dir, with.password->view_utf8(), said)) {
+                slot->host = host;
+                slot->why = "The fleet's registry could not be read: " + said;
+                return "ok";
+            }
+            spec->env.push_back("PGPASSFILE=" + password.path());
+        }
         *slot = broker::read_fleet_for(host, *spec, registry_seconds, *with.registry_runner, with.probe, source, dest,
-                                       want_types);
+                                       want_types, with.password ? with.password->view_utf8() : std::string_view(),
+                                       [&password] { password.remove(); });
         for (std::string& kv : spec->env) vault::wipe_memory(kv.data(), kv.size());
         if (want_types && !slot->key_types.empty()) {
             std::lock_guard<std::mutex> lock(*with.key_types_mu);

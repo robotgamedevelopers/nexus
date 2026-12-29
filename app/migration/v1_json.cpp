@@ -164,6 +164,9 @@ public:
         return Status::Ok();
     }
 
+    // Where it stopped.
+    std::size_t at() const { return pos_; }
+
 private:
     void skip_ws() noexcept {
         while (pos_ < s_.size()) {
@@ -518,7 +521,9 @@ bool under_or_equal_dir(std::string_view p, std::string_view root) noexcept {
 
 Status parse_json(std::string_view text, JsonValue& out, bool reject_duplicate_keys) {
     JsonParser p(text, reject_duplicate_keys);
-    return p.parse(out);
+    Status st = p.parse(out);
+    if (!st.ok() && st.message.find("at offset ") == std::string::npos) st.message += " at offset " + std::to_string(p.at());
+    return st;
 }
 
 std::string encode_json_canonical(const JsonValue& v) {
@@ -1017,7 +1022,8 @@ Status parse_v1_sprint_bundle_json(std::string_view text, V1SprintState& out) {
 std::string designated_login_seed_recipient(
     std::string_view account,
     const std::vector<std::string>& ai_names,
-    const std::vector<std::string>& primary_accounts) {
+    const std::vector<std::string>& primary_accounts,
+    const std::vector<std::vector<std::string>>& linked_accounts) {
     if (account.empty()) return {};
     auto lower_ascii = [](std::string_view s) {
         std::string out(s);
@@ -1035,6 +1041,10 @@ std::string designated_login_seed_recipient(
         if (lower_ascii(ai_names[j]) == acc_low) {
             return ai_names[j];
         }
+    }
+    for (std::size_t j = 0; winner.empty() && j < std::min(ai_names.size(), linked_accounts.size()); ++j) {
+        const auto& own = linked_accounts[j];
+        if (std::find(own.begin(), own.end(), account) != own.end()) winner = ai_names[j];
     }
     return winner;
 }
