@@ -80,9 +80,12 @@ public:
     std::map<std::int64_t, std::shared_ptr<Process>> all;
     bool ends_when_asked = false;   // the server ends: nobody plays "ended" for it
     int threads = 0;
+    const std::thread::id loop = std::this_thread::get_id();
     std::function<std::uint64_t()> now_ms;
 
     drv::Status spawn(const drv::HarnessLaunchSpec& spec, const std::vector<int>&, std::unique_ptr<drv::ProcessHandle>& out) override {
+        // A look at what an account has used (vendor_usage.h) asks from a thread of its own: it is no driver.
+        if (std::this_thread::get_id() != loop) return drv::Status::refused("no look here");
         auto p = std::make_shared<Process>();
         p->pid = 1'000'000'000 + static_cast<std::int64_t>(all.size());
         const auto home = spec.env.find("HOME");
