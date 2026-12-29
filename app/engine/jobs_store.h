@@ -4,6 +4,11 @@
 #include "app/jobs/jobs.h"
 #include "app/store/store.h"
 
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
 namespace nexus::app::engine {
 
 // Five thin A2 Store-backed persistence adapters for Layer A6 (app/jobs).
@@ -55,6 +60,10 @@ private:
     store::Store& store_;
 };
 
+// The lines that name the nexus_ssh jobs that ended and no summary has told yet, by AI (job_sweeps.h Untold).
+[[nodiscard]] std::map<std::string, std::vector<std::string>> load_ended_ssh_jobs(store::Store& store);
+core::platform::Status save_ended_ssh_jobs(store::Store& store, const std::string& ai, const std::vector<std::string>& lines);
+
 // nexus_own on the server's stored ledger, which the importer fills with what the AIs had declared in v1. On the engine's
 // loop, as every broker call. A sprint claim (OwnedEntry::origin) is listed, and only the sprint takes it back.
 class StoredOwnedWork final : public broker::OwnedWorkHost {
@@ -62,12 +71,22 @@ public:
     StoredOwnedWork(jobs::OwnedLedger& ledger, jobs::Clock& clock) noexcept : ledger_(ledger), clock_(clock) {}
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until, const std::string& how_to_stop,
                  std::string& out_id, std::string& why, std::uint64_t session) override;
+    bool declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
+                         const std::string& host, const std::string& job, std::string& out_id, std::string& why,
+                         std::uint64_t session) override;
     bool release(const std::string& ai_name, const std::string& id, std::string& why) override;
     std::vector<broker::OwnedWorkItem> list(const std::string& ai_name) override;
+
+    // What the AI's next turn asks of each declaration past its until time, a sentence each (v1 src/sync/hub.cpp:6259-6266),
+    // until `asked` says a turn was given them (of `lines`, those that are such sentences): once each while the server runs, as in v1. A turn that is refused gets
+    // them again.
+    [[nodiscard]] std::vector<std::string> due(const std::string& ai_name) const;
+    void asked(const std::string& ai_name, const std::vector<std::string>& lines);
 
 private:
     jobs::OwnedLedger& ledger_;
     jobs::Clock& clock_;
+    std::set<std::string> asked_;  // by AI and line
 };
 
 class A2ReserveStore final : public jobs::ReserveStore {

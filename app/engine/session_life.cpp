@@ -123,7 +123,7 @@ drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
                 return drivers::Status::failed(cleared.message);
             }
         }
-        release_declarations(ai);
+        drop_declarations(ai);
         if (const auto made = make_session_like(ai, sid); !made.is_ok()) return drivers::Status::failed(made.message());
     }
     const std::uint64_t next = heir();
@@ -155,18 +155,6 @@ bool UnifiedServerEngine::waits_on_own_work(const drivers::SessionSnapshot& snap
         if (snap.declared_before == 0 || own.number() >= snap.declared_before) return true;
     }
     return bus_->waits_on_own_wake(ai, here);
-}
-
-void UnifiedServerEngine::release_declarations(const std::string& ai) {
-    const std::string low = bus::ascii_lower(ai);
-    std::vector<std::pair<std::string, std::string>> held;
-    for (const jobs::OwnedEntry& own : owned_ledger_->entries()) {
-        if (own.origin.empty() && bus::ascii_lower(own.owner) == low) held.emplace_back(own.owner, own.id);
-    }
-    for (const auto& [owner, id] : held) {
-        if (const auto gone = owned_ledger_->release(owner, id); !gone.ok())
-            std::fprintf(stderr, "nexus engine: the stop of %s did not release %s: %s\n", owner.c_str(), id.c_str(), gone.what.c_str());
-    }
 }
 
 drivers::Status UnifiedServerEngine::finish_close(const std::string& sid, std::uint64_t id) {

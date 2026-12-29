@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/ledger_view.h"
 #include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
@@ -621,13 +622,19 @@ static std::uint64_t session_number(const CallerContext& caller) {
 
 bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
                               const std::string& how_to_stop, std::string& out_id, std::string& why,
-                              std::uint64_t session) {
+                              std::uint64_t session, const std::pair<std::string, std::string>* ssh_job) {
     out_id.clear();
     why.clear();
     if (ai_name.empty()) { why = "empty caller ai"; return false; }
-    if (what.empty() || what.size() > 200) { why = "what must be 1 to 200 bytes"; return false; }
-    if (!valid_until(until)) { why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ"; return false; }
-    if (how_to_stop.size() > 400 || has_ctrl_or_nul(how_to_stop)) {  // v1 src/sync/hub.cpp:6383
+    const auto one_line = [](const std::string& s, std::size_t bytes) {  // v1 src/sync/ledger.cpp oneLine
+        return s.size() <= bytes && !has_ctrl_or_nul(s) && s.find_first_not_of(' ') != std::string::npos;
+    };
+    if (!one_line(what, 200)) { why = "Say what you own in what: one line of at most 200 bytes."; return false; }  // v1 hub.cpp:6379
+    if (!valid_until(until)) {
+        why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+        return false;
+    }
+    if (!how_to_stop.empty() && !one_line(how_to_stop, 400)) {  // v1 src/sync/hub.cpp:6383
         why = "Give how_to_stop as one line of at most 400 bytes.";
         return false;
     }
@@ -653,7 +660,9 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         return false;
     }
     if (host_ != nullptr) {
-        if (!host_->declare(ai_name, what, until, how_to_stop, out_id, why, session)) return false;
+        if (!(ssh_job != nullptr
+                  ? host_->declare_ssh_job(ai_name, what, how_to_stop, ssh_job->first, ssh_job->second, out_id, why, session)
+                  : host_->declare(ai_name, what, until, how_to_stop, out_id, why, session))) return false;
     } else {
         std::lock_guard<std::mutex> lock(mu_);
         out_id = "own-" + std::to_string(++next_id_);
@@ -704,6 +713,12 @@ bool OwnedWorkLedger::take_ssh_job_own_id(const std::string& ai_name, const std:
     return true;
 }
 
+std::vector<std::string> owned_lines(const std::vector<OwnedWorkItem>& items) {
+    std::vector<std::string> out;
+    for (const OwnedWorkItem& i : items) out.push_back(owned_line(i.id, i.what, i.declared, i.until, i.past_until, i.how_to_stop));
+    return out;
+}
+
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger) {
     static const std::set<std::string_view> allowed = {"action", "id", "what", "until", "how_to_stop"};
     static const std::set<std::string_view> spoof = {"ai", "owner", "as"};
@@ -717,22 +732,34 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
         args.get_string("until", until);
         args.get_string("how_to_stop", how);
         if (!ledger.declare(caller.ai_name, what, until, how, id, why, session_number(caller))) {
-            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, "REFUSED: " + why);
+            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, why);
         }
-        return make_ok(action, id, "own.declare", caller.access_domain(), {}, "Declared " + id + ": " + what);
+        std::string at;  // the time it ends, as the ledger keeps it
+        for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
+            if (item.id == id) at = item.until;
+        }
+        // v1 src/sync/hub.cpp:6410-6412.
+        return make_ok(action, id, "own.declare", caller.access_domain(), {},
+                       "Declared " + id + ": " + what + ". It stays on your ledger, across restarts, until you release it "
+                       "(nexus_own release " + id + ")" +
+                           (at.empty() ? std::string() : "; at " + at + " your next turn asks you about it") + ".");
     }
     if (action == "release") {
         std::string id;
         args.get_string("id", id);
+        std::string what;
+        for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
+            if (item.id == id) what = item.what;
+        }
         if (!ledger.release(caller.ai_name, id, why)) return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
-        return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id);
+        return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id + ": " + what + ".");
     }
     if (action == "list") {
         const auto items = ledger.list(caller.ai_name);
         std::string txt = "In flight for " + caller.ai_name + (items.empty() ? ": (none)" : ":\n");
         for (const auto& it : items) {
             txt += "- " + it.id + ": " + it.what;
-            if (!it.until.empty()) txt += " (until " + it.until + ")";
+            if (!it.until.empty()) txt += " (until " + it.until + (it.past_until ? ", past)" : ")");
             if (!it.how_to_stop.empty()) txt += " [stop: " + it.how_to_stop + "]";
             txt += "\n";
         }
@@ -1206,8 +1233,23 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     const std::string& action = plan.action;
     const std::string& host = plan.target;
     if (action == "login") return finish_ssh_login(plan, out);
+    // v1 _record_ssh_ledger: a run the machine may still be running is on the caller's ledger until a wait finds it ended.
+    const auto declare_job = [&] {
+        std::string own_id, own_err;
+        const std::pair<std::string, std::string> at{host, plan.ssh_job};
+        if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
+                           "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err,
+                           session_number(caller), &at)) {
+            ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
+        }
+    };
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, plan.capability, host, action, plan.domain, plan.key_names};
+        std::string text = "SSH ERROR: " + out.spawn_error;
+        if (out.interrupted && (action == "run" || action == "wait")) {
+            text += "\n(remote nexus_ssh job " + plan.ssh_job + " on " + host + " continues running in the background)";
+            if (action == "run") declare_job();
+        }
+        return BrokerInfraResult{false, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
     }
     if (action == "copy_from" && !out.timed_out && out.exit_code == 0 && plan.stage && !plan.copy_in_scratch) {
         std::string commit_err;
@@ -1230,18 +1272,11 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     }
     std::string body = joined_output(out);
     if (action == "run" || action == "wait") {
-        // v1 job_reply, and v1 _record_ssh_ledger: a run the machine may still be running is declared in the caller's
-        // ledger until a wait finds it ended.
         const ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
         if (action == "run" && r.said == "running") {
-            std::string own_id, own_err;
-            if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err,
-                               session_number(caller))) {
-                ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
-            }
+            declare_job();
         } else if (action == "wait" && r.completed) {
             std::string own_id, rel_err;
             if (!ledger.take_ssh_job_own_id(caller.ai_name, host, plan.ssh_job, own_id)) {

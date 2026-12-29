@@ -577,7 +577,7 @@ public:
     std::uint64_t next_id() const noexcept { return next_id_; }
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
-                                const std::string& command_preview, OwnedEntry& out);
+                                const std::string& command_preview, OwnedEntry& out, std::uint64_t session = 0);
     Status note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id);
     std::string format_summary_section(const std::string& owner) const;
     // Tests only: every declare and release is refused with these words (empty: none is), as a ledger whose
@@ -585,6 +585,9 @@ public:
     void refuse_writes_for_test(std::string why) { refuse_writes_for_test_ = std::move(why); }
 
 private:
+    Status declare_entry(const std::string& owner, const std::string& what, const std::string& until_spec,
+                         const std::string& how_to_stop, const std::string& origin, const std::string& host,
+                         const std::string& job_id, std::uint64_t session, OwnedEntry& out);
     std::string refuse_writes_for_test_;
     Clock& clock_;
     AuditLog& audit_;

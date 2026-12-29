@@ -32,8 +32,10 @@ struct OwnedWorkItem {
     std::string id;
     std::string ai_name;
     std::string what;
-    std::string until;
+    std::string until;       // a UTC time from a host that keeps the clock; else as it was given
     std::string how_to_stop;
+    std::string declared{};  // a UTC time, from such a host
+    bool past_until = false;
 };
 
 // The vault secret that holds `ai`'s GitHub token, as v1.0.80's nexus-config/credentials.json names it (docs/policy.md): the
@@ -52,6 +54,10 @@ public:
     virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                          const std::string& how_to_stop, std::string& out_id, std::string& why,
                          std::uint64_t session) = 0;
+    // The same for a nexus_ssh job: `what` and `how_to_stop` are its words, `host` and `job` what the sweep asks by.
+    virtual bool declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
+                                 const std::string& host, const std::string& job, std::string& out_id,
+                                 std::string& why, std::uint64_t session) = 0;
     virtual bool release(const std::string& ai_name, const std::string& id, std::string& why) = 0;
     virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) = 0;
 };
@@ -60,8 +66,10 @@ public:
 class OwnedWorkLedger {
 public:
     void set_host(OwnedWorkHost* host) { host_ = host; }
+    // `job`: the machine and the id of the nexus_ssh job this is, null for what the AI declares itself.
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                 const std::string& how_to_stop, std::string& out_id, std::string& why, std::uint64_t session = 0);
+                 const std::string& how_to_stop, std::string& out_id, std::string& why,
+                 std::uint64_t session = 0, const std::pair<std::string, std::string>* job = nullptr);
     bool release(const std::string& ai_name, const std::string& id, std::string& why);
     std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
 
@@ -91,6 +99,9 @@ struct BrokerInfraResult {
     std::string audit_reason = {};
     bool audit_refused = false;     // answered as text, no tool error, yet a refusal to whoever reads the audit
 };
+
+// Each item as nexus_own list and the return summary say it (ledger_view.h owned_line).
+std::vector<std::string> owned_lines(const std::vector<OwnedWorkItem>& items);
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
 

@@ -94,7 +94,7 @@ public:
     }
     std::string tool_call(const std::string& task, const std::string& title) override {
         if (!workers_.live.count(task)) return "worker is not running: " + task;
-        batch::GrokWorkerSession session(rig_.home, std::nullopt, {}, {}, {});
+        batch::GrokWorkerSession session(rig_.home, std::nullopt, {}, {}, {}, {});
         std::vector<std::string> lines;
         const auto event = session.feed(
             R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","title":)" +
@@ -147,7 +147,7 @@ public:
                                   std::string& params_json) override {
         std::optional<batch::McpCommand> mcp;
         if (auto why = parse_command(mcp_json, mcp); !why.empty()) return why;
-        batch::GrokWorkerSession worker(cwd, std::move(mcp), {}, {}, {});
+        batch::GrokWorkerSession worker(cwd, std::move(mcp), {}, {}, {}, {});
         worker.begin();
         std::vector<std::string> lines;
         worker.feed(R"({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}})", lines);

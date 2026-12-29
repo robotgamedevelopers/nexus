@@ -74,9 +74,11 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room);
 // What start_driver writes before a session's harness starts, from the session's config: Grok's profiles or
 // Antigravity's room, in its account home (nothing for the other harnesses, or with no account home; Muse's room is
 // write_muse_room's). `standing_instructions` is the AI's standing instructions for the Antigravity worker
-// (AntigravityStartRoom), empty until row 1.16 part 2 gives them.
+// (AntigravityStartRoom), empty until row 1.16 part 2 gives them. `grok_efforts`: the levels Grok's account offers its
+// model (grok_efforts below), each a worker type; with none known the typed workers already written stay, as in v1.
 Status write_start_room(Harness harness, std::string_view account_home, std::string_view project_dir,
-                        bool project_tools, std::string_view standing_instructions, std::string_view tab_room = {});
+                        bool project_tools, std::string_view standing_instructions, std::string_view tab_room = {},
+                        const std::optional<std::vector<std::string>>& grok_efforts = std::nullopt);
 
 // The home of an AI's harness: <state>/harness/<harness>/<ai>, or, for each further account of the AI's,
 // <state>/harness-accounts/<harness>/<ai>/<account>, beside it and never in it, so that no home holds another's login.

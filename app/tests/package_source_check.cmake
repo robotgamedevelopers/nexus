@@ -1,16 +1,41 @@
-# Does any step that installs a v2 build stage the source into it (drivers/source, with its NEXUS-SOURCE file)?
-# cmake -DREPO=<checkout> -P package_source_check.cmake
-# Prints "PACKAGE-SOURCE staged V1-NOT-MET" when none does; app/CMakeLists.txt passes the test on that line alone, so
-# the step that stages it takes the mark off.
-file(GLOB install_steps "${REPO}/core/supervisor/*.cpp" "${REPO}/core/cmake/*.cmake")
-if(NOT EXISTS "${REPO}/core/cmake/install_cutover.cmake")
-    message(FATAL_ERROR "the install step is not where this test looks: ${REPO}/core/cmake/install_cutover.cmake")
+# engine/stage_source.cmake on this checkout: what it stages is the source text git tracks there, and NEXUS-SOURCE says which
+# commit, how many files, and how many are left out.
+# cmake -DREPO=<checkout> -DWORK=<directory of its own> -P package_source_check.cmake
+set(source "${WORK}/drivers/source")
+# What an earlier build left goes.
+file(WRITE "${source}/left/over" "x")
+execute_process(COMMAND ${CMAKE_COMMAND} "-DSOURCE=${REPO}" "-DDEST=${source}" -DVERSION=2.0.0
+    -P "${REPO}/app/engine/stage_source.cmake" RESULT_VARIABLE code ERROR_VARIABLE why)
+if(NOT code EQUAL 0)
+    message(FATAL_ERROR "the source is not staged: ${why}")
 endif()
-foreach(file IN LISTS install_steps)
-    file(READ "${file}" text)
-    if(text MATCHES "NEXUS-SOURCE")
-        message(STATUS "the source is staged by ${file}")
-        return()
+file(READ "${source}/NEXUS-SOURCE" facts)
+execute_process(COMMAND git -C "${REPO}" rev-parse HEAD OUTPUT_VARIABLE head OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT facts MATCHES "^commit ${head}\nchanges (none|uncommitted)\nversion 2.0.0\nfiles ([0-9]+)\nleft-out [1-9][0-9]* [^\n]+\n$")
+    message(FATAL_ERROR "NEXUS-SOURCE does not say it: ${facts}")
+endif()
+set(said "${CMAKE_MATCH_2}")
+file(GLOB_RECURSE all LIST_DIRECTORIES false "${source}/*" "${source}/.*")
+list(REMOVE_DUPLICATES all)
+list(LENGTH all count)
+math(EXPR count "${count} - 1")
+if(NOT count EQUAL said OR count LESS 1000)
+    message(FATAL_ERROR "${count} files are staged, and NEXUS-SOURCE says ${said}")
+endif()
+# What the readers ask for first (app/broker/house.cpp readSource), a file with code, and no archive.
+foreach(file IN ITEMS docs/rough-edges-fixed.txt docs/roadmap.sexp app/broker/house.cpp)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files "${REPO}/${file}" "${source}/${file}" RESULT_VARIABLE code)
+    if(NOT code EQUAL 0)
+        message(FATAL_ERROR "${file} is not staged as it is")
     endif()
 endforeach()
-message(STATUS "PACKAGE-SOURCE staged V1-NOT-MET")
+if(EXISTS "${source}/left" OR EXISTS "${source}/.git" OR EXISTS "${source}/vendor/crates/crates.tar")
+    message(FATAL_ERROR "something is staged that is no source of this build")
+endif()
+foreach(path IN LISTS all)
+    if(path MATCHES "\\.(png|icns)$" OR path MATCHES "/fixtures/")
+        message(FATAL_ERROR "${path} is staged, and is no source text")
+    endif()
+endforeach()
+file(REMOVE_RECURSE "${WORK}")
+message(STATUS "${said} files staged")

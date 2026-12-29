@@ -135,7 +135,7 @@ void whole() {
     check(st.ok(), "the import succeeds: " + st.message);
     if (!st.ok()) return;
     check(count_of(rep, "duty") == 2 && count_of(rep, "ended_work") == 2 && count_of(rep, "own_work") == 3 &&
-              count_of(rep, "credits") == 1 && count_of(rep, "session_facts") == 4,
+              count_of(rep, "credits") == 1 && count_of(rep, "session_facts") == 5,
           "each kind counts what the made-up v1 has of it");
     {
         Opened v2(to);
@@ -199,6 +199,8 @@ void whole() {
                   store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, f).is_ok() &&
                   f.str(4).value_or("") == "seed count" && f.u64(6).value_or(0) == kT0 - 86'400'000ull,
               "the archived session's name and when it was archived");
+        check(v2.st->get_into("session_name", "3", rec) && std::string(rec.value.begin(), rec.value.end()) == "old-work",
+              "the name the person gave it, where v2's session menu reads one");
         check(v2.st->get_into(kV1NotesOffKind, "alder", rec) &&
                   store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, f).is_ok() && f.u64(0).value_or(0) == 2 &&
                   f.str(1).value_or("") == "credits-low" && f.str(2).value_or("") == "working",
