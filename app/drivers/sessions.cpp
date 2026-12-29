@@ -819,6 +819,7 @@ const char* terminal_error_code(proto::ErrorCode code) {
         case proto::ErrorCode::ModelLimit: return "model_limit";
         case proto::ErrorCode::RateLimit: return "rate-limit";
         case proto::ErrorCode::Unreachable: return "unreachable";
+        case proto::ErrorCode::AccountVerification: return "account-verification";
         case proto::ErrorCode::Other: return "other";
     }
     return "other";
@@ -836,10 +837,18 @@ std::string report_text(std::string s) {
 
 // The harness's own requests, answered by its adapter as it read them (swap row 2.4): written at once, so no turn
 // waits on an answer that never comes. A failed write is said; the driver's end is found as it always is.
-void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc) {
+void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc,
+                         const std::function<std::string(std::string_view)>& redacted) {
     if (!adapter.has_agent_replies()) return;
     for (const auto& said : adapter.take_agent_request_log()) {
-        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), said.c_str());
+        std::string line = redacted(said);
+        constexpr std::size_t kMost = 2000;
+        if (line.size() > kMost) {
+            std::size_t end = kMost;
+            while (end > 0 && (static_cast<unsigned char>(line[end]) & 0xC0) == 0x80) --end;
+            line.resize(end);
+        }
+        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), line.c_str());
     }
     for (const auto& reply : adapter.take_agent_replies()) {
         if (!proc) return;
@@ -2780,6 +2789,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.proc = std::move(proc);
     rt.jobs = DriverJobs{};
     rt.ended_by_nexus = false;
+    rt.host_spent_ended = false;
     // The shell guards (hook_calls.h): an admin Claude asks nexus before each tool call when a judge is set (v1.0.80's
     // rootHooks).
     rt.adapter->set_guard_hooks(guarded_launch(rt.snap.config, admin));
@@ -3058,7 +3068,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         }
         std::vector<proto::DriverMessage> evs;
         const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms, false, rt.snap.stopped_children);
-        write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (fed.is_ok()) {
             for (const auto& ev : evs) {
                 Status as = apply_driver_message(rt, ev, now_ms);
@@ -4266,6 +4277,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             return saved;
         }
     }
+    // The prompt is refused and only the reason is awaited: nothing more goes into it. The turn's end gives it back.
+    if (rt.adapter->grok_refusal_waits()) return Status::ok();
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -5765,10 +5778,12 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             tell_failure(rt, 0, er->code, cause, report_text(scrub_text(er->fix)), cause);
         }
         // An error of the harness's is owed a recovery (v1 supervisor.cpp:1385-1390, 2148-2154): no limit, which has its
-        // own path, no rate limit, which the harness has retried already, and no missing login. A turn the person
+        // own path, no rate limit, which the harness has retried already, no missing login, and no account Google
+        // wants verified (v1 supervisor.cpp:1387-1388: shown once, never retried). A turn the person
         // stopped is not told to go on.
         const bool recovers = !retry_prompt && failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
                               er->code != proto::ErrorCode::ModelLimit && er->code != proto::ErrorCode::RateLimit &&
+                              er->code != proto::ErrorCode::AccountVerification &&
                               er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::Unreachable &&
                               mark_go_on(rt, !stopped_turn);
         Status ps = records_.commit(rt.snap, [&](store::Transaction& tx) {
@@ -5782,6 +5797,15 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
         if (retry_prompt) return Status::ok();  // the refused model must not cause immediate resubmission
+        if (rt.adapter->take_host_spent() && rt.proc && !rt.closing_since_ms) {
+            // The harness still runs something for the failed turn: it is ended, as v1 ends its host after a failed
+            // turn, and what waits goes to a fresh one (or to none, while the account is out). nexus ended this
+            // process itself: its exit owes nothing (host_spent_ended, read at the exit path).
+            (void)rt.proc->terminate(true);
+            rt.closing_since_ms = now_ms;
+            rt.stopped_for_oversized_line = true;
+            rt.host_spent_ended = true;
+        }
         if (recovers) owe_recovery(rt, !stopped_turn, now_ms != 0 ? now_ms : last_now_ms_);
         if (renewing ||
             (er->code != proto::ErrorCode::NoCredential && (er->code != proto::ErrorCode::RateLimit || stopped_turn))) {
@@ -6013,7 +6037,8 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
                                                  rt.snap.stopped_children);
         dispatch_hook_calls(session_id, rt);
         // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
-        write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process());
+        write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // Row 2.18: a vendor line that could not be read takes the over-limit line's rule, as v1's Rpc.read
             // fails the turn on it (handle_oversized_lines).
@@ -6046,7 +6071,8 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
     // Each poll is a tick of the injected clock for the harness's requests: Muse's approval sweep (row 2.4).
     if (!rt.closing_since_ms && same_process()) {
         rt.adapter->tick_agent_requests(now_ms);
-        write_agent_replies(session_id, *rt.adapter, same_process());
+        write_agent_replies(session_id, *rt.adapter, same_process(),
+                            [this](std::string_view said) { return scrub_text(said); });
     }
     if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
         rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
@@ -6081,6 +6107,9 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
         rt.adapter->check_claude_steer_timeout(rt.snap.open_turn, now_ms, timeout_evs);
+        rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/false, timeout_evs);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         for (const auto& ev : timeout_evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
@@ -6130,6 +6159,15 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
             return fail_codex_boot(rt, "Codex exited before its thread was ready" + said +
                                            ". Restart the driver to retry.");
         }
+        if (rt.snap.open_turn != 0 && rt.adapter->grok_refusal_waits()) {
+            // All it wrote is read and the billing's answer was not there: the turn fails as it was refused, no crash.
+            std::vector<proto::DriverMessage> refused;
+            rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/true, refused);
+            for (const auto& ev : refused) {
+                Status as = apply_driver_message(rt, ev, now_ms);
+                if (!as.is_ok()) return as;
+            }
+        }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
         const bool lost = rt.conversation_lost && !had_open;  // nexus ended it, and what it was given goes to the next one
@@ -6145,22 +6183,29 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
                              ((!rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt && rt.unsent_peer_text.empty()) ||
                               (had_children && !rt.snap.stopped_children) || rt.adapter->own_turn_running());
         rt.proc.reset();
+        // nexus itself ended this process for a spent host (take_host_spent): capture the mark before the reap
+        // clears it. That exit owes nothing and keeps the error's own decision and message.
+        const bool host_ended = rt.host_spent_ended;
         reset_dead_driver(rt);
         if (!quiet_end && !lost) {
             count_failed_start(rt, ex.signal   ? "it was ended by signal " + std::to_string(*ex.signal) + said
                                    : ex.status ? "it exited with status " + std::to_string(*ex.status) + said
                                                : "it closed its output" + said);
         }
-        if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
+        // An exit nexus owed itself marks nothing down: the turn had already ended by its error.
+        if (!host_ended && (had_open || had_children) && !faults_.drop_turn_return_on_crash) {
             ++rt.snap.return_owed;
             rt.snap.last_return_notice = "RETURNED: driver exited while turn/background work was open.";
             rt.snap.driver_down = true;
-        } else if (faults_.drop_turn_return_on_crash) {
+        } else if (!host_ended && faults_.drop_turn_return_on_crash) {
             rt.snap.return_owed = 0;
             rt.snap.driver_down = true;
         }
-        if (!quiet_end && !lost && !rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
-                                                           (ex.status && *ex.status != 0))) {
+        // A turn the person stopped ended by that stop: its driver's exit is the stop's end, not a failure of
+        // its own to mark (a /stop that lands while Antigravity holds a notice back must not read as a crash).
+        // Nor is an exit nexus owed itself: no driver_exit is recorded for it, and the error's own message stands.
+        if (!quiet_end && !host_ended && !lost && !rt.snap.last_turn_errored && !rt.snap.stopped_by_person &&
+            !rt.snap.await_person && (had_open || had_children || ex.signal || (ex.status && *ex.status != 0))) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_exit";
             if (ex.signal) {
@@ -6174,7 +6219,9 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         rt.snap.return_carried = false;
         rt.snap.owe_cut_instructions();
         // The session is broken: a recovery is owed, and tells the AI to go on if a turn was cut (v1 abandon).
-        const bool broken = !quiet_end && (rt.snap.driver_down || rt.snap.last_turn_errored) && mark_go_on(rt, at_work);
+        // An exit nexus owed itself owes none: the error's own prior recovery decision stands.
+        const bool broken =
+            !quiet_end && !host_ended && (rt.snap.driver_down || rt.snap.last_turn_errored) && mark_go_on(rt, at_work);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
         if (broken) owe_recovery(rt, at_work, now_ms != 0 ? now_ms : last_now_ms_);
@@ -6442,6 +6489,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.upgrade_ending = false;
     rt.jobs = DriverJobs{};
     rt.ended_by_nexus = false;
+    rt.host_spent_ended = false;
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
@@ -6975,7 +7023,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
                                                  rt.snap.stopped_children);
         dispatch_hook_calls(session_id, rt);
         // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
-        write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process());
+        write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // As poll_session does (row 2.18): the over-limit line's rule. Nothing after it is applied only when it
             // ended the turn (the driver stopped, or with no process the turn failed as a crash).

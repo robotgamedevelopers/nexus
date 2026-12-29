@@ -15,6 +15,7 @@ std::string_view driver_error_code_name(proto::ErrorCode code) noexcept {
         case proto::ErrorCode::ModelLimit: return "model-limit";
         case proto::ErrorCode::RateLimit: return "rate-limit";
         case proto::ErrorCode::Unreachable: return "unreachable";
+        case proto::ErrorCode::AccountVerification: return "account-verification";
         case proto::ErrorCode::Other: return "other";
     }
     return "other";

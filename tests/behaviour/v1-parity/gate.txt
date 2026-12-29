@@ -20,6 +20,7 @@ v1_parity_inverse_selftest	not a card: the inverse step's self-test (inverse_ste
 v1_parity_registry
 v1_parity_restart
 v1_parity_rough_edge_test
+v1_parity_row11
 v1_parity_row02
 v1_parity_row18
 v1_parity_row35_views
