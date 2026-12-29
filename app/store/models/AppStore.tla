@@ -155,9 +155,11 @@ OpenStore(p) ==
     /\ openProc = "none"
     /\ LET k == LogPrefixValidLen(logDur)
            mid == HasMidCorrupt(logDur)
-           truncLog == IF mid /\ Bug # "ignoremid" THEN logDur
-                       ELSE SubSeq(logDur, 1, k)
            snapS == IF snapDur.present THEN snapDur.seq ELSE 0
+           \* A log whose last batch the snapshot has too is emptied: the crash came before the compaction did it.
+           truncLog == IF mid /\ Bug # "ignoremid" THEN logDur
+                       ELSE IF k > 0 /\ logDur[k].seq = snapS THEN <<>>
+                       ELSE SubSeq(logDur, 1, k)
            snapBad == snapDur.present /\ snapDur.minMaj > ReaderMajor
            logBad == \E i \in 1..Len(truncLog) : truncLog[i].minMaj > ReaderMajor
            badSchema == (snapBad \/ logBad) /\ Bug # "badmajor"

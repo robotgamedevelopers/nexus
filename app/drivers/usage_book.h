@@ -125,6 +125,10 @@ public:
     // windows, each -1 when not read (then dropped), and whether the account runs on past its included usage.
     Status set_verified(const std::string& account, bool subscription, int weekly, int fable, int short_window,
                         bool fallback_credits, std::uint64_t now_ms);
+    // A lookup read the windows of the account's models: they take the place of every model's kept window. One whose name
+    // or number is not a window's is left out.
+    Status replace_models(const std::string& account, bool subscription, const std::vector<proto::Quota>& models,
+                          std::uint64_t now_ms);
     // A harness said the account has fallback credits (proto::Quota has_fallback_credits).
     Status set_fallback(const std::string& account, bool subscription, bool fallback_credits);
     // The account's login went: everything known of its usage goes with it.

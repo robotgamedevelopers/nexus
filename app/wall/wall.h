@@ -118,6 +118,7 @@ struct WallPolicySpec {
     std::string seat_name;
     std::string login_home;
     std::string core_root;
+    std::string state_dir;  // the running server's own (its --state-dir), wherever it is
     std::string ai_home;
     std::string tmp_dir;
     std::string cwd;

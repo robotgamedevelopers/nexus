@@ -445,7 +445,7 @@ private:
     Status handle_hello(store::ByteSpan body);
     Status replay_parked_unlocked(ClientSession& client);
     Status send_frame_unlocked(const std::string& ch, store::Bytes frame);
-    void flush_outbox_unlocked();
+    Status flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
     Status drop_link_unlocked(std::size_t would_hold);
     // Drops the link for one named cause: "outbox-full" (max_outbox_bytes) or "unreported-acks"
