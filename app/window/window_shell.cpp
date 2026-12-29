@@ -801,9 +801,10 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
         return submit_session_archive(tab.tab_id, target->session_id, sound_event::kSessionClosed);
     }
 
+    const std::string name = target->label.empty() ? "session" : target->label;
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
-                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?",
-                                     target->label};
+                                     (target->clear ? "Clear " : "Archive ") + name + "?",
+                                     target->label, target->clear};
     (void)sounds_.raise(sound_event::kQuestionShown, lock_.draws_content());
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
 }
@@ -2028,12 +2029,24 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "archive_session_cancelled", 0};
         }
         if (ev.key != KeyCode::Enter || ev.super_or_cmd || ev.ctrl || ev.alt || ev.shift) return {};
-        const std::uint64_t tab_id = pending_archive_->tab_id;
-        const std::uint64_t session_id = pending_archive_->session_id;
+        const auto asked = *pending_archive_;
+        const auto target = archive_target_(asked.tab_id, asked.session_id);
+        if (!target || target->session_id != asked.session_id) {
+            pending_archive_.reset();
+            return {};
+        }
+        // Another window can close this AI's other session while the question is open, so yes would clear what the
+        // question said to archive. Ask again with the words that match now.
+        if (target->clear != asked.clear) {
+            const std::string name = target->label.empty() ? "session" : target->label;
+            pending_archive_ = PendingArchive{asked.tab_id, target->session_id,
+                                             (target->clear ? "Clear " : "Archive ") + name + "?",
+                                             target->label, target->clear};
+            (void)sounds_.raise(sound_event::kQuestionShown, lock_.draws_content());
+            return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
+        }
         pending_archive_.reset();
-        const auto target = archive_target_(tab_id, session_id);
-        if (!target || target->session_id != session_id) return {};
-        return submit_session_archive(tab_id, session_id, sound_event::kQuestionAccepted);
+        return submit_session_archive(asked.tab_id, asked.session_id, sound_event::kQuestionAccepted);
     }
     if (active_tab_menu() != TabMenuKind::None) {
         if (ev.key == KeyCode::Escape) {
@@ -2161,6 +2174,13 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (ev.repeated || secret_on_active) return {};
         const TabState* tab = tabs_.active_tab();
         if (tab != nullptr && tab->group == TabGroup::Ai) {
+            if (tab->session_id == 0) {
+                const auto* open = tab_sessions(tab->tab_id);
+                if (open == nullptr || open->empty()) {
+                    (void)close_tab(tab->tab_id, now_sec);
+                    return {};
+                }
+            }
             return request_session_archive(*tab);
         }
         // A terminal closes by the window's own rules alone (scripts/views/window_rules.star), which may have the key unbound.

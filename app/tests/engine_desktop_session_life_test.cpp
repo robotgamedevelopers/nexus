@@ -313,8 +313,7 @@ void the_last_one(const char* root) {
     edit(r.game / "scripts/policy/session_life.star", "Not sent: these prompts were waiting", "Left behind: these were waiting");
     bool changed = false;
     require(r.server->reload_starlark_if_changed(&changed).ok && changed, "the edited script is taken");
-    r.press('w', kCommand);
-    r.press(kEnter);
+    r.act(sync::kCmdSessionClose, only);     // Command-W on it only clears it (typed_new_and_close)
     require(r.desktop->pump_until([&] { return r.shown() != only && !r.is_open(only); }), "it is archived");
     const auto fresh = r.shown();
     require(r.open_sessions().size() == 1 && r.snap(fresh).transcript.empty(), "one fresh session is left");
@@ -542,6 +541,15 @@ void typed_new_and_close(const char* root) {
     r.press(kEnter);
     require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the last one is cleared");
     require(r.is_open(first) && r.open_sessions().size() == 1, "and stays");
+    // Command-W on it does the same, once it is asked.
+    r.send("more words");
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.size() >= 2; }), "it works again");
+    r.desktop->pump();
+    r.press('w', kCommand);
+    require(r.desktop->shell().archive_question_open(), "it is asked");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the only one is cleared");
+    require(r.is_open(first) && r.open_sessions().size() == 1, "and stays, too");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
