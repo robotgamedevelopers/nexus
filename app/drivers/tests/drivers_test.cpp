@@ -4661,6 +4661,10 @@ void test_muse_startup_text_names_the_staged_typed_models() {
             named = true;
         }
     }
+    if (!named) {
+        for (const auto& line : written)
+            std::fprintf(stderr, "WROTE: %.200s\n", line.c_str());
+    }
     CHECK(named);
     std::printf("  PASS test_muse_startup_text_names_the_staged_typed_models\n");
 }
