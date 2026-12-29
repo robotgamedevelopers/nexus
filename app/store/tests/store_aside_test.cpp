@@ -875,6 +875,8 @@ void test_a_floor_written_anew_is_on_the_disk_before_the_log_goes() {
     std::vector<std::uint64_t> ends;
     MemFs hurt = four_changes(1, ends);
     hurt.corrupt_durable(kDir + "/log.floor", 6);
+    Bytes original;
+    CHECK(hurt.read_whole(kDir + "/log", original).is_ok());
     bool whole = false;
     for (int step = 1; !whole && step < 200; ++step) {
         for (unsigned names = 0; names < 16; ++names) {
@@ -896,15 +898,19 @@ void test_a_floor_written_anew_is_on_the_disk_before_the_log_goes() {
             const bool reads = floor.size() == 24 && crc32c(ByteSpan(floor.data(), 20)) == get_u32(floor.data() + 20);
             if (log.empty() && !reads) std::fprintf(stderr, "step %d, names %u: an empty log beside the bad floor\n", step, names);
             CHECK(!log.empty() || reads);
+            // Several cuts (starting at step 16) can publish the recovery
+            // snapshot before its replacement floor. Only in that state can
+            // reopening repeat the warning to avoid hiding a missing tail.
+            Bytes snapshot;
+            CHECK(mem.read_whole(kDir + "/snapshot", snapshot).is_ok() && snapshot.size() >= 16);
+            const bool interrupted = !reads && log == original && get_u64(snapshot.data() + 8) > 4;
             CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
             for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
-            // Step 16 can leave the repair snapshot in place before the new
-            // floor. The next open cannot rule out a missing tail, so a second
-            // warning here is safer than silently reusing a saved number.
             std::vector<std::string> files;
             CHECK(mem.list(kDir, files).is_ok());
             const auto notes = std::count_if(files.begin(), files.end(), [](const std::string& n) { return n.rfind("aside-note-", 0) == 0; });
-            const bool repeated = step == 16 && !reads && notes == 2;
+            const bool repeated = interrupted && notes == 2;
+            if (repeated) std::printf("Repeated warning at %d names %u\n", step, names);
             if (notes != 1 && !repeated) std::fprintf(stderr, "step %d, names %u: %d notes of one damage\n", step, names, static_cast<int>(notes));
             CHECK(notes == 1 || repeated);
             // And the next open finds nothing at all.
