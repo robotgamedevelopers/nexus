@@ -582,6 +582,49 @@ void cleared_stays_cleared() {
     }
 }
 
+// An imported session going on with another harness keeps none of the old one's: its model and effort go
+// with it, as settle_account clears them (engine.cpp).
+void harness_change_drops_model_and_effort() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_with_sessions(v1);
+    std::string ais = slurp(v1 + "/nexus-config/ais.json");
+    const std::string alder_accts = "{\"name\":\"alder\",\"accounts\":[\"acct-north\"]";
+    check(ais.find(alder_accts) != std::string::npos, "the fixture has alder on acct-north");
+    ais.replace(ais.find(alder_accts), alder_accts.size(), "{\"name\":\"alder\",\"accounts\":[\"acct-south\"]");
+    fixture_put(v1 + "/nexus-config/ais.json", ais);
+    std::string accts = slurp(v1 + "/nexus-config/accounts.json");
+    const std::string north = "{\"name\":\"acct-north\"";
+    check(accts.find(north) != std::string::npos, "the fixture names acct-north");
+    accts.replace(accts.find(north), north.size(), "{\"name\":\"acct-south\",\"provider\":\"codex\",\"billing\":\"subscription\"},{\"name\":\"acct-north\"");
+    fixture_put(v1 + "/nexus-config/accounts.json", accts);
+    ImportReport rep;
+    const Status imported = import(v1, to, rep);
+    check(imported.ok(), "a v1 whose AI moved accounts imports: " + imported.message);
+    if (!imported.ok()) return;
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+    if (!v2) return;
+    const auto records = v2->list(std::string(drivers::DriverSessionManager::kSessionKind));
+    std::map<std::string, drivers::SessionSnapshot> snaps;
+    for (const auto& r : records) {
+        drivers::SessionSnapshot snap;
+        bool move_over = false;
+        check(drivers::SessionRecords(*v2).load(r, snap, move_over).is_ok(), "the record decodes");
+        snaps[r.key] = snap;
+    }
+    const auto& a = snaps["1"];
+    check(a.config.harness == drivers::Harness::Codex, "alder's session goes on with the new harness");
+    check(a.config.account == "acct-south", "on the new account");
+    check(a.config.model.empty() && a.config.effort.empty(),
+          "the old harness's model and effort go with it, as settle_account clears them");
+    const auto& b = snaps["2"];
+    check(b.config.harness == drivers::Harness::Claude, "birch's session keeps its harness");
+    check(b.config.model.empty() && b.config.effort.empty(), "with nothing to clear");
+}
 void bad_store_refuses() {
     TempDir t;
     const std::string v1 = t.path + "/v1";
@@ -662,6 +705,7 @@ int main() {
     server_id();
     no_epoch_mints();
     no_store();
+    harness_change_drops_model_and_effort();
     bad_store_refuses();
     stopped_stays_stopped();
     too_long_is_no_length();
