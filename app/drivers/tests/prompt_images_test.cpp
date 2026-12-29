@@ -287,8 +287,9 @@ void a_steer_that_waits_outlives_the_server() {
     const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
     CHECK(r.mgr->steer_open_turn("s", with, true).is_ok() && r.mgr->steer_open_turn("s", "TWO", false).is_ok());
     CHECK(r.server_dies());
-    CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].text == with && !r.snap().queue[0].is_peer);
-    CHECK(r.snap().queue[1].text == "TWO" && r.snap().queue[1].is_peer && r.wrote("ONE") == 0);
+    // The cut turn is gone on with first; then both, in their order.
+    CHECK(r.snap().queue.size() == 3 && r.snap().queue[0].is_wake && r.snap().queue[1].text == with && !r.snap().queue[1].is_peer);
+    CHECK(r.snap().queue[2].text == "TWO" && r.snap().queue[2].is_peer && r.wrote("ONE") == 0);
     // One that was written is not in the record any more: it is sent once.
     Rig sent(Harness::Claude, room.path.string());
     CHECK(sent.ok && sent.submit("work"));
@@ -296,7 +297,8 @@ void a_steer_that_waits_outlives_the_server() {
     s.on(sent);
     CHECK(sent.mgr->steer_open_turn("s", with, true).is_ok());
     s.read(0);
-    CHECK(sent.wrote("ONE") == 1 && sent.server_dies() && sent.snap().queue.empty());
+    CHECK(sent.wrote("ONE") == 1 && sent.server_dies());
+    CHECK(sent.snap().queue.size() == 1 && sent.snap().queue[0].is_wake);
     std::printf("  PASS a_steer_that_waits_outlives_the_server\n");
 }
 

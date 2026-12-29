@@ -92,10 +92,9 @@ int main(int argc, char** argv) {
         const bool pic = roll(2) == 0;
         switch (roll(7)) {
             case 0:
-                if (r.snap().queue.size() >= 3 && !r.snap().driver_down) continue;
+                if (r.snap().queue.size() >= 3) continue;
                 pictured[++n] = pic;
                 good = r.submit(words(n, pic));
-                for (int i = 0; i < 3 && good; ++i) good = r.poll();  // after a crash the driver boots first
                 record("submit", n, pic);
                 break;
             case 1:
@@ -125,15 +124,17 @@ int main(int argc, char** argv) {
                 record("ends", 0, false);
                 break;
             case 5:
-                if (open || r.snap().driver_down || r.snap().queue.empty() || roll(2) != 0) continue;
+                if (open || r.snap().queue.empty() || roll(2) != 0) continue;
                 good = r.mgr->blank_slate("s").is_ok() && r.mgr->end_stop_by_person("s", r.now += 10).is_ok();
                 record("stop", 0, false);
                 break;
             case 6:
-                if (r.snap().driver_down || roll(3) != 0) continue;
+                if (roll(3) != 0) continue;
                 asked.clear();
                 good = r.server_dies();
                 fitter();
+                // Its polls start the driver, and what was cut is gone on with.
+                for (int i = 0; i < 6 && good; ++i) good = r.poll();
                 record("crash", 0, false);
                 break;
         }
