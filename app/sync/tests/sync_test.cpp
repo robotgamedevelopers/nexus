@@ -832,6 +832,70 @@ void test_blob_resolver_answers_now_or_later() {
     CHECK(!old_win.blob_refusal("missing"));
 }
 
+// The version of a window's build, for nexus_version: told after each hello to a server that takes it. A window that has
+// none to tell, or a server of the wire before, goes on as it did.
+void test_a_window_tells_its_version() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "version", store_ns::OpenOptions{}, store).is_ok());
+    const auto told = [](const sync_ns::ServerSync& server) {
+        const auto clients = server.connected_clients();
+        CHECK(clients.size() == 1 && clients[0].id == "win-v");
+        return clients.empty() ? std::string("none connected") : clients[0].app_version;
+    };
+    sync_ns::WindowOptions opt;
+    opt.client_id = "win-v";
+    opt.app_version = "2.0.1";
+    {
+        sync_ns::MemoryChannelPair link;
+        sync_ns::ServerSync server(*store, link.server_side());
+        CHECK(server.start().is_ok() && server.connected_clients().empty());
+        sync_ns::WindowSync window(link.window_side(), opt);
+        pump(server, window);
+        CHECK(told(server) == "2.0.1");
+        CHECK(window.send_hello(true).is_ok());     // another hello on the same link: told again
+        CHECK(server.tick().is_ok() && told(server).empty());
+        pump(server, window);
+        CHECK(told(server) == "2.0.1" && window.last_error().is_ok());
+    }
+    {   // an older window: its hello as it always was, and nothing after it
+        sync_ns::MemoryChannelPair link;
+        sync_ns::ServerSync server(*store, link.server_side());
+        CHECK(server.start().is_ok());
+        sync_ns::WindowOptions old = opt;
+        old.version.wire_minor = 3;
+        old.app_version.clear();
+        sync_ns::WindowSync window(link.window_side(), old);
+        pump(server, window);
+        CHECK(window.ready() && told(server).empty());
+    }
+    {   // an older server, which would refuse the message: never sent it
+        sync_ns::MemoryChannelPair link;
+        sync_ns::ServerOptions before;
+        before.version.wire_minor = 3;
+        sync_ns::ServerSync server(*store, link.server_side(), before);
+        CHECK(server.start().is_ok());
+        sync_ns::WindowSync window(link.window_side(), opt);
+        pump(server, window);
+        CHECK(window.ready() && window.last_error().is_ok() && told(server).empty());
+    }
+    {   // words that are no version never reach an AI
+        sync_ns::MemoryChannelPair link;
+        sync_ns::ServerSync server(*store, link.server_side());
+        CHECK(server.start().is_ok());
+        sync_ns::WindowOptions odd = opt;
+        odd.app_version = "2.0.1)\nserver: 9";
+        sync_ns::WindowSync window(link.window_side(), odd);
+        bool refused = false;
+        for (int i = 0; i < 8; ++i) {
+            (void)window.tick();
+            refused = refused || !server.tick().is_ok();
+        }
+        CHECK(refused);
+        for (const auto& client : server.connected_clients()) CHECK(client.app_version.empty());
+    }
+}
+
 // A file the window sends the server (an attachment): in chunks, one at a time, each answered before the next goes;
 // the receiver sees it whole, once, and answers now or later; a window can neither send past the bound nor make the
 // server answer twice, and a server too old for it is never sent a frame it cannot read.
@@ -4133,6 +4197,7 @@ int main(int argc, char** argv) {
         test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();
         test_blob_resolver_answers_now_or_later();
+        test_a_window_tells_its_version();
         test_upload_chunks_and_answers();
         test_upload_fits_a_bounded_link();
         test_late_upload_answer_never_reaches_a_later_window();

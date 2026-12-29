@@ -357,6 +357,12 @@ def others():
     return "\n".join("%s %s" % (r[0], r[2]) for p, r in rows.items() if p not in mine)
 
 
+def listed(pids, most=12):
+    """Process numbers for a message, and how many more there are where it does not name all."""
+    pids = list(pids)
+    return " ".join(pids[:most]) + (" and %d more" % (len(pids) - most) if len(pids) > most else "")
+
+
 def begun(pid):
     """When the process with this number began, in seconds; None when none runs. With its number that names one process."""
     out = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -585,7 +591,7 @@ class Run:
         ps = others()
         left = [l.strip() for l in ps.splitlines() if self.v1 + "/" in l and "nexus-switch" not in l]
         if left:
-            return "%d processes of v1 are left (they can still write): pids %s" % (len(left), " ".join(l.split()[0] for l in left[:12]))
+            return "%d processes of v1 are left (they can still write): pids %s" % (len(left), listed(l.split()[0] for l in left))
         return None
 
     def app_faults(self):
@@ -614,7 +620,7 @@ class Run:
         other = [l.split()[0] for l in others().splitlines() if re.search(r"/Contents/MacOS/[Nn]exus(\s|$)", l)
                  and not any(o in l.lower() for o in own)]
         if other:
-            found["other-app"] = "another nexus runs (pids %s): the quit of v1's window could reach it, and one of v1 could start v1's server again. End it" % " ".join(other[:6])
+            found["other-app"] = "another nexus runs (pids %s): the quit of v1's window could reach it, and one of v1 could start v1's server again. End it" % listed(other)
         return found
 
     def end_v1(self):
@@ -753,12 +759,12 @@ class Run:
         left = self.left_over() if looking else []
         if left:
             found["left-over"] = "pids %s name v1's directory and are not its server's: they would be left when it stops, and hold up the switch. Look " \
-                "at them (ps -o pid,etime,command -p PID) and end them first" % " ".join(left[:12])
+                "at them (ps -o pid,etime,command -p PID) and end them first" % listed(left)
         if not self.rehearsal and not looking:
             ps = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
             window = [l.split()[0] for l in ps.splitlines() if re.search(r"/[Nn]exus\.app/Contents/MacOS/", l)]
             if window:
-                found["window"] = "nexus's window is open (pids %s): what is typed in it from now on would stay in v1" % " ".join(window[:6])
+                found["window"] = "nexus's window is open (pids %s): what is typed in it from now on would stay in v1" % listed(window)
         for what, d in (("--home", self.home), ("--client", self.client)):
             if not os.path.isdir(d):
                 found[what[2:]] = "%s %s is not there" % (what, d)
@@ -1455,7 +1461,7 @@ class Run:
 
     def left_of_v2(self, left):
         return ("v2 has ended, and %d processes of it, or that name its directory, are left, which could use a login: pids %s. Look at each "
-                "(ps -o pid,etime,command -p PID), end it (kill PID), and run this again" % (len(left), " ".join(left[:12])))
+                "(ps -o pid,etime,command -p PID), end it (kill PID), and run this again" % (len(left), listed(left)))
 
     def homes(self):
         """The vendors' homes, of hundreds of thousands of files, once nobody waits: v1's saved as they are, by one call each, and
@@ -1577,7 +1583,7 @@ class Run:
             if left and not self.v2_up():
                 raise Stop(self.left_of_v2(left))
             if left:
-                raise Stop("v2 runs on %s (pids %s): its state is not touched under it. `back`, or `lift`" % (self.to, " ".join(left[:8])))
+                raise Stop("v2 runs on %s (pids %s): its state is not touched under it. `back`, or `lift`" % (self.to, listed(left)))
         if os.path.lexists(self.to) and not self.s.get("made"):
             raise Stop("%s is there already and this run did not make it: name another --to, or look at what it is" % self.to)
         if self.app and not self.rehearsal and self.running():

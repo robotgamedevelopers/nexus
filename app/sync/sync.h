@@ -42,9 +42,13 @@ inline constexpr std::uint16_t kWireMajor = 2;
 // Wire minor 2 adds UploadChunk (15) and UploadAnswer (16): a file the window sends the server (an attachment).
 // Wire minor 3 adds HistoryFloors (17), HistoryRequest (18) and HistoryPage (19): a window that asks for it in its
 // hello is sent the newest entries of each transcript, and the older ones when it asks.
-inline constexpr std::uint16_t kWireMinor = 3;
+// Wire minor 4 adds WindowVersion (20): the version of the window's build, for nexus_version. It is no field of the hello:
+// a server of wire 2.3 refuses a hello with a byte more than it knows, and the hello goes before the server has said its wire.
+inline constexpr std::uint16_t kWireMinor = 4;
 inline constexpr std::uint16_t kWireMinorBlobRefused = 1;
 inline constexpr std::uint16_t kWireMinorUploads = 2;
+inline constexpr std::uint16_t kWireMinorWindowVersion = 4;
+inline constexpr std::size_t kMaxWindowVersionBytes = 64;
 // What a snapshot carries of each transcript for such a window: v1.0.80's Tail (src/sync/sessions.h:252): the newest
 // entries, at most so many, while their text totals at most so many bytes; the newest always. And one page of older
 // ones: v1's Hub::historyPage (src/sync/hub.cpp:4500).
@@ -387,8 +391,11 @@ public:
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
     bool has_client(const std::string& client_id) const;
-    // Client ids with a live link. An empty list is "none connected".
-    std::vector<std::string> connected_client_ids() const;
+    // The windows with a live link, each with the version it told since its hello ("": it told none). None: "none connected".
+    struct ConnectedClient {
+        std::string id, app_version;
+    };
+    std::vector<ConnectedClient> connected_clients() const;
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
@@ -432,6 +439,7 @@ private:
         TranscriptView view = TranscriptView::Full;
         bool tails = false;         // its hello asked for each transcript's newest entries, older ones on request
         bool hello_seen = false;    // this link has had a hello for this epoch
+        std::string app_version;    // what the window told since its last hello (WindowVersion)
         std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
         std::size_t parked_bytes = 0;
     };
@@ -443,6 +451,7 @@ private:
     void observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count);
     Status pump_channel(const std::string& ch);
     Status handle_hello(store::ByteSpan body);
+    Status handle_window_version(store::ByteSpan body);
     Status replay_parked_unlocked(ClientSession& client);
     Status send_frame_unlocked(const std::string& ch, store::Bytes frame);
     Status flush_outbox_unlocked();
@@ -554,6 +563,7 @@ struct WindowOptions {
     std::string client_id;          // empty = a unique id for this WindowSync ("window-<epoch hex>")
     std::uint64_t client_epoch = 0; // 0 = auto-generate unique incarnation epoch per WindowSync
     SyncVersion version{kWireMajor, kWireMinor, kWindowMinServerMajor};
+    std::string app_version{};      // its build's, told after each hello to a server that takes it; empty: not told
     SyncObserver* observer = nullptr;
     TranscriptView view = TranscriptView::Full;
     // Takes the newest entries of each transcript, and the older ones when want_history asks (wire minor 3).
@@ -702,6 +712,7 @@ private:
     Status send_hello_unlocked(bool force_resync);
     std::uint64_t acked_cmd_watermark_unlocked() const;
     Status send_watermark_unlocked();
+    void send_app_version_unlocked();
     Status send_resync_unlocked();
     Status flush_pending_commands();
     Status pump_channel(const std::string& ch);
@@ -729,6 +740,7 @@ private:
     mutable std::mutex mu_;
     bool needs_hello_ = true;
     bool force_snapshot_on_hello_ = false;
+    bool version_told_ = false;  // since the last hello
     bool ready_ = false;
     std::uint64_t catch_up_mark_ = 1;
     std::optional<std::uint64_t> catch_up_to_;  // the server's seq as its hello gave it; none before that hello

@@ -18,8 +18,13 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace nexus::app::engine {
+
+// The bus's deliveries that the driver of `snap` holds and its harness has not taken in (v1 Supervisor::held): the bus
+// counts them Delivered, for it must not give them again, and their receipts say where they are.
+std::vector<bus::HeldByDriver> held_mail(const drivers::SessionSnapshot& snap);
 
 class EngineBusWakeSink : public bus::WakeSink {
 public:

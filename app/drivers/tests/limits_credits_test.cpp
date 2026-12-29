@@ -352,6 +352,29 @@ void held_peer_goes_after_reset() {
     V1(delivered);
 }
 
+// v1: supervisor.cpp:2403 (a turn of the harness's own wake has no return summary, which stays for the next), also when the
+// wake was kept through the hold.
+void kept_wake_leaves_the_summary() {
+    Rig r;
+    r.add("ada");
+    int given = 0;
+    r.mgr->set_return_summary([](const std::string&) { return std::string("SUMMARY\n\n"); },
+                              [&](const std::string&, const std::string&) { ++given; });
+    r.first_turn("ada", kT0);
+    r.answer("ada", kT0 + 1);
+    r.limit("ada", 0, kReset, kT0 + 1);  // it cut no request, which would go before the wake
+    const int before = given;
+    r.say(proto::Wake{"kept sub-agent results"});
+    r.poll("ada", kT0 + 2);
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    r.poll("ada", kReset);
+    V1(r.reached_driver("kept sub-agent results"));
+    V1(!r.reached_driver("SUMMARY\\n\\nkept sub-agent results") && given == before);
+    r.answer("ada", kReset + 1);
+    V1(r.person("ada", "mine", kReset + 2).has_value());
+    V1(r.reached_driver("SUMMARY\\n\\nmine") && given == before + 1);
+}
+
 // v1: supervisor.cpp:867 (the person's prompt is never held), 1489-1497 (a wake kept through the hold is not in the
 // line the person's prompt joins) and 2441-2444 (writeNext: a turn written settles the kept wake).
 // v1 test: supervisor_test.cpp testCreditsAtStart ("The person's own prompt goes"), testCreditsResetAutoWake part 2.
@@ -839,6 +862,7 @@ const Case kCases[] = {
     {"reset_kept_by_check_without_time", reset_kept_by_check_without_time},
     {"reset_lifts_hold_bubble_stays", reset_lifts_hold_bubble_stays},
     {"kept_wake_goes_at_reset", kept_wake_goes_at_reset},
+    {"kept_wake_leaves_the_summary", kept_wake_leaves_the_summary},
     {"held_peer_goes_after_reset", held_peer_goes_after_reset},
     {"person_prompt_goes_past_held_wake", person_prompt_goes_past_held_wake},
     {"limit_wake_owed_only_with_a_reset", limit_wake_owed_only_with_a_reset},

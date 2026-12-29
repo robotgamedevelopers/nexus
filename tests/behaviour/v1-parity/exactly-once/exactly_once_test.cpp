@@ -37,6 +37,7 @@
 // names depend on how many durable writes v2's send path makes.
 
 #include "../common/v1_check.h"
+#include "app/broker/bus_duty_host.h"
 #include "app/bus/bus.h"
 #include "app/drivers/json.h"
 #include "app/drivers/child_process.h"
@@ -110,9 +111,6 @@ const std::map<std::string, std::string> kExpectedFail = {
      "told of the message at once, as one it may have had, and it is not given again; v1 gives it again, marked"},
     {"1-steer-unwritten-then-crash",
      "a steer accepted but not yet written is DELIVERED at once and is not in the driver's record: a crash loses it"},
-    {"2-written-untaken-receipt", "there is no WRITTEN stage: a steer written and not taken in reads DELIVERED"},
-    {"2-stop-written-untaken", "a stopped turn's untaken steer is kept for the person's prompt, but its receipt says DELIVERED"},
-    {"2-stop-unwritten", "a steer unwritten at the stop is given back without going to held; its receipt says DELIVERED"},
     {"4-done-other-turn", "a done for a turn not open is ignored; v1 abandons the open turn and ends the driver"},
 };
 
@@ -415,7 +413,16 @@ struct Rig {
         return r.status.ok ? r.message_id : std::string();
     }
 
-    std::string receipt(const std::string& id) const { return bus->delivery_status("ada", id); }
+    // As nexus_bus_status delivery says it: with what bo's driver holds that its harness has not taken in.
+    std::string receipt(const std::string& id) const {
+        const auto* snap = drv ? drv->session(bo_id) : nullptr;
+        const auto held = snap != nullptr ? engine::held_mail(*snap) : std::vector<bus::HeldByDriver>{};
+        const bus::BusState s = bus->snapshot();
+        for (const auto& m : s.messages) {
+            if (m.id == id && m.from_ai == "ada") return nexus::app::broker::v1_stage_line(s, m, held, clock.now_ms());
+        }
+        return {};
+    }
 
     std::optional<bus::MessageStage> stage(const std::string& id) const {
         const bus::BusState s = bus->snapshot();

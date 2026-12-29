@@ -99,6 +99,9 @@ struct AsyncJobSpec {
     // in all, and the AIs take turns for them as for the descriptors, so that no AI's searches take every worker, the
     // machine's memory or the loop's own time. None is refused. Not with holds_descriptor.
     bool few_at_once = false;
+    // A title read. The drain passes over the job and over its completion: an update, a stop, an account move and the
+    // idle colour do not wait for it. The read is still delivered.
+    bool passes_drain = false;
 
     // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
     // or engine shutdown: for a running job while its external resource / process group may still be alive (PR A2
@@ -208,7 +211,8 @@ public:
     [[nodiscard]] std::size_t pending_completion_count() const;
     [[nodiscard]] std::size_t tracked_job_count_for_test() const;
 
-    // Non-empty iff any job is running or queued, any worker is still unwinding, or completions await flush.
+    // Non-empty iff any job that holds an upgrade is running or queued, any such worker is still unwinding, or such a
+    // completion awaits flush. A title read is passed over, job and completion.
     [[nodiscard]] std::string format_drain_refusal(std::uint64_t now_ms) const;
 
     [[nodiscard]] std::vector<AsyncJobSnapshot> snapshot_jobs() const;
@@ -243,6 +247,7 @@ private:
         bool worker_active = false;
         bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
         bool few_at_once = false; // the slot is one of few_slots_
+        bool passes_drain = false;
         bool waiting = false;     // for one: in waiting_work_, not in its room's queue
         std::string room;  // rooms_
         bool reply_claimed = false;

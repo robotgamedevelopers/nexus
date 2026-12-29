@@ -25,10 +25,14 @@ Step(r) ==
       [] r.op = "giveup"  -> M!GiveUp
       [] OTHER            -> FALSE
 
-\* The code's state after record i - 1. given is what reached the harness: a steer it took, or a prompt.
+SetOf(s) == {s[j] : j \in 1..Len(s)}
+
+\* The code's state after record i - 1. given is what reached the harness: a steer it took, or a prompt;
+\* held is what the driver still holds in the open turn (pending_steers + untaken_steers), not yet acked by the harness.
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ open = r.open /\ ends = r.ends /\ queue = r.queue /\ given = r.given
+             /\ r.held = (flight \cup SetOf(back) \cup SetOf(waits))
              /\ (open => k = r.turn)
 
 traceVars == <<n, k, open, ends, runs, flight, due, back, waits, queue, pipe, given, unsure, hurt, i>>

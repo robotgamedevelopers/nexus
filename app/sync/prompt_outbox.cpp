@@ -1,5 +1,7 @@
 #include "prompt_outbox.h"
 #include "transcript_log.h"
+#include "session_info.h"
+#include "../store/schema.h"
 
 #include <charconv>
 #include <cstdio>
@@ -11,48 +13,53 @@ namespace {
 constexpr const char* kOutboxSeqKey = "__meta/seq";
 constexpr const char* kOutboxEntryPrefix = "p/";
 
-constexpr std::size_t kSessionNameChars = 48;
 constexpr std::string_view kNameSpaces = " \t\n\r\f\v";
+constexpr const char* kImportedSessionFacts = "import.v1_session";
 
-std::string_view trim_name_text(std::string_view text) {
-    const auto first = text.find_first_not_of(kNameSpaces);
-    if (first == std::string_view::npos) return {};
-    return text.substr(first, text.find_last_not_of(kNameSpaces) - first + 1);
+std::string_view trim_name_text(std::string_view text) { return trim_session_name(text); }
+
+// The person's own name as stored, else the harness's, else the prompt's, else the first person line that is not a
+// slash command. The opening is skipped only when it is that first line (v1 sessionLabel, src/sync/tab_sessions.cpp).
+template <class Source>
+std::string goal_text_of(const Source& src, const std::string& key) {
+    const auto rec = src.get(kKindSessionGoal, key);
+    if (!rec) return {};
+    SessionGoalRecord decoded;
+    if (!decode_session_goal_record(rec->value, decoded)) return {};
+    return std::string(trim_session_name(decoded.goal));
 }
 
-std::string short_session_name(std::string_view text) {
-    text = trim_name_text(text);
-    text = trim_name_text(text.substr(0, text.find('\n')));
-    std::size_t end = 0;
-    for (std::size_t chars = 0; end < text.size() && chars < kSessionNameChars; ++chars) {
-        ++end;
-        while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) ++end;
-    }
-    // Bound records even when malformed input contains a long run of continuation bytes.
-    if (end > kSessionNameChars * 4) return {};
-    std::string name(text.substr(0, end));
-    if (end < text.size()) name += "\u2026";
-    return name;
-}
-
-// The session's own name, else the first words of its first person prompt (read from the head and
-// entry records of a store transaction or a window replica, transcript_log.h).
 template <class Source>
 std::string effective_session_name(const std::optional<store::Record>& own, const Source& src,
                                    std::uint64_t session_id) {
     if (own && !own->value.empty()) return std::string(own->value.begin(), own->value.end());
+    CalledNames names;
+    if (const auto called = src.get(kKindSessionCalled, std::to_string(session_id))) {
+        if (!decode_called_names(called->value, names)) names = {};
+    }
+    if (const auto label = called_label(names); !label.empty()) return label;
+    if (names.prompt_decided) return {};
+    const auto opening = opening_of(names);
     std::uint64_t open_turn = 0;
     std::vector<SyncedTranscriptEntry> entries;
     if (!read_session_transcript(src, session_id, open_turn, entries)) return {};
+    const auto goal = goal_text_of(src, std::to_string(session_id));
+    bool first = true;
     for (const auto& entry : entries) {
         if (entry.kind != SyncedTranscriptKind::Person || entry.peer) continue;
-        const auto text = trim_name_text(entry.text);
+        const auto text = trim_session_name(entry.text);
         if (text.empty() || text.front() == '/') continue;
-        auto name = short_session_name(text);
+        if (!goal.empty() && text == goal) continue;
+        if (first) {
+            first = false;
+            if (text_is_opening(text, opening)) continue;
+        }
+        auto name = kept_session_name(text);
         if (!name.empty()) return name;
     }
     return {};
 }
+
 
 bool is_session_name_command(std::string_view prompt) {
     prompt = trim_name_text(prompt);
@@ -66,7 +73,7 @@ store::Status apply_session_name(const SubmitPromptRequest& req, store::Transact
     if (text == "clear") {
         if (own) return tx.erase(kKindSessionName, req.session_id);
     } else {
-        const auto short_name = short_session_name(text);
+        const auto short_name = kept_session_name(text);
         if (short_name.empty()) {
             res.accepted = false;
             res.code = static_cast<std::uint32_t>(Code::Refused);
@@ -116,11 +123,30 @@ bool decode_u64_be(store::ByteSpan data, std::uint64_t& out) {
 
 }  // namespace
 
-std::string session_name_as_kept(std::string_view text) { return short_session_name(text); }
+std::string session_name_as_kept(std::string_view text) { return kept_session_name(text); }
 
 std::string session_name_of_prompt(std::string_view prompt) {
-    prompt = trim_name_text(prompt);
-    return prompt.empty() || prompt.front() == '/' ? std::string() : short_session_name(prompt);
+    prompt = trim_session_name(prompt);
+    if (prompt.empty() || prompt.front() == '/') return {};
+    return kept_session_name(prompt);
+}
+
+store::Status note_imported_session_names(store::Store& store) {
+    for (const store::Record& rec : store.list(kImportedSessionFacts)) {
+        if (store.get(kKindSessionCalled, rec.key)) continue;
+        store::SchemaVersion version;
+        store::AdditiveRecordView view;
+        if (!store::AdditiveRecordView::parse(rec.value, version, view).is_ok()) continue;
+        const std::string harness = view.str(4).value_or("");
+        const std::string prompt = view.str(5).value_or("");
+        if (harness.empty() && prompt.empty()) continue;
+        const auto written = store.transact([&](store::Transaction& tx) {
+            if (tx.get(kKindSessionCalled, rec.key)) return store::Status::ok();
+            return tx.put(kKindSessionCalled, rec.key, encode_called_names_v1(harness, prompt));
+        });
+        if (!written.is_ok()) return written;
+    }
+    return store::Status::ok();
 }
 
 bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) noexcept {

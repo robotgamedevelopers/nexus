@@ -1,6 +1,8 @@
 #include "adapters.h"
+#include "harness_name.h"
 #include "provider_refusal.h"
 #include "muse_boot.h"
+#include "wall_spec.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
 #include "login_words.h"
@@ -1408,6 +1410,11 @@ void HarnessAdapter::apply_catalog_for_agents(const HarnessCatalog& cat) {
                 default_efforts_[m.id] = m.default_effort;
             }
         }
+        // The room's staged per-model/per-effort agent types (v1 worker_types): the catalog read replaces them, as
+        // write_muse_room removes a definition no longer offered once the catalog is read.
+        std::vector<MuseChildModel> staged;
+        for (const auto& m : cat.models) staged.push_back(MuseChildModel{m.id, m.efforts, m.default_effort});
+        muse_role_models_ = muse_typed_role_models(staged);
     }
 }
 
@@ -1661,8 +1668,11 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_muse_run(
                 if (slash == std::string_view::npos) break;
                 pos = slash + 1;
             }
-            if (parts.size() >= 2 && muse_role_defaults(parts[parts.size() - 2]).has_value()) {
-                role = std::string(parts[parts.size() - 2]);
+            if (parts.size() >= 2) {
+                // A fixed role or a staged per-model/per-effort type (v1 role_models: the roles, then
+                // worker_types); anything else leaves the role empty, for the parent's model and effort.
+                const std::string cand(parts[parts.size() - 2]);
+                if (muse_role_defaults(cand).has_value() || muse_role_models_.count(cand) != 0) role = cand;
             }
         }
     }
@@ -1671,6 +1681,9 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_muse_run(
     if (auto rd = muse_role_defaults(role)) {
         role_model = std::string(rd->first);
         role_effort = std::string(rd->second);
+    } else if (auto staged = muse_role_models_.find(role); staged != muse_role_models_.end()) {
+        role_model = staged->second.first;
+        role_effort = staged->second.second;
     } else {
         role_model = effective_parent_model();
         role_effort = effective_parent_effort();
@@ -2043,10 +2056,28 @@ void HarnessAdapter::note_mcp_preempted() {
     }
 }
 
+std::vector<std::uint64_t> HarnessAdapter::untaken_steers() const {
+    std::vector<std::uint64_t> out(in_flight_steers_.begin(), in_flight_steers_.end());
+    if (harness_ == Harness::Antigravity && !ahead_ && !out.empty()) {
+        out.erase(out.begin());
+    }
+    for (const auto& cs : claude_untaken_steers_) {
+        if (std::find(out.begin(), out.end(), cs.steer_id) == out.end()) out.push_back(cs.steer_id);
+    }
+    for (const auto& r : refused_untaken_) {
+        if (std::find(out.begin(), out.end(), r.steer_id) == out.end()) out.push_back(r.steer_id);
+    }
+    return out;
+}
+
 void HarnessAdapter::forget_unsent_steer(std::uint64_t steer_id) {
     claude_steers_.erase(std::remove_if(claude_steers_.begin(), claude_steers_.end(),
                                         [steer_id](const ClaudeSteer& cs) { return cs.steer_id == steer_id && !cs.taken; }),
                          claude_steers_.end());
+    for (auto it = steer_calls_.begin(); it != steer_calls_.end();) {
+        if (it->second == steer_id) it = steer_calls_.erase(it);
+        else ++it;
+    }
     steer_texts_.erase(steer_id);  // the session keeps the words of one it did not send
 }
 
@@ -2067,7 +2098,8 @@ void HarnessAdapter::on_steer_dispatched(std::uint64_t steer_id, bool person) {
             parent_tools_.clear();
             saw_prompt_reply_ = false;
         }
-    } else if (harness_ == Harness::Claude) {
+    } else if (harness_ == Harness::Claude || harness_ == Harness::Codex ||
+               harness_ == Harness::Muse || harness_ == Harness::Grok) {
         in_flight_steers_.insert(steer_id);
     } else {
         delivered_steers_.push_back(steer_id);
@@ -2119,6 +2151,11 @@ std::string HarnessAdapter::active_mcp_title() const {
 
 std::size_t HarnessAdapter::live_children() const {
     // A child a failed Muse spawn plainly made is stalled: still known here, and no running child (muse_spawns.h).
+    // A child Muse disowned (a failed non-spawn sub-agent tool call answered target_missing) runs nothing: v1 drops
+    // it from both readouts, the count and the labels (drivers/rpc/nexus_rpc/backends.py MuseAgents.update,
+    // spawn_slots.py SpawnSlots.update; drivers/rpc/test_driver.py
+    // test_muse_counts_no_child_it_answers_target_missing_for). Its label left with record_child_end; a later end
+    // frees nothing, as it already left.
     std::size_t live = active_children_.size();
     for (const auto& id : muse_spawns_.stalled()) live -= active_children_.count(id);
     return live;
@@ -2753,6 +2790,7 @@ void HarnessAdapter::muse_stuck_sent() {
     // Nexus's own line, no message of anybody's: never given back, and the turn's end does not wait for it.
     if (const auto call = steer_calls_.find(muse_last_steer_req_); call != steer_calls_.end()) {
         steer_texts_.erase(call->second);
+        in_flight_steers_.erase(call->second);
         steer_calls_.erase(call);
     }
     muse_stuck_tried_ = true;
@@ -3596,6 +3634,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
         return Status::ok();
     }
+    // After the replay drop: a replayed title is not this session's. Codex is never dropped there.
+    if (harness_ == Harness::Codex) take_codex_name_line(method, params, events_out);
+    if (harness_ == Harness::Muse) take_muse_name_line(method, params, events_out);
+    if (harness_ == Harness::Grok || harness_ == Harness::Antigravity)
+        take_acp_title_line(method, params, events_out);
 
     if (harness_ == Harness::Grok && params && params->is_object() && !method.empty() &&
         grok_own_line(line, method, *params, active_turn, events_out)) {
@@ -3603,10 +3646,19 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (!error_obj && doc.get("result")) {
-        // A steer's call the harness took: its words are no longer nexus's to give back.
+        // A steer's call the harness took: its words are no longer nexus's to give back, and it is delivered now.
         const auto id = doc.get_u64("id");
-        if (const auto call = id ? steer_calls_.find(*id) : steer_calls_.end(); call != steer_calls_.end())
-            steer_texts_.erase(call->second);
+        if (const auto call = id ? steer_calls_.find(*id) : steer_calls_.end(); call != steer_calls_.end()) {
+            const std::uint64_t steer_id = call->second;
+            steer_texts_.erase(steer_id);
+            if (in_flight_steers_.erase(steer_id) != 0) {
+                delivered_steers_.push_back(steer_id);
+            }
+            const JsonValue* res = doc.get("result");
+            if (!res || !res->is_object() || !res->get_str("stopReason")) {
+                steer_calls_.erase(call);
+            }
+        }
     }
 
     // The account checks (v1 backends.py:2252-2253, muse_account.py:444-457).
@@ -3802,6 +3854,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 goal_.thread_id = *tid;
                 events_out.push_back(proto::Session{*tid});
             }
+            // The thread just bound, or the one already bound. A different thread is not this session.
+            if (auto tid = thr->get_str("id"); tid && !tid->empty() && *tid == vendor_sid_)
+                take_codex_thread_name(*thr, events_out);
         } else if (harness_ == Harness::Muse) {
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
                 auto msid = ses->get_str("sessionId");
@@ -4666,6 +4721,21 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 }
             } else if (muse_spawns_.call_seen(method, *item)) {
                 events_out.push_back(make_child_agents_msg());
+            } else {
+                // A failed sub-agent tool call answered target_missing on the root's own session: Muse no longer
+                // knows the child (v1 spawn_slots.disowned; v1 reads only the root session's notifications:
+                // backends.py muse_turn/muse_idle skip any other sessionId). A child session's failed call names
+                // none of the root's children, so it disowns nothing. The child leaves the shown holders for
+                // gone: hidden from the labels and from the count.
+                std::string disowned;
+                if (session && !vendor_sid_.empty() && *session == vendor_sid_ &&
+                    muse_disowned_child(method, *item, &disowned)) {
+                    const auto held = muse_child_items_.find(disowned);
+                    if (held != muse_child_items_.end() && muse_spawns_.disown(held->second)) {
+                        (void)record_child_end(held->second);
+                        events_out.push_back(make_child_agents_msg());
+                    }
+                }
             }
         }
     } else if (method == "item/completed" && params && harness_ == Harness::Codex) {
@@ -4829,6 +4899,36 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     }
 
     return Status::ok();
+}
+
+
+void HarnessAdapter::say_harness_name(std::string text, std::vector<proto::DriverMessage>& events_out) {
+    if (harness_name_said_ && *harness_name_said_ == text) return;
+    harness_name_said_ = text;
+    events_out.push_back(proto::HarnessName{std::move(text)});
+}
+
+void HarnessAdapter::take_codex_thread_name(const JsonValue& thread, std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex) return;
+    if (auto name = codex_thread_name(thread)) say_harness_name(std::move(*name), events_out);
+}
+
+void HarnessAdapter::take_codex_name_line(std::string_view method, const JsonValue* params,
+                                          std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex) return;
+    if (auto name = codex_name_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
+}
+
+void HarnessAdapter::take_muse_name_line(std::string_view method, const JsonValue* params,
+                                         std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Muse) return;
+    if (auto name = muse_name_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
+}
+
+void HarnessAdapter::take_acp_title_line(std::string_view method, const JsonValue* params,
+                                         std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Grok && harness_ != Harness::Antigravity) return;
+    if (auto name = acp_title_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
 }
 
 } // namespace nexus::app::drivers

@@ -2598,6 +2598,10 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish roster sessions: " + published.message()};
         }
     }
+    // The import's harness name and prompt name, copied once beside the person's name, which is left as stored.
+    if (const auto named = sync::note_imported_session_names(*store_); !named.is_ok()) {
+        std::fprintf(stderr, "nexus engine: could not keep imported session names\n");
+    }
     {
         open_friend_facts(loaded.registry, loaded.settings);
         AiFactsConfig facts;
@@ -3471,7 +3475,8 @@ Status UnifiedServerEngine::open_components(
         return std::make_pair(snap->config.model, snap->config.effort);
     };
     auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings,
-        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
+        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); },
+        [this](std::uint64_t id) { return held_by_driver(id); });
     duty->set_ledger_fill([this](const std::string& ai, std::uint64_t session, broker::LedgerView& view) {
         fill_ledger(ai, session, view);
     });
@@ -4769,7 +4774,12 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         }
         // Once, though a crash brings the request here again: a session that was given something is past its opening.
         const auto* made = drivers_->session(config.session_id);
-        if (!row.opening.empty() && made->next_turn == 1 && made->queue.empty()) {
+        if (made != nullptr && made->next_turn == 1 && made->queue.empty()) {
+            if (!sync::note_session_opening(*store_, config.session_id, row.opening).is_ok()) {
+                std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
+            }
+        }
+        if (!row.opening.empty() && made != nullptr && made->next_turn == 1 && made->queue.empty()) {
             const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
             const auto opened = drivers_->submit_opening(config.session_id, row.opening, now_ms);
             if (!opened.is_ok() || !person_starts_ai(config.session_id, now_ms)) {
@@ -5520,9 +5530,46 @@ std::size_t UnifiedServerEngine::tick_bus() {
             : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now().time_since_epoch()).count());
         remind_goals(now_ms);
+        auto submit_claude_title = [this](const std::string& sid_str, std::uint64_t title_now_ms) {
+            const auto jobs = shared_async_jobs();
+            if (!jobs) return;
+            auto job = drivers_->begin_claude_title(sid_str);
+            if (!job) return;
+            const std::string vendor = job->vendor_id;
+            const std::uint64_t epoch = job->epoch;
+            AsyncJobSpec spec;
+            spec.ai_name = server_job_owner(job->ai_name);
+            spec.session_id = sid_str;
+            spec.conn = default_async_conn_;
+            spec.tool_name = "claude_session_title";
+            spec.passes_drain = true;
+            spec.started_at_ms = title_now_ms;
+            spec.deadline_ms = title_now_ms == 0 ? 0 : title_now_ms + 30000;
+            spec.work = [req = std::move(job->request)](const std::atomic<bool>& cancel) -> std::string {
+                if (cancel.load(std::memory_order_relaxed)) {
+                    drivers::ClaudeTitleResult stopped;
+                    stopped.code = drivers::ClaudeTitleResult::Code::Failed;
+                    return drivers::encode_claude_title_result(stopped);
+                }
+                return drivers::encode_claude_title_result(drivers::read_claude_session_title(req));
+            };
+            spec.on_reply = [this, sid = sid_str, vendor, epoch](std::string reply) {
+                if (drivers_ == nullptr) return;
+                drivers_->finish_claude_title(sid, vendor, epoch, drivers::decode_claude_title_result(reply));
+            };
+            const auto failed = [] { return drivers::encode_claude_title_result(drivers::ClaudeTitleResult{}); };
+            spec.make_timeout_reply = failed;
+            spec.make_cancel_reply = failed;
+            spec.make_stop_reply = failed;
+            spec.make_error_reply = [](const std::string&) { return drivers::encode_claude_title_result(drivers::ClaudeTitleResult{}); };
+            if (!jobs->submit(std::move(spec)).ok()) {
+                std::fprintf(stderr, "nexus engine: could not read a claude session title for %s\n", sid_str.c_str());
+                drivers_->drop_claude_title_read(sid_str, vendor, epoch);
+            }
+        };
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
-            [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {
+            [this, now_ms, steady_ms, &local_routes, &submit_claude_title](const std::string& sid_str) {
                 // Drain replies before publishing turn state. This tick also runs while
                 // the window is disconnected. Never wait on one driver for another.
                 const auto* before = drivers_->session(sid_str);
@@ -5540,6 +5587,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (!poll.is_ok()) {
                     std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());
                 }
+                submit_claude_title(sid_str, now_ms);
                 (void)say_muse_stuck_line(*drivers_, starlark_.get(), sid_str, now_ms);
                 const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
                 if (snap == nullptr) return;
@@ -5547,13 +5595,13 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (bus_sid == 0) return;
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
-                see_friend(*snap, bus_sid, now_ms);
                 if (shown && attention_) {
                     attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
                 }
                 if (shown && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
                 }
+                see_friend(*snap, bus_sid, now_ms);  // after its cursor, which friends read too
                 bus::DriverSessionState dstate;
                 dstate.driver_running = snap->driver_alive && !snap->driver_down;
                 dstate.turn_open = snap->open_turn != 0;
@@ -6512,6 +6560,7 @@ void UnifiedServerEngine::open_job_sweeps() {
                               [this](const std::string& ai, const std::vector<std::string>& lines) {
                                   if (job_sweeps_) job_sweeps_->told(ai, lines);
                               });
+    open_return_summary();
     bus_->set_due_declarations_fn(
         [this](const std::string& ai) { return stored_owned_work_ ? stored_owned_work_->due(ai) : std::vector<std::string>{}; },
         [this](const std::string& ai, const std::vector<std::string>& lines) {
@@ -6526,7 +6575,7 @@ void UnifiedServerEngine::open_job_sweeps() {
         const auto* snap = drivers_->session(sid);
         if (bus_sid == 0 || snap == nullptr) continue;
         bus::DriverSessionState state;
-        state.restarted_since_last_turn = true;
+        state.restarted_since_last_turn = state.server_started = true;
         state.replied = has_answer(*snap);
         bus_->on_driver_state(bus_sid, state);
     }
@@ -7961,6 +8010,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
         wopts.view = transcript_view(shell_);
         wopts.history_on_request = true;
+        wopts.app_version = std::string(engine_version());
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
         sync_transport_ = sync_transport;

@@ -271,15 +271,18 @@ bool WindowSecrets::point_vault(const std::string& name) {
 
 bool WindowSecrets::save_vault(SecretValue value) {
     if (vault_.page != VaultPage::Write || !vault_in_front()) return false;
-    SecretValue bare = trimmed(value);
-    if (bare.empty()) return false;
-    // A bearer key copied from a page may bring blanks with it (v1 LinkSecrets::submit).
+    // v1 askCard submits only when askValue leaves something (src/view.cpp): spaces, tabs and line breaks at the
+    // ends, and quotes around them, are cut, and nothing left is not sent. A key's ends are cut again as it is sent
+    // (LinkSecrets::submit, src/frame_host.cpp). Any other name is sent as typed, so several lines reach the vault,
+    // which keeps one line and refuses them (vaultSecretShape).
     constexpr std::string_view kKey = "API_KEY", kEnd = "_API_KEY";
     const std::string& name = vault_.name;
     const bool key = name == kKey || (name.size() > kEnd.size() && name.compare(name.size() - kEnd.size(), kEnd.size(), kEnd) == 0);
+    if (code_of(value).empty()) return false;
+    if (key) value = trimmed(value);
     vault_.page = VaultPage::Saving;
     vault_.why.clear();
-    ask_vault(PrivateActionKind::VaultSet, key ? std::move(bare) : std::move(value));
+    ask_vault(PrivateActionKind::VaultSet, std::move(value));
     return true;
 }
 
@@ -299,7 +302,9 @@ void WindowSecrets::settle_vault() {
     }
     if (!said->empty()) {
         vault_.page = VaultPage::Message;
-        vault_.why = "vault_failed";
+        // No vault on this server: the request never started. v1's trigger was a window that could not start
+        // the request (LinkSecrets::fetchVault, src/frame_host.cpp). A request that ran and was refused keeps vault_failed.
+        vault_.why = *said == signin::kNoVault ? "vault_unavailable" : "vault_failed";
     } else if (!vault_.name.empty()) {
         vault_value_ = std::move(reply);
         vault_.page = VaultPage::Read;

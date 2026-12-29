@@ -79,7 +79,15 @@ void UnifiedServerEngine::open_friend_facts(const migration::V1Registry& registr
 void UnifiedServerEngine::see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms) {
     if (!friend_facts_) return;
     friend_facts_->session_seen(snap, sid, !bus_->session_archived(sid),
-                                drivers_->shown_activity(snap.config.session_id, now_ms), now_ms);
+                                drivers_->shown_activity(snap.config.session_id, now_ms), now_ms, shows_own_wait(sid));
+}
+
+// Whether the session's cursor shows it at work for nothing but what it waits on (a wake of its own, a declaration), as the
+// window draws it: friends read the same (v1 src/server/drivers.cpp:2219-2232, src/sync/hub.cpp:5734).
+bool UnifiedServerEngine::shows_own_wait(std::uint64_t sid) const {
+    if (!cursor_ || !cursor_->is_open(sid) || cursor_->activity_for(sid) != sync::Activity::Working) return false;
+    const auto in = cursor_->inputs_for(sid);
+    return in && in->child_agents == 0;
 }
 
 bool UnifiedServerEngine::read_friends(std::uint64_t now_ms) {
@@ -103,7 +111,7 @@ std::string UnifiedServerEngine::who(const std::string& caller, const std::strin
     for (const auto& id : drivers_->session_ids()) {
         const auto* snap = drivers_->session(id);
         const auto sid = session_number(id);
-        if (snap != nullptr && sid != 0) settings[sid] = {snap->config.model, snap->config.effort, sync::read_session_name(*store_, id), friend_facts_->down(sid)};
+        if (snap != nullptr && sid != 0) settings[sid] = {snap->config.model, snap->config.effort, sync::read_session_name(*store_, id), friend_facts_->down(sid), friend_facts_->waits(sid)};
     }
     const std::string text = bus_->who_for(caller, asked, friend_facts_->read(engine_now_ms()), settings);
     return shared_redactor_ ? shared_redactor_->scrub(text) : text;

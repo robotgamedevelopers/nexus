@@ -623,10 +623,41 @@ void test_queued_jobs_start_in_submission_order() {
     CHECK(coord.queued_job_count() == 0);
 }
 
+void test_a_title_read_does_not_hold_the_drain() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const auto conn = coord.open_connection(1);
+    engine::AsyncJobSpec title;
+    title.ai_name = "emma";
+    title.conn = conn;
+    title.tool_name = "claude_session_title";
+    title.started_at_ms = 1000;
+    title.passes_drain = true;
+    title.work = [](const std::atomic<bool>&) { return std::string("title"); };
+    title.on_reply = [](std::string) {};
+    std::uint64_t title_id = 0;
+    CHECK(coord.submit(std::move(title), &title_id).ok());
+    CHECK(coord.format_drain_refusal(5000).empty());
+    CHECK(coord.run_next_manual_work());
+    CHECK(coord.format_drain_refusal(6000).empty());
+
+    engine::AsyncJobSpec shell;
+    shell.ai_name = "emma";
+    shell.conn = conn;
+    shell.tool_name = "project_shell";
+    shell.started_at_ms = 7000;
+    shell.work = [](const std::atomic<bool>&) { return std::string("shell"); };
+    shell.on_reply = [](std::string) {};
+    CHECK(coord.submit(std::move(shell)).ok());
+    CHECK(coord.format_drain_refusal(8000) == "async jobs in flight: emma project_shell 1s");
+    CHECK(coord.run_next_manual_work());
+    CHECK(coord.format_drain_refusal(9000) == "async completions pending flush: 1");
+}
+
 }  // namespace
 
 int main() {
     test_state_machine_and_worker_active_and_drain_refusal();
+    test_a_title_read_does_not_hold_the_drain();
     test_throwing_worker_and_throwing_reply_and_abort_silent();
     test_pruning_dropped_completions_and_limits_and_stop();
     test_few_at_once_and_in_turns();

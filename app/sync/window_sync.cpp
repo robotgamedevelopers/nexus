@@ -191,6 +191,7 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
         needs_hello_ = false;
+        version_told_ = false;
         force_snapshot_on_hello_ = false;
         reported_watermark_ = watermark;
         observe(SyncStep::SendHello, applied_seq_, next_cmd_seq_, force_resync ? 1 : 0);
@@ -214,6 +215,19 @@ Status WindowSync::send_watermark_unlocked() {
     Status s = transport_.send(kChannelCmd, frame.data(), frame.size());
     if (s.is_ok()) reported_watermark_ = wm;
     return s;
+}
+
+// Which build this window is. A server that does not know the message would drop what it has read, so it goes only once
+// the server's frames have said its wire. One the link refuses goes at the next tick.
+void WindowSync::send_app_version_unlocked() {
+    const bool takes_it = server_major_ > kWireMajor ||
+                          (server_major_ == kWireMajor && server_minor_ >= kWireMinorWindowVersion);
+    if (needs_hello_ || refused_ || version_told_ || !takes_it || opts_.app_version.empty()) return;
+    store::Writer w;
+    w.str(opts_.client_id);
+    w.str(opts_.app_version);
+    const store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowVersion, w.out());
+    version_told_ = transport_.send(ch_state_str(), frame.data(), frame.size()).is_ok();
 }
 
 Status WindowSync::send_resync_unlocked() {
@@ -925,6 +939,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
             case wire::MsgType::CommandWatermark:
             case wire::MsgType::UploadChunk:
             case wire::MsgType::HistoryRequest:
+            case wire::MsgType::WindowVersion:
                 hs = Status::make(Code::Refused, "unexpected server message type");
                 break;
         }
@@ -957,6 +972,7 @@ Status WindowSync::tick() {
         if (final_status.is_ok()) ask_history_unlocked();
         if (final_status.is_ok()) (void)flush_uploads_unlocked();
         if (final_status.is_ok()) (void)send_watermark_unlocked();
+        if (final_status.is_ok()) send_app_version_unlocked();
         if (!queued_watches_.empty()) {
             to_dispatch = std::move(queued_watches_);
             queued_watches_.clear();

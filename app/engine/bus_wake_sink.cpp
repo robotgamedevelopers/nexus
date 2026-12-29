@@ -19,6 +19,22 @@ std::string wake_failed(const std::string& ai) {
 
 }  // namespace
 
+std::vector<bus::HeldByDriver> held_mail(const drivers::SessionSnapshot& snap) {
+    std::vector<bus::HeldByDriver> out;
+    if (snap.open_turn != 0) {
+        for (const auto& steer : snap.pending_steers) out.push_back({steer.give, false});
+        for (const std::uint64_t written : snap.untaken_steers) {
+            const auto mail = std::find_if(snap.peer_steers_sent.begin(), snap.peer_steers_sent.end(),
+                                           [written](const auto& s) { return s.steer_id == written; });
+            out.push_back({mail == snap.peer_steers_sent.end() ? 0 : mail->give, false});
+        }
+    }
+    for (const auto& prompt : snap.queue) {
+        if (prompt.give != 0) out.push_back({prompt.give, true});
+    }
+    return out;
+}
+
 bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryRequest& req) {
     bus::WakeDeliveryOutcome out;
     const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);

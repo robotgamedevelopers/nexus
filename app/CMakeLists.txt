@@ -1143,6 +1143,10 @@ if(NEXUS_UNIFIED_ENGINE)
                 endif()
                 set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
             endforeach()
+            # What these tests and the app's own start ends with them, however they end.
+            add_test(NAME app_test_programs_end_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/ends_with_test.py" --check /tmp)
+            set_tests_properties(app_test_programs_end_test PROPERTIES LABELS "functional" TIMEOUT 120)
             # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
             add_test(NAME app_nexus_update_faults_test
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
@@ -1595,7 +1599,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
-        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background)
+        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background title)
             add_test(NAME app_engine_upgrade_keeps_${upgrade_case}
                      COMMAND app_engine_upgrade_keeps_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${upgrade_case}
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
@@ -1603,6 +1607,12 @@ if(NEXUS_UNIFIED_ENGINE)
                                  FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         endforeach()
         unset(upgrade_case)
+        add_executable(app_engine_picker_session_name_test tests/picker_session_name_test.cpp)
+        target_link_libraries(app_engine_picker_session_name_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_picker_session_name_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_picker_session_name_test COMMAND app_engine_picker_session_name_test)
+        set_tests_properties(app_engine_picker_session_name_test PROPERTIES LABELS unit TIMEOUT 30
+                             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         # Mail for an AI with no running driver starts it; mail for one that is down waits (EngineBusWakeSink).
         add_executable(app_engine_bus_mail_starts_driver_test tests/engine_bus_mail_starts_driver_test.cpp)
         target_link_libraries(app_engine_bus_mail_starts_driver_test PRIVATE nexus_app_engine)
@@ -2070,6 +2080,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
                     offered=each_harness_is_offered_v1s_tools
                     called=every_field_v1_had_reaches_its_handler,tools_from_a_session,an_ai_is_told_the_names_of_its_own_secrets,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
+                    steers=a_message_the_harness_has_not_taken,antigravity_steer_taken_when_p0_ends,rpc_steers_delivered_at_ack_on_codex_muse_and_grok,muse_stuck_line_and_held_end_ack,given_back_mail_in_ledger_and_admin_restart
                     kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
@@ -2082,6 +2093,18 @@ if(NEXUS_UNIFIED_ENGINE)
             LABELS "unit;expected-fail"
             PASS_REGULAR_EXPRESSION "SWAP-TOOLS held-driver V1-NOT-MET"
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+        # The return summary, as v1.0.80 gives it.
+        add_executable(app_parity_item05_return_summary_first_prompt_test tests/parity_item05_return_summary_first_prompt_test.cpp)
+        target_link_libraries(app_parity_item05_return_summary_first_prompt_test PRIVATE nexus_app_engine)
+        target_include_directories(app_parity_item05_return_summary_first_prompt_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_parity_item05_return_summary_first_prompt_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_parity_item05_return_summary_first_prompt_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05_return_summary_first_prompt_test)
+        add_test(NAME app_parity_item05_return_summary_first_prompt_test COMMAND app_parity_item05_return_summary_first_prompt_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05_return_summary_first_prompt_test)
+        set_tests_properties(app_parity_item05_return_summary_first_prompt_test PROPERTIES LABELS functional TIMEOUT 120)
 
         # The person's switch of account by the sign-in's card, against v1.0.80.
         add_executable(app_parity_item05b_sign_in_card_test tests/parity_item05b_sign_in_card_test.cpp)

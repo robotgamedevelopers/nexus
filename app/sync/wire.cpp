@@ -197,7 +197,7 @@ Status pop_frame_at(const std::vector<std::uint8_t>& rx_buf, std::size_t& at, Fr
     if (!read_version(r, out_hdr.version)) return Status::make(Code::Failed, "truncated sync header");
     const std::uint8_t raw_type = r.u8();
     if (!r.ok() || raw_type < static_cast<std::uint8_t>(MsgType::WindowHello) ||
-        raw_type > static_cast<std::uint8_t>(MsgType::HistoryPage)) {
+        raw_type > static_cast<std::uint8_t>(MsgType::WindowVersion)) {
         return Status::make(Code::Failed, "invalid sync message type");
     }
     out_hdr.type = static_cast<MsgType>(raw_type);

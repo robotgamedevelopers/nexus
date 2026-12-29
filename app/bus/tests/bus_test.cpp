@@ -1028,6 +1028,10 @@ void test_left_running_is_told_when_it_is_given() {
     (void)bus.dispatch_session(r1);
     check(has("- own-2: another") && !has("- own-1: a job") && has("- and 1 more you declared, named in an earlier summary"),
           "a long gap with work running is reason enough; what was named is counted");
+    send("a moment later");
+    (void)bus.dispatch_session(r1);
+    check(!has("since you were last here"), "nothing changed since its last turn: no summary");
+    away();
     send("fourth");
     (void)bus.dispatch_session(r1);
     check(!has("- own-1: a job") && !has("- own-2: another") && has("- and 2 more you declared"), "named once, counted after");
@@ -1076,6 +1080,115 @@ void test_a_declaration_past_its_time_is_asked_about() {
     check(summary.find("- own-1 (a run) is past.") != std::string::npos && !due.empty(), "in the summary of the person's prompt");
     check(bus.return_summary_given(r1, "").ok && !due.empty(), "a prompt without it has not asked");
     check(bus.return_summary_given(r1, summary).ok && due.empty(), "given with it, it has");
+}
+
+// The return summary's words and when it comes (v1 src/sync/hub.cpp:6235-6298): the account, an until time once, a collaborator
+// away once the driver restarted; mail that waits besides what the turn gives; and what it sent, the newest three.
+void test_return_summary_as_v1() {
+    std::printf("-- return_summary_as_v1\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a5").ok, "init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "add AIs");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok, "open");
+    std::string account = "north";
+    std::vector<std::string> due;
+    bus.set_return_facts_fn([&](const std::string&, std::uint64_t, ReturnFacts& facts) { facts.account = account; });
+    bus.set_due_declarations_fn([&](const std::string&) { return due; }, [&](const std::string&, const std::vector<std::string>&) { due.clear(); });
+    const auto drive = [&](bool replied, bool restarted, bool started) {
+        DriverSessionState st;
+        st.driver_running = true;
+        st.last_turn_at_ms = clock.now_ms();
+        st.replied = replied;
+        st.restarted_since_last_turn = restarted;
+        st.server_started = started;
+        bus.on_driver_state(r1, st);
+    };
+    const std::string head = "[nexus: since you were last here]\nWhat changed while you were away:\n- ";
+    drive(false, true, true);
+    check(bus.return_summary(r1).empty(), "a conversation it has not answered in gets none");
+    check(bus.return_summary_given(r1, "").ok, "its turn opened");
+    drive(true, false, false);
+    check(bus.return_summary(r1).empty(), "nothing changed");
+    account = "south";
+    std::string text = bus.return_summary(r1);
+    check(text == head + "Your account changed from north to south.\nNothing is in flight.\nYour presence: on duty.\n\n", "the account");
+    check(bus.return_summary(r1) == text, "owed until a turn has it");
+    check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "and said once");
+    due = {"own-3 (a run) is past its until time, 2026-12-01T18:00:00Z: release it."};
+    const std::vector<std::string> running = {"own-3: a run"};
+    bus.set_left_running_fn([&](const std::string&) { return running; });
+    text = bus.return_summary(r1);
+    check(text == head + "own-3 (a run) is past its until time, 2026-12-01T18:00:00Z: release it." "\nWhat you left running:\n- own-3: a run\nYour presence: on duty.\n\n", "an until time that passed");
+    check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "asked of it once");
+    // What waits behind the prompt that had it opens its turn before the driver is polled again: the gap is said once.
+    clock.advance(5 * 3600 * 1000);
+    text = bus.return_summary(r1);
+    check(text == head + "It has been 5 hours since your last turn here.\nWhat you left running:\n- and 1 more you declared, named in "
+                         "an earlier summary and unchanged since; nexus_own list names every one\nYour presence: on duty.\n\n", "a gap");
+    check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "said once");
+    // The prompt has the summary with its secrets out, and has asked and named all the same.
+    bus.set_redactor([](std::string_view in) {
+        std::string out(in);
+        if (const auto at = out.find("hush"); at != std::string::npos) out.replace(at, 4, "[REDACTED]");
+        return out;
+    });
+    due = {"own-4 (a hush run) is past its until time."};
+    text = bus.return_summary(r1);
+    text.replace(text.find("hush"), 4, "[REDACTED]");
+    check(bus.return_summary_given(r1, text).ok && due.empty(), "asked in the words the AI was given");
+    bus.set_redactor({});
+    bus.set_left_running_fn({});
+    drive(true, true, false);
+    check(bus.return_summary(r1).empty(), "a driver that restarted is nothing by itself");
+    FriendStatus ef;
+    ef.name = "emma"; ef.state = "down";
+    FriendStatus rf;
+    rf.name = "rowan"; rf.state = "idle";
+    bus.update_friends({ef, rf});
+    text = bus.return_summary(r1);
+    check(text.rfind(head + "Your driver restarted; current collaborator availability was restored below.\n"
+                            "Collaborator availability:\n- Emma offline (driver down); ", 0) == 0, "with one away it is told");
+    check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "once");
+    drive(true, false, true);
+    for (const char* subject : {"s1", "s2", "s3", "s4"}) {
+        clock.advance(1000);
+        check(bus.send(SendRequest{r1, {}, "emma", subject, "x", {}, {}}).status.ok, "send");
+    }
+    check(bus.send(SendRequest{e1, {}, "rowan", "the one given", "x", {}, {}}).status.ok, "send");
+    (void)bus.dispatch_session(r1);
+    const std::string given = sink.delivered.empty() ? std::string() : sink.delivered.back().prompt;
+    check(given.rfind(head + "The nexus server started again at ", 0) == 0, "a message's turn opens with it too");
+    check(given.find("\"the one given\"") == std::string::npos && given.find("Waiting for you") == std::string::npos,
+          "what the turn gives waits no more");
+    check(given.find("\nYou sent 4 messages not yet given to their recipients; the newest 3 named here, every one in nexus_own list, ") !=
+              std::string::npos && given.find("\"s1\"") == std::string::npos && given.find("\"s4\" (id ") != std::string::npos,
+          "the newest three it sent");
+}
+
+// Mail held for one AI brings every session to each pass: no summary is built for a turn that does not open.
+void test_a_pass_builds_no_summary_for_nothing() {
+    std::printf("-- a_pass_builds_no_summary_for_nothing\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a5").ok && bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "home");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok, "open");
+    int built = 0;
+    bus.set_return_facts_fn([&](const std::string&, std::uint64_t, ReturnFacts&) { ++built; });
+    bus.set_summary_waits_fn([](const std::string&, std::uint64_t) { return false; });
+    check(bus.set_duty("rowan", Duty::Off, "+2h", "away", r1).ok, "off duty");
+    check(bus.send(SendRequest{e1, {}, "rowan", "held", "x", {}, {}}).status.ok, "held mail");
+    check(bus.dispatch_all() == 0 && built == 0, "a pass over held mail asks for nothing");
+    check(bus.set_duty("rowan", Duty::On, {}, {}, r1).ok, "back");
+    check(bus.dispatch_all() == 1 && built > 0, "the turn that opens does");
 }
 
 void test_duty_availability_and_friend_notes() {
@@ -2250,7 +2363,7 @@ void test_board_cas_and_concurrency(bool legacy) {
 }
 
 
-// The return summary names at most 20 waiting and 20 sent messages, and says how many more there are (v1:
+// The way back from off duty names at most 20 waiting and 20 sent messages, and says how many more there are (v1:
 // src/sync/ledger.cpp:258-259 "- and N more"); it never cuts a list silently.
 void test_return_summary_says_how_many_more() {
     std::printf("-- return_summary_says_how_many_more\n");
@@ -2285,10 +2398,10 @@ void test_return_summary_says_how_many_more() {
         return n;
     };
     check(count("- and 5 more") == 1, "more: the waiting list says 5 more");
-    check(count("- 5 older, not named here") == 1, "more: the sent list counts its 5 oldest");
-    check(count(": to-rowan-") == 20 && count(": to-emma-") == 20, "more: 20 named in each list");
-    check(summary.find(": to-emma-24") != std::string::npos && summary.find(": to-emma-4\n") == std::string::npos &&
-              summary.find(": to-emma-5") != std::string::npos,
+    check(count("\nYou sent 25 messages not yet given to their recipients; the newest 20 named here, ") == 1, "more: the sent list counts them all");
+    check(count("\"to-rowan-") == 20 && count("\"to-emma-") == 20, "more: 20 named in each list");
+    check(summary.find("\"to-emma-24\"") != std::string::npos && summary.find("\"to-emma-4\"") == std::string::npos &&
+              summary.find("\"to-emma-5\"") != std::string::npos,
           "more: the sent list names the newest 20, as v1 names the newest");
 }
 
@@ -3040,6 +3153,8 @@ int main() {
     test_failed_start_finish_commit();
     test_left_running_is_told_when_it_is_given();
     test_a_declaration_past_its_time_is_asked_about();
+    test_return_summary_as_v1();
+    test_a_pass_builds_no_summary_for_nothing();
     test_accepted_finish_refused_is_recorded_later();
     test_kept_finish_recorded_on_driver_exit();
     test_bus_quarantine();

@@ -13,9 +13,6 @@ def opening_prompt(layer = {}):
     resolved = resolve_theme(layer)
     return (resolved if resolved["ok"] else resolve_theme())["theme"]["ui_text"]["session_new_prompt"]
 
-def new_session_failed(why):
-    return "Could not make a session: " + why
-
 def new_page_given_back(end):
     """What was entered on a new session's page, held where the person is now: the page was left, closed or refused before
     its session was made."""

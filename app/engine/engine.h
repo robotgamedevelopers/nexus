@@ -114,6 +114,9 @@ struct AsyncMcpToolPlan {
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
 
+// The version of this build, the server's and its window's; empty where the build named none.
+std::string_view engine_version();
+
 struct EngineConfig {
     std::string state_dir;
     std::string repo_root;
@@ -789,6 +792,8 @@ private:
     [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
     // engine_status.cpp: what the running server tells its own tools of itself.
     void fill_caller_from_server(broker::CallerContext& caller) const;
+    // What session `id`'s driver holds of the bus's deliveries and its harness has not taken in (v1 Supervisor::held).
+    std::vector<bus::HeldByDriver> held_by_driver(std::uint64_t id) const;
     // What an AI declared, its other conversations than `session`, and the person's prompts that wait for it (v1
     // src/sync/hub.cpp:6146-6182, 6120-6143).
     void fill_ledger(const std::string& ai, std::uint64_t session, broker::LedgerView& view) const;
@@ -830,6 +835,7 @@ private:
     AsyncConnectionTag sweep_conn_;
     [[nodiscard]] broker::CallerContext seat_caller(const std::string& ai) const;
     void open_job_sweeps();
+    void open_return_summary();  // what the engine knows for the bus's return summaries (engine_status.cpp)
     // Whether the person's prompt `row` waits for what the machines say of its AI's jobs (JobSweeps::turn_waits), and with
     // it what the person sent its session after it. `held`: the sessions this pass of the outbox found waiting.
     bool prompt_waits_for_jobs(const sync::PromptOutboxRecord& row, std::set<std::string>& held);
@@ -883,6 +889,7 @@ private:
     std::unique_ptr<FriendTurns> friend_turns_;
     void open_muted();
     void open_friend_facts(const migration::V1Registry& registry, const std::vector<RosterAiSettings>& settings);
+    bool shows_own_wait(std::uint64_t sid) const;
     void see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms);
     bool read_friends(std::uint64_t now_ms);  // true when a reading was due
     std::unique_ptr<AttentionFacts> attention_;
@@ -1222,10 +1229,9 @@ private:
     void show_loaded_session(std::uint64_t tab_id);
     void apply_new_session_results();
     std::string opening_prompt();
-    std::string new_session_failed(const std::string& why);
     struct NewSession {
         std::uint64_t tab_id;
-        std::uint64_t asked_from;   // where a failure is said
+        std::uint64_t asked_from;   // the session this one was asked from
         std::uint64_t command_seq;
         std::string request;        // the server's name for it, once it has answered
         // Its page is in view from the press, as a session with a number of the window's own, and what the person enters

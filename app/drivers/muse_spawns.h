@@ -47,6 +47,13 @@
 
 namespace nexus::app::drivers {
 
+// A failed sub-agent tool call naming a child Muse no longer knows (v1 spawn_slots.MISSING): the child is gone,
+// not ended. Reads target_missing as v1's _says_missing does: a whole value of the answer's JSON (its status, code or
+// reason), never a part of one, or, with words (a failure's reason, which is Muse's own text), a word of a text that
+// is no JSON. `child` takes the call's subagent_id. Only a failed non-spawn sub-agent tool call says anything: a spawn
+// names no child of its own, and any other tool's output is the AI's own work.
+bool muse_disowned_child(std::string_view method, const JsonValue& item, std::string* child);
+
 // Muse's failure of a spawn it admitted and could not start (v1 spawn_slots.CONFLICT).
 inline constexpr std::string_view kMuseAdmissionConflict =
     "owner attempt predecessor conflicts with the durable admission";
@@ -88,6 +95,13 @@ public:
     bool child_seen(const std::string& id, std::string_view path, bool first, bool started, std::string_view status);
     // A sub-agent item the adapter no longer counts. Returns whether it was stalled.
     bool child_gone(const std::string& id);
+    // A child Muse disowned (muse_disowned_child): it leaves the counted holders for gone: hidden from the labels
+    // and from the count (models/SpawnSlots.tla Disown; v1 spawn_slots.disowned drops it from both readouts).
+    // Returns whether it was counted; a child never counted is no holder, so nothing is owed for it. A live sighting
+    // (child_seen) holds it again, as v1 re-adds a holder on any non-ended item; only a new host clears gone (a new
+    // tracker; the boot sweep closed every child, as v1's Restart after muse_sweep).
+    bool disown(const std::string& id);
+    bool is_gone(const std::string& id) const { return gone_.count(id) != 0; }
     // Any item that is no sub-agent's: a subagent_spawn tool call's start or answer. Returns whether the stalled set
     // changed.
     bool call_seen(std::string_view method, const JsonValue& item);
@@ -105,6 +119,7 @@ public:
 
     const std::set<std::string>& waiting() const { return waiting_; }
     const std::set<std::string>& stalled() const { return stalled_; }
+    const std::set<std::string>& gone() const { return gone_; }
     const std::map<std::string, Call>& calls() const { return calls_; }
     const std::set<std::string>& tied() const { return tied_; }
     const std::map<std::string, long>& owing() const { return owing_; }
@@ -118,6 +133,7 @@ private:
     std::map<std::string, std::string> status_;  // a counted item: its controlStatus as last read
     std::set<std::string> waiting_;              // counted items whose status is accepted or starting
     std::set<std::string> stalled_;              // counted items a failed call stalled
+    std::set<std::string> gone_;                 // disowned items: hidden, counted nowhere (never shown; an end frees nothing)
     std::map<std::string, Call> calls_;          // open subagent_spawn calls, by item id
     std::set<std::string> tied_;                 // open calls whose failure stalls nothing
     std::map<std::string, long> owing_;          // task name: its calls answered less its items seen, when not 0

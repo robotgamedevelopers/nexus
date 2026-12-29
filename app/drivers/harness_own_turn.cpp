@@ -62,7 +62,11 @@ bool HarnessAdapter::take_call_answer(const JsonValue& doc) {
                                      std::to_string(error->get_i64("code").value_or(0)) + "): it goes to the next");
         give_back_refused(call->second);
     } else {
-        steer_texts_.erase(call->second);
+        const std::uint64_t steer_id = call->second;
+        steer_texts_.erase(steer_id);
+        if (in_flight_steers_.erase(steer_id) != 0) {
+            delivered_steers_.push_back(steer_id);
+        }
     }
     steer_calls_.erase(call);
     return true;

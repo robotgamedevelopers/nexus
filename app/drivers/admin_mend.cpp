@@ -180,7 +180,7 @@ Status DriverSessionManager::restart_by_admin(const std::string& ai_name, const 
         // turn's held messages are given again). A stop alone would leave it to the turn it ends.
         std::deque<SessionSnapshot::QueuedPrompt> untaken;
         for (const auto& steer : rt.snap.open_turn != 0 ? rt.snap.peer_steers_sent : std::vector<SessionSnapshot::PendingSteer>{}) {
-            const auto& flight = rt.snap.in_flight_steers;
+            const auto& flight = rt.snap.untaken_steers;
             if (std::find(flight.begin(), flight.end(), steer.steer_id) == flight.end()) continue;
             untaken.push_back({steer.text, true, false, false, shown_already(steer)});
             untaken.back().give = steer.give;

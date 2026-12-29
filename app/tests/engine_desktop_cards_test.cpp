@@ -250,6 +250,22 @@ void run(const std::string& repo_root) {
         require(engine::ui_layer_store::save(server.store(), R"({"settings":{}})", "[]", error), error.c_str());
         desktop.pump();
     }
+    // Only spaces: v1 askCard does not submit (askValue is empty). A key is the same. Several lines are sent as
+    // typed, and the vault refuses them and keeps the write page (vaultSecretShape).
+    say("/secrets set OTHER");
+    paste("   ");
+    key(kEnter);
+    require(page() == Page::Write && secrets.vault().why == "vault_enter_value" &&
+                shell.secret_dialog().card().pill.secret_bytes == "   ",
+            "spaces are not sent");
+    key(kEscape);
+    desktop.pump();
+    say("/secrets set EXAMPLE_API_KEY");
+    paste(" 	 ");
+    key(kEnter);
+    require(page() == Page::Write && secrets.vault().why == "vault_enter_value", "a key of only spaces is not sent");
+    key(kEscape);
+    desktop.pump();
     // Locked, or its link lost, with a value shown: each wipes it.
     say("/secrets EXAMPLE_API_KEY");
     require(page() == Page::Read, "shown");

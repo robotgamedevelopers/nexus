@@ -1,5 +1,6 @@
 #include "muse_spawns.h"
 
+#include <cctype>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -42,6 +43,70 @@ bool is_spawn_call(const JsonValue& item) {
 
 } // namespace
 
+namespace {
+
+// v1 spawn_slots._says_missing: whether Muse's answer says target_missing: a whole value of its JSON (its status,
+// code or reason), never a part of one, or, with words (a failure's reason, which is Muse's own text), a word of a
+// text that is no JSON.
+bool says_missing(const JsonValue& value, int depth, bool words) {
+    if (value.is_object()) {
+        if (depth >= 4) return false;
+        for (const auto& [_, nested] : *value.as_object()) {
+            if (says_missing(nested, depth + 1, false)) return true;
+        }
+        return false;
+    }
+    if (value.is_array()) {
+        if (depth >= 4) return false;
+        for (const auto& nested : *value.as_array()) {
+            if (says_missing(nested, depth + 1, false)) return true;
+        }
+        return false;
+    }
+    const std::string* text = value.as_string();
+    if (!text) return false;
+    if (*text == "target_missing") return true;
+    if (depth != 0) return false;
+    JsonValue doc;
+    if (parse_json(*text, doc).is_ok()) return says_missing(doc, 1, false);
+    if (!words) return false;
+    constexpr std::string_view kMissing = "target_missing";
+    std::size_t pos = 0;
+    while ((pos = text->find(kMissing, pos)) != std::string::npos) {
+        const char left = pos == 0 ? '\0' : (*text)[pos - 1];
+        const std::size_t end = pos + kMissing.size();
+        const char right = end >= text->size() ? '\0' : (*text)[end];
+        const auto bound = [](char c) {
+            return c == '\0' || (!std::isalnum(static_cast<unsigned char>(c)) && c != '_');
+        };
+        if (bound(left) && bound(right)) return true;
+        pos = end;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool muse_disowned_child(std::string_view method, const JsonValue& item, std::string* child) {
+    // v1 spawn_slots.disowned: any sub-agent tool call but a spawn, answered with a failure naming the child.
+    if (method != "item/completed" || !item.is_object()) return false;
+    if (item.get_str("kind") != "toolCall") return false;
+    const auto tool = item.get_str("tool");
+    if (!tool || tool->rfind("subagent_", 0) != 0 || *tool == "subagent_spawn") return false;
+    if (item.get_str("status") != "failed") return false;
+    const auto args = item.get_str("args");
+    if (!args || args->empty()) return false;
+    JsonValue doc;
+    if (!parse_json(*args, doc).is_ok() || !doc.is_object()) return false;
+    const auto id = doc.get_str("subagent_id");
+    if (!id || id->empty()) return false;
+    const JsonValue* output = item.get("visibleOutput");
+    const JsonValue* reason = item.get("failureReason");
+    if (!(output && says_missing(*output, 0, false)) && !(reason && says_missing(*reason, 0, true))) return false;
+    if (child) *child = *id;
+    return true;
+}
+
 bool muse_spawn_conflicted(std::string_view method, const JsonValue& item) {
     if (method != "item/completed" || !item.is_object() || !is_spawn_call(item)) return false;
     if (item.get_str("status") != "failed") return false;
@@ -54,6 +119,9 @@ MuseSpawns::MuseSpawns(Faults faults) : faults_(faults), stuck_(faults.owed_at_s
 
 bool MuseSpawns::child_seen(const std::string& id, std::string_view path, bool first, bool started,
                             std::string_view status) {
+    // A live sighting holds it again (v1 re-adds a holder on any non-ended item): gone is only for children Muse
+    // sends nothing more for.
+    gone_.erase(id);
     bool changed = false;
     const auto it = status_.find(id);
     // Only a controlStatus that changed is a step: Muse sends an item again unchanged, and that brings no stalled
@@ -85,6 +153,15 @@ bool MuseSpawns::child_gone(const std::string& id) {
     status_.erase(id);
     waiting_.erase(id);
     return stalled_.erase(id) > 0;
+}
+
+bool MuseSpawns::disown(const std::string& id) {
+    const bool counted = status_.count(id) != 0;
+    status_.erase(id);
+    waiting_.erase(id);
+    stalled_.erase(id);
+    if (counted) gone_.insert(id);
+    return counted;
 }
 
 bool MuseSpawns::tie(const std::string& task) const {

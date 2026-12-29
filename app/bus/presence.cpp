@@ -657,122 +657,153 @@ void FriendNotes::returned(std::uint64_t now_ms, const std::string& sender, cons
                " may never have read them (nexus_bus_status delivery <id> says RETURNED for each).";
 }
 
+// What its sender reads of a message a restart puts back, while it waits (v1 Hub::busDelivery, hub.cpp:2340-2342).
+static std::string again_line(const BusMessage& m) {
+    if (!m.given_again) return {};
+    return " A restart of nexus cut the turn it was written in, so " + m.to_ai + " may not have read it; nexus gives it "
+           "again.";
+}
+
+std::string delivery_line(const BusState& st, const BusMessage& m) {
+    switch (m.stage) {
+        case MessageStage::Delivered:
+            return "DELIVERED " + utc_time(m.delivered_at_ms) + ": " + m.to_ai + " was given it in turn " +
+                   std::to_string(m.turn) + ".";
+        case MessageStage::Held:
+            return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason + again_line(m);
+        case MessageStage::Queued:
+            return "QUEUED " + utc_time(m.sent_at_ms) + ": waiting in inbox for " + m.to_address +
+                   (m.given_again ? "." : "") + again_line(m);
+        case MessageStage::TakenPending: {
+            std::string line = "QUEUED " + utc_time(m.given_at_ms) + ": awaiting confirmation from " + m.to_address;
+            if (st.stopped.count(ascii_lower(m.to_ai)) != 0) {
+                line += " STOPPED: the person stopped " + m.to_ai + ", so that turn opens only once the person "
+                        "prompts " + m.to_ai + ". There is no need to send it again.";
+            }
+            return line;
+        }
+        case MessageStage::WakeFailed:
+        {
+            // v1 Hub::busDelivery (src/sync/hub.cpp:2332, 2343-2345): the message is kept for the driver, and its
+            // wake failed. The take that failed is the time of both here.
+            const std::uint64_t at = m.given_at_ms != 0 ? m.given_at_ms : m.sent_at_ms;
+            return "QUEUED " + utc_time(at) + ": given to " + m.to_ai + "'s driver, for its next turn. WAKE FAILED " +
+                   utc_time(at) + ": " + m.wake_error;
+        }
+        case MessageStage::Unknown:
+            return "UNKNOWN: may have been accepted by " + m.to_address;
+        case MessageStage::Returned:
+            return "RETURNED: " + m.hold_reason;
+        case MessageStage::Refused:
+            return "REFUSED";
+    }
+    return {};
+}
+
+void fill_ledger_mail(LedgerView& view, const BusState& state, std::string_view ai, const Presence& presence,
+                      const std::set<std::uint64_t>& given, const LedgerMail& mail) {
+    const std::string low = ascii_lower(ai);
+    std::vector<const BusMessage*> in, out;
+    for (const auto& m : state.messages) {
+        if (m.from_timer || given.count(m.seq) != 0) continue;
+        const bool to_me = ascii_lower(m.to_ai) == low;
+        if (!to_me && ascii_lower(m.from_ai) != low) continue;
+        const bool in_driver = m.stage == MessageStage::Delivered && mail.in_driver && mail.in_driver(m);
+        if (!in_driver && m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&
+            m.stage != MessageStage::TakenPending && m.stage != MessageStage::WakeFailed) {
+            continue;
+        }
+        (to_me ? in : out).push_back(&m);
+    }
+    const auto by_time = [](const BusMessage* a, const BusMessage* b) {
+        return a->sent_at_ms != b->sent_at_ms ? a->sent_at_ms < b->sent_at_ms : a->seq < b->seq;
+    };
+    const auto has_it = [](const BusMessage* m) { return m->stage == MessageStage::Delivered; };
+    std::stable_sort(in.begin(), in.end(), [&](const BusMessage* a, const BusMessage* b) {
+        return has_it(a) != has_it(b) ? has_it(a) : by_time(a, b);
+    });
+    std::stable_sort(out.begin(), out.end(), by_time);
+    const char* where = presence.duty == Duty::Off ? "held by nexus until you are back on duty" : "held by nexus";
+    for (const auto* m : in) view.waiting.push_back({m->from_ai, m->subject, utc_time(m->sent_at_ms), has_it(m) ? "for this turn or the next" : where});
+    for (const auto* m : out) {
+        view.sent.push_back({m->to_ai, m->subject, utc_time(m->sent_at_ms),
+                             mail.sent_line ? mail.sent_line(state, *m) : delivery_line(state, *m), m->id});
+    }
+}
+
 std::string build_return_summary(const BusState& state, std::uint64_t session_id,
                                  const std::vector<FriendStatus>& friends,
                                  const std::map<std::string, RuntimeAvailability>& avail_map,
                                  const std::map<std::uint64_t, DriverSessionState>& drivers,
                                  const std::function<bool(const std::string&, const std::string&)>& relies_on,
-                                 bool woke_from_off_duty, std::uint64_t now_ms,
-                                 const std::vector<std::string>& left_running, std::size_t left_folded,
-                                 const std::vector<std::string>& due) {
+                                 std::uint64_t now_ms, ReturnFacts facts, const std::set<std::uint64_t>& given) {
     const auto* sess = find_session(state, session_id);
     if (!sess) return {};
     const auto dit = drivers.find(session_id);
-    // Fresh session gets zero summary (docs/coming-back.md).
-    if (!(dit != drivers.end() && dit->second.replied ? *dit->second.replied : sess->has_replied)) return {};
-    const bool restarted = (state.interrupted_turns.count(session_id) && state.interrupted_turns.at(session_id) > 0) ||
-                           (dit != drivers.end() && dit->second.restarted_since_last_turn);
-    const bool long_gap = (dit != drivers.end() && dit->second.last_turn_at_ms > 0 &&
-                           now_ms > dit->second.last_turn_at_ms &&
-                           (now_ms - dit->second.last_turn_at_ms) > kReturnGapMs);
+    const DriverSessionState drv = dit != drivers.end() ? dit->second : DriverSessionState{};
+    if (!drv.replied.value_or(sess->has_replied)) return {};
 
-    std::vector<std::string> changed;
-    if (restarted) changed.push_back("nexus restarted or your driver started fresh while you were away.");
-    if (woke_from_off_duty) changed.push_back("you resumed from off duty.");
-    if (long_gap) changed.push_back("it has been " + duration_text(now_ms - dit->second.last_turn_at_ms) + " since your last turn.");
-    changed.insert(changed.end(), due.begin(), due.end());
-
-    std::vector<std::string> waiting_lines;
-    std::map<std::string, std::uint64_t> prev_from_sender;
-    for (const auto& m : state.messages) {
-        if (m.to_session != session_id) continue;
-        if (m.from_timer) continue;  // timed messages are nexus_bus_status scheduled's, and come as their own turn
-        if (m.stage != MessageStage::Held && m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed) {
-            continue;
-        }
-        std::string line = m.from_ai + " (" + m.id + "): " + m.subject + " (sent " + utc_time(m.sent_at_ms) + ")";
-        if (const auto pit = prev_from_sender.find(m.from_ai); pit != prev_from_sender.end()) {
-            line += " [follows " + m.from_ai + "'s message of " + utc_time(pit->second) + "]";
-        }
-        prev_from_sender[m.from_ai] = m.sent_at_ms;
-        waiting_lines.push_back(std::move(line));
+    LedgerView view = std::move(facts.view);
+    bool hard = false;
+    const auto interrupted = state.interrupted_turns.find(session_id);
+    if (drv.server_started || (interrupted != state.interrupted_turns.end() && interrupted->second != 0)) {
+        view.changed.push_back("The nexus server started again at " + utc_time(facts.server_started_ms) +
+                               " (a restart, a crash or a swap to a new build). Your harness starts fresh from its saved "
+                               "conversation. nexus restarted none of your background work; what it knows of each piece (ended "
+                               "by nexus, finished, or unknown) is said just above this, when any ran.");
+        hard = true;
     }
-
-    std::vector<std::string> sent_pending;
-    for (const auto& m : state.messages) {
-        if (ascii_lower(m.from_ai) != ascii_lower(sess->ai_name)) continue;
-        if (m.from_timer) continue;
-        if (m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
-            m.stage == MessageStage::TakenPending || m.stage == MessageStage::WakeFailed) {
-            sent_pending.push_back(m.to_ai + " (" + m.id + ", " + message_stage_name(m.stage) + "): " + m.subject);
-        }
+    const bool back = !facts.back.empty();
+    if (back) {
+        view.changed.push_back(std::move(facts.back));
+        hard = true;
     }
+    if (facts.last_account && *facts.last_account != facts.account) {
+        const auto named = [](const std::string& account) { return account.empty() ? std::string("none") : account; };
+        view.changed.push_back("Your account changed from " + named(*facts.last_account) + " to " + named(facts.account) + ".");
+        hard = true;
+    }
+    if (drv.last_turn_at_ms > 0 && now_ms > drv.last_turn_at_ms + kReturnGapMs) {
+        const std::uint64_t minutes = (now_ms - drv.last_turn_at_ms) / 60000;  // v1 hoursOf
+        view.changed.push_back("It has been " + (minutes < 120 ? std::to_string(minutes) + " minutes" : std::to_string(minutes / 60) + " hours") +
+                               " since your last turn here.");
+    }
+    hard = hard || !facts.due.empty();
+    for (std::string& line : facts.due) view.changed.push_back(std::move(line));
 
-    std::vector<std::string> unavailable;
+    Presence p;
+    if (const auto pit = state.presences.find(ascii_lower(sess->ai_name)); pit != state.presences.end()) p = pit->second;
+    view.presence = presence_line(p, now_ms);
+    fill_ledger_mail(view, state, sess->ai_name, p, given, facts.mail);
+
+    std::vector<std::string> watched;  // after those it relies on
     const KindsOff muted = kinds_off_of(avail_map, sess->ai_name);
     for (const auto& f : friends) {
         if (ascii_lower(f.name) == ascii_lower(sess->ai_name) || !friend_unavailable(f)) continue;
         const bool relied = relies_on && relies_on(sess->ai_name, f.name);
-        const bool hard = f.out_of_credits || friend_zero_credits(f) || friend_down_or_signed_out(f) || f.blocked;
+        const bool down = f.out_of_credits || friend_zero_credits(f) || friend_down_or_signed_out(f) || f.blocked;
         const NoteKind k = (f.out_of_credits || friend_zero_credits(f)) ? NoteKind::Credits
             : friend_down_or_signed_out(f) ? NoteKind::SessionBroke
             : f.blocked ? NoteKind::Blocked : NoteKind::OffDuty;
-        if (!relied && (!hard || (muted & bit(k)) != 0)) continue;
+        if (!relied && (!down || (muted & bit(k)) != 0)) continue;
         std::string duty_text;
         if (f.off_duty) {
             if (const auto pit = state.presences.find(ascii_lower(f.name)); pit != state.presences.end()) {
                 duty_text = presence_line(pit->second, now_ms);
             }
         }
-        unavailable.push_back(friend_unavailable_line(f, duty_text));
+        std::string line = friend_unavailable_line(f, duty_text);
+        if (!line.empty()) (relied ? view.unavailable : watched).push_back(std::move(line));
     }
+    view.unavailable.insert(view.unavailable.end(), watched.begin(), watched.end());
 
-    const std::size_t person_q = [&]() -> std::size_t {
-        const auto ait = avail_map.find(ascii_lower(sess->ai_name));
-        return ait != avail_map.end() ? ait->second.person_queued : 0;
-    }();
-    const bool anything = !waiting_lines.empty() || !sent_pending.empty() || !unavailable.empty() || person_q > 0;
-    const bool left = !left_running.empty() || left_folded != 0;
-    if (!restarted && !woke_from_off_duty && !anything && !(long_gap && left) && due.empty()) return {};
-
-    Presence p;
-    if (const auto pit = state.presences.find(ascii_lower(sess->ai_name)); pit != state.presences.end()) p = pit->second;
-
-    std::string out = "[nexus: since you were last here]";
-    if (!changed.empty()) {
-        out += "\nWhat changed while you were away:";
-        for (const auto& c : changed) out += "\n- " + c;
+    if (drv.restarted_since_last_turn && view.changed.empty() && !view.unavailable.empty()) {
+        view.changed.push_back("Your driver restarted; current collaborator availability was restored below.");
+        hard = true;
     }
-    if (!unavailable.empty()) {
-        out += "\nCollaborator availability:";
-        for (const auto& u : unavailable) out += "\n- " + u;
-    }
-    if (!sent_pending.empty()) {
-        out += "\nWhat you sent that is not yet given:";
-        // The newest are named, as v1 names them (src/sync/ledger.cpp:307, at most kMaxLedgerMail, ledger.h:61); the older ones are counted.
-        const std::size_t first = sent_pending.size() > kMaxReturnMail ? sent_pending.size() - kMaxReturnMail : 0;
-        if (first > 0) out += "\n- " + std::to_string(first) + " older, not named here";
-        for (std::size_t i = first; i < sent_pending.size(); ++i) out += "\n- " + sent_pending[i];
-    }
-    if (!waiting_lines.empty() || person_q > 0) {
-        out += "\nWaiting for you:";
-        for (std::size_t i = 0; i < waiting_lines.size() && i < kMaxReturnMail; ++i) {
-            out += "\n- " + waiting_lines[i];
-        }
-        if (waiting_lines.size() > kMaxReturnMail)   // as v1: src/sync/ledger.cpp:258-259
-            out += "\n- and " + std::to_string(waiting_lines.size() - kMaxReturnMail) + " more";
-        if (person_q > 0) out += "\n- " + std::to_string(person_q) + " queued person prompt(s).";
-    }
-    if (left) {   // v1 src/sync/ledger.cpp renderLedger
-        out += "\nWhat you left running:";
-        for (const auto& line : left_running) out += "\n- " + line;
-        if (left_folded != 0) {
-            out += "\n- and " + std::to_string(left_folded) +
-                   " more you declared, named in an earlier summary and unchanged since; nexus_own list names every one";
-        }
-    }
-    out += "\nYour presence: " + presence_line(p, now_ms);
-    return out;
+    if (view.changed.empty() || (!hard && !view.in_flight() && view.unavailable.empty())) return {};
+    const char* const head = "[nexus: since you were last here]";
+    return back ? render_ledger(view, head) : render_ledger(view, head, kReturnSentNamed, kReturnOthersNamed);
 }
 
 } // namespace nexus::app::bus

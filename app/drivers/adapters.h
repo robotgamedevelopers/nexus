@@ -199,6 +199,18 @@ public:
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
                             std::uint64_t now_ms = 0, bool predates_prompt = false, bool stopped_children = false);
+    // Codex thread/start and thread/resume: a non-empty thread.name, once this thread is the session's.
+    void take_codex_thread_name(const JsonValue& thread, std::vector<proto::DriverMessage>& events_out);
+    // Codex thread/name/updated for vendor_sid_. Empty clears. Another thread says nothing.
+    void take_codex_name_line(std::string_view method, const JsonValue* params,
+                              std::vector<proto::DriverMessage>& events_out);
+    // Muse session/nameChanged for vendor_sid_. Empty clears. Another session says nothing.
+    void take_muse_name_line(std::string_view method, const JsonValue* params,
+                             std::vector<proto::DriverMessage>& events_out);
+    // Grok and Antigravity session/update session_info_update for vendor_sid_, when title is present.
+    // Empty clears. Another session says nothing.
+    void take_acp_title_line(std::string_view method, const JsonValue* params,
+                             std::vector<proto::DriverMessage>& events_out);
     // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
     // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
     VendorLineFault last_line_fault() const { return last_line_fault_; }
@@ -346,6 +358,8 @@ public:
     }
 
     const std::set<std::uint64_t>& in_flight_steers() const { return in_flight_steers_; }
+    // Steers written into the open turn that the harness has not yet taken in (v1 Supervisor::held / driver.py running()).
+    std::vector<std::uint64_t> untaken_steers() const;
     const std::vector<std::uint64_t>& delivered_steers() const { return delivered_steers_; }
     const std::set<std::uint64_t>& refused_steers() const { return refused_steers_; }
     const std::set<std::uint64_t>& person_steers() const { return person_steers_; }
@@ -493,6 +507,8 @@ private:
                                 std::vector<proto::DriverMessage>& events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
+    // The last name this adapter said. A repeat of the same collapsed text says nothing.
+    void say_harness_name(std::string text, std::vector<proto::DriverMessage>& events_out);
     void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
                           std::vector<proto::DriverMessage>& events_out);
 
@@ -508,6 +524,7 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    std::optional<std::string> harness_name_said_;
     // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
     // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
     mutable std::map<std::uint64_t, std::string> login_requests_;
@@ -616,6 +633,9 @@ private:
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;
     std::map<std::string, std::string> default_efforts_;
+    // The room's staged per-model/per-effort agent types (v1 worker_types, wall_spec.h muse_typed_role_models): a
+    // typed child's (model, effort) when Muse reports neither, instead of the parent's.
+    std::map<std::string, std::pair<std::string, std::string>> muse_role_models_;
     std::string account_home_;
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
