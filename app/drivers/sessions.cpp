@@ -4868,7 +4868,11 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                                      speaks_for_turn && !rt.read_predates_prompt();
     if (first_marked_answer) {
         rt.snap.turn_answered = true;
-        if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+        // The first visible output and its delivery evidence share the read's
+        // checkpoint. A native tool signal has no transcript entry of its own.
+        if (!tl || !tl->delivery_evidence_only) {
+            rt.answer_checkpoint_owed = turn;
+        } else if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
             if (store_.failed()) {
                 rt.snap.turn_answered = false;
                 return saved;
