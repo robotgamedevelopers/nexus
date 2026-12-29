@@ -204,7 +204,7 @@ private:
     friend struct BusRetryWalkProbe;
     // One call only: a rejected merged take already consumed these notices.
     struct ReplayRetry {
-        std::uint64_t order = 0;
+        std::optional<std::uint64_t> order;  // ordinary mail has rank zero
         std::string summary;
         std::string friend_notes;
     };

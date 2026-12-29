@@ -104,7 +104,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     // fresh mail behind it can then reach the ordinary held-start retry path.
     const drivers::BusGive give{req.session_id, req.expected_attempt,
                                 req.peer_mail || req.includes_unknown_peer, req.replay_order,
-                                req.startup_replay || (replay && held_start)};
+                                req.startup_replay || (replay && held_start),
+                                req.includes_self_wake && req.peer_mail};
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
             const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);
@@ -147,9 +148,10 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = (turn_id != 0 ? "delivered to driver session " : "in the queue of driver session ") + sid;
         return out;
     }
-    if (replay && req.message_ids.size() > 1 && st.message() == drivers::DriverSessionManager::kPromptLineTooLarge) {
+    if (req.message_ids.size() > 1 && (st.message() == drivers::DriverSessionManager::kPromptLineTooLarge ||
+                                       st.message() == drivers::DriverSessionManager::kSplitBeforeQueue)) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-        out.replay_too_large = true;
+        out.retry_single = true;
         return out;
     }
     if (!running) {

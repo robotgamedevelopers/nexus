@@ -2094,6 +2094,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
     scratch.req.expected_attempt = 0;
     scratch.req.new_mail = false;
     scratch.req.peer_mail = false;
+    scratch.req.includes_self_wake = false;
     scratch.req.includes_unknown_peer = false;
     scratch.req.replay_order = 0;
     scratch.req.startup_replay = replay_only;
@@ -2228,6 +2229,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             scratch.req.message_ids.clear();
             scratch.req.new_mail = false;
             scratch.req.peer_mail = false;
+            scratch.req.includes_self_wake = false;
             scratch.req.includes_unknown_peer = false;
             scratch.req.replay_order = 0;
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
@@ -2282,11 +2284,9 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             bool timer_in_batch = false;
             for (BusMessage* candidate : candidates) {
                 auto& m = *candidate;
-                if (retry.order && (!batch.empty() || m.replay_order != retry.order)) break;
+                if (retry.order && (!batch.empty() || m.replay_order != *retry.order)) break;
                 // One durable priority per handoff. A lower rank must not ride a higher rank past the driver queue.
                 if (!batch.empty() && batch.front()->replay_order != m.replay_order) break;
-                // Stop can cancel a self-wake without discarding the other work in the driver's prompt.
-                if (!batch.empty() && self_scheduled_wake(*batch.front()) != self_scheduled_wake(m)) break;
                 if (fault_ != BusFault::DeliverWhileOff) {
                     const std::string hr = compute_hold_reason(st, *sess, avail_, now_ms,
                                                                m.from_timer && !drv.driver_running, m.from_ai, false,
@@ -2393,7 +2393,8 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                     if (m->given_again) scratch.combined += kGivenAgainNote;
                 }
                 if (m->turn == 0) scratch.req.new_mail = true;  // never given to the sink before
-                if (!self_scheduled_wake(*m)) scratch.req.peer_mail = true;
+                if (self_scheduled_wake(*m)) scratch.req.includes_self_wake = true;
+                else scratch.req.peer_mail = true;
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
@@ -2420,7 +2421,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                         scratch.combined += "\n";
                         scratch.combined += line;
                     }
-                    if (scratch.req.replay_order && batch.size() > 1)
+                    if (batch.size() > 1)
                         retry.friend_notes = scratch.combined.substr(start);
                     friend_notes_.given(sess->ai_name, now_ms);
                 }
@@ -2476,7 +2477,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
         if (fault_ != BusFault::FinishForget) unrecorded_finishes_[session_id] = std::move(fin);
         return rep;
     }
-    if (fin.outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater && fin.outcome.replay_too_large &&
+    if (fin.outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater && fin.outcome.retry_single &&
         rep.attempted_messages > 1) retry.order = scratch.req.replay_order;
     if (fin.outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
         rep.failure_detail = fin.outcome.detail;

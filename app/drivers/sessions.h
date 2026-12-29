@@ -527,6 +527,7 @@ public:
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
                            std::optional<std::vector<std::string>> bus_shown = std::nullopt);
 
+    static constexpr std::string_view kSplitBeforeQueue = "mixed wake needs separate queue entries";
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
 
     // Row 3.8 (BUS-1 restart half): submit_prompt and a peer's steer_open_turn for a prompt the bus hands over. The

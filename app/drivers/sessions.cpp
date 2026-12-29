@@ -2704,6 +2704,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::uint64_t attempt = give ? (give->contains_mail ? give->attempt : 0) : (queued ? queued->give : 0);
     const auto replay_order = give ? give->replay_order : (queued ? queued->replay_order : 0);
     if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
+        if (give && give->must_write_now) return Status::refused(std::string(kSplitBeforeQueue));
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         // A wake goes ahead of what waits, as where nothing boots (v1 Supervisor::putFirst, supervisor.cpp:2760).
@@ -2880,6 +2881,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // never be stored, so the open is refused before a byte reaches the driver (never sent, then rolled back).
     const bool prompt_waits = !adopt && rt.adapter->prompt_waits();
     const bool model_waits = !adopt && muse_model_changed(rt);
+    // Only now, after settings, replacement and the adapter's turn transition, do we know
+    // whether the line will go to the driver immediately. No durable take or write yet.
+    if (give && give->must_write_now && (prompt_waits || model_waits)) {
+        restore_in_memory();
+        return Status::refused(std::string(kSplitBeforeQueue));
+    }
     rt.snap.turn_gives.clear();
     rt.snap.unwritten_turn_gives.clear();
     rt.snap.opening_give = 0;
@@ -3162,6 +3169,11 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     const bool timer_only = give && !give->contains_mail;
     const auto attempt = give && give->contains_mail ? give->attempt : 0;
 
+    if (give && give->must_write_now && (give->replay_order != 0 || rt.snap.stopped_by_person ||
+                                        rt.snap.await_person || rt.closing_since_ms ||
+                                        rt.snap.open_turn != 0 || !rt.snap.queue.empty())) {
+        return Status::refused(std::string(kSplitBeforeQueue));
+    }
     if (is_peer && give && give->replay_order != 0 && !rt.snap.stopped_by_person && !rt.snap.await_person) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, true)) return Status::refused(std::string(kPromptLineTooLarge));
