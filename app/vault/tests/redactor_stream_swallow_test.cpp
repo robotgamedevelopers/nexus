@@ -115,5 +115,15 @@ int main() {
         const std::string hid_p = stream(many, {"keep " + word + "\n"});
         CHECK(!contains(hid_p, word));
     }
+    // A letter, then a secret that begins at a mark which is not a token character.
+    {
+        Redactor two;
+        two.add_secret_view("A", "abXXXXXX");
+        two.add_secret_view("B", "b@secret1");
+        const std::string out = stream(two, {std::string(16400, 'F'), "ab@secret1\n"});
+        CHECK(!contains(out, "b@secret"));
+        CHECK(!contains(out, "@secret"));
+        CHECK(contains(out, "\n"));
+    }
     return check::finish("redactor_stream_swallow_test");
 }

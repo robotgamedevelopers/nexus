@@ -337,24 +337,29 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             const auto ch = static_cast<unsigned char>(raw[i]);
             if (!is_token_char(ch)) {
                 // A held prefix is emitted only when the bytes that follow still begin a needle.
+                // Bytes that do not are dropped from the front, one at a time, as on a token.
                 const std::string_view follows(raw.data() + i, raw.size() - i);
                 bool keep = false;
-                if (!kept.empty() || !follows.empty()) {
-                    const unsigned char key = static_cast<unsigned char>(kept.empty() ? follows[0] : kept[0]);
-                    for (const std::size_t r : by_first[key]) {
-                        const std::string& needle = tbl->rules[r].needle;
-                        const std::size_t avail = kept.size() + follows.size();
-                        const std::size_t k = std::min(needle.size(), avail);
-                        bool matched = k > 0;
-                        for (std::size_t n = 0; matched && n < k; ++n) {
-                            const char c = n < kept.size() ? kept[n] : follows[n - kept.size()];
-                            if (c != needle[n]) matched = false;
-                        }
-                        if (matched) {
-                            keep = true;
-                            break;
+                while (!keep) {
+                    if (!kept.empty() || !follows.empty()) {
+                        const unsigned char key = static_cast<unsigned char>(kept.empty() ? follows[0] : kept[0]);
+                        for (const std::size_t r : by_first[key]) {
+                            const std::string& needle = tbl->rules[r].needle;
+                            const std::size_t avail = kept.size() + follows.size();
+                            const std::size_t k = std::min(needle.size(), avail);
+                            bool matched = k > 0;
+                            for (std::size_t n = 0; matched && n < k; ++n) {
+                                const char c = n < kept.size() ? kept[n] : follows[n - kept.size()];
+                                if (c != needle[n]) matched = false;
+                            }
+                            if (matched) {
+                                keep = true;
+                                break;
+                            }
                         }
                     }
+                    if (keep || kept.empty()) break;
+                    wipe_prefix(kept, 1);
                 }
                 if (keep) {
                     carried.assign(kept);
