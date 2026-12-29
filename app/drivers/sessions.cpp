@@ -4240,8 +4240,10 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
                                                 // Grok/Antigravity setting (session_settings.cpp) is unanswered
     if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
     // A Grok/Antigravity setting held while the harness ran its own turn goes when that turn has ended, ahead of
-    // the prompt that waits for its answer (session_settings.cpp).
-    if (!rt.unsent_prompt.empty()) {
+    // the prompt that waits for its answer (session_settings.cpp). Only when nothing was told for this turn yet:
+    // a choice changed while the first was unanswered waits for the next turn, so after an answer the held prompt
+    // leaves on what was told instead of re-telling the new choice ahead of it.
+    if (!rt.unsent_prompt.empty() && rt.settings.model.empty() && rt.settings.effort.empty()) {
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
         if (opener_waits(rt)) {
             // A setting first sent after the harness's own turn starts its 45 s wait now: with no start
