@@ -1360,6 +1360,19 @@ foreach(plant renamed hardcoded)
         PASS_REGULAR_EXPRESSION "deploy_files:FAIL")
 endforeach()
 
+# The same deploy takes a build made on another Mac (READY) only whole and of its commit
+# (tests/build/deploy_ready_check.cmake). Reversed case: a check that does not read the files fails.
+if(UNIX)
+    add_test(NAME build_unit_deploy_ready COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_ready" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_ready_check.cmake")
+    set_tests_properties(build_unit_deploy_ready PROPERTIES LABELS unit TIMEOUT 30)
+    add_test(NAME build_unit_deploy_ready_detects_skip_list COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_ready_skip_list" -DPLANT=skip-list
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_ready_check.cmake")
+    set_tests_properties(build_unit_deploy_ready_detects_skip_list PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "deploy_ready:FAIL")
+endif()
+
 # The same deploy restores the claude driver's node_modules itself, with `npm ci`, when it is missing or its lock changed
 # (housekeeping removes a quiet node_modules; tests/build/deploy_node_modules_check.cmake). Reversed case: a block that
 # ignores a missing node_modules, as the script did.

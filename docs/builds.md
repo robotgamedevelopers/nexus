@@ -131,6 +131,23 @@ it places builds and switches between them, and never starts, stops or signals a
 touches the store. The code is `src/server/builds.h` (the verbs) and `src/server/build_manifest.h` (the text and the
 decisions); the model is `models/placement/Placement.tla`.
 
+### A build made on another Mac
+
+`tools/nexus-deploy-main` can compile nothing on the machine it deploys to. On another Mac, in a checkout with a Release
+`build-release`, `MAKE_READY=<new dir> nexus-deploy-main <commit>` builds, runs the unit tests and leaves what it built
+in that folder, with a list of every file's SHA-256. Copy the folder whole (`ditto`, `rsync -a`), then on the server's
+Mac:
+
+```sh
+READY=<the copy> nexus-deploy-main <commit>
+```
+
+It refuses a copy that is not whole or is of another commit, stages it, signs `Nexus.app` with the identity and
+requirement of the installed one (so the privacy grants go on), places it, and stops: nothing is installed or running,
+and its last lines are the commands that would check and install it. The evidence says what was tested. Its `tree` is the
+signed build's hash, as `place` requires, and its `run` line says that the tests passed before the signing, on which Mac,
+the hash of the build they ran on, and that the two differ in their signatures alone, which the deploy compares first.
+
 ## The layout
 
 Under the server's directory (`~/.nexus/server`, or `--dir`):
