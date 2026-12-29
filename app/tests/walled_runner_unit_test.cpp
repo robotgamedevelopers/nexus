@@ -18,6 +18,7 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -286,7 +287,16 @@ void test_seat_workspace_confinement_and_modes() {
         CHECK_TRUE(st.ok());
         CHECK_TRUE(wall_builder.calls == 1);  // checked at submit, its plan released at once
         CHECK_TRUE(wall_builder.last_req.seat_name == "emma");
+#if !defined(_WIN32)
+        // Runs start on many workers at once: none of them writes the one answer getpwuid gives a whole process.
+        const uid_t another = ::geteuid() == 0 ? 1 : 0;
+        const struct passwd* asked = ::getpwuid(another);
+        CHECK_TRUE(asked != nullptr && asked->pw_uid == another);
+#endif
         CHECK_TRUE(coord.run_next_manual_work());
+#if !defined(_WIN32)
+        CHECK_TRUE(asked != nullptr && asked->pw_uid == another);
+#endif
         CHECK_TRUE(wall_builder.calls == 2);  // built again when the run started
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(got.has_value() && got->ok && got->stdout_text == "hello walled\n");

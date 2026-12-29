@@ -178,9 +178,15 @@ std::vector<std::string> detect_login_homes(const std::string& account_home) {
     std::string win_home;
     if (core::platform::environment_value("USERPROFILE", win_home) && !win_home.empty()) add_home(win_home);
 #else
-    if (const struct passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr) {
-        add_home(pw->pw_dir);
+    // Many runs start at once, each on a worker: getpwuid answers all of them in one buffer.
+    struct passwd entry{};
+    struct passwd* pw = nullptr;
+    std::vector<char> names(16384);
+    int err = 0;
+    while ((err = ::getpwuid_r(::geteuid(), &entry, names.data(), names.size(), &pw)) == ERANGE && names.size() < (1u << 20)) {
+        names.resize(names.size() * 2);
     }
+    if (err == 0 && pw != nullptr && pw->pw_dir != nullptr) add_home(pw->pw_dir);
 #endif
     return homes;
 }
