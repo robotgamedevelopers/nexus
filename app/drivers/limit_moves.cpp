@@ -59,6 +59,25 @@ bool DriverSessionManager::release_limit(SessionSnapshot& snap) {
     return true;
 }
 
+// Whether a usage limit is Fable's alone, by what is read of the account: Fable's week used up, the account's week read and
+// not, its five hours not (v1 supervisor.cpp:147-157). A driver told another model by name hit no Fable limit.
+bool DriverSessionManager::only_fable_is_out(const Runtime& rt) const {
+    if (rt.snap.config.harness != Harness::Claude) return false;
+    std::string model = rt.settings.model;
+    for (char& c : model) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    if (!model.empty() && model.find("fable") == std::string::npos) return false;
+    const auto usage = usage_book_.account(rt.snap.config.account);
+    if (!usage) return false;
+    bool fable = false, week = false, hours = false;
+    for (const UsageWindow& w : usage->windows) {
+        const bool used_up = w.used_percent >= 100;
+        if (w.minutes == 10080 && w.model == "Fable") fable = used_up;
+        if (w.minutes == 10080 && w.model.empty()) week = !used_up;
+        if (w.minutes == 300 && w.model.empty()) hours = used_up;
+    }
+    return fable && week && !hours;
+}
+
 std::vector<std::string> DriverSessionManager::limits_to_choose() const {
     std::vector<std::string> out;
     for (const auto& [id, rt] : sessions_) {

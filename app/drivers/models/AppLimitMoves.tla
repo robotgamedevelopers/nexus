@@ -73,9 +73,9 @@ Refused(reset) ==
     /\ tried' = (IF Fault = "forget" THEN {acct} ELSE tried \cup {acct})
     /\ UNCHANGED <<acct, sent, peer, q, ended, stopped, doomed, goes, due>>
 
-\* The server's choice, and that there is none.
+\* The server's choice, and that there is none. The account gone to may itself be known to be out: its book says so.
 Move(a) ==
-    /\ waits = "account" /\ a # acct /\ a \notin tried /\ acct' = a /\ waits' = "no" /\ held' = FALSE
+    /\ waits = "account" /\ a # acct /\ a \notin tried /\ acct' = a /\ waits' = "no" /\ held' \in BOOLEAN
     /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<sent, peer, ended, tried, stopped, doomed, due>>
 Leave ==
     /\ waits = "account" /\ waits' = "left" /\ tried' = {}
@@ -83,7 +83,7 @@ Leave ==
 
 \* The person's choice of an account, and the reset.
 Choose(a) ==
-    /\ open = 0 /\ ~stopped /\ a # acct /\ acct' = a /\ waits' = "no" /\ tried' = {} /\ held' = FALSE
+    /\ open = 0 /\ ~stopped /\ a # acct /\ acct' = a /\ waits' = "no" /\ tried' = {} /\ held' \in BOOLEAN
     /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<sent, peer, ended, stopped, doomed, due>>
 Reset ==
     /\ held /\ waits = "left" /\ held' = FALSE /\ waits' = "no"

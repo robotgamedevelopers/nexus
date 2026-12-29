@@ -68,6 +68,7 @@ sync::SessionInfoRecord session_info_facts(const drivers::SessionSnapshot& snap,
     rec.account = snap.shown_account();
     rec.model = snap.shown_model();
     rec.effort = snap.shown_effort();
+    rec.pinned = snap.account_pinned;
     return rec;
 }
 

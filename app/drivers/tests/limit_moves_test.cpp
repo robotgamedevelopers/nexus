@@ -246,6 +246,53 @@ void test_model() {
     CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 2);
 }
 
+// Fable alone is out also when only what is read of the account says so, or Claude's words do; the account is not left.
+void test_fable_by_readings_and_words() {
+    struct Case { int week, fable, hours; const char* model; bool of_model; };
+    for (const Case& c : {Case{40, 100, 10, "fable", true}, Case{40, 100, -1, "", true}, Case{100, 100, 10, "fable", false},
+                          Case{40, 99, 10, "fable", false}, Case{40, 100, 100, "fable", false}, Case{40, 100, 10, "opus", false}}) {
+        Rig r;
+        CHECK(r.mgr->set_model_or_effort("1", true, c.model).is_ok());
+        CHECK(r.mgr->usage_looked_up("work", c.week, c.fable, c.hours, r.now).is_ok());
+        r.send("words-one");
+        r.limit(kResetS);
+        CHECK((r.snap().limit.waits == Waits::Model) == c.of_model && r.snap().credits.out() != c.of_model);
+    }
+    const auto said = [](const std::string& words) {
+        return R"({"type":"assistant","error":"rate_limit","message":{"id":"m","content":[{"type":"text","text":")" + words + "\"}]}}";
+    };
+    for (const bool rejected : {false, true}) {
+        Rig r;
+        r.send("words-one");
+        if (rejected) r.say(out("five_hour", kResetS));
+        r.say(said("You're out of usage credits. Switch to another model to continue."));
+        r.say(kFailed);
+        CHECK(r.snap().limit.waits == Waits::Model && !r.snap().credits.out());
+    }
+    Rig r;
+    r.send("words-one");
+    r.say(said("You've hit your weekly limit"));
+    r.say(kFailed);
+    CHECK(r.snap().limit.waits == Waits::Account && r.snap().credits.out());
+}
+
+// With no model to go to, the person's own choice of one lets the request go on; an effort does not.
+void test_the_persons_model() {
+    Rig r;
+    r.send("words-one");
+    r.limit(kResetS, "seven_day_fable");
+    CHECK(r.mgr->leave_at_limit("1").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", true, "fable").is_ok());
+    r.now += 10;
+    (void)r.mgr->check_reset_auto_wakes(r.now);
+    CHECK(r.snap().open_turn == 0 && r.snap().limit.waits == Waits::Left);
+    CHECK(r.mgr->set_model_or_effort("1", true, "sonnet").is_ok());
+    (void)r.mgr->check_reset_auto_wakes(++r.now);
+    r.poll(3);
+    CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
+}
+
 // An account the person named is not left, and with no chooser there is none to ask.
 void test_pinned() {
     for (const bool chooser : {true, false}) {
@@ -305,6 +352,8 @@ int main() {
     test_mail_before_the_reset();
     test_stopped();
     test_model();
+    test_fable_by_readings_and_words();
+    test_the_persons_model();
     test_pinned();
     test_dies_at_every_step();
     std::printf("limit_moves_test: %d checks passed\n", g_checks);

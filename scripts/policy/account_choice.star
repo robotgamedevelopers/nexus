@@ -5,6 +5,11 @@ policy/rules/server.star account_command)."""
 STEPS = {"+next": 1, "+previous": -1}
 WRAP = True
 
+# The choice that leaves the account to the server again: at a limit the session goes on on the AI's next one. No account
+# can be called this.
+AUTO = "!auto"
+AUTO_NEEDS_TWO = "Link at least two subscription accounts for this AI’s driver in ais.json to use auto."
+
 # What an idle AI is told after the switch, "" for nothing.
 GO_ON = "Switched to another account. Please continue"
 
@@ -46,8 +51,15 @@ def _refused(ask, account):
     return None
 
 def choose_account(ask):
-    """{"account", "notice", "go_on"} for the account to go to, {"refused": why} or {} for the one it has."""
+    """{"account", "notice", "go_on"} for the account to go to, {"refused": why} or {} for the one it has. With "auto" True the
+    session changes accounts by itself from here on; without, it stays on the one named."""
     ai, current, choice, accounts = ask["ai"], ask["current"], ask["choice"], ask["accounts"]
+    if choice == AUTO:
+        pool = [a for a in accounts if a["subscription"]]
+        if len(pool) < 2:
+            return {"refused": AUTO_NEEDS_TWO}
+        first = ([a for a in pool if a["name"] == current or not _refused(ask, a)] or pool)[0]["name"]
+        return dict(choose_account(dict(ask, choice = first)), auto = True)
     if choice.startswith("+"):
         if choice not in STEPS:
             return {"refused": "The account was not changed: there is no account command " + choice[1:] + "."}
@@ -73,11 +85,11 @@ def choose_account(ask):
 
 def _ask(choice, current = "work", own = "work"):
     accounts = [
-        {"name": "work", "label": "Work", "email": "ada@example.com", "harness": "claude", "runs": True},
-        {"name": "home", "label": "", "email": "", "harness": "claude", "runs": True},
-        {"name": "code", "label": "", "email": "", "harness": "codex", "runs": True},
-        {"name": "code-2", "label": "", "email": "", "harness": "codex", "runs": True},
-        {"name": "muse", "label": "", "email": "", "harness": "muse", "runs": False},
+        {"name": "work", "label": "Work", "email": "ada@example.com", "harness": "claude", "runs": True, "subscription": True},
+        {"name": "home", "label": "", "email": "", "harness": "claude", "runs": True, "subscription": True},
+        {"name": "code", "label": "", "email": "", "harness": "codex", "runs": True, "subscription": False},
+        {"name": "code-2", "label": "", "email": "", "harness": "codex", "runs": True, "subscription": False},
+        {"name": "muse", "label": "", "email": "", "harness": "muse", "runs": False, "subscription": True},
     ]
     return choose_account({"ai": "ada", "current": current, "own": own, "choice": choice, "accounts": accounts})
 
@@ -99,6 +111,15 @@ def test_choose_account():
             fail(repr((choice, current)) + ": " + repr(got))
     if _ask("work", "home")["notice"] != "Switched to ada@example.com (Work)" or _ask("home")["notice"] != "Switched to home":
         fail("the notice names the account as the person knows it")
+
+def test_auto():
+    if _ask(AUTO, "home") != dict(_ask("work", "home"), auto = True) or _ask(AUTO, "work") != {"auto": True}:
+        fail("auto goes to the first subscription and leaves the choice to the server")
+    one = {"name": "work", "label": "", "email": "", "harness": "claude", "runs": True, "subscription": True}
+    if choose_account({"ai": "ada", "current": "work", "own": "work", "choice": AUTO, "accounts": [one]}) != {"refused": AUTO_NEEDS_TWO}:
+        fail("auto with one subscription")
+    if "auto" in _ask("home"):
+        fail("a named account is stayed on")
 
 def test_refused():
     for choice, current, word in [

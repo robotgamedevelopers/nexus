@@ -1260,6 +1260,7 @@ private:
     void drop_unsent_prompt(Runtime& rt);
     void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
     static bool release_limit(SessionSnapshot& snap);
+    bool only_fable_is_out(const Runtime& rt) const;
     static void owe_whole_summary(SessionSnapshot& snap);     // session_account.cpp: what came after the request too
     bool requeue_deferred_person_prompt(Runtime& rt);
     bool requeue_deferred_bus_prompt(Runtime& rt);
