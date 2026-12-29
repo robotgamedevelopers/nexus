@@ -20,7 +20,9 @@ struct Feed {
     explicit Feed(Harness h) : adapter(h) {}
     void line(std::string_view text, std::uint64_t turn) {
         std::vector<proto::DriverMessage> one;
-        CHECK(adapter.feed_vendor_line(text, turn, one, 1000).is_ok());
+        const Status fs = adapter.feed_vendor_line(text, turn, one, 1000);
+        if (!fs.is_ok()) std::fprintf(stderr, "feed failed: %s for %.*s\n", fs.message().c_str(), (int)text.size(), text.data());
+        CHECK(fs.is_ok());
         events.insert(events.end(), one.begin(), one.end());
     }
     template <class T> std::vector<T> all() const {
