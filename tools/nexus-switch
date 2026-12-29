@@ -1713,7 +1713,7 @@ class Run:
 
     def v2_away(self, stop_v2):
         """v2 ended, all of it, and its state put aside at once: from here on nothing that opens v2's app finds that state."""
-        if not stop_v2:
+        if not stop_v2 and not self.rehearsal:  # none was opened there, and the wall lets no `ps` look for one
             self.end_v2()
         if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
             if stop_v2:
