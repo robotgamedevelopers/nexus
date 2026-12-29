@@ -1,4 +1,4 @@
-// What a Claude account has used, looked up when a person asks (/usage, or their own switch to the account), as v1.0.81
+// What a Claude account has used (Codex's and Antigravity's: vendor_usage.h), looked up when a person asks (/usage, or their own switch to the account), as v1.0.81
 // does it (src/server/nexus-claude-auth `usage`, src/server/server.cpp refreshSubscriptionUsage, src/sync/hub.cpp
 // usageState and answerPendingUsage, src/sync/credit_checks.h).
 //

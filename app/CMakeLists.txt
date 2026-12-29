@@ -333,7 +333,11 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_renewals.cpp
         engine/claude_renewals_engine.cpp
         engine/claude_usage.h
+        engine/claude_desk.h
         engine/claude_usage.cpp
+        engine/vendor_usage.h
+        engine/vendor_usage.cpp
+        engine/vendor_usage_engine.cpp
         engine/login_reach.cpp
         engine/engine_grants.cpp
         engine/broker_walled_run.h
@@ -2146,6 +2150,19 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_claude_renewal_engine_test COMMAND app_engine_claude_renewal_engine_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_engine_test)
             set_tests_properties(app_engine_claude_renewal_engine_test PROPERTIES LABELS unit TIMEOUT 60)
+            # A person's look at a Codex and an Antigravity account's usage (app/engine/vendor_usage.h).
+            add_executable(app_engine_vendor_usage_test tests/engine_vendor_usage_test.cpp)
+            target_link_libraries(app_engine_vendor_usage_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_vendor_usage_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_vendor_usage_test PRIVATE
+                NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_vendor_usage_test)
+            add_test(NAME app_engine_vendor_usage_test COMMAND app_engine_vendor_usage_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_vendor_usage_test)
+            set_tests_properties(app_engine_vendor_usage_test PROPERTIES LABELS unit TIMEOUT 60)
+            add_test(NAME app_engine_vendor_usage_program_test COMMAND app_engine_vendor_usage_test --real-program
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_vendor_usage_test)
+            set_tests_properties(app_engine_vendor_usage_program_test PROPERTIES LABELS functional TIMEOUT 60)
             # A renewal and a usage lookup over the TLS library linked here, against a local server.
             add_executable(app_engine_claude_login_tls_test tests/claude_login_tls_test.cpp)
             target_link_libraries(app_engine_claude_login_tls_test PRIVATE nexus_app_engine)

@@ -1,9 +1,8 @@
 // The engine's side of Claude's sign-ins: what a start is handed (claude_token.h), and the renewal of the verified ones
 // (claude_renewals.h's book on the loop, claude_renewer.h's runs on the job coordinator's workers).
 #include "app/broker/json.h"
-#include "app/engine/claude_renewals.h"
+#include "app/engine/claude_desk.h"
 #include "app/engine/claude_token.h"
-#include "app/engine/claude_usage.h"
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
 
@@ -18,26 +17,6 @@
 #include <vector>
 
 namespace nexus::app::engine {
-
-namespace {
-// A renewal that is out: written by its worker, read by the loop.
-struct RenewalOut {
-    std::atomic<std::uint64_t> sending_ms{0};  // since when its journal is being written or its request is out (steady_ms)
-    std::atomic<bool> over{false};     // nothing of it is left to do on the disk
-};
-}  // namespace
-
-struct ClaudeRenewalDesk {
-    std::shared_ptr<std::atomic<int>> saving = std::make_shared<std::atomic<int>>(0);  // finished sign-ins
-    std::atomic<bool> stopping{false};  // told to every run and lookup: it ends their connecting, never an exchange
-    std::vector<std::shared_ptr<RenewalOut>> out;
-    ClaudeRenewals book;
-    std::shared_ptr<TokenEndpoint> endpoint;  // the runs' own: each holds it to its end
-    ClaudeUsageAsks asks;
-    std::shared_ptr<UsageEndpoint> usage;
-    std::uint64_t looked_ms = 0;
-    std::map<std::string, std::deque<std::pair<vault::SecretBytes, vault::SecretBytes>>> hidden;  // by vault name
-};
 
 namespace {
 // How often the book is asked, when nothing is urgent: its own pace is a minute an account.
@@ -95,6 +74,8 @@ void UnifiedServerEngine::open_claude_renewals() {
         cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override : make_system_token_endpoint();
     claude_desk_->usage =
         cfg_.claude_usage_endpoint_override ? cfg_.claude_usage_endpoint_override : make_system_usage_endpoint();
+    claude_desk_->cloud =
+        cfg_.cloud_code_endpoint_override ? cfg_.cloud_code_endpoint_override : make_system_cloud_code_endpoint();
     const auto now = [this] { return static_cast<double>(bus_clock_ ? bus_clock_->now_ms() : 0ULL); };
     // The tokens inside each stored record (the vault feeds the redactor the record whole).
     for (const auto& [account, email] : roster_account_emails_) {
@@ -141,12 +122,12 @@ void UnifiedServerEngine::open_claude_renewals() {
 }
 
 void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
-    if (!claude_desk_ || roster_account_emails_.empty()) return;
+    if (!claude_desk_ || claude_desk_->stopping.load()) return;
     ClaudeRenewalDesk& desk = *claude_desk_;
-    if (desk.stopping.load()) return;
+    answer_usage(desk.asks.waited_out(now_ms));
+    if (roster_account_emails_.empty()) return;
     desk.out.erase(std::remove_if(desk.out.begin(), desk.out.end(), [](const auto& o) { return o->over.load(); }),
                    desk.out.end());
-    answer_usage(desk.asks.waited_out(now_ms));
     const bool soon = now_ms >= desk.looked_ms && now_ms - desk.looked_ms < kBookMs;  // a clock set back is not soon
     if (soon && !desk.book.urgent()) return;
     desk.looked_ms = now_ms;
@@ -310,15 +291,16 @@ bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_
 
 void UnifiedServerEngine::account_chosen(const std::string& sid) {
     const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-    // Only a verified subscription has a lookup (v1 Server::usageCommand).
-    if (snap == nullptr || !claude_desk_ || snap->config.harness != drivers::Harness::Claude || snap->config.api_billed ||
-        roster_account_emails_.count(snap->config.account) == 0) {
-        return;
-    }
+    if (snap == nullptr || !claude_desk_ || snap->config.api_billed || snap->config.account.empty()) return;
+    // Which have a lookup (v1 Server::usageCommand): a verified Claude subscription, a Codex one, an Antigravity one.
+    const drivers::Harness harness = snap->config.harness;
+    const bool claude = harness == drivers::Harness::Claude && roster_account_emails_.count(snap->config.account) != 0;
+    if (!claude && harness != drivers::Harness::Codex && harness != drivers::Harness::Antigravity) return;
     const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
     const std::string account = snap->config.account;
     if (!claude_desk_->asks.ask(account, now_ms)) return;
-    begin_claude_usage(account, now_ms);
+    if (claude) begin_claude_usage(account, now_ms);
+    else begin_vendor_usage(sid, now_ms);
 }
 
 void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::uint64_t now_ms) {

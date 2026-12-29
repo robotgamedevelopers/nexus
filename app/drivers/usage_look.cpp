@@ -1,0 +1,55 @@
+// The start of a harness's program for a look at what its account has used, apart from the session's own driver
+// (app/engine/vendor_usage.h): the session's wall, home and environment, with no project tools, no conversation and
+// nothing of it kept. start_driver's own refusals hold: a home that holds another account's login is never read.
+#include "sessions.h"
+
+#include "rooms.h"
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+namespace nexus::app::drivers {
+
+LookLaunch::~LookLaunch() {
+#if !defined(_WIN32)
+    for (const int fd : fds) {
+        if (fd >= 3) ::close(fd);
+    }
+#endif
+}
+
+Status DriverSessionManager::look_launch(const std::string& session_id, LookLaunch& out) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    const SessionConfig& cfg = it->second.snap.config;
+    const bool admin = seat_is_admin(cfg.ai_name);
+    if (cfg.harness == Harness::Mock || cfg.binary.empty() || cfg.account_home.empty())
+        return Status::refused("no program is set up for it");
+    if (start_refusal_) {
+        if (std::string why = start_refusal_(cfg); !why.empty()) return Status::refused(std::move(why));
+    }
+    if (!admin && !has_wall()) return Status::refused("no wall is set");
+    HarnessLaunchOptions opts;
+    opts.harness = cfg.harness;
+    opts.binary = cfg.binary;
+    opts.account_home = cfg.account_home;
+    opts.include_project_tools = false;
+    opts.memory_off = true;
+    opts.walled_by_engine = !admin;
+    opts.wall.admin = admin;
+    opts.wall.limited = cfg.limited;
+    opts.wall.cwd = cfg.project_dir;
+    opts.wall.keep_out = cfg.keep_out;
+    std::vector<std::string> reach = walled_system_reach_;
+    if (!cfg.project_dir.empty()) reach.push_back(cfg.project_dir);
+    reach.push_back(cfg.account_home);
+    opts.base_env = driver_base_env(cfg.harness, engine_env_, admin, reach);
+    if (Status s = write_start_room(cfg.harness, cfg.account_home, cfg.project_dir, false, {}); !s.is_ok()) return s;
+    if (Status s = build_launch_spec(opts, out.spec); !s.is_ok()) return s;
+    if (admin) return Status::ok();
+    return wall_env_wrapper_ ? wall_env_wrapper_(cfg, opts, out.spec.argv, out.fds, out.spec.env)
+                             : wall_wrapper_(cfg, opts, out.spec.argv, out.fds);
+}
+
+}  // namespace nexus::app::drivers

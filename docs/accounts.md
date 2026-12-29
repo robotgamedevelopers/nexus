@@ -338,7 +338,7 @@ Down and Enter) and stop on one that has credits.
 
 | Account | Checked at a switch | Ready when | "Out of credits" when |
 |---|---|---|---|
-| Claude subscription with a verified email | looked up (the login is never renewed for it) | the five-hour and weekly windows have room, or extra usage is on, or the lookup fails | the five-hour or the weekly window is used up; a Fable-only limit is a model limit, not this |
+| Claude subscription with a verified email | looked up (a login whose access token has ended is renewed first, by the server's renewer) | the five-hour and weekly windows have room, or extra usage is on, or the lookup fails | the five-hour or the weekly window is used up; a Fable-only limit is a model limit, not this |
 | Codex subscription on the standard RPC driver | looked up | its windows have room, or it has credits, or the lookup fails | a window is used up and it has no credits |
 | Claude slot with no email, Grok, Muse, Antigravity | never looked up at switch | always, unless one of its own turns reached its limit (Antigravity assumes G1/fallback credits via `"useG1Credits": true`, `--cli_dir_name=.` and `Hub::accountHasFallbackCredits`) | one of its own turns reached its usage limit, until the `resets_at` it gave (Grok usage / Antigravity `Resets in ...` / Muse `quota.resetsAtMs`), or for five minutes when it gave none |
 | API-billed account | never | always | never |
