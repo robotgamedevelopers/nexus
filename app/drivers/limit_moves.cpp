@@ -168,18 +168,28 @@ Status DriverSessionManager::leave_at_limit(const std::string& session_id) {
     return ps;
 }
 
+// An account the person named is never left by nexus: a choice of another that waits ends with it, and one that is let
+// loose has the server choose for what waits there. A model's limit is no matter of the account.
+void DriverSessionManager::pin(SessionSnapshot& snap, bool pinned) const {
+    if (snap.account_pinned == pinned) return;
+    snap.account_pinned = pinned;
+    auto& limit = snap.limit;
+    if (pinned && limit.waits == Waits::Account) {
+        limit.waits = Waits::Left;
+        limit.tried.clear();
+    } else if (!pinned && limit_chooser_ && limit.waits == Waits::Left && !limit.of_model) {
+        limit.waits = Waits::Account;
+        limit.tried = {snap.config.account};
+    }
+}
+
 Status DriverSessionManager::pin_account(const std::string& session_id, bool pinned) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     auto& snap = it->second.snap;
     if (snap.account_pinned == pinned) return Status::ok();
     const auto limit = snap.limit;
-    snap.account_pinned = pinned;
-    // What waits on the account the person had named may go on on another now.
-    if (!pinned && limit_chooser_ && limit.waits == Waits::Left && !limit.of_model) {
-        snap.limit.waits = Waits::Account;
-        snap.limit.tried = {snap.config.account};
-    }
+    pin(snap, pinned);
     const Status ps = persist_session(snap);
     if (!ps.is_ok()) {
         snap.account_pinned = !pinned;

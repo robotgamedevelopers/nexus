@@ -1294,6 +1294,7 @@ private:
     void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
     static bool release_limit(SessionSnapshot& snap);
     static void model_chosen(SessionSnapshot& snap);
+    void pin(SessionSnapshot& snap, bool pinned) const;
     bool only_fable_is_out(const Runtime& rt) const;
     void note_refused(const Runtime& rt, const proto::Error& limit, std::uint64_t now_ms);
     static void owe_whole_summary(SessionSnapshot& snap);     // session_account.cpp: what came after the request too

@@ -144,10 +144,10 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     const auto was = rt.snap.next_account;
     const auto was_request = std::exchange(rt.snap.account_request, change.request);
     const auto entries = rt.snap.transcript.size();
-    const auto was_tried = rt.snap.limit.tried;
+    const auto was_limit = rt.snap.limit;
     const bool was_pinned = rt.snap.account_pinned;
-    rt.snap.account_pinned = change.pinned.value_or(was_pinned);
     if (!change.after_limit) rt.snap.limit.tried.clear();
+    pin(rt.snap, change.pinned.value_or(was_pinned));
     // Back to the account the driver runs on before the change was made: nothing changes for it.
     if (change.next.account == cfg.account) {
         rt.snap.next_account.reset();
@@ -158,7 +158,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         rt.snap.next_account = was;
         rt.snap.account_request = was_request;
-        rt.snap.limit.tried = was_tried;
+        rt.snap.limit = was_limit;
         rt.snap.account_pinned = was_pinned;
         rt.snap.transcript.resize(entries);
         return ps;

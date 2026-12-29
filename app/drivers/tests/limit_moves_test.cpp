@@ -321,6 +321,20 @@ void test_let_loose_with_a_kept_wake() {
     CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().is_wake && !r.snap().queue.front().unfinished);
 }
 
+// Let loose and named again before the server has chosen: the session stays, and its request waits.
+void test_named_again() {
+    Rig r;
+    CHECK(r.mgr->pin_account("1", true).is_ok());
+    r.send("words-one");
+    r.limit(kResetS);
+    CHECK(r.mgr->pin_account("1", false).is_ok() && r.mgr->limits_to_choose().size() == 1);
+    CHECK(r.mgr->pin_account("1", true).is_ok());
+    r.open();
+    CHECK(r.mgr->limits_to_choose().empty() && r.snap().limit.waits == Waits::Left && r.snap().account_pinned);
+    r.poll(3);
+    CHECK(r.snap().config.account == "work" && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+}
+
 // A model the person chose stands, whether they chose it before the refusal, before the server had chosen, or by typing it:
 // the request goes once on it, and nothing is said of a switch. Out of that one too, the usual rule holds.
 void test_a_model_chosen_meanwhile() {
@@ -425,6 +439,7 @@ int main() {
     test_the_persons_model(false);
     test_the_persons_model(true);
     test_let_loose_with_a_kept_wake();
+    test_named_again();
     test_a_model_chosen_meanwhile();
     test_cleared_and_closed();
     test_pinned();
