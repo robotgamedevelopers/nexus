@@ -1,8 +1,7 @@
 // An install of the shape a real one has: five AIs, one of them admin, every one with `instances`, several tabs each,
 // several accounts of one vendor. v1's directory is imported (app/migration) and the engine opens it: every open tab is on
-// this server, in its AI's home, on its own account, and starts, with one exception this build has on purpose: a tab of a
-// harness whose login is in the AI's one home for it, on another account than that login's, is refused in words
-// (app/engine/tab_start.h).
+// this server, in its AI's home, on its own account, and starts, one on a further account of its AI's too (its login has a home of
+// its own, app/drivers/rooms.h harness_home).
 //
 // Made-up names. The drivers are not started for real: the process host records what each would be given.
 #include "app/engine/engine.h"
@@ -44,16 +43,15 @@ struct Tab {
     const char* harness;
     const char* account;
     const char* instance;  // as v1 stores it: the name, or none in a session from before the AI had instances
-    bool starts;
 };
 
 const std::vector<Tab> kTabs = {
-    {1, "alder", "claude", "moon", "main", true},     {2, "alder", "claude", "sun", "main", true},
-    {3, "alder", "claude", "moon", "", true},         {4, "birch", "claude", "sun", "main", true},
-    {5, "birch", "claude", "sun", "main", true},      {6, "cedar", "codex", "wind", "main", true},
-    {7, "cedar", "codex", "wind", "main", true},      {8, "cedar", "codex", "rain", "main", false},
-    {9, "dogwood", "claude", "moon", "main", true},   {10, "dogwood", "codex", "rain", "main", true},
-    {11, "elm", "grok", "snow", "main", true},         {12, "elm", "grok", "snow", "main", true},
+    {1, "alder", "claude", "moon", "main"},     {2, "alder", "claude", "sun", "main"},
+    {3, "alder", "claude", "moon", ""},         {4, "birch", "claude", "sun", "main"},
+    {5, "birch", "claude", "sun", "main"},      {6, "cedar", "codex", "wind", "main"},
+    {7, "cedar", "codex", "wind", "main"},      {8, "cedar", "codex", "rain", "main"},
+    {9, "dogwood", "claude", "moon", "main"},   {10, "dogwood", "codex", "rain", "main"},
+    {11, "elm", "grok", "snow", "main"},         {12, "elm", "grok", "snow", "main"},
 };
 
 class Host final : public drivers::ProcessHost {
@@ -193,13 +191,9 @@ int main() {
                   who + " keeps its account and harness");
             check(snap->config.model == "model-" + id, who + " keeps its model");
             const auto status = eng.drivers().start_driver(id);
-            check(status.is_ok() == t.starts, who + (t.starts ? " starts: " : " is refused") + status.message());
-            if (!t.starts) {
-                check(status.message().find("login is the account wind's") != std::string::npos,
-                      who + " is refused for its login: " + status.message());
-            }
-            started += t.starts ? 1 : 0;
-            check(host.started.size() == started, who + ": one program started for each tab that starts");
+            check(status.is_ok(), who + " starts: " + status.message());
+            ++started;
+            check(host.started.size() == started, who + ": one program started for each tab");
         }
         eng.close();
     }
