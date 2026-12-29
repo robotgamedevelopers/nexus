@@ -35,8 +35,9 @@ void check(bool ok, const char* what, int line) {
 }
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                          std::vector<int>&) {
+    argv.insert(argv.begin(), {"/test/wall-exec", "--"});
     return Status::ok();
 }
 

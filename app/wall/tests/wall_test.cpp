@@ -844,6 +844,66 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         return false;
     };
 
+    // Linux cannot carve a deny out of an implicit system read grant. Use the planner only.
+    {
+        WallPolicySpec s = spec();
+        for (const char* denied : {"/usr", "/usr/nexus-wall-plan-fixture", "/run/systemd/resolve/nexus-wall-plan-fixture"}) {
+            s.deny_dirs = {denied};
+            const WallPlan p = build_plan(s, lin);
+            CHECK(!p.ok());
+            CHECK(contains_code(p.refusals, "deny_inside"));
+        }
+        s.deny_dirs = {"/usr-nexus-wall-plan-fixture"};
+        const WallPlan sibling = build_plan(s, lin);
+        CHECK(sibling.ok());
+        CHECK(rule_for(sibling, "/usr") != nullptr);
+
+        s.deny_dirs = {"/usr/nexus-wall-plan-fixture"};
+        CHECK(build_plan(s, mac).ok());
+    }
+
+    // A resolver outside the fixed system roots also has an implicit Linux read grant.
+    {
+        HostCapabilities resolver_host = lin;
+        const std::string resolver_parent = "/run/nexus-wall-resolver-fixture";
+        const std::string resolver = resolver_parent + "/resolve";
+        resolver_host.resolver_dir = resolver;
+        for (const std::string& denied : {resolver_parent, resolver, resolver + "/private"}) {
+            for (const bool inner : {false, true}) {
+                WallPolicySpec s = spec();
+                (inner ? s.inner_deny_dirs : s.deny_dirs) = {denied};
+                const WallPlan p = build_plan(s, resolver_host);
+                CHECK(!p.ok());
+                CHECK(contains_code(p.refusals, "deny_inside"));
+                CHECK(build_plan(s, lin).ok());
+            }
+        }
+
+        WallPolicySpec s = spec();
+        s.deny_dirs = {resolver + "-sibling"};
+        const WallPlan p = build_plan(s, resolver_host);
+        CHECK(p.ok());
+        const auto* rule = rule_for(p, resolver);
+        const auto* system_rule = rule_for(p, "/usr");
+        CHECK(rule != nullptr && system_rule != nullptr && rule->access == system_rule->access);
+    }
+
+    // The planner validates descriptor numbers without opening them.
+    {
+        WallPolicySpec s = spec();
+        s.preserve_fds = {43, 3, 43, 18};
+        s.dial_fds = {35, 18, 35};
+        const WallPlan p = build_plan(s, lin);
+        CHECK(p.ok());
+        CHECK((p.linux_plan.keep_fds == std::vector<int>{3, 18, 35, 43}));
+    }
+    for (const int invalid_fd : {-1, 0, 1, 2}) {
+        WallPolicySpec s = spec();
+        s.preserve_fds = {18, invalid_fd};
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_preserve_fd"));
+        CHECK(contains_code(build_plan(s, mac).refusals, "bad_preserve_fd"));
+    }
+
     // 1) Linux: port 443 to any host, Landlock connect rule, seccomp admits TCP streams and UDP datagrams (DNS).
     {
         WallPolicySpec s = spec();

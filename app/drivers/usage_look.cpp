@@ -4,6 +4,8 @@
 #include "sessions.h"
 
 #include "rooms.h"
+#include "startup_text.h"
+#include "wall_spec.h"
 
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -30,30 +32,35 @@ Status DriverSessionManager::look_launch(const std::string& session_id, LookLaun
     SessionConfig cfg = it->second.snap.config;
     cfg.include_project_tools = false;
     const bool admin = seat_is_admin(cfg.ai_name);
+    const bool must_wall = requires_engine_wall(cfg.harness, admin);  // as start_driver: the admin's Antigravity too
     if (cfg.harness == Harness::Mock || cfg.binary.empty() || cfg.account_home.empty())
         return Status::refused("no program is set up for it");
     if (std::string why = look_refusal(session_id); !why.empty()) return Status::refused(std::move(why));
-    if (!admin && !has_wall()) return Status::refused("no wall is set");
+    if (must_wall && !has_wall()) return Status::refused("no wall is set");
     HarnessLaunchOptions opts;
     opts.harness = cfg.harness;
     opts.binary = cfg.binary;
     opts.account_home = cfg.account_home;
     opts.include_project_tools = false;
     opts.memory_off = true;
-    opts.walled_by_engine = !admin;
-    opts.wall.admin = admin;
+    opts.walled_by_engine = must_wall;
+    opts.wall.admin = admin && !must_wall;
     opts.wall.limited = cfg.limited;
     opts.wall.cwd = driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, cfg.session_id, false);
     opts.wall.keep_out = cfg.keep_out;
     std::vector<std::string> reach = walled_system_reach_;
     if (!cfg.project_dir.empty()) reach.push_back(cfg.project_dir);
     reach.push_back(cfg.account_home);
-    opts.base_env = driver_base_env(cfg.harness, engine_env_, admin, reach);
+    opts.base_env = driver_base_env(cfg.harness, engine_env_, opts.wall.admin, reach);
     if (Status s = write_start_room(cfg.harness, cfg.account_home, cfg.project_dir, false, {}); !s.is_ok()) return s;
     if (Status s = build_launch_spec(opts, out.spec); !s.is_ok()) return s;
-    if (admin) return Status::ok();
-    return wall_env_wrapper_ ? wall_env_wrapper_(cfg, opts, out.spec.argv, out.fds, out.spec.env)
-                             : wall_wrapper_(cfg, opts, out.spec.argv, out.fds);
+    if (!must_wall) return Status::ok();
+    const std::vector<std::string> bare = out.spec.argv;
+    const Status walled = wall_env_wrapper_ ? wall_env_wrapper_(cfg, opts, out.spec.argv, out.fds, out.spec.env)
+                                            : wall_wrapper_(cfg, opts, out.spec.argv, out.fds);
+    if (walled.is_ok() && !wraps_command(bare, out.spec.argv))
+        return Status::refused("the wall wrapper returned without wrapping the command");
+    return walled;
 }
 
 }  // namespace nexus::app::drivers

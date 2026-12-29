@@ -468,10 +468,11 @@ private:
             const std::string_view slice(buf_.data(), emit_len);
             const std::size_t pb = slice.rfind("-----BEGIN ");
             bool pem_closed = false;
+            const bool at_end = emit_len == buf_.size();
             const bool opens_pem = (pb != std::string_view::npos &&
-                pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
+                pem_scan::scan_pem_span(slice, pb, pem_closed, at_end) == slice.size() - pb && !pem_closed);
             auto mapped = cuts_.prefix(emit_len);
-            std::string out = structural_scan::scrub_structural(slice, opts, mapped.empty() ? nullptr : &mapped);
+            std::string out = structural_scan::scrub_structural(slice, opts, mapped.empty() ? nullptr : &mapped, at_end);
             cuts_.consume(emit_len, mapped);
             if (opens_pem) pem_.enter();
             buf_.erase(0, emit_len);
@@ -2029,12 +2030,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                         ? wall_env_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds, spec.env)
                         : wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
-        // Claude's permission bypass is bound to this command having been wrapped, not to a wrapper being set: a
-        // wrapper that returns ok and leaves the command as it was would start an unwalled CLI with prompts off.
-        if (lopts.walled_by_engine && rt.snap.config.harness == Harness::Claude && !wraps_command(bare, spec.argv)) {
-            return Status::refused("driver refused for non-admin session " + session_id +
-                                   ": the wall wrapper returned without wrapping the command, and Claude's permission "
-                                   "bypass is given only inside the wall");
+        // A successful wrapper must cover the command we are about to spawn.
+        if (!wraps_command(bare, spec.argv)) {
+            const std::string seat = admin ? "admin" : "non-admin";
+            return Status::refused("driver refused for " + seat + " session " + session_id +
+                                   ": the wall wrapper returned without wrapping the command");
         }
     }
 
@@ -4723,6 +4723,8 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     // Whether the launch registers the shell guards' hook: a held driver started without it is stopped on adoption,
     // never adopted as if it asked nexus before each tool call.
     add(guarded_launch(c, admin) ? "guarded" : "unguarded");
+    // A running driver keeps its launch profile. Bump this version when a wall change requires a fresh process.
+    if (requires_engine_wall(c.harness, admin)) add("wall-v2");
     return k;
 }
 

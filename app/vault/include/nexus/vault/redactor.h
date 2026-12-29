@@ -75,8 +75,10 @@ private:
     // Puts `added` into the table; what is shown as `instead_of` and is not among them goes (empty: nothing goes).
     void put(std::vector<Candidate> added, const std::string& instead_of);
     std::shared_ptr<const NeedleTable> snapshot() const;
+    // at_end is false only when feed still holds bytes after this slice.
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                         std::string& out, std::vector<std::size_t>* cuts = nullptr) const;
+                         std::string& out, std::vector<std::size_t>* cuts = nullptr,
+                         bool at_end = true) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
 
     mutable std::mutex mu_;
@@ -96,11 +98,15 @@ public:
     bool mark_cut() { return cuts_.mark(buffer_.size()); }
     std::vector<std::size_t> take_cuts() { return cuts_.take(); }
     // Input still buffered, or inside a private key block or a secret token whose rest is swallowed as it comes.
-    bool holds_input() const { return !buffer_.empty() || pem_.active || swallowing_secret_token_; }
+    bool holds_input() const {
+        return !buffer_.empty() || !swallow_hold_.empty() || pem_.active || swallowing_secret_token_;
+    }
 
 private:
     const Redactor& redactor_;
     std::string buffer_;
+    // Bytes kept while a swallow is still a partial needle. finish() drops them.
+    std::string swallow_hold_;
     StreamRedactionCuts cuts_;
     bool swallowing_secret_token_ = false;
     pem_scan::PemStreamState pem_;

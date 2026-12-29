@@ -85,12 +85,14 @@ namespace fs = std::filesystem;
 // start_driver fails closed: a non-admin driver with no wall wrapper is refused. Every manager these tests open gets
 // the stand-in wall below; the engine sets the real one. test_fail_closed_without_a_wall opens one without it,
 // through DriverSessionManager::open itself.
-// A stand-in for the engine's wall. A Claude command is put after "/usr/bin/env --", a real program that runs it as
-// it was, so start_driver sees a wrapped command (Claude's permission bypass is given only then, row 1.13) and the
-// tests that run real processes still can; every other command is left as built (the tests read the bare argv).
-Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+// The Windows fixture uses the native ACP responder as the launcher. POSIX also exercises exec of the child.
+Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
-    if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
+#if defined(_WIN32)
+    argv.insert(argv.begin(), {FAKE_VENDOR_CLI_PATH, "--"});
+#else
+    argv.insert(argv.begin(), {"/usr/bin/env", "--"});
+#endif
     return Status::ok();
 }
 
@@ -1777,7 +1779,12 @@ void test_real_os_subprocess_cli() {
     cfg.session_id = "1";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
+#if defined(_WIN32)
+    // The responder itself handles ACP and ignores the wrapped vendor name.
+    cfg.binary = (tmp.path / "antigravity.exe").string();
+#else
     cfg.binary = FAKE_VENDOR_CLI_PATH;
+#endif
     cfg.account_home = acp_home.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
@@ -8745,25 +8752,51 @@ void test_fail_closed_without_a_wall() {
     CHECK(host.spawned_specs().size() == 2);
 
 #if !defined(_WIN32)
-    // The vendor process for these harnesses needs a wall even for an admin seat.
-    TempDir vendor_fixture("admin-vendor-wall");
-    for (Harness harness : {Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+    // All five harnesses need a wall for ordinary seats. The three room harnesses also need one for admins.
+    TempDir vendor_fixture("vendor-wall");
+    struct WallCase {
+        Harness harness;
+        bool admin;
+    };
+    const WallCase cases[] = {
+        {Harness::Claude, false}, {Harness::Codex, false}, {Harness::Antigravity, false},
+        {Harness::Grok, false},   {Harness::Muse, false},  {Harness::Antigravity, true},
+        {Harness::Grok, true},    {Harness::Muse, true},
+    };
+    for (const auto& seat : cases) {
+        const Harness harness = seat.harness;
         const std::string vendor(harness_name(harness));
-        SessionConfig vendor_cfg = admin_cfg;
+        SessionConfig vendor_cfg = seat.admin ? admin_cfg : cfg;
         vendor_cfg.harness = harness;
-        vendor_cfg.session_id = "admin-" + vendor;
+        vendor_cfg.session_id = (seat.admin ? "admin-" : "walled-") + vendor;
         vendor_cfg.binary = "/test/bin/" + vendor;
-        vendor_cfg.account_home = (vendor_fixture.path / vendor / "seat").string();
+        vendor_cfg.account_home = (vendor_fixture.path / vendor_cfg.session_id / "seat").string();
         vendor_cfg.project_dir = (vendor_fixture.path / "checkout").string();
         vendor_cfg.include_project_tools = false;
         fs::create_directories(vendor_cfg.account_home);
         fs::create_directories(vendor_cfg.project_dir);
         CHECK(mgr->create_or_update_session(vendor_cfg).is_ok());
-        CHECK(mgr->seat_is_admin(vendor_cfg.ai_name));
+        CHECK(mgr->seat_is_admin(vendor_cfg.ai_name) == seat.admin);
         const auto spawns_before = host.spawned_specs().size();
         const Status without_wall = mgr->start_driver(vendor_cfg.session_id);
         CHECK(without_wall.code() == st::Status::Code::Refused);
         CHECK(host.spawned_specs().size() == spawns_before);
+        CHECK(!mgr->session(vendor_cfg.session_id)->durable_live);
+
+        // An installed wrapper that reports success without changing argv must fail before spawn or persistence.
+        int noop_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>&, std::vector<int>&) {
+            CHECK(options.harness == harness && options.walled_by_engine);
+            ++noop_calls;
+            return Status::ok();
+        });
+        const Status noop = mgr->start_driver(vendor_cfg.session_id);
+        CHECK(noop_calls == 1);
+        CHECK(noop.code() == st::Status::Code::Refused);
+        CHECK(noop.message().find("returned without wrapping") != std::string::npos);
+        CHECK(host.spawned_specs().size() == spawns_before);
+        CHECK(!mgr->session(vendor_cfg.session_id)->driver_alive);
         CHECK(!mgr->session(vendor_cfg.session_id)->durable_live);
 
         int vendor_wall_calls = 0;
@@ -8782,6 +8815,43 @@ void test_fail_closed_without_a_wall() {
         const auto& argv = host.spawned_specs().back().argv;
         CHECK(argv.size() >= 3 && argv[0] == "/test/wall-exec" && argv[1] == "--");
         CHECK(std::find(argv.begin(), argv.end(), vendor_cfg.binary) != argv.end());
+    }
+
+    // The program of a look at an account's usage (look_launch) is walled where its driver is: the admin's Antigravity
+    // too, and only the admin's Codex runs without one.
+    const WallCase looks[] = {{Harness::Codex, false}, {Harness::Codex, true},
+                              {Harness::Antigravity, false}, {Harness::Antigravity, true}};
+    for (const auto& seat : looks) {
+        const std::string vendor(harness_name(seat.harness));
+        const bool walled = !seat.admin || seat.harness == Harness::Antigravity;
+        SessionConfig look_cfg = seat.admin ? admin_cfg : cfg;
+        look_cfg.harness = seat.harness;
+        look_cfg.session_id = (seat.admin ? "look-admin-" : "look-walled-") + vendor;
+        look_cfg.binary = "/test/bin/" + vendor;
+        look_cfg.account_home = (vendor_fixture.path / look_cfg.session_id / "seat").string();
+        look_cfg.project_dir = (vendor_fixture.path / "checkout").string();
+        fs::create_directories(look_cfg.account_home);
+        CHECK(mgr->create_or_update_session(look_cfg).is_ok());
+        LookLaunch bare;
+        CHECK(mgr->look_launch(look_cfg.session_id, bare).is_ok() == !walled);
+
+        int calls = 0;
+        bool wraps = false;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>& argv, std::vector<int>&) {
+            CHECK(options.walled_by_engine && !options.wall.admin);
+            ++calls;
+            if (wraps) argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        LookLaunch noop;
+        CHECK(mgr->look_launch(look_cfg.session_id, noop).is_ok() == !walled);
+        wraps = true;
+        LookLaunch look;
+        CHECK(mgr->look_launch(look_cfg.session_id, look).is_ok());
+        mgr->set_wall_wrapper(nullptr);
+        CHECK(calls == (walled ? 2 : 0));
+        CHECK(!look.spec.argv.empty() && (look.spec.argv.front() == "/test/wall-exec") == walled);
     }
 #endif
 
@@ -8929,6 +8999,67 @@ void test_live_driver_restarts_when_its_wall_changes() {
     CHECK(mgr->create_or_update_session(remodel).is_ok());
     CHECK(host.spawned_specs().size() == 6);
     std::printf("  PASS test_live_driver_restarts_when_its_wall_changes\n");
+}
+
+// A swap across the wall revision must refresh even an otherwise identical launch. A room harness
+// runs behind the wall even for an admin, whereas an admin's own Claude remains outside it.
+void test_handover_refreshes_previous_wall_version() {
+    for (const auto harness : {Harness::Claude, Harness::Antigravity}) {
+        TempDir home("wall-refresh");
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "wall-refresh", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        const auto authority = [harness](const std::string&) { return harness == Harness::Antigravity; };
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g", home.path.string(), mgr).is_ok());
+        mgr->set_admin_authority(authority);
+        SessionConfig cfg;
+        cfg.session_id = "refresh";
+        cfg.ai_name = "seat";
+        cfg.harness = harness;
+        cfg.binary = "/bin/fixture";
+        cfg.account_home = (home.path / "account").string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        // A process still waiting for its ACP session cannot be handed over.
+        const auto start_ready = [&] {
+            if (harness == Harness::Antigravity) {
+                open_vendor_session(*mgr, host, cfg.session_id, "refresh-acp");
+            } else {
+                CHECK(mgr->start_driver(cfg.session_id).is_ok());
+            }
+        };
+        start_ready();
+        std::map<std::string, HandoverProcessState> held;
+        auto& state = held[cfg.session_id];
+        CHECK(mgr->detach_session_for_handover(cfg.session_id, state).is_ok());
+        mgr.reset();
+
+        // The old manager wrote exactly the same fields except for this final length-prefixed field.
+        constexpr std::string_view version = "7:wall-v2";
+        CHECK(state.launch_key.size() > version.size());
+        const auto offset = state.launch_key.size() - version.size();
+        CHECK(state.launch_key.compare(offset, version.size(), version) == 0);
+        state.launch_key.resize(offset);
+        CHECK(open_swap_test_mgr(*store, host, "g", home.path.string(), held, mgr, {}, 0, authority).is_ok());
+        CHECK(mgr->driver_pid(cfg.session_id) == -1);
+        start_ready();
+        CHECK(mgr->driver_pid(cfg.session_id) != state.pid);
+        CHECK(host.spawned_specs().size() == 2);
+        for (const auto& spec : host.spawned_specs()) {
+            CHECK(!spec.argv.empty() && spec.argv.front() != cfg.binary);
+        }
+
+        // With the new decision intact, a second swap must retain the replacement.
+        std::map<std::string, HandoverProcessState> refreshed;
+        auto& current = refreshed[cfg.session_id];
+        CHECK(mgr->detach_session_for_handover(cfg.session_id, current).is_ok());
+        CHECK(current.launch_key == state.launch_key + std::string(version));
+        mgr.reset();
+        CHECK(open_swap_test_mgr(*store, host, "g", home.path.string(), refreshed, mgr, {}, 0, authority).is_ok());
+        CHECK(mgr->driver_pid(cfg.session_id) == current.pid);
+    }
 }
 
 // #1334 cold read, finding 2, handover: a held driver is adopted only under the decision it was started under, carried
@@ -10043,6 +10174,7 @@ int main(int argc, char** argv) {
             test_fail_closed_without_a_wall();
             test_admin_from_authority_not_record();
             test_live_driver_restarts_when_its_wall_changes();
+            test_handover_refreshes_previous_wall_version();
             test_handover_keeps_only_a_matching_decision();
             test_swap_validates_session_identity_and_launch_settings();
             CHECK(g_checks.load() > 0);
@@ -10133,6 +10265,7 @@ int main(int argc, char** argv) {
         test_fail_closed_without_a_wall();
         test_admin_from_authority_not_record();
         test_live_driver_restarts_when_its_wall_changes();
+        test_handover_refreshes_previous_wall_version();
         test_handover_keeps_only_a_matching_decision();
         test_swap_validates_session_identity_and_launch_settings();
         test_swap_recovers_lost_or_refused_driver();

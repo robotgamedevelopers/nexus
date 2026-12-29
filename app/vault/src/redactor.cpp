@@ -79,17 +79,53 @@ void Redactor::add_candidates(std::string_view name, std::string_view value, std
     add_cand(std::string(value));
     for (const auto& [hc, na, up] : std::array<std::tuple<bool, bool, bool>, 4>{
              {{false, false, false}, {true, false, false}, {false, true, false}, {false, true, true}}}) {
-        add_cand(common::json_escape_needle(value, hc, na, up));
+        std::string esc = common::json_escape_needle(value, hc, na, up);
+        if (esc.find('/') != std::string::npos) {
+            std::string slash;
+            slash.reserve(esc.size() * 2);
+            for (char ch : esc) {
+                if (ch == '/') slash.push_back('\\');
+                slash.push_back(ch);
+            }
+            add_cand(std::move(slash));
+        }
+        add_cand(std::move(esc));
     }
+    auto to_url_alphabet = [](std::string s) {
+        for (char& ch : s) ch = (ch == '+') ? '-' : (ch == '/' ? '_' : ch);
+        return s;
+    };
     if (cfg_.expand_base64) {
         add_cand(crypto::base64_encode(value.data(), value.size(), true));
         std::string b64_raw = crypto::base64_encode(value.data(), value.size(), false);
-        std::string b64u = b64_raw;
-        for (char& ch : b64u) ch = (ch == '+') ? '-' : (ch == '/' ? '_' : ch);
+        std::string b64u = to_url_alphabet(b64_raw);
         add_cand(std::move(b64_raw));
         add_cand(std::move(b64u));
+        for (std::size_t lead = 0; lead < 3; ++lead) {
+            std::string shifted;
+            shifted.reserve(lead + value.size());
+            shifted.append(lead, '\0');
+            shifted.append(value.data(), value.size());
+            std::string enc = crypto::base64_encode(shifted.data(), shifted.size(), false);
+            const std::size_t first = lead == 0 ? 0 : 4;
+            const std::size_t last = (shifted.size() / 3) * 4;
+            if (last > first) {
+                std::string core = enc.substr(first, last - first);
+                std::string core_url = to_url_alphabet(core);
+                add_cand(std::move(core));
+                add_cand(std::move(core_url));
+            }
+            wipe_str(shifted);
+            wipe_str(enc);
+        }
     }
-    if (cfg_.expand_hex) add_cand(crypto::hex_encode(value.data(), value.size()));
+    if (cfg_.expand_hex) {
+        std::string hex = crypto::hex_encode(value.data(), value.size());
+        std::string upper = hex;
+        for (char& ch : upper) ch = (ch >= 'a' && ch <= 'f') ? static_cast<char>(ch - 'a' + 'A') : ch;
+        add_cand(std::move(hex));
+        add_cand(std::move(upper));
+    }
     if (cfg_.expand_url_encoded) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
@@ -146,7 +182,7 @@ RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl);
 void Redactor::clear() { std::lock_guard<std::mutex> lk(mu_); table_ = std::make_shared<NeedleTable>(); }
 
 void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                               std::string& out, std::vector<std::size_t>* cuts) const {
+                               std::string& out, std::vector<std::size_t>* cuts, bool at_end) const {
     std::string_view cur = input;
     // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
     for (const auto& rule : tbl.rules) {
@@ -166,7 +202,7 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
     std::size_t i = 0, copied = 0;
     bool any_hit = false;
     while (i < cur.size()) {
-        const std::size_t hit_len = might_start_structural(cur[i]) ? match_structural(cur, i, scratch.repl) : 0;
+        const std::size_t hit_len = might_start_structural(cur[i]) ? match_structural(cur, i, scratch.repl, {}, at_end) : 0;
         if (hit_len > 0) {
             if (!any_hit) {
                 out.clear();
@@ -211,8 +247,18 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     if (begin_pos != std::string_view::npos) {
         bool closed = false;
         const std::size_t span = pem_scan::scan_pem_span(tail, begin_pos, closed);
-        if (!closed && (span == 0 || begin_pos + span == tail.size())) {
-            hold = std::max(hold, tail.size() - begin_pos);
+        std::size_t blen = 0;
+        if (span == 0) {
+            // Not a private key. Hold only while its begin line is still unfinished.
+            if (pem_scan::next_line_break(tail, begin_pos, blen) == std::string_view::npos)
+                hold = std::max(hold, tail.size() - begin_pos);
+        } else if (!closed) {
+            const std::string_view rest = tail.substr(begin_pos + span);
+            if (begin_pos + span == tail.size() ||
+                (pem_scan::next_line_break(rest, 0, blen) == std::string_view::npos &&
+                 pem_scan::could_continue_body(rest, true))) {
+                hold = std::max(hold, tail.size() - begin_pos);
+            }
         }
     }
     check_prefix("-----BEGIN ");
@@ -220,11 +266,13 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
-    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
+    // Include preceding Bearer or Basic and every blank after it, a run of spaces or tabs.
+    std::size_t blank = tok_tail;
+    while (blank > 0 && (tail[blank - 1] == ' ' || tail[blank - 1] == '\t')) --blank;
+    if (blank < tok_tail) {
         for (std::string_view scheme : {"bearer", "basic"}) {
-            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
-                tok_tail -= (scheme.size() + 1);
+            if (blank >= scheme.size() && ci_match(tail, blank - scheme.size(), scheme)) {
+                tok_tail = blank - scheme.size();
                 break;
             }
         }
@@ -246,7 +294,7 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
 
 StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {}
 
-StreamRedactor::~StreamRedactor() { wipe_str(buffer_); }
+StreamRedactor::~StreamRedactor() { wipe_str(buffer_); wipe_str(swallow_hold_); }
 
 std::string StreamRedactor::feed(std::string_view chunk) {
     if (pem_.active) {
@@ -258,51 +306,180 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         wipe_prefix(buffer_, drop);
         if (still_in_pem) return {};
     }
+    const auto tbl = redactor_.snapshot();
+    auto blocks_swallow = [&](std::string_view rest) {
+        if (rest.empty()) return false;
+        for (const auto& rule : tbl->rules) {
+            const std::string& needle = rule.needle;
+            if (needle.size() < 2 || needle[0] != rest[0]) continue;
+            const std::size_t k = std::min(needle.size(), rest.size());
+            if (rest.substr(0, k) != std::string_view(needle).substr(0, k)) continue;
+            if (k == needle.size()) return true;
+            for (char ch : needle) {
+                if (!is_token_char(static_cast<unsigned char>(ch))) return true;
+            }
+        }
+        return false;
+    };
+    // A partial needle stays swallowed until the next byte can decide. A whole needle, or a
+    // non-token character, leaves the swallow. Anything still held is dropped in finish().
+    std::string carried;
+    auto walk_swallow = [&](std::string raw) -> bool {
+        std::string kept;
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            const auto ch = static_cast<unsigned char>(raw[i]);
+            if (!is_token_char(ch)) {
+                carried.assign(kept);
+                carried.append(raw.data() + i, raw.size() - i);
+                wipe_str(swallow_hold_);
+                return false;
+            }
+            kept.push_back(raw[i]);
+            bool exact = false, longer = false;
+            for (const auto& rule : tbl->rules) {
+                const std::string& needle = rule.needle;
+                if (needle.size() < 2 || needle[0] != kept[0] || kept.size() > needle.size()) continue;
+                if (std::string_view(needle).substr(0, kept.size()) != std::string_view(kept)) continue;
+                if (kept.size() == needle.size()) exact = true;
+                else longer = true;
+            }
+            if (exact && !longer) {
+                carried.assign(kept);
+                carried.append(raw.data() + i + 1, raw.size() - (i + 1));
+                wipe_str(swallow_hold_);
+                return false;
+            }
+            if (!exact && !longer) wipe_str(kept);
+        }
+        swallow_hold_ = std::move(kept);
+        return true;
+    };
     if (swallowing_secret_token_) {
-        while (!chunk.empty() && is_token_char(static_cast<unsigned char>(chunk.front()))) chunk.remove_prefix(1);
-        if (chunk.empty()) return {};
+        std::string raw;
+        raw.swap(swallow_hold_);
+        raw.append(chunk.data(), chunk.size());
+        if (walk_swallow(std::move(raw))) return {};
         swallowing_secret_token_ = false;
+        chunk = carried;
     }
     buffer_.append(chunk.data(), chunk.size());
-    const auto tbl = redactor_.snapshot();
     const std::size_t max_lit = tbl->rules.empty() ? 0 : tbl->rules.front().needle.size();
     const std::size_t window = std::max<std::size_t>(16384, max_lit);
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
     std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
+    // A cut that lands inside a registered needle stays on the earlier side of it.
+    auto pull_back = [&](std::size_t cut) {
+        bool moved = true;
+        while (moved && cut > 0) {
+            moved = false;
+            const std::string_view buf(buffer_);
+            for (const auto& rule : tbl->rules) {
+                const std::string& needle = rule.needle;
+                if (needle.size() < 2 || needle.size() > buf.size()) continue;
+                const std::size_t lo = cut > needle.size() ? cut - needle.size() + 1 : 0;
+                std::size_t pos = lo;
+                while (pos < cut) {
+                    const std::size_t hit = buf.find(needle, pos);
+                    if (hit == std::string_view::npos || hit >= cut) break;
+                    if (hit + needle.size() > cut) {
+                        cut = hit;
+                        moved = true;
+                        break;
+                    }
+                    pos = hit + 1;
+                }
+                if (moved) break;
+            }
+        }
+        return cut;
+    };
+    // Longest proper prefix of a needle that is a suffix of the buffer.
+    auto proper_prefix = [&]() {
+        std::size_t best = 0;
+        const std::string_view buf(buffer_);
+        for (const auto& rule : tbl->rules) {
+            const std::string& needle = rule.needle;
+            if (needle.size() < 2) continue;
+            const std::size_t maxk = std::min(needle.size() - 1, buf.size());
+            for (std::size_t k = maxk; k > best; --k) {
+                if (buf[buf.size() - k] != needle[0]) continue;
+                if (buf.substr(buf.size() - k) == std::string_view(needle).substr(0, k)) {
+                    best = k;
+                    break;
+                }
+            }
+        }
+        return best;
+    };
+    emit_len = pull_back(emit_len);
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};
-        emit_len = buffer_.size();
         forced = true;
     } else if (buffer_.size() >= window && (buffer_.size() - emit_len) == 16384 &&
                is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
-        emit_len = buffer_.size();
         forced = true;
+    }
+    if (forced) {
+        const std::size_t pref = proper_prefix();
+        const std::size_t cut = pull_back(buffer_.size() - pref);
+        emit_len = cut > 0 ? cut : buffer_.size();
     }
     const std::string_view slice(buffer_.data(), emit_len);
     const std::size_t pb = slice.rfind("-----BEGIN ");
     bool pem_closed = false;
+    const bool at_end = emit_len == buffer_.size();
     const bool opens_pem = (pb != std::string_view::npos &&
-        pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
+        pem_scan::scan_pem_span(slice, pb, pem_closed, at_end) == slice.size() - pb && !pem_closed);
     RedactScratch scratch;
     std::string out;
     auto mapped = cuts_.prefix(emit_len);
-    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped);
+    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped, at_end);
+    auto blocked_token = [&](std::size_t at) {
+        if (at >= buffer_.size()) return false;
+        return blocks_swallow(std::string_view(buffer_.data() + at, buffer_.size() - at));
+    };
+    auto swallow_rest = [&]() {
+        while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len])) &&
+               !blocked_token(emit_len)) {
+            ++emit_len;
+        }
+        if (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) {
+            const std::string_view rest(buffer_.data() + emit_len, buffer_.size() - emit_len);
+            bool whole = false;
+            for (const auto& rule : tbl->rules) {
+                const std::string& needle = rule.needle;
+                if (needle.size() < 2 || rest.size() < needle.size() || needle[0] != rest[0]) continue;
+                if (rest.substr(0, needle.size()) == needle) {
+                    whole = true;
+                    break;
+                }
+            }
+            if (!whole && blocks_swallow(rest)) {
+                std::string suffix(rest);
+                wipe_memory(buffer_.data() + emit_len, suffix.size());
+                buffer_.resize(emit_len);
+                if (!walk_swallow(std::move(suffix))) buffer_.append(carried);
+            }
+        }
+        swallowing_secret_token_ = !swallow_hold_.empty() || emit_len == buffer_.size();
+    };
     if (opens_pem) {
         pem_.enter();
     } else if (forced && out == slice) {
-        std::size_t ts = slice.size();
-        while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
-        if (slice.size() - ts >= 16384) {
-            mapped = cuts_.prefix(ts);
-            redactor_.scrub_into_with(*tbl, slice.substr(0, ts), scratch, out, mapped.empty() ? nullptr : &mapped);
+        std::size_t ts = buffer_.size();
+        while (ts > 0 && is_token_char(static_cast<unsigned char>(buffer_[ts - 1]))) --ts;
+        if (buffer_.size() - ts >= 16384) {
+            const std::size_t keep = std::min(ts, slice.size());
+            mapped = cuts_.prefix(keep);
+            redactor_.scrub_into_with(*tbl, slice.substr(0, keep), scratch, out, mapped.empty() ? nullptr : &mapped,
+                                     keep == buffer_.size());
             out.append("[REDACTED:TOKEN]");
-            swallowing_secret_token_ = true;
+            swallow_rest();
         }
-    } else if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
-        while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
-        swallowing_secret_token_ = (emit_len == buffer_.size());
+    } else if (forced && emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
+        swallow_rest();
     }
     cuts_.consume(emit_len, mapped, out.size());
     wipe_prefix(buffer_, emit_len);
@@ -310,6 +487,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
 }
 
 std::string StreamRedactor::finish() {
+    wipe_str(swallow_hold_);
     swallowing_secret_token_ = false;
     if (pem_.active) {
         std::size_t drop = 0;
@@ -322,7 +500,33 @@ std::string StreamRedactor::finish() {
     auto mapped = cuts_.prefix(buffer_.size());
     RedactScratch scratch;
     std::string out;
-    redactor_.scrub_into_with(*redactor_.snapshot(), buffer_, scratch, out, mapped.empty() ? nullptr : &mapped);
+    const auto tbl = redactor_.snapshot();
+    redactor_.scrub_into_with(*tbl, buffer_, scratch, out, mapped.empty() ? nullptr : &mapped, true);
+    std::size_t best = 0;
+    const std::string* label = nullptr;
+    const std::string_view outv(out);
+    for (const auto& rule : tbl->rules) {
+        const std::string& needle = rule.needle;
+        if (needle.size() < 2) continue;
+        const std::size_t maxk = std::min(needle.size() - 1, outv.size());
+        for (std::size_t k = maxk; k >= 6 && k > best; --k) {
+            if (outv[outv.size() - k] != needle[0]) continue;
+            if (outv.substr(outv.size() - k) == std::string_view(needle).substr(0, k)) {
+                best = k;
+                label = &rule.replacement;
+                break;
+            }
+        }
+    }
+    if (label != nullptr) {
+        const std::size_t tail_at = out.size() - best;
+        wipe_memory(out.data() + tail_at, best);
+        out.erase(tail_at);
+        out.append(label->data(), label->size());
+        for (std::size_t& cut : mapped) {
+            if (cut > tail_at) cut = out.size();
+        }
+    }
     cuts_.consume(buffer_.size(), mapped, out.size());
     wipe_str(buffer_);
     return out;
