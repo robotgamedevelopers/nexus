@@ -6028,7 +6028,14 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(open_test_mgr(*store2, reload_host, "srv-h3", "/state", mgr_reloaded).is_ok());
         CHECK(mgr_reloaded->session("h3-q")->open_turn == 0);
         CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
-        CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
+        // The failed rollback left the first write unconfirmed. Show the original once and warn once.
+        const auto& transcript = mgr_reloaded->session("h3-q")->transcript;
+        using EntryKind = SessionSnapshot::TranscriptItem::Kind;
+        CHECK(transcript.size() == 2);
+        CHECK(transcript[0].kind == EntryKind::UserPrompt && transcript[0].turn == 1);
+        CHECK(transcript[0].text == "trigger failed write while store failing");
+        CHECK(transcript[1].kind == EntryKind::Notice && transcript[1].turn == 1);
+        CHECK(transcript[1].text.find("could not confirm delivery") != std::string::npos);
         CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
         // Neither a restart nor a quarantine leaves it down.
         CHECK(!mgr_reloaded->session("h3-q")->driver_down);
