@@ -2687,7 +2687,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             return fail_codex_boot(rt, refused_words(method, err));
         }
         std::vector<proto::DriverMessage> evs;
-        const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);
+        const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms, false, rt.snap.stopped_children);
         write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get());
         if (fed.is_ok()) {
             for (const auto& ev : evs) {
@@ -4329,12 +4329,13 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
     return os;
 }
 
-Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, std::uint64_t now_ms) {
+Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, std::uint64_t now_ms,
+                                               bool stopped_child) {
     // Dropped, as v1's wakeable() refuses it: the person has the AI stopped (stop_rule.h) or goes first after a
     // /restart, its account is signed out,
     // its driver is going, or a turn is open or prompts wait (the driver gives that turn what it held).
     const bool adopts = rt.adapter && rt.adapter->adopts_own_turn();
-    const bool stopped = !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
+    const bool stopped = stopped_child || !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
     if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
         if (adopts) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
@@ -4399,7 +4400,7 @@ Status DriverSessionManager::replay_own_lines(Runtime& rt, const std::vector<std
     for (const auto& held_line : lines) {
         if (rt.snap.open_turn == 0) break;
         std::vector<proto::DriverMessage> evs;
-        if (!rt.adapter->feed_vendor_line(held_line, rt.snap.open_turn, evs, now_ms).is_ok()) continue;
+        if (!rt.adapter->feed_vendor_line(held_line, rt.snap.open_turn, evs, now_ms, false, rt.snap.stopped_children).is_ok()) continue;
         for (const auto& ev : evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
@@ -5041,7 +5042,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         return Status::ok();
     }
     if (const auto* wk = std::get_if<proto::Wake>(&msg)) {
-        return take_driver_wake(rt, wk->prompt, now_ms);
+        return take_driver_wake(rt, wk->prompt, now_ms, wk->stopped_child);
     }
     if (const auto* dn = std::get_if<proto::Done>(&msg)) {
         if (rt.snap.open_turn == 0 || dn->turn != rt.snap.open_turn) {
@@ -5230,7 +5231,8 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         }
         if (settings_answered(rt, ln)) continue;
         std::vector<proto::DriverMessage> evs;
-        Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms, rt.read_predates_prompt());
+        Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms, rt.read_predates_prompt(),
+                                                 rt.snap.stopped_children);
         dispatch_hook_calls(session_id, rt);
         // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
         write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process());
@@ -6059,7 +6061,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             if (taken) return Status::ok();
         }
         evs.clear();
-        Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms, rt.read_predates_prompt());
+        Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms, rt.read_predates_prompt(),
+                                                 rt.snap.stopped_children);
         dispatch_hook_calls(session_id, rt);
         // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
         write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process());

@@ -963,7 +963,7 @@ private:
     // The driver's wake, as v1's Supervisor takes it (src/server/supervisor.cpp:1475-1498, wakeable :1933-1939):
     // opened as a wake turn when the AI is at rest; kept as held_wake through a credits hold; otherwise dropped (a
     // turn open or prompts waiting: the driver gives that turn what it held; stopped by the person; signed out).
-    Status take_driver_wake(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    Status take_driver_wake(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool stopped_child = false);
     // A held_wake goes once nothing holds it (v1 Supervisor::tick, supervisor.cpp:1962-1975).
     Status send_held_wake(Runtime& rt, std::uint64_t now_ms);
     // start_gate.cpp: the ONE place a start waits, and its one way on and one way out.

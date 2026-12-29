@@ -1841,7 +1841,7 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         had_person_steer_, has_pending_steers_, prompt_generating_, saw_prompt_reply_, last_reply_ms_,
         claude_steers_, claude_awaiting_steer_ack_, claude_boundary_result_ms_, claude_untaken_steers_,
         in_flight_steers_, delivered_steers_, refused_steers_, person_steers_, concurrent_steer_sent_,
-        claude_own_turn_lines_, claude_finished_, claude_finished_commands_, claude_own_turn_quelled_,
+        claude_own_turn_lines_, claude_finished_, claude_finished_stopped_, claude_finished_commands_, claude_own_turn_quelled_,
         claude_quelled_ends_turn_, claude_own_result_held_, claude_own_results_held_, claude_own_ends_,
         claude_prompt_waits_, claude_hand_over_ms_, refused_untaken_,
     };
@@ -1869,6 +1869,7 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     concurrent_steer_sent_ = snap.concurrent_steer_sent;
     claude_own_turn_lines_ = snap.claude_own_turn_lines;
     claude_finished_ = snap.claude_finished;
+    claude_finished_stopped_ = snap.claude_finished_stopped;
     claude_finished_commands_ = snap.claude_finished_commands;
     claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
     claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
@@ -1909,6 +1910,7 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
         // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
         claude_had_turn_ = true;
         claude_finished_.clear();
+        claude_finished_stopped_ = false;
         claude_finished_commands_ = 0;
         claude_hand_over_ms_.reset();
         // Own turns held for a wake that a turn of nexus's crossed: each ends first, inside that turn, which is given
@@ -2754,7 +2756,7 @@ void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
 
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
-                                        std::uint64_t now_ms, bool predates_prompt) {
+                                        std::uint64_t now_ms, bool predates_prompt, bool stopped_children) {
     events_out.clear();
     last_line_fault_ = VendorLineFault::None;
     if (line.empty()) return Status::ok();
@@ -2856,7 +2858,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
                 claude_finished_.clear();
                 claude_finished_commands_ = 0;
-                events_out.push_back(proto::Wake{std::move(prompt)});
+                events_out.push_back(proto::Wake{std::move(prompt), std::exchange(claude_finished_stopped_, false)});
             }
             claude_own_turn_lines_.emplace_back(line);
             claude_own_result_held_ = type == "result";
@@ -3005,6 +3007,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         // wake (adopts_own_turn). Only a stopped task wakes nothing (v1 driver.ts:2182-2201).
                         if (was_bg && status != "stopped") {
                             const auto summary = doc.get_str("summary").value_or(status);
+                            // The wake can come in another read, after the count reached zero.
+                            claude_finished_stopped_ = stopped_children && (claude_finished_.empty() || claude_finished_stopped_);
                             claude_finished_.push_back(summary.empty() ? label : label + ": " + summary);
                             if (was_command) ++claude_finished_commands_;
                             claude_hand_over_ms_ = now_ms;
@@ -3057,7 +3061,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         changed = true;
                     }
                     if (changed) {
-                        (void)ended_bg;  // Claude's own turn is the wake (adopts_own_turn), never the count.
+                        // A background result can reach Claude without a task summary.
+                        if (ended_bg && claude_finished_.empty()) claude_finished_stopped_ = stopped_children;
                         events_out.push_back(make_child_agents_msg());
                     }
                 }
@@ -4305,7 +4310,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 events_out.push_back(make_child_agents_msg());
                 if (active_children_.empty() && active_turn == 0) {
                     events_out.push_back(proto::Busy{false});
-                    events_out.push_back(proto::Wake{params->get_str("summary").value_or("Background sub-agent finished.")});
+                    events_out.push_back(proto::Wake{params->get_str("summary").value_or("Background sub-agent finished."),
+                                                     stopped_children});
                 }
             }
         }
