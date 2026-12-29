@@ -1513,7 +1513,7 @@ void test_auto_compaction_snapshot_floor_is_capped() {
     CHECK(options.auto_compact_threshold(UINT64_MAX) == 0);
 }
 
-void test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot() {
+void test_disk_headroom_can_skip_a_snapshot_but_not_a_commit() {
     class LimitedFs final : public MemFs {
         class LimitedLog final : public AppendFile {
         public:
@@ -1564,17 +1564,17 @@ void test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot() {
     store->watch({}, [&](const WatchBatch&) { ++watches; });
     const Bytes value(snapshot.size(), 'b');
     const auto put = [&](Transaction& tx) { return tx.put("k", "b", value); };
-    fs.available = 0;
+    // The log fits but the disk fills halfway through the new floor. The
+    // failed commit must be rolled back and the store reopened before retry.
+    fs.fail_next_write_half();
     std::uint64_t ack = 19;
     const auto denied = store->transact(put, &ack);
-    CHECK(denied.code() == Status::Code::Failed && denied.message().find("free disk space") != std::string::npos);
-    CHECK(denied.message().find("reopen") != std::string::npos);
+    CHECK(denied.code() == Status::Code::Failed && denied.message().find("no space left") != std::string::npos);
     CHECK(store->failed() && !store->outcome_uncertain() && store->seq() == 1 && ack == 19 && watches == 0);
     CHECK(!store->get("k", "b"));
     CHECK(fs.read_whole("headroom/log", got).is_ok() && got == log);
     CHECK(fs.read_whole("headroom/log.floor", got).is_ok() && got == floor);
 
-    fs.available = 1024 * 1024;
     CHECK(store->transact(put, &ack).code() == Status::Code::Failed);
     CHECK(store->seq() == 1 && ack == 19 && watches == 0 && !store->get("k", "b"));
     CHECK(fs.read_whole("headroom/log", got).is_ok() && got == log);
@@ -1613,8 +1613,18 @@ void test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot() {
     CHECK(store->get("k", "c") && store->get("k", "c")->value == bytes_of("after pressure"));
     fs.available = 0;  // the estimate still refuses, but the simulated disk accepts writes
     CHECK(store->compact().is_ok() && store->log_bytes() == 0);
-    fs.available = 1024 * 1024;
-    CHECK(store->transact(put, &ack).is_ok() && ack == 4);
+    // The same underestimate must not stop an ordinary durable write.
+    watches = 0;
+    store->watch({}, [&](const WatchBatch&) { ++watches; });
+    const auto last = bytes_of("fits despite the estimate");
+    CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "d", last); }, &ack).is_ok());
+    CHECK(!store->failed() && store->seq() == 4 && ack == 4 && watches == 1);
+    CHECK(fs.durable_size("headroom/log") > 0 && fs.durable_size("headroom/log.floor") > 0);
+    fs.crash(MemFs::CrashPlan{});
+    store.reset();
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const auto durable = store->get("k", "d");
+    CHECK(store->seq() == 4 && durable && durable->value == last);
 }
 
 void test_snapshot_compaction_and_crashes() {
@@ -2725,7 +2735,7 @@ int main(int argc, char** argv) {
         test_auto_compaction_default_and_disabled();
         test_auto_compaction_rechecks_after_watch();
         test_auto_compaction_snapshot_floor_is_capped();
-        test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot();
+        test_disk_headroom_can_skip_a_snapshot_but_not_a_commit();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
         test_filtered_watch_after_history_refills();
