@@ -75,6 +75,14 @@ struct AiEndpoint {
     std::vector<std::string> outside_endpoints; // e.g., "<ai>-code"
 };
 
+// What a session's driver holds and its harness has not taken in (v1 Supervisor::held): a steer written into the open
+// turn or waiting to be, or a prompt in the driver's own queue. `attempt` is the bus's delivery it carries; 0: none, the
+// person's words.
+struct HeldByDriver {
+    std::uint64_t attempt = 0;
+    bool queued = false;    // for the next turn, not the open one
+};
+
 struct SessionEndpoint {
     std::uint64_t id = 0;
     std::uint64_t ai_uid = 0;

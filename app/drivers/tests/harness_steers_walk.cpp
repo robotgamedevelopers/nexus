@@ -1,6 +1,7 @@
 // A seeded walk of the real DriverSessionManager over another AI's messages steered into a turn that may be over, for
 // models/HarnessSteersTrace.tla: Codex, Muse or Grok by the seed. Every record is the code's own state after the step.
-// Usage: walk <seed> <steps> <out.tla> [--faulty-lost]: a refusal of the harness never reaches the code.
+// Usage: walk <seed> <steps> <out.tla> [--faulty-lost|--faulty-earlyack]: a refusal never reaches the code, or a steer is
+// counted delivered at dispatch before the harness acks its RPC.
 #include "rpc_rig.h"
 
 #include <cstdio>
@@ -20,6 +21,7 @@ struct Record {
     bool open = false, ends = false;
     std::uint64_t turn = 0;
     std::vector<int> queue, given;
+    std::set<int> held;
 };
 
 int mail_in(const std::string& text) {
@@ -34,7 +36,7 @@ int main(int argc, char** argv) {
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const std::string faulty = argc > 4 ? std::string(argv[4]).substr(sizeof("--faulty-") - 1) : "";
-    if (!faulty.empty() && faulty != "lost") return 2;
+    if (!faulty.empty() && faulty != "lost" && faulty != "earlyack") return 2;
     rpc_rig::Dice dice(seed);
     const Harness harness = seed % 3 == 0 ? Harness::Grok : seed % 3 == 1 ? Harness::Codex : Harness::Muse;
     rpc_rig::Rig r(harness, "harness-steers-walk");
@@ -77,6 +79,20 @@ int main(int argc, char** argv) {
         rec.ends = r.adapter().end_waits();
         rec.turn = r.starts.size();
         for (const auto& q : r.snap().queue) rec.queue.push_back(mail_in(q.text));
+        if (r.snap().open_turn != 0) {
+            for (const auto& ps : r.snap().pending_steers) {
+                if (const int id = mail_in(ps.text)) rec.held.insert(id);
+            }
+            if (faulty != "earlyack") {
+                for (const std::uint64_t sid : r.snap().untaken_steers) {
+                    for (const auto& ps : r.snap().peer_steers_sent) {
+                        if (ps.steer_id == sid) {
+                            if (const int id = mail_in(ps.text)) rec.held.insert(id);
+                        }
+                    }
+                }
+            }
+        }
         rec.given = taken;
         trace.push_back(std::move(rec));
     };
@@ -169,10 +185,21 @@ int main(int argc, char** argv) {
         for (std::size_t i = from; i < to; ++i) out += (i > from ? ", " : "") + std::to_string(v[i]);
         return out + ">>";
     };
+    const auto set_of = [](const std::set<int>& v) {
+        std::string out = "{";
+        bool first = true;
+        for (int x : v) {
+            if (!first) out += ", ";
+            first = false;
+            out += std::to_string(x);
+        }
+        return out + "}";
+    };
     for (std::size_t i = 0; i < trace.size(); ++i) {
         const Record& t = trace[i];
         f << "    [op |-> \"" << t.op << "\", m |-> " << t.m << ", open |-> " << rpc_rig::tla(t.open) << ", ends |-> "
           << rpc_rig::tla(t.ends) << ", turn |-> " << t.turn << ", queue |-> " << seq(t.queue, 0, t.queue.size())
+          << ", held |-> " << set_of(t.held)
           << ", given |-> " << seq(t.given, 1, static_cast<std::size_t>(mails) + 1) << "]"
           << (i + 1 < trace.size() ? ",\n" : "\n");
         ++kinds[t.op];

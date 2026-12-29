@@ -2043,10 +2043,28 @@ void HarnessAdapter::note_mcp_preempted() {
     }
 }
 
+std::vector<std::uint64_t> HarnessAdapter::untaken_steers() const {
+    std::vector<std::uint64_t> out(in_flight_steers_.begin(), in_flight_steers_.end());
+    if (harness_ == Harness::Antigravity && !ahead_ && !out.empty()) {
+        out.erase(out.begin());
+    }
+    for (const auto& cs : claude_untaken_steers_) {
+        if (std::find(out.begin(), out.end(), cs.steer_id) == out.end()) out.push_back(cs.steer_id);
+    }
+    for (const auto& r : refused_untaken_) {
+        if (std::find(out.begin(), out.end(), r.steer_id) == out.end()) out.push_back(r.steer_id);
+    }
+    return out;
+}
+
 void HarnessAdapter::forget_unsent_steer(std::uint64_t steer_id) {
     claude_steers_.erase(std::remove_if(claude_steers_.begin(), claude_steers_.end(),
                                         [steer_id](const ClaudeSteer& cs) { return cs.steer_id == steer_id && !cs.taken; }),
                          claude_steers_.end());
+    for (auto it = steer_calls_.begin(); it != steer_calls_.end();) {
+        if (it->second == steer_id) it = steer_calls_.erase(it);
+        else ++it;
+    }
     steer_texts_.erase(steer_id);  // the session keeps the words of one it did not send
 }
 
@@ -2067,7 +2085,8 @@ void HarnessAdapter::on_steer_dispatched(std::uint64_t steer_id, bool person) {
             parent_tools_.clear();
             saw_prompt_reply_ = false;
         }
-    } else if (harness_ == Harness::Claude) {
+    } else if (harness_ == Harness::Claude || harness_ == Harness::Codex ||
+               harness_ == Harness::Muse || harness_ == Harness::Grok) {
         in_flight_steers_.insert(steer_id);
     } else {
         delivered_steers_.push_back(steer_id);
@@ -2753,6 +2772,7 @@ void HarnessAdapter::muse_stuck_sent() {
     // Nexus's own line, no message of anybody's: never given back, and the turn's end does not wait for it.
     if (const auto call = steer_calls_.find(muse_last_steer_req_); call != steer_calls_.end()) {
         steer_texts_.erase(call->second);
+        in_flight_steers_.erase(call->second);
         steer_calls_.erase(call);
     }
     muse_stuck_tried_ = true;
@@ -3603,10 +3623,19 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (!error_obj && doc.get("result")) {
-        // A steer's call the harness took: its words are no longer nexus's to give back.
+        // A steer's call the harness took: its words are no longer nexus's to give back, and it is delivered now.
         const auto id = doc.get_u64("id");
-        if (const auto call = id ? steer_calls_.find(*id) : steer_calls_.end(); call != steer_calls_.end())
-            steer_texts_.erase(call->second);
+        if (const auto call = id ? steer_calls_.find(*id) : steer_calls_.end(); call != steer_calls_.end()) {
+            const std::uint64_t steer_id = call->second;
+            steer_texts_.erase(steer_id);
+            if (in_flight_steers_.erase(steer_id) != 0) {
+                delivered_steers_.push_back(steer_id);
+            }
+            const JsonValue* res = doc.get("result");
+            if (!res || !res->is_object() || !res->get_str("stopReason")) {
+                steer_calls_.erase(call);
+            }
+        }
     }
 
     // The account checks (v1 backends.py:2252-2253, muse_account.py:444-457).

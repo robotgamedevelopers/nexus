@@ -7,6 +7,8 @@
 #include "app/sync/prompt_outbox.h"
 #include "app/tests/claude_token_fixture.h"
 #include "app/tests/v1_tool_fields.h"
+#include "app/drivers/json.h"
+#include "app/drivers/tests/muse_answers.h"
 #include "app/broker/house.h"
 #include "app/broker/json.h"
 #include "app/drivers/startup_text.h"
@@ -95,7 +97,7 @@ struct Rig {
                    R"({"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
         write_file(conf / "ais.json",
                    R"({"version":2,"ais":[{"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false},)"
-                   R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+                   R"({"name":"rowan","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
         nexus::app::test::store_claude_fixture_tokens(conf);
         cfg.state_dir = (root / "state").string();
         cfg.repo_root = NEXUS_REPO_ROOT;
@@ -562,6 +564,479 @@ void test_a_closed_tab_is_no_choice() {
     eng.close();
 }
 
+// A message put into rowan's running turn, which Claude has not taken in: v1's receipt says WRITTEN, and rowan's own
+// pending counts it (v1.0.80 Hub::busDelivery and Hub::busStatus over Supervisor::held).
+void test_a_message_the_harness_has_not_taken() {
+    Rig rig;
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}}), "\nDELIVERED at "));
+    (void)eng.tick_bus();   // the bus hears that rowan's turn is open
+    const std::string sent = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "more"}, {"body", "and?"}});
+    (void)eng.tick_bus();
+    const std::string id = sent.substr(0, sent.find('\n'));
+    const std::string where = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id}});
+    CHECK(where.rfind("WRITTEN at ", 0) == 0 &&
+          has(where, " into rowan's running turn, but rowan's harness has not taken it in (held by its driver for under a "
+                     "minute, 1 message(s) so held), so rowan has not read it."));
+    const std::string waits = rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}});
+    CHECK(waits.rfind("Waiting 1 (1 in driver, oldest ", 0) == 0 && has(waits, "\nNexus message from emma  more  (held in the driver, "));
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}), "\nBus: delivering; 1 message"));
+    eng.close();
+}
+
+struct RpcCapture {
+    struct Call {
+        std::string id;
+        std::string line;
+    };
+    drivers::Harness harness;
+    bool hold_resume = false;
+    std::string held_resume_id;
+    std::vector<Call> starts;
+    std::vector<Call> steers;
+
+    explicit RpcCapture(drivers::Harness h) : harness(h) {}
+
+    void attach(drivers::MockProcessHost& host) {
+        host.set_reply_handler([this](std::string_view raw) {
+            drivers::JsonValue v;
+            std::vector<std::string> out;
+            if (!drivers::parse_json(raw, v).is_ok() || !v.get_str("method")) return out;
+            const std::string method = *v.get_str("method");
+            const std::string id = v.get("id") ? v.get("id")->dump() : std::string();
+            if (method == "session/prompt") {
+                if (id.find("nexus-steer-") != std::string::npos) steers.push_back({id, std::string(raw)});
+                else starts.push_back({id, std::string(raw)});
+            } else if (method == "turn/start") {
+                starts.push_back({id, std::string(raw)});
+            } else if (method == "turn/steer" || method == "_x.ai/interject") {
+                steers.push_back({id, std::string(raw)});
+            } else if (method == "turn/interrupt" || method == "session/cancel") {
+                // left unanswered unless the test answers it
+            } else if (harness == drivers::Harness::Muse) {
+                return drivers::muse_answers::at_start(raw, "root");
+            } else if (method == "session/new") {
+                out.push_back(drivers::muse_answers::result(id, R"({"sessionId":"root"})"));
+            } else if (method == "thread/start" || method == "thread/resume") {
+                if (hold_resume && method == "thread/resume") held_resume_id = id;
+                else out.push_back(drivers::muse_answers::result(id, R"({"thread":{"id":"root"}})"));
+            } else if (method == "account/read") {
+                out.push_back(drivers::muse_answers::result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})"));
+            } else if (method == "_x.ai/billing") {
+                out.push_back(drivers::muse_answers::result(id, R"({"subscription_tier":"SuperGrok"})"));
+            } else if (!id.empty()) {
+                out.push_back(drivers::muse_answers::result(id, "{}"));
+            }
+            return out;
+        });
+    }
+};
+
+void start_pair(Rig& rig, engine::UnifiedServerEngine& eng, drivers::Harness rowan_harness) {
+    for (const auto& tab : eng.bus().snapshot().sessions) {
+        if (tab.ai_name == "emma" && rig.emma == 0) rig.emma = tab.id;
+        if (tab.ai_name == "rowan" && rig.rowan == 0) rig.rowan = tab.id;
+    }
+    CHECK(rig.emma != 0 && rig.rowan != 0);
+    auto open_one = [&](std::uint64_t id, const char* ai, drivers::Harness h) {
+        const std::string hname(drivers::harness_name(h));
+        drivers::SessionConfig s;
+        s.session_id = std::to_string(id);
+        s.ai_name = ai;
+        s.harness = h;
+        s.account = h == drivers::Harness::Claude ? "fixture" : "fixture-" + hname;
+        s.binary = "/bin/sh";
+        s.account_home = (rig.root / "state" / "harness" / hname / ai).string();
+        s.project_dir = (rig.root / "work" / ai).string();
+        s.include_project_tools = true;
+        fs::create_directories(s.account_home);
+        fs::create_directories(s.project_dir);
+        CHECK(eng.drivers().create_or_update_session(s).is_ok());
+        const auto started = eng.drivers().start_driver(s.session_id);
+        if (!started.is_ok()) std::fprintf(stderr, "%s (%s) did not start: %s\n", ai, hname.c_str(), started.message().c_str());
+        CHECK(started.is_ok());
+    };
+    open_one(rig.emma, "emma", drivers::Harness::Claude);
+    open_one(rig.rowan, "rowan", rowan_harness);
+    const std::string rsid = std::to_string(rig.rowan);
+    for (int i = 0; i < drivers::muse_answers::kStartPolls; ++i) {
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    }
+    CHECK(eng.drivers().session(rsid)->vendor_session_id == "root");
+}
+
+// Antigravity (v1.0.80 driver.py running()): while p0 runs ahead of a dispatched steer, the steer is WRITTEN and
+// counted in pending; as soon as p0 ends and Antigravity begins running that steer, it becomes DELIVERED and pending
+// says Waiting 0 even while that steer's session/prompt RPC (and any sub-agent) runs on. A second steer sent meanwhile
+// stays WRITTEN until the first steer's RPC ends.
+void test_antigravity_steer_taken_when_p0_ends() {
+    Rig rig;
+    RpcCapture cap(drivers::Harness::Antigravity);
+    cap.attach(rig.host);
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    start_pair(rig, eng, drivers::Harness::Antigravity);
+    const std::string rsid = std::to_string(rig.rowan);
+
+    std::uint64_t turn = 0;
+    CHECK(eng.drivers().submit_prompt(rsid, "Run subagent audit", &turn, /*is_peer=*/false, rig.clock.now += 10).is_ok());
+    CHECK(turn != 0 && cap.starts.size() == 1);
+    const std::string p0_id = cap.starts.front().id;
+
+    // p0 streams a reply and parks after 250 ms while p0's session/prompt RPC is still unanswered (ahead == true).
+    rig.host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working..."}}}})");
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 300).is_ok());
+    (void)eng.tick_bus();
+
+    // Steer #1 is dispatched onto Antigravity stdin while p0 is still ahead: WRITTEN, Waiting 1 (1 in driver).
+    const std::string sent1 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "steer-one"}, {"body", "first"}});
+    const std::string id1 = sent1.substr(0, sent1.find('\n'));
+    CHECK(cap.steers.size() == 1 && eng.drivers().session(rsid)->in_flight_steers.size() == 1);
+    CHECK(has(sent1, "\nWRITTEN at "));
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("WRITTEN at ", 0) == 0);
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}).rfind("Waiting 1 (1 in driver, oldest ", 0) == 0);
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}), "\nBus: delivering; 1 message"));
+
+    // p0 ends, handing off to steer #1 whose session/prompt RPC is still running: steer #1 is now taken -> DELIVERED, Waiting 0.
+    rig.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + p0_id + R"(,"result":{"stopReason":"end_turn"}})");
+    rig.host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Reading steer-one..."}}}})");
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().session(rsid)->open_turn == turn && eng.drivers().session(rsid)->in_flight_steers.size() == 1);
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("DELIVERED at ", 0) == 0);
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 0");
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}), "\nBus: delivering; 0 messages waiting for this turn."));
+
+    // Steer #2 arrives while steer #1 runs, and even once written after steer #1's step parks, stays WRITTEN until steer #1's RPC ends.
+    const std::string sent2 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "steer-two"}, {"body", "second"}});
+    const std::string id2 = sent2.substr(0, sent2.find('\n'));
+    CHECK(has(sent2, "\nWRITTEN at "));
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 300).is_ok());
+    CHECK(cap.steers.size() == 2 && eng.drivers().session(rsid)->in_flight_steers.size() == 2);
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("DELIVERED at ", 0) == 0);
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("WRITTEN at ", 0) == 0);
+    const std::string pending2 = rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}});
+    CHECK(pending2.rfind("Waiting 1 (1 in driver, oldest ", 0) == 0 && has(pending2, "steer-two") && !has(pending2, "steer-one"));
+
+    // Steer #1's session/prompt RPC finishes -> Antigravity takes steer #2 (DELIVERED, Waiting 0) while steer #2 runs.
+    rig.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + cap.steers[0].id + R"(,"result":{"stopReason":"end_turn"}})");
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().session(rsid)->open_turn == turn && eng.drivers().session(rsid)->in_flight_steers.size() == 1);
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("DELIVERED at ", 0) == 0);
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 0");
+
+    rig.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + cap.steers[1].id + R"(,"result":{"stopReason":"end_turn"}})");
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().session(rsid)->open_turn == 0);
+    eng.close();
+}
+
+// Codex, Muse and Grok (v1.0.80 driver.py steer_answer): a dispatched turn/steer or _x.ai/interject stays WRITTEN and
+// in pending until the harness answers its RPC; a successful RPC ack marks it DELIVERED, and an RPC error/refusal
+// never reports DELIVERED and gives it back as QUEUED for the next turn.
+void test_rpc_steers_delivered_at_ack_on_codex_muse_and_grok() {
+    using H = drivers::Harness;
+    for (const H harness : {H::Codex, H::Muse, H::Grok}) {
+        Rig rig;
+        RpcCapture cap(harness);
+        cap.attach(rig.host);
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        start_pair(rig, eng, harness);
+        const std::string rsid = std::to_string(rig.rowan);
+
+        std::uint64_t turn = 0;
+        CHECK(eng.drivers().submit_prompt(rsid, "Open work", &turn, /*is_peer=*/false, rig.clock.now += 10).is_ok());
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        CHECK(turn != 0 && cap.starts.size() == 1);
+        const std::string start_id = cap.starts[0].id;
+        if (harness == H::Codex) {
+            rig.host.enqueue_stdout_all(drivers::muse_answers::result(start_id, R"({"turn":{"id":"t1"}})"));
+            rig.host.enqueue_stdout_all(R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"t1"}}})");
+            CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        } else if (harness == H::Muse) {
+            rig.host.enqueue_stdout_all(drivers::muse_answers::result(start_id, R"({"status":"accepted","turnId":"t1"})"));
+            rig.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"root","turnId":"t1"}})");
+            CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        }
+        (void)eng.tick_bus();
+
+        // 1. Dispatched to stdin without RPC response yet: WRITTEN + Waiting 1 (1 in driver), NOT DELIVERED.
+        const std::string sent1 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "rpc-ack"}, {"body", "take me"}});
+        const std::string id1 = sent1.substr(0, sent1.find('\n'));
+        CHECK(cap.steers.size() == 1 && eng.drivers().session(rsid)->pending_steers.empty());
+        CHECK(has(sent1, "\nWRITTEN at "));
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("WRITTEN at ", 0) == 0);
+        CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}).rfind("Waiting 1 (1 in driver, oldest ", 0) == 0);
+        CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}), "\nBus: delivering; 1 message"));
+
+        // 2. Harness sends successful JSON-RPC ack -> flips to DELIVERED + Waiting 0.
+        rig.host.enqueue_stdout_all(drivers::muse_answers::result(cap.steers[0].id, "{}"));
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("DELIVERED at ", 0) == 0);
+        CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 0");
+        CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}), "\nBus: delivering; 0 messages waiting for this turn."));
+
+        // 3. Second steer is dispatched and refused with a JSON-RPC error: never reports DELIVERED (stays WRITTEN
+        //    while the turn is still open, then requeues as QUEUED when the stopped turn closes).
+        const std::string sent2 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "rpc-refused"}, {"body", "late"}});
+        const std::string id2 = sent2.substr(0, sent2.find('\n'));
+        CHECK(cap.steers.size() == 2 && eng.drivers().session(rsid)->pending_steers.empty());
+        CHECK(has(sent2, "\nWRITTEN at "));
+
+        rig.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","id":)" + cap.steers[1].id + R"(,"error":{"code":-32600,"message":"no active turn to steer"}})");
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        const std::string while_open = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}});
+        CHECK(while_open.rfind("WRITTEN at ", 0) == 0 && !has(while_open, "DELIVERED"));
+        CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}).rfind("Waiting 1 (1 in driver, oldest ", 0) == 0);
+
+        CHECK(eng.drivers().blank_slate(rsid).is_ok());
+        if (harness == H::Codex) {
+            rig.host.enqueue_stdout_all(
+                R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"t1","items":[],"status":"interrupted"}}})");
+        } else if (harness == H::Muse) {
+            rig.host.enqueue_stdout_all(
+                R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"interrupted"}})");
+        } else {
+            rig.host.enqueue_stdout_all(drivers::muse_answers::result(start_id, R"({"stopReason":"cancelled"})"));
+        }
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        CHECK(eng.drivers().session(rsid)->open_turn == 0 && eng.drivers().session(rsid)->queue.size() == 1);
+        const std::string requeued = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}});
+        CHECK(requeued.rfind("QUEUED at ", 0) == 0 && !has(requeued, "DELIVERED"));
+        CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 1\nNexus message from emma  rpc-refused");
+        eng.close();
+    }
+}
+
+// 1. Muse's own stuck-spawn line (say_muse_stuck_line -> muse_stuck_sent) is nexus's own steer, not a held peer message:
+//    in_flight_steers and untaken_steers drop it immediately so health and receipts never count it as held mail.
+// 2. When turn/completed arrives while two turn/steer RPCs are in flight (held_end_ / end_waits() true), an ack read for
+//    the first steer updates snap.untaken_steers and its receipt to DELIVERED at once without waiting up to 15 s.
+void test_muse_stuck_line_and_held_end_ack() {
+    Rig rig;
+    RpcCapture cap(drivers::Harness::Muse);
+    cap.attach(rig.host);
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    start_pair(rig, eng, drivers::Harness::Muse);
+    const std::string rsid = std::to_string(rig.rowan);
+
+    std::uint64_t turn = 0;
+    CHECK(eng.drivers().submit_prompt(rsid, "Open Muse work", &turn, /*is_peer=*/false, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(turn != 0 && cap.starts.size() == 1);
+    rig.host.enqueue_stdout_all(drivers::muse_answers::result(cap.starts[0].id, R"({"status":"accepted","turnId":"t1"})"));
+    rig.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"root","turnId":"t1"}})");
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    (void)eng.tick_bus();
+
+    // Trigger Muse's admission-conflict spawn failure so muse_stuck_ready() becomes true, then send the stuck line.
+    const std::string args = drivers::JsonValue(
+        R"({"command_id":"spawn-w1","role":"worker","task_name":"w1","objective":"work"})").dump();
+    const std::string why = drivers::JsonValue(
+        "background task failed: " + std::string(drivers::kMuseAdmissionConflict)).dump();
+    rig.host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"call-w1","kind":"toolCall","tool":"subagent_spawn","args":)" +
+        args + R"(,"status":"inProgress"}}})");
+    rig.host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"item-w1","kind":"subagent","status":"inProgress","agentPath":"main/w1/1","controlStatus":"accepted"}}})");
+    rig.host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"root","item":{"itemId":"call-w1","kind":"toolCall","tool":"subagent_spawn","args":)" +
+        args + R"(,"status":"failed","failureReason":)" + why + R"(}}})");
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().say_muse_stuck_line(rsid, "nexus stuck line notice", rig.clock.now += 10));
+    CHECK(cap.steers.size() == 1);
+    CHECK(eng.drivers().session(rsid)->in_flight_steers.empty() && eng.drivers().session(rsid)->untaken_steers.empty());
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}), "\nBus: delivering; 0 messages waiting for this turn."));
+    rig.host.enqueue_stdout_all(drivers::muse_answers::result(cap.steers[0].id, "{}"));
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().session(rsid)->in_flight_steers.empty() && eng.drivers().session(rsid)->untaken_steers.empty());
+
+    // Now send two peer steers, hold turn/completed behind both (end_waits() == true), and ack only the first steer.
+    const std::string sent1 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "held-end-1"}, {"body", "one"}});
+    const std::string id1 = sent1.substr(0, sent1.find('\n'));
+    const std::string sent2 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "held-end-2"}, {"body", "two"}});
+    const std::string id2 = sent2.substr(0, sent2.find('\n'));
+    CHECK(cap.steers.size() == 3);
+    CHECK(has(sent1, "\nWRITTEN at ") && has(sent2, "\nWRITTEN at "));
+
+    rig.host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().session(rsid)->open_turn == turn);
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}).rfind("Waiting 2 (2 in driver, oldest ", 0) == 0);
+
+    // Ack steer #1 while turn/completed is still held waiting on steer #2 (10 ms elapsed, well under 15 s):
+    // steer #1 must become DELIVERED immediately while steer #2 stays WRITTEN.
+    rig.host.enqueue_stdout_all(drivers::muse_answers::result(cap.steers[1].id, "{}"));
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().session(rsid)->open_turn == turn);
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("DELIVERED at ", 0) == 0);
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("WRITTEN at ", 0) == 0);
+    CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}).rfind("Waiting 1 (1 in driver, oldest ", 0) == 0);
+
+    rig.host.enqueue_stdout_all(drivers::muse_answers::result(cap.steers[2].id, "{}"));
+    CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+    CHECK(eng.drivers().session(rsid)->open_turn == 0);
+    CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("DELIVERED at ", 0) == 0);
+    eng.close();
+}
+
+// 3. A message given back to the driver's queue (including across nexus_bus_status restart by another admin AI) reads
+//    QUEUED in delivery, counts in pending, AND appears in both receiver's "Waiting for you" and sender's "You sent,
+//    not yet given" in nexus_own list (worded by v1_stage_line) until the fresh driver takes it; meanwhile an
+//    Antigravity steer already taken after p0 ended stays DELIVERED across admin restart and is not given twice.
+void test_given_back_mail_in_ledger_and_admin_restart() {
+    // Part A: Codex refused-while-open + unacked steers across admin restart -> QUEUED + in both nexus_own ledgers until taken.
+    {
+        Rig rig;
+        write_file(rig.root / "state" / "nexus-config" / "ais.json",
+                   R"({"version":2,"ais":[{"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+                   R"({"name":"rowan","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
+        RpcCapture cap(drivers::Harness::Codex);
+        cap.attach(rig.host);
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        start_pair(rig, eng, drivers::Harness::Codex);
+        const std::string rsid = std::to_string(rig.rowan);
+
+        std::uint64_t turn = 0;
+        CHECK(eng.drivers().submit_prompt(rsid, "Stalled Codex turn", &turn, /*is_peer=*/false, rig.clock.now += 10).is_ok());
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        CHECK(turn != 0 && cap.starts.size() == 1);
+        rig.host.enqueue_stdout_all(drivers::muse_answers::result(cap.starts[0].id, R"({"turn":{"id":"t1"}})"));
+        rig.host.enqueue_stdout_all(R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"t1"}}})");
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        (void)eng.tick_bus();
+
+        const std::string sent1 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "refused-steer"}, {"body", "first"}});
+        const std::string id1 = sent1.substr(0, sent1.find('\n'));
+        rig.clock.now += 1000;
+        const std::string sent2 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "unacked-steer"}, {"body", "second"}});
+        const std::string id2 = sent2.substr(0, sent2.find('\n'));
+        CHECK(cap.steers.size() == 2);
+        // Steer #1 is refused with an RPC error while turn 1 stays open (moves to refused_untaken_); steer #2 stays unacked.
+        rig.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","id":)" + cap.steers[0].id + R"(,"error":{"code":-32600,"message":"no active turn to steer"}})");
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("WRITTEN at ", 0) == 0);
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("WRITTEN at ", 0) == 0);
+
+        // Admin emma restarts rowan; hold thread/resume on the fresh Codex driver so we observe both before spawn and during boot.
+        cap.hold_resume = true;
+        CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "restart"}, {"name", "rowan"}}), "Restarting rowan"));
+        rig.clock.now += 10;
+        (void)eng.tick_bus();
+        CHECK(eng.drivers().session(rsid)->open_turn == 0 && eng.drivers().session(rsid)->queue.size() == 2);
+
+        const std::string del1 = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}});
+        const std::string del2 = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}});
+        CHECK(del1.rfind("QUEUED at ", 0) == 0 && has(del1, "given to rowan's driver, for its next turn."));
+        CHECK(del2.rfind("QUEUED at ", 0) == 0 && has(del2, "given to rowan's driver, for its next turn."));
+        const std::string emma_own = rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}});
+        CHECK(has(emma_own, "\nYou sent, not yet given to its recipient:\n- to rowan, sent ") &&
+              has(emma_own, "\"refused-steer\" (id " + id1 + "): " + del1) &&
+              has(emma_own, "\"unacked-steer\" (id " + id2 + "): " + del2));
+
+        // Let the old driver finish ending and the fresh Codex driver spawn (paused at thread/resume before taking any prompt):
+        // rowan's own seat endpoint is now live and sees both messages in pending and in nexus_own "Waiting for you".
+        for (int i = 0; i < 6 && cap.held_resume_id.empty(); ++i) {
+            rig.clock.now += 3000;
+            (void)eng.tick_bus();
+            if (eng.drivers().session(rsid)->driver_alive) {
+                CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+            }
+        }
+        CHECK(!cap.held_resume_id.empty() && eng.drivers().session(rsid)->open_turn == 0 && eng.drivers().session(rsid)->queue.size() == 2);
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("QUEUED at ", 0) == 0);
+        CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) ==
+              "Waiting 2\nNexus message from emma  refused-steer\nNexus message from emma  unacked-steer");
+        const std::string rowan_own = rig.call(eng, rig.rowan, "nexus_own", {{"action", "list"}});
+        CHECK(has(rowan_own, "\nWaiting for you, oldest first:\n- from emma, sent ") &&
+              has(rowan_own, "\"refused-steer\" [for this turn or the next]") &&
+              has(rowan_own, "\"unacked-steer\"") &&
+              !has(rowan_own, "Nothing is in flight."));
+
+        // Answer thread/resume so the fresh Codex driver finishes booting and takes the first queued steer into its new turn;
+        // the second steer remains QUEUED in the driver's queue and in both ledgers until that turn finishes.
+        rig.host.enqueue_stdout_all(drivers::muse_answers::result(cap.held_resume_id, R"({"thread":{"id":"root"}})"));
+        for (int i = 0; i < 4; ++i) {
+            CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+            (void)eng.tick_bus();
+        }
+        CHECK(eng.drivers().session(rsid)->open_turn != 0 && eng.drivers().session(rsid)->queue.size() == 1);
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("DELIVERED at ", 0) == 0);
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("QUEUED at ", 0) == 0);
+        CHECK(has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "list"}}), "\"unacked-steer\" [for this turn or the next]") &&
+              !has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "list"}}), "\"refused-steer\""));
+        CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}}), "\"unacked-steer\" (id " + id2 + "): QUEUED at ") &&
+              !has(rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}}), id1));
+        eng.close();
+    }
+
+    // Part B: Antigravity steer #1 already taken after p0 ended stays DELIVERED across admin restart (not given twice),
+    // while untaken steer #2 behind it becomes QUEUED until the fresh Antigravity driver takes it.
+    {
+        Rig rig;
+        write_file(rig.root / "state" / "nexus-config" / "ais.json",
+                   R"({"version":2,"ais":[{"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+                   R"({"name":"rowan","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
+        RpcCapture cap(drivers::Harness::Antigravity);
+        cap.attach(rig.host);
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        start_pair(rig, eng, drivers::Harness::Antigravity);
+        const std::string rsid = std::to_string(rig.rowan);
+
+        std::uint64_t turn = 0;
+        CHECK(eng.drivers().submit_prompt(rsid, "Antigravity p0", &turn, /*is_peer=*/false, rig.clock.now += 10).is_ok());
+        const std::string p0_id = cap.starts.front().id;
+        rig.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"p0..."}}}})");
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 300).is_ok());
+        (void)eng.tick_bus();
+
+        const std::string sent1 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "agy-taken"}, {"body", "one"}});
+        const std::string id1 = sent1.substr(0, sent1.find('\n'));
+        rig.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + p0_id + R"(,"result":{"stopReason":"end_turn"}})");
+        rig.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"running steer 1..."}}}})");
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("DELIVERED at ", 0) == 0);
+
+        const std::string sent2 = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "agy-untaken"}, {"body", "two"}});
+        const std::string id2 = sent2.substr(0, sent2.find('\n'));
+        CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 300).is_ok());
+        CHECK(cap.steers.size() == 2);
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("WRITTEN at ", 0) == 0);
+
+        CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "restart"}, {"name", "rowan"}}), "Restarting rowan"));
+        rig.clock.now += 10;
+        (void)eng.tick_bus();
+        CHECK(eng.drivers().session(rsid)->open_turn == 0 && eng.drivers().session(rsid)->queue.size() == 1);
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id1}}).rfind("DELIVERED at ", 0) == 0);
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("QUEUED at ", 0) == 0);
+
+        const std::size_t starts_before = cap.starts.size();
+        for (int i = 0; i < 6; ++i) {
+            rig.clock.now += 3000;
+            (void)eng.tick_bus();
+            CHECK(eng.drivers().poll_session(rsid, 0, rig.clock.now += 10).is_ok());
+        }
+        CHECK(cap.starts.size() == starts_before + 1);
+        CHECK(has(cap.starts.back().line, "agy-untaken") && !has(cap.starts.back().line, "agy-taken"));
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}}).rfind("DELIVERED at ", 0) == 0);
+        eng.close();
+    }
+}
+
 // What nexus_own keeps is the stored ledger, the one the import fills: seen again after a restart, each AI's own.
 void test_what_an_ai_declared_is_there_after_a_restart() {
     Rig rig;
@@ -831,6 +1306,11 @@ int main(int argc, char** argv) {
         {"each_harness_is_offered_v1s_tools", test_each_harness_is_offered_v1s_tools},
         {"every_field_v1_had_reaches_its_handler", test_every_field_v1_had_reaches_its_handler},
         {"tools_from_a_session", test_tools_from_a_session},
+        {"a_message_the_harness_has_not_taken", test_a_message_the_harness_has_not_taken},
+        {"antigravity_steer_taken_when_p0_ends", test_antigravity_steer_taken_when_p0_ends},
+        {"rpc_steers_delivered_at_ack_on_codex_muse_and_grok", test_rpc_steers_delivered_at_ack_on_codex_muse_and_grok},
+        {"muse_stuck_line_and_held_end_ack", test_muse_stuck_line_and_held_end_ack},
+        {"given_back_mail_in_ledger_and_admin_restart", test_given_back_mail_in_ledger_and_admin_restart},
         {"an_ai_is_told_the_names_of_its_own_secrets", test_an_ai_is_told_the_names_of_its_own_secrets},
         {"a_fixed_rough_edge_is_told_once", test_a_fixed_rough_edge_is_told_once},
         {"a_build_that_stops_an_ai_is_asked_about", test_a_build_that_stops_an_ai_is_asked_about},

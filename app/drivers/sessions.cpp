@@ -958,6 +958,7 @@ struct DriverContinuation {
         dst.pending_steers = src.pending_steers;
         dst.peer_steers_sent = src.peer_steers_sent;
         dst.in_flight_steers = src.in_flight_steers;
+        dst.untaken_steers = src.untaken_steers;
         dst.delivered_steers = src.delivered_steers;
         dst.refused_steers = src.refused_steers;
         dst.concurrent_steer_sent = src.concurrent_steer_sent;
@@ -3258,6 +3259,7 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
                            harness_holds_goals(s.config.harness));
     s.pending_steers.clear();
     s.in_flight_steers.clear();
+    s.untaken_steers.clear();
     s.queue.push_front({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
     s.queue.front().command = rt.settings.command_turn == s.open_turn;
     s.queue.front().unfinished = s.turn_request && s.turn_request->unfinished;
@@ -3517,6 +3519,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const auto previous_unwritten = rt.snap.unwritten_turn_gives;
     std::deque<SessionSnapshot::PendingSteer> prev_pending_steers = std::move(rt.snap.pending_steers);
     std::vector<std::uint64_t> prev_in_flight_steers = std::move(rt.snap.in_flight_steers);
+    std::vector<std::uint64_t> prev_untaken_steers = std::move(rt.snap.untaken_steers);
     std::vector<std::uint64_t> prev_delivered_steers = std::move(rt.snap.delivered_steers);
     std::vector<std::uint64_t> prev_refused_steers = std::move(rt.snap.refused_steers);
     std::string prev_last_error_code = std::move(rt.snap.last_error_code);
@@ -3562,6 +3565,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.unwritten_turn_gives = previous_unwritten;
         rt.snap.pending_steers = std::move(prev_pending_steers);
         rt.snap.in_flight_steers = std::move(prev_in_flight_steers);
+        rt.snap.untaken_steers = std::move(prev_untaken_steers);
         rt.snap.delivered_steers = std::move(prev_delivered_steers);
         rt.snap.refused_steers = std::move(prev_refused_steers);
     };
@@ -3600,6 +3604,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.pending_steers.clear();
     rt.snap.peer_steers_sent.clear();
     rt.snap.in_flight_steers.clear();
+    rt.snap.untaken_steers.clear();
     rt.snap.delivered_steers.clear();
     rt.snap.refused_steers.clear();
     rt.snap.concurrent_steer_sent = false;
@@ -4278,6 +4283,7 @@ Status DriverSessionManager::finish_mcp_wait(const std::string& session_id, std:
 
 void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
     rt.snap.in_flight_steers.assign(rt.adapter->in_flight_steers().begin(), rt.adapter->in_flight_steers().end());
+    rt.snap.untaken_steers = rt.adapter->untaken_steers();
     rt.snap.delivered_steers = rt.adapter->delivered_steers();
     rt.snap.refused_steers.assign(rt.adapter->refused_steers().begin(), rt.adapter->refused_steers().end());
     rt.snap.concurrent_steer_sent = rt.adapter->concurrent_steer_sent();
@@ -4310,10 +4316,13 @@ Status DriverSessionManager::recover_muse_model_write(Runtime& rt) {
 }
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms, std::uint64_t* uncertain_steer) {
-    if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    if (rt.snap.open_turn == 0 || !rt.proc) return Status::ok();
+    if (rt.closing_since_ms || (rt.adapter && rt.adapter->end_waits())) {
+        if (rt.adapter) sync_steer_tracking(rt);
+        return Status::ok();  // it is over in the harness: what comes now is the next turn's
+    }
     if (opener_waits(rt)) return Status::ok();  // the turn has not begun: Muse's model (muse_host.cpp) or the
                                                 // Grok/Antigravity setting (session_settings.cpp) is unanswered
-    if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
     // A Grok/Antigravity setting held while the harness ran its own turn goes when that turn has ended, ahead of
     // the prompt that waits for its answer (session_settings.cpp). Only when nothing was told for this turn yet:
     // a choice changed while the first was unanswered waits for the next turn, so after an answer the held prompt
@@ -4410,7 +4419,10 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
     }
     // The prompt is refused and only the reason is awaited: nothing more goes into it. The turn's end gives it back.
-    if (rt.adapter->grok_refusal_waits()) return Status::ok();
+    if (rt.adapter->grok_refusal_waits()) {
+        sync_steer_tracking(rt);
+        return Status::ok();
+    }
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -5957,6 +5969,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         settle_ended_turn(rt);
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
+        rt.snap.untaken_steers.clear();
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
@@ -6079,6 +6092,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         std::deque<SessionSnapshot::PendingSteer> unwritten = std::move(rt.snap.pending_steers);
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
+        rt.snap.untaken_steers.clear();
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
@@ -6780,6 +6794,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.growing_continuing = false;
     rt.snap.pending_steers.clear();
     rt.snap.in_flight_steers.clear();
+    rt.snap.untaken_steers.clear();
     rt.snap.mcp_wait_active = false;
     rt.snap.mcp_wait_nonce.clear();
     rt.snap.mcp_wait_tool.clear();

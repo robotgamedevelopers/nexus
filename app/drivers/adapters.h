@@ -346,6 +346,8 @@ public:
     }
 
     const std::set<std::uint64_t>& in_flight_steers() const { return in_flight_steers_; }
+    // Steers written into the open turn that the harness has not yet taken in (v1 Supervisor::held / driver.py running()).
+    std::vector<std::uint64_t> untaken_steers() const;
     const std::vector<std::uint64_t>& delivered_steers() const { return delivered_steers_; }
     const std::set<std::uint64_t>& refused_steers() const { return refused_steers_; }
     const std::set<std::uint64_t>& person_steers() const { return person_steers_; }

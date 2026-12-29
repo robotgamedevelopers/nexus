@@ -3471,7 +3471,8 @@ Status UnifiedServerEngine::open_components(
         return std::make_pair(snap->config.model, snap->config.effort);
     };
     auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings,
-        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
+        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); },
+        [this](std::uint64_t id) { return held_by_driver(id); });
     duty->set_ledger_fill([this](const std::string& ai, std::uint64_t session, broker::LedgerView& view) {
         fill_ledger(ai, session, view);
     });

@@ -21,6 +21,7 @@ bool DriverSessionManager::say_muse_stuck_line(const std::string& session_id, st
     if (!steer_open_turn(session_id, std::move(text), /*person=*/false, nullptr, now_ms).is_ok()) return false;
     // Written. Muse's answer to it says whether the turn took it (adapters.cpp muse_stuck_answer).
     rt.adapter->muse_stuck_sent();
+    sync_steer_tracking(rt);
     return true;
 }
 

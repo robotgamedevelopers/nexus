@@ -263,6 +263,7 @@ struct SessionSnapshot {
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
     std::vector<std::uint64_t> in_flight_steers;
+    std::vector<std::uint64_t> untaken_steers;
     std::vector<std::uint64_t> delivered_steers;
     std::vector<std::uint64_t> refused_steers;
     bool concurrent_steer_sent = false;

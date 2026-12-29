@@ -53,6 +53,8 @@ test_steer_not_taken_stays_queued_at_a_stop.
    for held, so these cases ask for STOPPED and not DELIVERED. A turn that ends by itself with a steer untaken gives
    it back the same way, as another AI's message. Cases `2-written-untaken-receipt`, `2-stop-written-untaken`,
    `2-stop-taken`, `2-stop-unwritten`, `2-turn-ends-untaken`.
+   The bus counts such a message Delivered, so that it is not given twice; its receipt says where the driver has it
+   (`engine::held_mail`, `broker::v1_stage_line`).
    Not covered here: v1 loses an untaken message when the stopped driver misses the 10 s deadline or dies
    (`supervisor.cpp:1732-1742` cutWritten, a log line only); the row's held covers that too, and it belongs with the
    restart walk (`rowan/v2-restart-walk`).
