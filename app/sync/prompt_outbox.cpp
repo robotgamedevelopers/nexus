@@ -1,5 +1,6 @@
 #include "prompt_outbox.h"
 #include "transcript_log.h"
+#include "session_info.h"
 #include "../store/schema.h"
 
 #include <charconv>
@@ -20,6 +21,15 @@ std::string_view trim_name_text(std::string_view text) { return trim_session_nam
 // The person's own name as stored, else the harness's, else the prompt's, else the first person line that is not a
 // slash command. The opening is skipped only when it is that first line (v1 sessionLabel, src/sync/tab_sessions.cpp).
 template <class Source>
+std::string goal_text_of(const Source& src, const std::string& key) {
+    const auto rec = src.get(kKindSessionGoal, key);
+    if (!rec) return {};
+    SessionGoalRecord decoded;
+    if (!decode_session_goal_record(rec->value, decoded)) return {};
+    return std::string(trim_session_name(decoded.goal));
+}
+
+template <class Source>
 std::string effective_session_name(const std::optional<store::Record>& own, const Source& src,
                                    std::uint64_t session_id) {
     if (own && !own->value.empty()) return std::string(own->value.begin(), own->value.end());
@@ -32,11 +42,13 @@ std::string effective_session_name(const std::optional<store::Record>& own, cons
     std::uint64_t open_turn = 0;
     std::vector<SyncedTranscriptEntry> entries;
     if (!read_session_transcript(src, session_id, open_turn, entries)) return {};
+    const auto goal = goal_text_of(src, std::to_string(session_id));
     bool first = true;
     for (const auto& entry : entries) {
         if (entry.kind != SyncedTranscriptKind::Person || entry.peer) continue;
         const auto text = trim_session_name(entry.text);
         if (text.empty() || text.front() == '/') continue;
+        if (!goal.empty() && text == goal) continue;
         if (first) {
             first = false;
             if (text_is_opening(text, opening)) continue;

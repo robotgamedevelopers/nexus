@@ -1,4 +1,5 @@
 #include "claude_title.h"
+#include "harness_name.h"
 
 #include "json.h"
 
@@ -22,14 +23,6 @@ namespace nexus::app::drivers {
 namespace {
 
 namespace fs = std::filesystem;
-
-std::string trim_ends(std::string_view text) {
-    constexpr std::string_view kSpaces = " \t\n\r\f\v";
-    const auto first = text.find_first_not_of(kSpaces);
-    if (first == std::string_view::npos) return {};
-    const auto last = text.find_last_not_of(kSpaces);
-    return std::string(text.substr(first, last - first + 1));
-}
 
 bool safe_component(std::string_view name) {
     // A project folder is the whole working directory, so it can be far longer than a session id.
@@ -117,7 +110,7 @@ void take_line(ClaudeTitleState& state, std::string_view line) {
     }
     const JsonValue* value = doc.get(key);
     if (value == nullptr || !value->is_string() || value->as_string() == nullptr) return;
-    std::string name = trim_ends(*value->as_string());
+    std::string name = collapse_harness_name(*value->as_string());
     if (name.empty()) return;
     if (custom) state.custom = std::move(name);
     else state.ai = std::move(name);
@@ -183,9 +176,10 @@ ClaudeTitleResult::Code read_from(const std::string& path, std::uint64_t off, st
     if (!S_ISREG(st.st_mode)) return ClaudeTitleResult::Code::Refused;
     if (st.st_size < 0) return ClaudeTitleResult::Code::Refused;
     const auto size = static_cast<std::uint64_t>(st.st_size);
-    if (size > cap) return ClaudeTitleResult::Code::Huge;
+    const std::uint64_t limit = cap == 0 ? kClaudeTitleChunk : cap;
     if (size <= off) return ClaudeTitleResult::Code::Ready;
-    const auto want = size - off;
+    const auto remain = size - off;
+    const auto want = remain < limit ? remain : limit;
     bytes.resize(static_cast<std::size_t>(want));
     std::size_t got = 0;
     while (got < bytes.size()) {
@@ -200,7 +194,9 @@ ClaudeTitleResult::Code read_from(const std::string& path, std::uint64_t off, st
         got += static_cast<std::size_t>(n);
     }
     bytes.resize(got);
-    return ClaudeTitleResult::Code::Ready;
+    if (got != static_cast<std::size_t>(want)) return ClaudeTitleResult::Code::Failed;
+    return size > off + static_cast<std::uint64_t>(got) ? ClaudeTitleResult::Code::More
+                                                         : ClaudeTitleResult::Code::Ready;
 }
 #else
 ClaudeTitleResult::Code read_from(const std::string& path, std::uint64_t off, std::uint64_t cap, std::string& bytes) {
@@ -211,15 +207,19 @@ ClaudeTitleResult::Code read_from(const std::string& path, std::uint64_t off, st
     if (!fs::is_regular_file(st)) return ClaudeTitleResult::Code::Absent;
     const auto size = static_cast<std::uint64_t>(fs::file_size(path, ec));
     if (ec) return ClaudeTitleResult::Code::Refused;
-    if (size > cap) return ClaudeTitleResult::Code::Huge;
+    const std::uint64_t limit = cap == 0 ? kClaudeTitleChunk : cap;
     if (size <= off) return ClaudeTitleResult::Code::Ready;
+    const auto remain = size - off;
+    const auto want = remain < limit ? remain : limit;
     std::ifstream in(path, std::ios::binary);
     if (!in) return ClaudeTitleResult::Code::Absent;
     in.seekg(static_cast<std::streamoff>(off));
-    bytes.resize(static_cast<std::size_t>(size - off));
+    bytes.resize(static_cast<std::size_t>(want));
     in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     bytes.resize(static_cast<std::size_t>(in.gcount()));
-    return ClaudeTitleResult::Code::Ready;
+    if (bytes.size() != static_cast<std::size_t>(want)) return ClaudeTitleResult::Code::Failed;
+    return size > off + static_cast<std::uint64_t>(bytes.size()) ? ClaudeTitleResult::Code::More
+                                                                 : ClaudeTitleResult::Code::Ready;
 }
 #endif
 
@@ -234,7 +234,8 @@ void take_claude_title_bytes(ClaudeTitleState& state, std::string_view bytes, st
         take_line(state, bytes.substr(start, nl - start));
         start = nl + 1;
     }
-    state.off += static_cast<std::uint64_t>(start);
+    if (start == 0 && bytes.size() >= 65536) state.off += static_cast<std::uint64_t>(bytes.size());
+    else state.off += static_cast<std::uint64_t>(start);
     const std::string name = !state.custom.empty() ? state.custom : state.ai;
     if (name.empty() || name == state.said) return;
     state.said = name;
@@ -261,7 +262,7 @@ ClaudeTitleResult read_claude_session_title(const ClaudeTitleRequest& request) {
     std::string bytes;
     const ClaudeTitleResult::Code code = read_from(path, request.state.off, request.cap, bytes);
     out.code = code;
-    if (code != ClaudeTitleResult::Code::Ready) return out;
+    if (code != ClaudeTitleResult::Code::Ready && code != ClaudeTitleResult::Code::More) return out;
     out.state.path = path;
     take_claude_title_bytes(out.state, bytes, out.say);
     return out;
@@ -270,7 +271,7 @@ ClaudeTitleResult read_claude_session_title(const ClaudeTitleRequest& request) {
 std::string encode_claude_title_result(const ClaudeTitleResult& result) {
     std::string out;
     out.push_back(static_cast<char>(result.code));
-    if (result.code != ClaudeTitleResult::Code::Ready) return out;
+    if (result.code != ClaudeTitleResult::Code::Ready && result.code != ClaudeTitleResult::Code::More) return out;
     append_u64(out, result.state.off);
     append_str(out, result.state.session);
     append_str(out, result.state.path);
@@ -286,14 +287,14 @@ ClaudeTitleResult decode_claude_title_result(std::string_view bytes) {
     if (bytes.empty()) return out;
     const auto code = static_cast<ClaudeTitleResult::Code>(bytes.front());
     out.code = code;
-    if (code != ClaudeTitleResult::Code::Ready) {
+    if (code != ClaudeTitleResult::Code::Ready && code != ClaudeTitleResult::Code::More) {
         if (bytes.size() != 1) out.code = ClaudeTitleResult::Code::Failed;
         return out;
     }
     bytes.remove_prefix(1);
     if (!read_u64(bytes, out.state.off) || !read_str(bytes, out.state.session) || !read_str(bytes, out.state.path) ||
         !read_str(bytes, out.state.custom) || !read_str(bytes, out.state.ai) || !read_str(bytes, out.state.said) ||
-        !read_str(bytes, out.state.say) || !bytes.empty()) {
+        !read_str(bytes, out.say) || !bytes.empty()) {
         return ClaudeTitleResult{};
     }
     return out;

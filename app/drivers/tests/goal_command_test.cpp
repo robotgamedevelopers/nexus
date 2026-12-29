@@ -2,6 +2,7 @@
 // shows, what a stop leaves owed, and the text of a kept goal sent again. The codex answers are 0.167.2's shapes
 // (drivers/rpc/fixtures). Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+#include "sync/prompt_outbox.h"
 
 #include "bus_given.h"
 
@@ -677,7 +678,62 @@ void test_a_wake_that_waits_is_told_once() {
     CHECK(place(kGoalClear) == 0 && place("go on now") == 1 && place("cut mail") == 2 && place("mail") == 3);
 }
 
+void test_a_goal_does_not_name_the_session() {
+    Rig r(Harness::Mock);
+    r.goal("win");
+    CHECK(nexus::app::sync::read_session_name(*r.store, "1").empty());
+    r.send("Hello there");
+    CHECK(nexus::app::sync::read_session_name(*r.store, "1") == "Hello there");
+}
+
+void test_a_stored_line_names_the_session_before_this_prompt() {
+    Rig r(Harness::Mock);
+    r.send("Plant the tree");
+    CHECK(r.store->transact([&](st::Transaction& tx) {
+        return tx.erase(nexus::app::sync::kKindSessionCalled, "1");
+    }).is_ok());
+    r.send("Water it");
+    CHECK(nexus::app::sync::read_session_name(*r.store, "1") == "Plant the tree");
+}
+
+void test_a_slash_line_does_not_name_the_session() {
+    Rig r(Harness::Mock);
+    r.send("/goal climb the hill");
+    CHECK(nexus::app::sync::read_session_name(*r.store, "1").empty());
+    r.send("Hello there");
+    CHECK(nexus::app::sync::read_session_name(*r.store, "1") == "Hello there");
+}
+
+void test_a_harness_name_is_scrubbed() {
+    Rig r(Harness::Mock);
+    r.send("hello");
+    proto::HarnessName named;
+    named.text = "sk-ant-api03-fictionalSecretToken9988776655";
+    r.say(proto::encode_driver_message(named));
+    const auto name = nexus::app::sync::read_session_name(*r.store, "1");
+    CHECK(name.find("sk-ant") == std::string::npos);
+    CHECK(name.find("REDACTED") != std::string::npos);
+}
+
+void test_a_claude_title_stays_due() {
+    Rig r(Harness::Claude, "claude-name-home");
+    ClaudeTitleResult result;
+    result.code = ClaudeTitleResult::Code::More;
+    result.state.session = "sess-1";
+    result.state.off = 9;
+    r.mgr->finish_claude_title("1", "", 0, result);
+    const auto job = r.mgr->begin_claude_title("1");
+    CHECK(job.has_value());
+    CHECK(job->request.state.off == 9);
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-name-home");
+}
+
 int main() {
+    test_a_goal_does_not_name_the_session();
+    test_a_stored_line_names_the_session_before_this_prompt();
+    test_a_slash_line_does_not_name_the_session();
+    test_a_claude_title_stays_due();
+    test_a_harness_name_is_scrubbed();
     test_a_wake_waits_for_the_clear();
     test_a_wake_that_waits_is_told_once();
     test_an_unwritten_command_comes_back_as_one();

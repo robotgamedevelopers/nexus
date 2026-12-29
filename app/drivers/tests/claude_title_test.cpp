@@ -72,6 +72,10 @@ void test_ignored_lines() {
         ai("  found  ");
     take_claude_title_bytes(state, noise, say);
     CHECK(say == "found");
+    ClaudeTitleState spaced;
+    spaced.session = "session-1";
+    take_claude_title_bytes(spaced, ai("Pong  reply"), say);
+    CHECK(say == "Pong reply");
 }
 
 void test_learn_keeps_what_was_said() {
@@ -84,18 +88,22 @@ void test_learn_keeps_what_was_said() {
     const auto epoch = memory.epoch;
     claude_title_learn(memory, "session-1");
     CHECK(memory.state.custom == "old work");
+    CHECK(memory.state.said == "old work");
     CHECK(memory.epoch == epoch + 1);
     claude_title_learn(memory, "session-2");
     CHECK(memory.state.session == "session-2");
     CHECK(memory.state.custom.empty());
     CHECK(memory.state.off == 0);
     CHECK(memory.state.path.empty());
-    CHECK(memory.state.said == "old work");
+    CHECK(memory.state.said.empty());
     CHECK(memory.due);
+    std::string again;
+    take_claude_title_bytes(memory.state, ai("old work"), again);
+    CHECK(again == "old work");
     claude_title_learn(memory, "../session");
     CHECK(memory.state.session.empty());
     CHECK(!memory.due);
-    CHECK(memory.state.said == "old work");
+    CHECK(memory.state.said.empty());
 }
 
 struct Work {
@@ -168,13 +176,26 @@ void test_files() {
     CHECK(refused.code == ClaudeTitleResult::Code::Refused);
     CHECK(refused.say.empty());
     CHECK(refused.state.said.empty());
-    auto huge = req(work, "session-6", "/work/tree");
-    huge.cap = 64;
-    work.write(projects / folder / "session-6.jsonl", ai("too big") + std::string(80, 'x'));
-    ClaudeTitleResult big = read_claude_session_title(huge);
-    CHECK(big.code == ClaudeTitleResult::Code::Huge);
+    auto piece = req(work, "session-6", "/work/tree");
+    piece.cap = 16;
+    work.write(projects / folder / "session-6.jsonl",
+               std::string(8, 'x') + "\n" + ai("kept going") + std::string(300, 'y') + "\n");
+    ClaudeTitleResult big = read_claude_session_title(piece);
+    CHECK(big.code == ClaudeTitleResult::Code::More);
     CHECK(big.say.empty());
-    CHECK(big.state.off == 0);
+    CHECK(big.state.off == 9);
+    piece.state = big.state;
+    piece.cap = kClaudeTitleChunk;
+    ClaudeTitleResult rest = read_claude_session_title(piece);
+    CHECK(rest.code != ClaudeTitleResult::Code::Huge);
+    CHECK(rest.say == "kept going");
+    CHECK(rest.state.off > 9);
+    ClaudeTitleResult carried = rest;
+    carried.code = ClaudeTitleResult::Code::More;
+    ClaudeTitleResult round_more = decode_claude_title_result(encode_claude_title_result(carried));
+    CHECK(round_more.code == ClaudeTitleResult::Code::More);
+    CHECK(round_more.say == "kept going");
+    CHECK(round_more.state.off == carried.state.off);
     auto bad = req(work, "../session", "/work/tree");
     ClaudeTitleResult escaped = read_claude_session_title(bad);
     CHECK(escaped.code == ClaudeTitleResult::Code::Refused);

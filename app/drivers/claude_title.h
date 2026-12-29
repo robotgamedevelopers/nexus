@@ -13,10 +13,8 @@
 namespace nexus::app::drivers {
 
 // One read's most, as session-title.ts kTitleChunk. A check reads only whole lines, and reads again from where
-// the last whole line ended.
+// the last whole line ended. A file longer than one read stays due; the next read continues at that offset.
 inline constexpr std::uint64_t kClaudeTitleChunk = 1u << 20;
-// The server's own bound. v1 has no file cap; a transcript larger than this is left untouched.
-inline constexpr std::uint64_t kClaudeTitleCap = 8u << 20;
 
 // A session id safe to use as one file name. Anything else is not opened.
 inline bool claude_session_id_ok(std::string_view id) {
@@ -59,14 +57,13 @@ struct ClaudeTitleMemory {
     std::uint64_t epoch = 0;
 };
 
-// A new session id is read from its start. The last name this process said stays, so the same name is not said again.
+// A new session id is read from its start. The same id keeps the name already said. A different id, or one
+// that is not a session id, clears it, so the new conversation's title is said.
 inline void claude_title_learn(ClaudeTitleMemory& memory, std::string_view id) {
     if (!claude_session_id_ok(id)) {
-        const std::string said = memory.state.said;
         const bool inflight = memory.inflight;
         const auto epoch = memory.epoch;
         memory = {};
-        memory.state.said = said;
         memory.inflight = inflight;
         memory.epoch = epoch;
         memory.due = false;
@@ -74,11 +71,9 @@ inline void claude_title_learn(ClaudeTitleMemory& memory, std::string_view id) {
         return;
     }
     if (memory.state.session != id) {
-        const std::string said = memory.state.said;
         const bool inflight = memory.inflight;
         const auto epoch = memory.epoch;
         memory = {};
-        memory.state.said = said;
         memory.inflight = inflight;
         memory.epoch = epoch;
         memory.state.session = std::string(id);
@@ -91,15 +86,16 @@ struct ClaudeTitleRequest {
     std::string account_home;
     std::string project_dir;
     ClaudeTitleState state;
-    std::uint64_t cap = kClaudeTitleCap;
+    std::uint64_t cap = kClaudeTitleChunk;
 };
 
 struct ClaudeTitleResult {
     enum class Code : char {
         Absent = 'A',   // no file: nothing changes
-        Huge = 'H',     // larger than the cap: nothing changes
+        Huge = 'H',     // an older result: nothing changes
         Refused = 'R',  // a link, or not a regular file: nothing changes
         Ready = 'E',    // whole lines were applied; `say` is empty when the name is unchanged
+        More = 'M',     // the same, and the file continues past this read
         Failed = 'F',   // the read did not finish
     };
     Code code = Code::Failed;

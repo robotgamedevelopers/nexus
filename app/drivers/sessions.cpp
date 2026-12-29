@@ -38,6 +38,42 @@ std::string session_working_dir(const SessionConfig& cfg) {
     return driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, cfg.session_id, cfg.include_project_tools);
 }
 
+// The first person line already in the session, when no prompt name is held. The line being sent is used only when
+// the transcript has none that can name it. A slash command, a peer line and the session goal are not names. The
+// opening is skipped only when it is the first of what remains.
+store::Status note_first_person_name(store::Store& store, const SessionSnapshot& snap, std::string_view present) {
+    const std::string& session_id = snap.config.session_id;
+    sync::CalledNames names;
+    if (!sync::load_called_names(store, session_id, names)) return store::Status::ok();
+    if (!(names.prompt_kept || (names.prompt_decided && !names.prompt.empty()))) {
+        bool first = true;
+        for (const auto& item : snap.transcript) {
+            if (item.kind != SessionSnapshot::TranscriptItem::Kind::UserPrompt || item.peer) continue;
+            const auto text = sync::trim_session_name(item.text);
+            if (text.empty() || text.front() == '/') continue;
+            if (!snap.goal.empty() && text == snap.goal) continue;
+            if (first) {
+                first = false;
+                if (sync::text_is_opening(text, sync::opening_of(names))) continue;
+            }
+            const auto kept = sync::kept_session_name(text);
+            if (kept.empty()) continue;
+            names.prompt = kept;
+            names.prompt_decided = true;
+            names.prompt_kept = true;
+            return sync::write_called_names(store, session_id, names);
+        }
+        if (!first) {
+            names.prompt_decided = true;
+            names.prompt.clear();
+            names.prompt_kept = false;
+            return sync::write_called_names(store, session_id, names);
+        }
+    }
+    return sync::note_prompt_session_name_once(store, session_id, present);
+}
+
+
 std::string antigravity_tab_room(const SessionConfig& cfg) {
     return driver_tab_room(cfg.harness, cfg.session_id, cfg.include_project_tools);
 }
@@ -3555,14 +3591,16 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     bool remember_prompt_name = false;
     if (!is_wake && !shown && !prompt.empty() && !rt.take.entry_shown &&
         !(queued != nullptr && queued->bus_shown)) {
+        const std::string named_prompt = scrub_text(prompt);
         rt.snap.transcript.push_back(
-            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
-        remember_prompt_name = !is_peer && !command;
+            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, named_prompt, is_peer});
+        const bool goal_line = !rt.snap.goal.empty() && named_prompt == rt.snap.goal;
+        remember_prompt_name = !is_peer && !command && !goal_line;
     }
     const auto keep_prompt_name = [&]() {
         if (!remember_prompt_name) return;
         remember_prompt_name = false;
-        if (!sync::note_prompt_session_name_once(store_, rt.snap.config.session_id, scrub_text(prompt)).is_ok()) {
+        if (!note_first_person_name(store_, rt.snap, scrub_text(prompt)).is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
                          rt.snap.config.session_id.c_str());
         }
@@ -4411,7 +4449,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
                 return written.status;
             }
             if (!person_named.empty() &&
-                !sync::note_prompt_session_name_once(store_, rt.snap.config.session_id, person_named).is_ok()) {
+                !note_first_person_name(store_, rt.snap, person_named).is_ok()) {
                 std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
                              rt.snap.config.session_id.c_str());
             }
@@ -4427,7 +4465,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             return Status::ok();
         }
         if (!person_named.empty() &&
-            !sync::note_prompt_session_name_once(store_, rt.snap.config.session_id, person_named).is_ok()) {
+            !note_first_person_name(store_, rt.snap, person_named).is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
                          rt.snap.config.session_id.c_str());
         }
@@ -5502,7 +5540,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (const auto* said = std::get_if<proto::Goal>(&msg)) return goal_reported(rt, *said);
     if (const auto* named = std::get_if<proto::HarnessName>(&msg)) {
-        if (!sync::note_harness_session_name(store_, rt.snap.config.session_id, named->text).is_ok()) {
+        if (!sync::note_harness_session_name(store_, rt.snap.config.session_id, scrub_text(named->text)).is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: could not keep the harness session name\n",
                          rt.snap.config.session_id.c_str());
         }
@@ -7221,15 +7259,17 @@ void DriverSessionManager::finish_claude_title(const std::string& session_id, st
         return;
     }
     memory.inflight = false;
-    if (result.code == ClaudeTitleResult::Code::Ready) {
+    if (result.code == ClaudeTitleResult::Code::Ready || result.code == ClaudeTitleResult::Code::More) {
         memory.state = result.state;
         if (!result.say.empty() &&
-            !sync::note_harness_session_name(store_, rt.snap.config.session_id, result.say).is_ok()) {
+            !sync::note_harness_session_name(store_, rt.snap.config.session_id, scrub_text(result.say)).is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: could not keep the harness session name\n",
                          rt.snap.config.session_id.c_str());
         }
+        memory.due = result.code == ClaudeTitleResult::Code::More;
+    } else {
+        memory.due = false;
     }
-    memory.due = false;
 }
 
 void DriverSessionManager::drop_claude_title_read(const std::string& session_id, std::string_view vendor_id,

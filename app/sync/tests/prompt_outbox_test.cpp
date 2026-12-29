@@ -1,5 +1,6 @@
 #include "fs.h"
 #include "prompt_outbox.h"
+#include "session_info.h"
 
 #include <cstdio>
 #include <string>
@@ -641,6 +642,29 @@ void test_first_prompt_is_kept_once_and_a_harness_name_replaces_it() {
     CHECK(read_session_name(*st, "10") == "Real title");
 }
 
+void test_a_goal_line_is_not_the_session_name() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> st;
+    CHECK(store_ns::Store::open(fs, "goal-name", store_ns::OpenOptions{}, st).is_ok());
+    if (!st) return;
+    CHECK(st->transact([&](store_ns::Transaction& tx) {
+        return tx.put(kKindSessionGoal, "6", encode_session_goal_record({6, "climb the hill"}));
+    }).is_ok());
+    SessionProjectionInput only_goal;
+    only_goal.session_id = 6;
+    only_goal.transcript_entries = {{1u, 1u, SyncedTranscriptKind::Person, true, false, "climb the hill"}};
+    CHECK(publish_session_projection(*st, only_goal).is_ok());
+    CHECK(read_session_name(*st, "6").empty());
+    SessionProjectionInput slash;
+    slash.session_id = 5;
+    slash.transcript_entries = {
+        {1u, 1u, SyncedTranscriptKind::Person, true, false, "/goal climb the hill"},
+        {2u, 2u, SyncedTranscriptKind::Person, true, false, "Hello there"},
+    };
+    CHECK(publish_session_projection(*st, slash).is_ok());
+    CHECK(read_session_name(*st, "5") == "Hello there");
+}
+
 int main() {
     test_canonical_sid_and_collision_free_request_id();
     test_codecs_bounds_and_full_consumption();
@@ -650,6 +674,7 @@ int main() {
     test_opening_is_not_the_name_and_a_stored_name_stays();
     test_session_name_is_durable_silent_and_scoped();
     test_first_prompt_is_kept_once_and_a_harness_name_replaces_it();
+    test_a_goal_line_is_not_the_session_name();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_sync_prompt_outbox_test: %d/%d FAILED\n", g_failed, g_checks);
         return 1;
