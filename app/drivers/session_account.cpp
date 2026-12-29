@@ -361,28 +361,44 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.started_key.clear();
     std::vector<std::string> unsent;
     std::size_t carried = 0;
-    const auto leave = [&](std::string text, bool persons, std::optional<std::vector<std::string>> shows) {
-        if (persons || heir == sessions_.end()) {
-            unsent.push_back(std::move(text));
-        } else {
-            SessionSnapshot::QueuedPrompt mail;
-            mail.text = std::move(text);
-            mail.is_peer = true;
-            mail.bus_shown = std::move(shows);
-            heir->second.snap.queue.push_back(std::move(mail));
-            ++carried;
+    // Mail keeps the give it came by, so that the bus still finds it and gives it once.
+    const auto leave = [&](SessionSnapshot::QueuedPrompt left) {
+        if (!left.is_peer || heir == sessions_.end()) {
+            unsent.push_back(std::move(left.text));
+            return;
         }
+        SessionSnapshot::QueuedPrompt mail;
+        mail.text = std::move(left.text);
+        mail.is_peer = true;
+        mail.bus_shown = std::move(left.bus_shown);
+        mail.give = left.give;
+        mail.timer_only = left.timer_only;
+        mail.replay_order = left.replay_order;
+        heir->second.snap.queue.push_back(std::move(mail));
+        ++carried;
     };
     const bool person_said = std::any_of(snap.transcript.begin(), snap.transcript.end(),
                                          [](const Item& i) { return i.kind == Item::Kind::UserPrompt; });
     // Another AI's message whose turn is open and was never written to the harness goes first, as it came.
-    if (!rt.unsent_peer_text.empty()) leave(std::exchange(rt.unsent_peer_text, {}), false, std::nullopt);
-    for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person, std::move(steer.bus_shown));
+    if (!rt.unsent_peer_text.empty()) {
+        SessionSnapshot::QueuedPrompt mail{std::exchange(rt.unsent_peer_text, {}), true, false};
+        mail.give = std::exchange(rt.unsent_peer_give, 0);
+        mail.replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
+        leave(std::move(mail));
+    }
+    // So does the person's, or a timer's: taken here, or reset_dead_driver below puts it back into the closed session.
+    if (auto person = std::exchange(rt.deferred_person_prompt, std::nullopt)) leave(std::move(*person));
+    if (auto timer = std::exchange(rt.deferred_timer_prompt, std::nullopt); timer && !timer->is_wake) leave(std::move(*timer));
+    for (auto& steer : snap.pending_steers) {
+        SessionSnapshot::QueuedPrompt left{std::move(steer.text), !steer.person, false, false, std::move(steer.bus_shown)};
+        left.give = steer.give;
+        leave(std::move(left));
+    }
     for (auto& prompt : snap.queue) {
         // nexus's own words are nobody's to send again: a goal's clear, and what a new session opens with, which has no
         // entry (an import's prompt that is shown already has one, and is the person's).
         const bool nexus_own = (prompt.command && prompt.text == kGoalClear) || (prompt.shown && !prompt.command && !prompt.is_peer && !person_said);
-        if (!prompt.is_wake && !nexus_own) leave(std::move(prompt.text), !prompt.is_peer, std::move(prompt.bus_shown));
+        if (!prompt.is_wake && !nexus_own) leave(std::move(prompt));
     }
     snap.pending_steers.clear();
     snap.queue.clear();
