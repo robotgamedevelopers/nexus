@@ -11,6 +11,7 @@ index = int(sys.argv[3]) - 1
 seats = ["claude", "codex", "antigravity", "grok", "muse"]
 seat, peer = seats[index], seats[(index + 1) % 5]
 words = 'We ran basic checks today. Source: "if (ready) report(42);" Done.'
+plain = words.replace("We ran basic checks today.", "I checked the report.")
 bad = []
 
 
@@ -38,27 +39,47 @@ if seat in ("claude", "codex"):
     del catalog["project_shell"]
 
 actions = dict(bus_status="pending", own="list", tools="help", reserve="status",
-               config="help", sprint="help", secrets="names", cairn="index", roadmap="version",
+               config="machine list", sprint="help", secrets="names", cairn="index", roadmap="version",
                fleet="help", sandbox="help", rough_edge="mine", asked="show", ui="show",
                discord="guilds", mail="list", bsky="timeline", child_batch="status")
 calls = {"nexus_" + k: {"action": v} for k, v in actions.items()}
 calls.update(project_shell={"command": "echo fixture"}, nexus_health={}, nexus_board={},
-             nexus_github={"args": ["--version"]}, nexus_version={}, nexus_duty={},
-             nexus_registry={"args": ["help"]},
+             nexus_github={"args": ["repo", "list", "fixture"]}, nexus_version={}, nexus_duty={},
+             nexus_registry={"args": ["machine", "list"]},
              nexus_ssh=dict(action="run", host="fixture", command="echo fixture"),
              nexus_bus_send=dict(to="ai-" + peer, subject="Tool day", body="TOOL_BODY " + words),
              nexus_source=dict(action="read", path="notes.txt"),
              nexus_ask_secret=dict(account="fixture", what="file", why="test the synthetic seat"))
 invalid = dict(project_shell={"command": ""}, nexus_duty={"state": "wrong"},
                nexus_github={"args": []}, nexus_registry={"args": []},
-               nexus_bus_send={}, nexus_ask_secret={}, nexus_ssh={"action": "wrong", "host": "fixture"})
+               nexus_bus_send={}, nexus_ask_secret={}, nexus_ssh={"action": "run", "host": "", "command": "echo fixture"},
+               nexus_sprint={"action": "?"}, nexus_secrets={"action": "names", "unexpected": "field"})
 wrong_text = dict(source="about, list, read or grep", rough_edge="report or mine", asked="show or answer",
                   ui="show, set, unset, undo or history", discord="guilds, channels, read, send, reply or react",
                   mail="list, read, send, or reply", bsky="timeline, notifications, post, reply, or follow")
 errors = {"nexus_" + k: 'Unknown action "wrong": use ' + v + "." for k, v in wrong_text.items()}
-errors.update(nexus_bus_send="Invalid bus send: Invalid message.", nexus_bus_status="Invalid status query:",
+errors.update(nexus_bus_send="Supply a recipient, a subject and a message body.",
+              project_shell="Supply a nonempty project command", nexus_github="Give gh's arguments as a list of strings.",
+              nexus_ssh="Name a fleet machine by its ssh name.", nexus_version='Unknown field "extra".',
+              nexus_own="Invalid ledger call: see the tool's schema.", nexus_duty="Invalid ledger call: see the tool's schema.",
+              nexus_tools='unsupported toolkit operation (action "wrong"', nexus_reserve="unknown reservation action",
+              nexus_config="invalid config arguments: action is", nexus_sprint="is not a nova-sprint verb",
+              nexus_registry="nova-config: give its arguments in args", nexus_roadmap="unknown roadmap action",
+              nexus_secrets="refused: malformed (unknown field unexpected)", nexus_cairn='unknown note action "wrong"',  nexus_bus_status="Invalid status query:",
               nexus_ask_secret="refused: malformed (account", nexus_board="No board action ran.",
               nexus_child_batch="Invalid action: expected submit, status, wait, results, or cancel.")
+
+
+for tool in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"):
+    invalid[tool] = dict(action="help" if tool != "nexus_go_cache_clean" else "dry-run", timeoutSeconds=-1)
+    errors[tool] = "timeoutSeconds is a whole number of seconds, 1 or more"
+expected_fail = dict(nexus_ssh="fixture is not a fleet machine", nexus_board="No board action ran.",
+                     nexus_mail="no Mox mailbox", nexus_discord="no Discord bot credential", nexus_bsky="no Bluesky credential")
+facts = dict(nexus_health="Tools: up (this call came over them).", nexus_bus_send="nx-", nexus_bus_status="Waiting 0",
+             nexus_own="Nothing is in flight.", nexus_duty="Your presence: on duty.", nexus_tools="nexus tools:",
+             nexus_secrets="(no configured secret names)", nexus_source="Source:",
+             nexus_rough_edge="You have reported no rough edges.", nexus_asked="No round has been asked yet.",
+             nexus_version="server: ", nexus_ui="effective")
 
 
 def strings(obj):
@@ -95,18 +116,19 @@ def compare(state, requests):
         if seat == "grok":
             print("ANSWER", key, err, repr(text[:122]))
         if kind == "wrong":
-            # v1 health and version read the bound session, ignoring arguments.
-            expected = name not in ("nexus_health", "nexus_version")
+            # v1 health reads the bound session, ignoring arguments.
+            expected = name != "nexus_health"
             check(key, err == expected and bool(text) and errors.get(name, "") in text, repr(text[:95]))
         else:
-            check(key, bool(text) and not err, repr(text[:95]))
+            fact = expected_fail.get(name, facts.get(name, ""))
+            check(key, bool(text) and err == (name in expected_fail) and fact in text, repr(text[:120]))
             if name in ("project_shell", "nexus_source"):
                 check(key + "/prose", words in text, repr(text[:126]))
 
 
 def notices(state):
     prev = ""
-    for stage in "reply timer peer batch compact account restart goal later child ended".split():
+    for stage in "reply note timer peer batch compact account restart goal later child ended".split():
         view = (state / ("view-" + stage)).read_text()
         wire = (state / ("wire-" + stage)).read_text()
         frames = [json.loads(s.split(" ", 6)[6]) for s in wire[len(prev):].splitlines() if s.startswith("TURN ")]
@@ -116,8 +138,10 @@ def notices(state):
         print("TRACE", seat, stage, repr(lines[:185]), repr(view[-100:]))
         if stage == "reply":
             check("reply/prose", words in view, repr(view[-120:]))
+        elif stage == "note":
+            check("note/prose", words in lines)
         elif stage in ("timer", "peer", "batch"):
-            check(stage + "/prose", lines.count(words) == (3 if stage == "batch" else 1))
+            check(stage + "/prose", lines.count(plain) == (3 if stage == "batch" else 1))
             if stage == "timer":
                 check(stage, "Note from ai-" + seat + ", set for " in lines and "DAY_TIMER" in lines)
             elif stage == "peer":
@@ -139,6 +163,8 @@ def notices(state):
             check(stage, "ready for your next prompt" in view and "AFTER_restart" in lines)
         elif stage == "goal":
             check(stage, "DAY_GOAL" in lines)
+        elif stage == "later":
+            check("goal/reminder", lines.count("DAY_GOAL") == int(seat in ("muse", "antigravity")))
         elif stage == "ended":
             check(stage, "of your harness:" in lines and "outcome unknown" in lines)
 
@@ -159,6 +185,8 @@ with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
             stub.chmod(0o755)
     cache = state / "cache"
     cache.mkdir()
+    (cache / "README").write_text("This directory holds cached build artifacts from the Go build system.\n")
+    invalid["nexus_go_cache_clean"]["cache"] = str(cache)
     calls["nexus_go_cache_clean"] = dict(action="dry-run", cache=str(cache))
     requests = [dict(jsonrpc="2.0", id=1, method="tools/list")]
     for name, spec in catalog.items():
