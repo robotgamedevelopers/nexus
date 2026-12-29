@@ -29,7 +29,7 @@ foreach(shard RANGE 1 8)
 endforeach()
 unset(seeds)
 
-foreach(trial IN ITEMS 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 200)
+foreach(trial IN ITEMS 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 200)
     add_test(NAME app_engine_day_limit_${trial} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/limit_run.py" "$<TARGET_FILE:app_engine_days_test>"
              "${CMAKE_CURRENT_SOURCE_DIR}/.." ${trial})

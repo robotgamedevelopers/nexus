@@ -6,7 +6,8 @@ const S word = (seed == 101 ? "FIRST_LIMIT" : "WORK_LIMIT") + suffix;
 const S other = "SECOND_TAB" + suffix;
 const S retry = "Continue the unfinished request below";
 auto current = [&] { return snap(who); };
-const bool fable = seed == 108 || seed == 109 || seed == 115 || seed == 117 || seed == 119 || seed == 121 || seed == 123;
+const bool back_to_default = seed == 131 || seed == 132;
+const bool fable = back_to_default || seed == 108 || seed == 109 || seed == 115 || seed == 117 || seed == 119 || seed == 121 || seed == 123;
 const bool single = seed == 103 || seed == 104 || seed == 111;
 const bool stop = seed == 104;
 const bool two = seed == 105;
@@ -126,6 +127,22 @@ if (!after && seed != 101) {
         write_fixture(path.string() + ".tmp", packet);
         fs::rename(path.string() + ".tmp", path);
     };
+    if (back_to_default) {
+        const auto turn = current()->open_turn;
+        require(turn && current()->config.model == "fable", "Fable running");
+        // The empty model is the harness default. With no catalog also
+        // exercise typing the literal name, separately from that setting.
+        if (seed == 131)
+            require(win->window().send_session_action(sync::kCmdSessionSetModel, id(who), "").is_ok(),
+                    "send empty model");
+        else
+            send(who, "/model default");
+        require(win->pump_until([&] {
+            return current()->open_turn == turn && (current()->config.model.empty() ||
+                   (seed == 132 && current()->config.model == "default"));
+        }), "default accepted while the Fable reply is open");
+        trace("during_reply");
+    }
     if (seed >= 113 && seed <= 117) {
         send(who, seed == 113 ? "/account claude-fixture" :
                   seed == 116 ? "/account altclaude" : seed == 117 ? "/model opus high" : "/model sonnet high");
@@ -201,6 +218,17 @@ if (single) {
     if (seed == 107 || seed == 109 || seed == 114 || seed == 115)
         check(who, "typed_model", [&] { return current()->config.model.find("sonnet") != S::npos; });
     if (seed == 117) check(who, "chosen_opus", [&] { return current()->config.model == "opus"; });
+    if (back_to_default) {
+        const auto wire = io(who);
+        const auto opus = wire.find(R"("model":"opus")");
+        const auto again = wire.find(retry);
+        std::cerr << "REPORT " << seed << " opus_before_retry=" << (opus < again)
+                  << " notices=" << copies(view(who), "Switched to Opus") << std::endl;
+        check(who, "default_fallback", [&] {
+            return current()->config.model == "opus" && opus < again && writes(who, retry) == 1 &&
+                   copies(view(who), "Switched to Opus") == 1 && !writes(who, "Please continue");
+        });
+    }
     if (seed == 108) check(who, "fallback", [&] { return current()->config.model == "opus"; });
 }
 server.store().unwatch(watch);
