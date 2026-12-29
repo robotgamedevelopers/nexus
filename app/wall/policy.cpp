@@ -1878,13 +1878,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             (std::find(spec.deny_dirs.begin(), spec.deny_dirs.end(), d) != spec.deny_dirs.end() ||
              std::find(spec.inner_deny_dirs.begin(), spec.inner_deny_dirs.end(), d) != spec.inner_deny_dirs.end())) {
             // Linux grants these roots implicitly. As in v1, refuse a configured deny the grant cannot honor.
-            const auto& roots = linux_system_roots();
-            const auto root = std::find_if(roots.begin(), roots.end(), [&](const std::string& system_root) {
+            const auto deny_inside = [&](const std::string& system_root) {
                 return under_path(clean, system_root) || (valid_real && under_path(real, system_root));
-            });
+            };
+            const auto& roots = linux_system_roots();
+            const auto root = std::find_if(roots.begin(), roots.end(), deny_inside);
             if (root != roots.end()) {
                 plan.refusals.push_back(
                     {"deny_inside", "deny path " + clean + " lies inside system root " + *root +
+                                        "; Linux cannot exclude it from the system read grant"});
+            } else if (deny_inside(host.resolver_dir) || under_path(host.resolver_dir, clean) ||
+                       (valid_real && under_path(host.resolver_dir, real))) {
+                // The resolver probe reports the canonical parent directory of resolv.conf.
+                plan.refusals.push_back(
+                    {"deny_inside", "deny path " + clean + " overlaps resolver root " + host.resolver_dir +
                                         "; Linux cannot exclude it from the system read grant"});
             }
         }
