@@ -716,6 +716,26 @@ void throttle_holds_others_not_person() {
     V1(r.bus_delivers("ada", "from cy", kT0 + 5));
 }
 
+// v1: server/credits.h:64-70 (available: another session's answer keeps a stated wait), supervisor.cpp:565-600.
+void answer_leaves_a_siblings_stated_wait() {
+    Rig r;
+    r.add("ada");
+    proto::Error e;
+    e.cause = "rate limited";
+    e.turn = r.first_turn("ada", kT0);
+    e.code = proto::ErrorCode::RateLimit;
+    e.resets_at = kT0 + 60;
+    r.say(e);
+    r.poll("ada", kT0 + 1);
+    SETUP(r.held("ada", kT0 + 2));
+    r.add("bo");
+    (void)r.first_turn("bo", kT0 + 3);
+    r.answer("bo", kT0 + 4);
+    V1(r.snap("ada").credits.wait_until() == kT0 + 60);
+    V1(!r.bus_delivers("ada", "from cy", kT0 + 5));
+    V1(r.bus_delivers("ada", "from di", kT0 + 61));
+}
+
 // ---- Fallback credits, down drivers and the admin start. ----
 
 // v1: hub.cpp:5490-5506 (accountHasFallbackCredits is read only by zeroQuotaWindow), credits.h:88-112 (the hold reads
@@ -875,6 +895,7 @@ const Case kCases[] = {
     {"no_reset_wake_is_the_check", no_reset_wake_is_the_check},
     {"no_reset_person_prompt_goes", no_reset_person_prompt_goes},
     {"answer_on_account_lifts_sibling", answer_on_account_lifts_sibling},
+    {"answer_leaves_a_siblings_stated_wait", answer_leaves_a_siblings_stated_wait},
     {"quota_reading_never_lifts_out", quota_reading_never_lifts_out},
     {"quota_at_100_is_not_out", quota_at_100_is_not_out},
     {"codex_snapshot_one_window_out_stays_out", codex_snapshot_one_window_out_stays_out},

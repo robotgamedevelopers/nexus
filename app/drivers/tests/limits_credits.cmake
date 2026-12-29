@@ -31,6 +31,7 @@ set(app_drivers_limits_credits_cases
     no_reset_wake_is_the_check
     no_reset_person_prompt_goes
     answer_on_account_lifts_sibling
+    answer_leaves_a_siblings_stated_wait
     quota_reading_never_lifts_out
     quota_at_100_is_not_out
     codex_snapshot_one_window_out_stays_out
