@@ -294,6 +294,7 @@ foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:Tol
           StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
           ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds Strands:WaitingIsOwed
           NeverDue:RecoversInTime LosesQueue:NothingLost ResumesCancelled:CancelledStaysCancelled
+          ChildAfterDone:CancelledStaysCancelled
           RefusalCounts:RefusedCountsNothing FailureWaits:FailedIsTried)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)

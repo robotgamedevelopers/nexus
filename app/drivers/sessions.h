@@ -130,6 +130,7 @@ struct SessionSnapshot {
     // prompt; sent as that wake once the hold ends, taken by any turn that opens first (v1 Supervisor heldWake_).
     std::string held_wake;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
+    bool stopped_children = false; // /stop covers the reported children even after their turn ends
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
@@ -784,7 +785,7 @@ private:
             std::string failed_head;
         };
         std::optional<PendingRestart> restart;
-        // A /restart ended this session's driver and owes it a fresh one, started by the poll that sees the old one gone;
+        // A /restart or prompt owes a fresh driver, started by the poll that sees the old one gone;
         // since when. Apart from the pending restart: the person's prompt in another tab ends that, not what this tab
         // is owed. A /stop cancels both.
         bool start_owed = false;
@@ -1159,7 +1160,7 @@ private:
     void store_driver_end(Runtime& rt);
     void poll_reaps(std::uint64_t now_ms, bool ending_server = false);
     bool old_driver_ending(const std::string& session_id) const;
-    // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
+    // Ask for immediate termination. Only a subsequent reap confirms the driver has gone.
     void kill_old_drivers(const std::string& session_id);
     Status start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
     // The poll's part of a restart whose old driver was still ending: true when the poll is over.
@@ -1202,6 +1203,7 @@ private:
         std::uint64_t looked_ms = 0;
         std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
         bool force_stop_accepted = false;
+        bool immediate_shutdown = false;  // this handle owns the closing session's live mark
     };
 
     struct JobSweep {
