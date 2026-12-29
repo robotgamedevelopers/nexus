@@ -78,6 +78,13 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room);
 Status write_start_room(Harness harness, std::string_view account_home, std::string_view project_dir,
                         bool project_tools, std::string_view standing_instructions, std::string_view tab_room = {});
 
+// The home of an AI's harness: <state>/harness/<harness>/<ai>, or, for each further account of the AI's,
+// <state>/harness-accounts/<harness>/<ai>/<account>, beside it and never in it, so that no home holds another's login.
+// Whose the first one is, is the engine's to say (UnifiedServerEngine::home_of_account): `account` is empty for it.
+// Empty when state_dir is, or when a part is not one plain name. The one place that makes the path. Pure.
+std::string harness_home(const std::string& state_dir, Harness harness, const std::string& ai,
+                         const std::string& account = {});
+
 // Empty unless the driver uses a private tab room and the session ID is a safe component.
 std::string driver_tab_room(Harness harness, std::string_view session_id, bool project_tools);
 
