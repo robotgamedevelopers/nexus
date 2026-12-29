@@ -350,15 +350,15 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
-    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger, its asks through the
-    # async job coordinator (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
+    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger
+    # (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
     add_library(nexus_app_ssh_job_sweep STATIC
         broker/ssh_job_sweep.h
         broker/ssh_job_sweep.cpp)
     target_include_directories(nexus_app_ssh_job_sweep PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core)
-    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs nexus_app_async_jobs)
+    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs)
     target_compile_options(nexus_app_ssh_job_sweep PRIVATE ${app_warnings})
 
     add_library(nexus_app_engine STATIC
@@ -389,6 +389,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine_friends.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
+        engine/job_sweeps.h
+        engine/job_sweeps.cpp
         engine/project_shell.h
         engine/project_shell.cpp
         engine/git_gateway.h
@@ -561,6 +563,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_runtime
         nexus_app_broker
         nexus_app_board_host
+        nexus_app_ssh_job_sweep
         nexus_app_store
         nexus_app_vault
         nexus_app_vault_platform
@@ -1824,6 +1827,21 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_async_jobs_walk PRIVATE ${app_warnings})
         if(MSVC)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        # Row 1.19: the sweeps of the AIs' nexus_ssh jobs and what each is told of them (app/engine/job_sweeps.h).
+        add_executable(app_job_sweeps_test tests/job_sweeps_test.cpp)
+        target_link_libraries(app_job_sweeps_test PRIVATE nexus_app_engine)
+        target_compile_options(app_job_sweeps_test PRIVATE ${app_warnings})
+        add_test(NAME app_job_sweeps_test COMMAND app_job_sweeps_test)
+        set_tests_properties(app_job_sweeps_test PROPERTIES LABELS unit TIMEOUT 30)
+        if(NOT WIN32)
+            add_executable(app_engine_job_sweeps_functional_test tests/engine_job_sweeps_functional_test.cpp)
+            target_link_libraries(app_engine_job_sweeps_functional_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_job_sweeps_functional_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_job_sweeps_functional_test COMMAND app_engine_job_sweeps_functional_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_job_sweeps_functional_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
 
         # Row 1.11 with 3.8: the trace walk of engine/models/DescriptorSlots.tla over the real coordinator; run here too.

@@ -153,6 +153,10 @@ public:
     using Reply = std::function<void(std::string)>;
     std::string handle_json(const CallerContext& caller, std::string_view json_text, Reply reply = {});
 
+    // Looks at one of `caller`'s nexus_ssh jobs as its own `wait` of no seconds does, for the sweep (ssh_job_sweep.h): no
+    // reply, no ledger change. True: `done` is called once, on the owner thread; null when the machine was not asked.
+    bool look_at_ssh_job(const CallerContext& caller, const std::string& host, const std::string& job,
+                         std::function<void(const CommandOutput*)> done);
     // The connection (CallerContext::connection) closed: the request ids seen on it are forgotten.
     void forget_connection(const std::string& connection);
 
@@ -175,6 +179,8 @@ private:
                                    const CallerContext& caller, std::uint64_t start_ms);
     void emit_audit(const CallerContext& caller, const std::string& tool, const BrokerInfraResult& res,
                     const std::string& outcome, std::uint64_t duration_ms);
+    // Takes a fleet read into the directory a nexus_ssh call plans with. False: the call is refused with `why`.
+    bool take_fleet(FleetSnapshot snap, std::string& why);
     // Row 1.12: plans a nexus_ssh or nexus_github call and hands it to broker_run; the reply goes out when it ends.
     // Empty: deferred. Otherwise the reply now (a refusal).
     std::string plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,
