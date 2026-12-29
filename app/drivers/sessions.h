@@ -192,9 +192,12 @@ struct SessionSnapshot {
     // before its end, by a server that died in between too, owes them again (owe_cut_instructions): told twice does no
     // harm, never told does.
     bool instructions_carried = false;
+    bool summary_carried = false;  // the open turn's prompt has the summary: owed again if the turn is cut
     void owe_cut_instructions() {
         if (instructions_carried) instructions_owed = true;
         instructions_carried = false;
+        if (summary_carried) summary_owed = true;
+        summary_carried = false;
     }
     // A driver nobody saw end, and the turn it had open if any: ended by a restart of the server, and the AI owed the word
     // of it. recover_from_store does it at a start; the import's gate for a turn v1 had open, so that v2's first start has

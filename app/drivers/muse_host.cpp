@@ -202,6 +202,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
     const auto ended_turn = rt.snap.ended.turn;
     const bool instructions_owed = rt.snap.instructions_owed;
     const bool instructions_carried = rt.snap.instructions_carried;
+    const bool summary_owed = rt.snap.summary_owed, summary_carried = rt.snap.summary_carried;
     take_back_ended_notice(rt);
     rt.snap.owe_cut_instructions();
     const bool retry_after_timeout = unwritten.has_value() && !model_refused;
@@ -236,6 +237,8 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
         rt.snap.ended.turn = ended_turn;
         rt.snap.instructions_owed = instructions_owed;
         rt.snap.instructions_carried = instructions_carried;
+        rt.snap.summary_owed = summary_owed;
+        rt.snap.summary_carried = summary_carried;
         rt.snap.driver_down = was_down;
     } else if (result.is_ok() && retry_after_timeout && mark_go_on(rt, false)) {
         owe_recovery(rt, false, now_ms);

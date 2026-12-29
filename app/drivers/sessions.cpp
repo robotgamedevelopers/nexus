@@ -223,6 +223,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     if (s.summary_owed) o["summary_owed"] = true;
     if (!s.former_dirs.empty()) o["former_dirs"] = serialize_string_list(s.former_dirs);
     if (s.instructions_carried) o["instructions_carried"] = true;
+    if (s.summary_carried) o["summary_carried"] = true;
     o["credits_out"] = s.credits.out();
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
@@ -432,6 +433,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.vendor_session_dir = doc.get_str("vendor_session_dir").value_or("");
     if (Status fs = deserialize_string_list(doc.get("former_dirs"), "former_dirs", out.former_dirs); !fs.is_ok()) return fs;
     out.instructions_carried = doc.get_bool("instructions_carried").value_or(false);
+    out.summary_carried = doc.get_bool("summary_carried").value_or(false);
     out.credits.restore(doc.get_bool("credits_out").value_or(false),
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
@@ -885,6 +887,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     const auto previous_unwritten = rt.snap.unwritten_turn_gives;
     const bool previous_instructions_owed = rt.snap.instructions_owed;
     const bool previous_instructions_carried = rt.snap.instructions_carried;
+    const bool previous_summary_owed = rt.snap.summary_owed, previous_summary_carried = rt.snap.summary_carried;
     const bool previous_return_carried = rt.snap.return_carried;
     const auto restore = [&] {
         rt.snap.queue = previous_queue;
@@ -894,6 +897,8 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
         rt.snap.unwritten_turn_gives = previous_unwritten;
         rt.snap.instructions_owed = previous_instructions_owed;
         rt.snap.instructions_carried = previous_instructions_carried;
+        rt.snap.summary_owed = previous_summary_owed;
+        rt.snap.summary_carried = previous_summary_carried;
         rt.snap.return_carried = previous_return_carried;
     };
     const auto stage_prompt = [&] {
@@ -3012,7 +3017,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
     const bool prev_instructions_owed = rt.snap.instructions_owed || instructions_wait;
-    const bool prev_summary_owed = rt.snap.summary_owed;
+    const bool prev_summary_owed = rt.snap.summary_owed, prev_summary_carried = rt.snap.summary_carried;
     const bool prev_instructions_carried = rt.snap.instructions_carried;
     const bool prev_return_carried = rt.snap.return_carried;
     const auto prev_return_sent_count = rt.snap.return_sent_count;
@@ -3051,6 +3056,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     auto restore_in_memory = [&]() {
         rt.snap.instructions_owed = prev_instructions_owed;
         rt.snap.summary_owed = prev_summary_owed;
+        rt.snap.summary_carried = prev_summary_carried;
         rt.snap.instructions_carried = prev_instructions_carried;
         rt.snap.return_carried = prev_return_carried;
         rt.snap.return_sent_count = prev_return_sent_count;
@@ -3089,6 +3095,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (with.returned) ++rt.snap.return_sent_count;
     if (with.ended_work) rt.snap.ended.turn = turn;  // kept until the driver speaks of this turn
     if (with.summary) rt.snap.summary_owed = false;
+    rt.snap.summary_carried = with.summary;
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = instructions_wait;
     rt.snap.note_carried = command ? 0 : rt.snap.note_owed.size();
@@ -5090,7 +5097,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.mcp_wait_tool.clear();
         if (dn->outcome != proto::Outcome::Error) rt.snap.note_owed.erase(0, rt.snap.note_carried);     // said later, owed still
         rt.snap.note_carried = 0;
-        if (dn->outcome != proto::Outcome::Error && rt.settings.command_turn != dn->turn) rt.snap.summary_owed = false, rt.snap.summary_text.clear();     // the harness has it
+        // The harness has it, unless it was put off for a smaller prompt, or its turn was cut before it was written.
+        if (dn->outcome != proto::Outcome::Error && rt.settings.command_turn != dn->turn && !rt.snap.summary_owed) rt.snap.summary_text.clear();
+        rt.snap.summary_carried = false;
         if (dn->outcome == proto::Outcome::Ok && !turn_errored) {
             (void)mark_turn_answered(rt, now_ms, true, /*release_account=*/false);  // releases nothing: cannot fail
             answered = true;
