@@ -143,8 +143,8 @@ struct WallPolicySpec {
     std::vector<std::uint16_t> net_egress_tcp;
     // A listener of the program's own, with net_egress_tcp: the TCP ports it may bind, listen and accept on; 0 is a
     // port the system gives it (v1's --net-tcp ephemeral), and it may then connect to such a port too: on macOS on the
-    // loopback, on Linux on any host, as Landlock filters by port alone. macOS holds the listener to the loopback;
-    // Landlock cannot see the address either, so on Linux the program is trusted to bind the loopback, as in v1.
+    // loopback, on Linux on any host, as Landlock filters by port alone. Landlock cannot see the listener's address
+    // either: there the program is trusted to bind the loopback, as in v1.
     std::vector<std::uint16_t> net_listen_tcp;
     // The listener is wanted though the outbound ports are not named, for the network is open (Antigravity's own server).
     // With net_deny and no outbound port it opens nothing: a program that may reach no port may not listen either.

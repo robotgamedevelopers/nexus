@@ -2504,7 +2504,7 @@ done
                                      said.find(may ? "HELD=ok" : "HELD=refused") != std::string::npos &&
                                      said.find("SSH=refused") != std::string::npos;
 #if defined(__APPLE__)
-                        right = right && said.find("EVERY=refused") != std::string::npos;
+                        right = right && said.find(may ? "EVERY=ok" : "EVERY=refused") != std::string::npos;
 #endif
                         CHECK(right);
                         if (!right) std::fprintf(stderr, "listen probe, %s said: %s\n", harness.c_str(), said.c_str());
@@ -3713,8 +3713,9 @@ done
 
 #if !defined(_WIN32)
 // A program that listens on a port the system gives it, on the loopback, and connects to itself, as Antigravity's agy does.
-// Then what the wall is to refuse whoever asks: a listener on every address (macOS; Landlock knows ports alone), port 22,
-// and, for a driver that may not listen, a program of this machine's that does: `held`, a port with one.
+// Then a listener on every address, which no other driver may bind (read on macOS; Landlock knows ports alone), port 22,
+// refused whoever asks, and, for a driver that may not listen, a program of this machine's that does: `held`, a port
+// with one.
 int listen_probe_main(const char* held) {
     const auto call = [](bool bind_it, std::uint32_t address, std::uint16_t to) {
         const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
