@@ -161,9 +161,9 @@ void drv3_account_credits_wake_siblings_regardless() {
     }
     after_commit::require(rig.mgr->poll_session("sib2", 0, 1000).is_ok(), id, "sib2's usage-limit poll failed");
     const SessionSnapshot* sib2 = rig.mgr->session("sib2");
-    after_commit::require(sib2 != nullptr && sib2->credits.out() && sib2->driver_down && sib2->wake_pending &&
+    after_commit::require(sib2 != nullptr && sib2->credits.out() && sib2->driver_down && sib2->queue.size() == 1 &&
                               sib2->driver_alive,
-                          id, "sib2 is not held out of credits with a wake pending and its driver running");
+                          id, "sib2 is not held out of credits with its request waiting and its driver running");
 
     std::uint64_t t_sib1 = 0;
     after_commit::require(rig.mgr->submit_prompt("sib1", "made-up probe", &t_sib1, false, 1500).is_ok() && t_sib1 != 0,
@@ -181,7 +181,7 @@ void drv3_account_credits_wake_siblings_regardless() {
     const Status poll = rig.mgr->poll_session("sib1", 0, 2000);
     after_commit::require(rig.store->failed(), id, "injected write never reached a commit");
 
-    const std::size_t wakes = rig.writes_containing("account credits restored");
+    const std::size_t wakes = rig.writes_containing("made-up work") - 1;     // its first writing was the turn itself
     const bool ok = wakes == 0;
     after_commit::check("DRV-3 app/drivers/sessions.cpp:2205", ok,
                         "hold release not stored -> no wake written to sib2",

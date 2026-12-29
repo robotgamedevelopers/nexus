@@ -2419,6 +2419,7 @@ Status UnifiedServerEngine::open_components(
     // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
     bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
+    drivers_->set_limit_chooser(true);
     look_at_import_hold(true);
     drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     drivers_->set_live_session([this](const std::string& sid) {
@@ -5040,7 +5041,9 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
     input.last_error_code = snap.last_error_code;
     input.last_error_message = snap.last_error_message;
     for (const auto& prompt : snap.queue) {
-        if (!prompt.is_peer && !prompt.is_wake && !prompt.shown && !prompt.text.empty()) {
+        // The request a limit cut waits like any other when nothing was left to go on on.
+        const bool left = prompt.unfinished && snap.limit.waits == drivers::SessionSnapshot::Limit::Waits::Left;
+        if (!prompt.is_peer && !prompt.is_wake && (!prompt.shown || left) && !prompt.text.empty()) {
             input.queued_person_prompts.push_back(prompt.text);
         }
     }
@@ -5471,6 +5474,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 std::fprintf(stderr, "nexus engine: the attention marks were not written: %s\n", marks.message().c_str());
             }
         }
+        settle_limits(now_ms);
         feed_driver_holds(*bus_, *drivers_, now_ms);
     }
     if (drivers_) tick_claude_renewals(bus_clock_ ? bus_clock_->now_ms() : 0ULL);

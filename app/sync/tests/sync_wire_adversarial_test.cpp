@@ -275,8 +275,11 @@ void test_session_cursor_decoders_adversarial() {
         sync_ns::SessionInfoRecord zero = info;
         zero.session_id = 0u;
         CHECK(!sync_ns::decode_session_info_record(sync_ns::encode_session_info_record(zero), out));
+        sync_ns::SessionInfoRecord pinned = info;
+        pinned.pinned = true;
+        CHECK(sync_ns::decode_session_info_record(sync_ns::encode_session_info_record(pinned), out) && out == pinned && !(out == info));
         store_ns::Bytes later = valid;
-        later[0] = 2u;
+        later[0] = 3u;
         CHECK(!sync_ns::decode_session_info_record(later, out));
     }
 

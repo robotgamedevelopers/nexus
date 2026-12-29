@@ -81,10 +81,13 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
         snap.queue.erase(std::remove_if(snap.queue.begin(), snap.queue.end(),
                                         [&](const auto& p) { return p.is_wake && p.text == was; }),
                          snap.queue.end());
+        const auto limit = snap.limit;
+        if (limit.request && limit.waits != SessionSnapshot::Limit::Waits::No && (snap.queue.empty() || !snap.queue.front().unfinished)) snap.limit = {};   // the reminder was its request
         snap.goal.clear();
         snap.goal_next_ms = 0;
         const Status ps = persist_session(snap);
         if (!ps.is_ok()) {
+            snap.limit = limit;
             snap.queue = std::move(queue);
             snap.goal = was;
             snap.goal_next_ms = was_next;

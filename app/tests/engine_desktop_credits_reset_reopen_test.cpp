@@ -120,15 +120,17 @@ void test_desktop_credits_reset_reopen(const char* repo_root) {
     std::vector<window::TranscriptEntry> settled_entries;
     {
         PerSessionMockHost host2([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+            // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+            const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
             if (seat != "alpha") return {};
-            if (line.find(kTurn2Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kTurn2Prompt) != std::string_view::npos) {
                 ++turn2_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"crr-t2"}}})",
                     make_text_delta(kTurn2Partial),
                 };
             }
-            if (line.find("Credits have reset") != std::string_view::npos) {
+            if (goes_on) {
                 ++wake_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"crr-wake"}}})",

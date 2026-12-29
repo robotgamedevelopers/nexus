@@ -555,6 +555,8 @@ void signed_out_wake_dropped() {
 
 // v1 tests/server/supervisor_test.cpp:3396-3410 (testCreditsResetAutoWake 2): a wake during a usage limit's hold is
 // kept; at the reset it goes as one turn, Send{2, the wake's prompt, wake:true}, and nothing else.
+// A kept difference (Rowan, 2026-12-28): v1 lets the request go that the limit refused; in v2 it waits, and is the one
+// turn at the reset. As in v1 the wake goes with whatever turn is sent next: its driver gives that turn what it held.
 void usage_limit_wake_one_turn_at_reset() {
     WakeCase wc("usage-limit-wake-one-turn-at-reset");
     Rig g(named("case"));
@@ -573,8 +575,9 @@ void usage_limit_wake_one_turn_at_reset() {
     const auto s = g.sends(ada);
     const proto::Send* first = s.size() > before ? &s[before] : nullptr;
     CHECK_V1(s.size() == before + 1, "at the reset one turn opens");
-    CHECK_V1(first && first->wake && first->prompt == "2 sub-agents finished.",
-             "it is the kept wake, its own words: " + (first ? first->prompt : std::string("(no turn)")));
+    CHECK_V1(first && !first->wake && has(first->prompt, "Continue the unfinished request below") &&
+                 has(first->prompt, "subagents running"),
+             "it is the request that the limit refused: " + (first ? first->prompt : std::string("(no turn)")));
     g.done(ada);
     g.advance_minutes(1);
     CHECK_V1(g.sends(ada).size() == before + 1, "and nothing else");
