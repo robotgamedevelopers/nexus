@@ -830,6 +830,35 @@ void drop_on_another_tab_attaches_nothing(const char* repo_root, ae::AnimationCl
 
 
 // Real readers: several files, a chip removed, another drop, then the engine ends.
+
+// A paste that also holds a picture goes to the prompt only while the prompt has the keyboard.
+void paste_into_a_terminal_leaves_the_prompt(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+
+    nexus::app::window::TabState term;
+    term.tab_id = 9;
+    term.session_id = 8;
+    term.group = nexus::app::window::TabGroup::Terminal;
+    term.title = "zsh";
+    CHECK(engine.shell().open_tab(term).is_ok());
+    CHECK(engine.shell().select_tab(9, seconds_of(at)).is_ok());
+
+    ci::Input pasted{};
+    pasted.kind = ci::InputKind::paste;
+    pasted.text = "cells";
+    pasted.image_bytes = 8;
+    pasted.files = {"sheet.csv"};
+    engine.route_input(pasted);
+    CHECK(draft.quoted_images.empty());
+    CHECK(draft.text == "keep");
+}
+
 // The clock is held and prompt_file_threaded_reads starts the four readers. No other test does.
 void readers_run_while_chips_change(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
     TempDir tmp("nexus-pf-readers");
@@ -912,6 +941,7 @@ int main(int argc, char** argv) {
     unknown_size_is_reserved_by_the_job(argv[1], t0 + std::chrono::seconds(90));
     drop_on_another_tab_attaches_nothing(argv[1], t0 + std::chrono::seconds(100));
     readers_run_while_chips_change(argv[1], t0 + std::chrono::seconds(110));
+    paste_into_a_terminal_leaves_the_prompt(argv[1], t0 + std::chrono::seconds(120));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

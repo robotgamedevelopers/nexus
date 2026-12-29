@@ -7049,10 +7049,12 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         return;
     }
     // Files or a picture, before the painter: it would also insert the text. Text stays on this path.
+    // Only when the prompt has the keyboard. A terminal, the find bar, or a card gets the text.
     if (input.kind == InputKind::paste || input.kind == InputKind::drop) {
         const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
                                            !input.text.empty());
-        if (step == PromptFileStep::Failed || step == PromptFileStep::Files || step == PromptFileStep::Image) {
+        if ((step == PromptFileStep::Failed || step == PromptFileStep::Files || step == PromptFileStep::Image) &&
+            prompt_accepts_attachments(input)) {
             take_clipboard(input, core::platform::Handle{});
             checkpoint_roster_selection();
             checkpoint_composers();
@@ -7112,9 +7114,17 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         break;
     }
     case InputKind::paste:
-    case InputKind::drop:
+    case InputKind::drop: {
+        const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
+                                           !input.text.empty());
+        if ((step == PromptFileStep::Failed || step == PromptFileStep::Files || step == PromptFileStep::Image) &&
+            !prompt_accepts_attachments(input)) {
+            if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, now_sec);
+            break;
+        }
         take_clipboard(input, core::platform::Handle{});
         break;
+    }
     case InputKind::text:
         if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
         else (void)shell_.insert_committed_text(input.text, now_sec);
@@ -7709,7 +7719,10 @@ public:
         const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
                                            !input.text.empty());
         // Text stays on the input path, so the painter can still quote it or file a long paste.
-        if (step == PromptFileStep::Text || step == PromptFileStep::Nothing) return on_input(input);
+        // Files and a picture do too, unless the prompt has the keyboard (a drop: unless a card covers it).
+        if (step == PromptFileStep::Text || step == PromptFileStep::Nothing ||
+            !win_.prompt_accepts_attachments(input))
+            return on_input(input);
         win_.take_clipboard(input, std::move(image));
         return say_overlay();
     }

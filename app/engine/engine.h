@@ -864,6 +864,9 @@ public:
     // `source` is kept until that drop's reads end.
     void take_clipboard(const core::interface::Input& input, core::platform::Handle image,
                         PromptDropSource source = {});
+    // A paste of files or a picture reaches the prompt only while the prompt has the keyboard.
+    // A drop reaches it while that prompt is showing and no card covers it.
+    bool prompt_accepts_attachments(const core::interface::Input& input) const;
     // Runs reads a test queued. `now` is the test's clock. The frame path only applies an inbox.
     void finish_prompt_files(AnimationClock::Clock::time_point now);
     // The four readers. Empty until a file is queued on that path. A test may hold this across the engine's end.

@@ -473,6 +473,17 @@ void UnifiedWindowEngine::dismiss_newest_prompt_file(std::uint64_t session) {
     if (load != 0 && prompt_file_pool_) prompt_file_pool_->skip(load);
 }
 
+bool UnifiedWindowEngine::prompt_accepts_attachments(const core::interface::Input& input) const {
+    if (!shell_.client_lock().draws_content()) return false;
+    if (shell_.secret_dialog_covers() || shell_.help_open() || shell_.picker() != nullptr ||
+        shell_.disconnected_holds())
+        return false;
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai) return false;
+    if (input.kind == core::interface::InputKind::drop) return true;
+    return shell_.focused_composer_session() != 0;
+}
+
 void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, core::platform::Handle image,
                                          PromptDropSource source) {
     using core::interface::InputKind;
