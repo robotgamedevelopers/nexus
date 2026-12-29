@@ -818,7 +818,8 @@ if(NEXUS_UNIFIED_ENGINE)
             "-framework IOSurface"
             "-framework QuartzCore"
             "-framework CoreGraphics"
-            "-framework Foundation")
+            "-framework Foundation"
+            "-framework Security")
         target_compile_options(nexus_unified_client_app PRIVATE ${app_warnings})
         set_target_properties(nexus_unified_client_app PROPERTIES
             OUTPUT_NAME "Nexus"
@@ -844,6 +845,14 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/$<TARGET_FILE_NAME:application_window>"
                 COMMENT "Staging the window module into Nexus.app/Contents/MacOS")
         endif()
+        # The source it is made from, sealed with the rest. A new commit relinks the application module (its commit is in
+        # engine_status.cpp), and so the app.
+        add_custom_command(TARGET nexus_unified_client_app POST_BUILD
+            COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/.."
+                "-DDEST=$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/Resources/drivers/source"
+                "-DVERSION=${nexus_engine_version}" -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/stage_source.cmake"
+            COMMENT "Staging the source into Nexus.app/Contents/Resources"
+            VERBATIM)
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
@@ -1746,12 +1755,12 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
         set_tests_properties(app_engine_house_walk_test PROPERTIES LABELS unit TIMEOUT 60)
 
-        # nexus_source, and the tell that a rough edge is fixed, read the source v1's setup stages into each build
-        # (src/server/setup.cpp:700-740). No step of v2's install does (row 1.8), so neither works in an installed v2.
+        # nexus_source, and the tell that a rough edge is fixed, read the source in the build: Nexus.app has it from
+        # engine/stage_source.cmake, run here on this checkout. (Core's own `place` stages none.)
         add_test(NAME app_package_source_test COMMAND ${CMAKE_COMMAND}
-                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
-        set_tests_properties(app_package_source_test PROPERTIES LABELS "unit;expected-fail" TIMEOUT 30
-            PASS_REGULAR_EXPRESSION "PACKAGE-SOURCE staged V1-NOT-MET")
+                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_package_source_test
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
+        set_tests_properties(app_package_source_test PROPERTIES LABELS unit TIMEOUT 120)
 
         # Row 1.3: the closing lane's trace walk (engine/models/EngineSeatCloser.tla), over the real SeatCloser.
         find_package(Threads REQUIRED)
