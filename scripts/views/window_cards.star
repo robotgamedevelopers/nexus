@@ -231,6 +231,9 @@ def event(state, event, layer = {}):
             return [{"do": "ask_unlock"}]
         if event["kind"] == "key" and not event["repeat"] and _is_key(event["chord"], "confirm", client_config(layer), platform):
             return [{"do": "ask_unlock"}]
+        # Escape hides the overlay. v1.0.80 src/view.cpp lockScreen.
+        if event["kind"] == "key" and not event["repeat"] and _is_key(event["chord"], "dismiss", client_config(layer), platform):
+            return [{"do": "hide_window"}]
         return [{"do": "none"}]
     if state["modal"]["open"] == "help":
         # Fully modal: Escape alone closes it, and the element scrolls it; no press, no other key does anything.
@@ -336,6 +339,10 @@ def test_the_lock_says_why_and_only_asks():
         fail(said)
     if event(locked, {"kind": "key", "chord": "Enter", "repeat": False}) != [{"do": "ask_unlock"}]:
         fail("Return asks the system")
+    if event(locked, {"kind": "key", "chord": "Escape", "repeat": False}) != [{"do": "hide_window"}]:
+        fail("Escape hides the overlay")
+    if event(locked, {"kind": "key", "chord": "Escape", "repeat": True}) != [{"do": "none"}]:
+        fail("a held Escape stays")
     for other in [{"kind": "key", "chord": "Command+1", "repeat": False}, {"kind": "tab_chosen", "strip": "ai_tabs", "id": "1"}]:
         if event(locked, other) != [{"do": "none"}]:
             fail("a locked window does nothing else")
