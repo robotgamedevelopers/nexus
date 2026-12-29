@@ -1,6 +1,7 @@
 #include "app/engine/seat_endpoints.h"
 
 #include "app/broker/json.h"
+#include "app/drivers/startup_text.h"
 #include "app/drivers/wall_spec.h"
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
@@ -734,7 +735,7 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
     std::string bridge_bin;
 
     if (synthetic_only_) {
-        if (force_synthetic_dial_fd_ && !admin) {
+        if (force_synthetic_dial_fd_ && (!admin || drivers::uses_project_shell(cfg.harness))) {
             child_dial_fd = is_child ? 43 : 42;
             bridge_bin = "nexus-sandbox";
         } else {
@@ -743,7 +744,8 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
     } else {
 #if !defined(_WIN32)
 #if defined(__linux__)
-        const bool use_linux_dial = !admin && wall_enforcer_ != nullptr;
+        const bool use_linux_dial =
+            (!admin || drivers::uses_project_shell(cfg.harness)) && wall_enforcer_ != nullptr;
         if (wall_enforcer_ != nullptr) {
             std::string why;
             bridge_bin = wall_enforcer_->resolve_wall_exec_bin(&why);

@@ -311,6 +311,7 @@ core/**
 app/store/**
 app/common/**
 app/drivers/**
+drivers/rpc/fixtures/**
 tests/driver/**
 
 area app-edges

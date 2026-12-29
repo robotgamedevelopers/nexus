@@ -45,10 +45,11 @@ def main():
     if cwd.name != "claude-seat":
         parser.error("fixture must run in the claude-seat project")
 
-    expected_home = cwd.parent.parent / "harness" / "claude" / "claude-seat"
-    if (Path(os.environ["HOME"]).resolve() != expected_home or
-            Path(os.environ["CLAUDE_CONFIG_DIR"]).resolve() != expected_home / ".claude"):
-        parser.error("fixture requires the isolated Claude account home")
+    state = cwd.parent.parent
+    expected_config = state / "harness" / "claude" / "claude-seat" / ".claude"
+    if (Path(os.environ["HOME"]).resolve() != state / "login-home" or
+            Path(os.environ["CLAUDE_CONFIG_DIR"]).resolve() != expected_config):
+        parser.error("fixture requires the login HOME and the selected Claude account config")
 
     expected = RESUMED_PROMPT if args.resume else FIRST_PROMPT
     initialized = False

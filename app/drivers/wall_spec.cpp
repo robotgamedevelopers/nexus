@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <initializer_list>
 #include <sstream>
 
 #include "json.h"
@@ -440,13 +441,15 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
 #endif
     std::map<std::string, std::string> env;
     switch (harness) {
-        case Harness::Codex:
         case Harness::Grok:
         case Harness::Antigravity:
         case Harness::Muse:
             // v1's process_env: a fixed PATH, none of the engine's names, the same for every seat.
             if constexpr (kPosixPaths) env["PATH"] = std::string(kRpcHarnessPath);
             return env;
+        case Harness::Codex:
+            if constexpr (!kPosixPaths) return env;
+            break;
         case Harness::Claude:
         case Harness::Mock:
             break;
@@ -483,8 +486,9 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
         }
     }
     if constexpr (kPosixPaths) {
-        if (env.find("PATH") == env.end()) env["PATH"] = std::string(kDriverFallbackPath);
+        env.try_emplace("PATH", harness == Harness::Codex ? kRpcHarnessPath : kDriverFallbackPath);
     }
+    if (harness == Harness::Codex) return env;
 
     for (const std::string_view name : {std::string_view("USER"), std::string_view("LOGNAME")}) {
         if (std::optional<std::string> v = engine_value(name); v.has_value() && plain_user_name(*v)) {
@@ -503,6 +507,11 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
 
     if (std::optional<std::string> term = engine_value("TERM"); term.has_value() && plain_term_name(*term)) {
         env["TERM"] = *term;
+    }
+    if (harness == Harness::Claude && admin) {
+        for (std::string_view name : kClaudeAdminHomeEnvNames) {
+            if (std::optional<std::string> value = engine_value(name)) env[std::string(name)] = *value;
+        }
     }
     return env;
 }
@@ -551,7 +560,7 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         env = strip_credential_vars(env);
     }
     const std::string home(account_home);
-    if (!home.empty()) {
+    if (!home.empty() && !(harness == Harness::Claude && admin)) {
         env["HOME"] = home;
         env["XDG_CONFIG_HOME"] = home + "/.config";
         env["XDG_DATA_HOME"] = home + "/.local/share";
@@ -937,22 +946,28 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         if (!st.is_ok()) return st;
     }
 
+    const auto room_parts = [&](std::initializer_list<const char*> tail) {
+        std::vector<std::string> parts{"room"};
+        if (!cfg.tab_room.empty()) parts.push_back(cfg.tab_room);
+        parts.insert(parts.end(), tail.begin(), tail.end());
+        return parts;
+    };
     int dlg_fd = -1;
-    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-dialogue"}, dlg_fd);
+    st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents", "agents", "nexus-dialogue"}), dlg_fd);
     if (!st.is_ok()) return st;
     st = write_private_file_at(dlg_fd, "agent.md", render_antigravity_dialogue_agent_md());
     ::close(dlg_fd);
     if (!st.is_ok()) return st;
 
     int proj_fd = -1;
-    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-project"}, proj_fd);
+    st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents", "agents", "nexus-project"}), proj_fd);
     if (!st.is_ok()) return st;
     st = write_private_file_at(proj_fd, "agent.md", render_antigravity_project_agent_md(cfg));
     ::close(proj_fd);
     if (!st.is_ok()) return st;
 
     int wrk_fd = -1;
-    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-worker"}, wrk_fd);
+    st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents", "agents", "nexus-worker"}), wrk_fd);
     if (!st.is_ok()) return st;
     st = write_private_file_at(wrk_fd, "agent.md", render_antigravity_worker_agent_md(cfg));
     ::close(wrk_fd);
@@ -960,7 +975,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
 
     if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
         int agents_dir_fd = -1;
-        st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents"}, agents_dir_fd);
+        st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents"}), agents_dir_fd);
         if (!st.is_ok()) return st;
         st = write_private_file_at(agents_dir_fd, "mcp_config.json",
                                    render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
@@ -988,7 +1003,9 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         if (!st.is_ok()) return st;
     }
 
-    const fs::path agents_dir = home / "room" / ".agents";
+    fs::path room = home / "room";
+    if (!cfg.tab_room.empty()) room /= cfg.tab_room;
+    const fs::path agents_dir = room / ".agents";
     st = write_win32_file(agents_dir / "agents" / "nexus-dialogue", "agent.md",
                           render_antigravity_dialogue_agent_md());
     if (!st.is_ok()) return st;
@@ -1010,7 +1027,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
 #endif
 }
 
-Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
+Status remove_antigravity_mcp_config_nofol(const std::string& home_dir, const std::string& tab_room) {
     if (home_dir.empty()) return Status::ok();
 #if !defined(_WIN32)
     const int home_fd = ::open(home_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -1018,12 +1035,22 @@ Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
         if (errno == ENOENT) return Status::ok();
         return Status::refused("Antigravity account_home is a symlink or inaccessible: " + home_dir);
     }
-    const int room_fd = ::openat(home_fd, "room", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int room_fd = ::openat(home_fd, "room", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     const int room_err = errno;
     ::close(home_fd);
     if (room_fd < 0) {
         if (room_err == ENOENT) return Status::ok();
         return Status::refused("Antigravity room directory is a symlink or inaccessible");
+    }
+    if (!tab_room.empty()) {
+        const int tab_fd = ::openat(room_fd, tab_room.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int tab_err = errno;
+        ::close(room_fd);
+        if (tab_fd < 0) {
+            if (tab_err == ENOENT) return Status::ok();
+            return Status::refused("Antigravity tab room is a symlink or inaccessible");
+        }
+        room_fd = tab_fd;
     }
     const int agents_fd = ::openat(room_fd, ".agents", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     const int agents_err = errno;
@@ -1044,7 +1071,9 @@ Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
     return Status::failed("cannot unlink Antigravity mcp_config.json");
 #else
     std::error_code ec;
-    std::filesystem::remove(std::filesystem::path(home_dir) / "room" / ".agents" / "mcp_config.json", ec);
+    auto room = std::filesystem::path(home_dir) / "room";
+    if (!tab_room.empty()) room /= tab_room;
+    std::filesystem::remove(room / ".agents" / "mcp_config.json", ec);
     return Status::ok();
 #endif
 }
@@ -1131,9 +1160,10 @@ std::vector<std::string> claude_effort_args(std::string_view effort) {
     return {"--effort=" + std::string(effort)};
 }
 
-std::string codex_shell_no_keychain_setting() {
+std::string codex_shell_no_keychain_setting(std::string_view path) {
     std::map<std::string, std::string> env;
     add_no_keychain_git_env(env);
+    if (!path.empty()) env.emplace("PATH", path);
     std::string out = "shell_environment_policy.set={";
     bool first = true;
     for (const auto& [name, value] : env) {
@@ -1147,7 +1177,7 @@ std::string codex_shell_no_keychain_setting() {
 
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
-                                                unsigned max_subagents) {
+                                                unsigned max_subagents, std::string_view path) {
     std::vector<std::string> out = {
         "-c", "forced_login_method=\"chatgpt\"",
         "-c", "cli_auth_credentials_store=\"file\"",
@@ -1163,9 +1193,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
     out.push_back("sandbox_mode=\"danger-full-access\"");
     out.push_back("-c");
     out.push_back("approval_policy=\"never\"");
-    // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
+    // Give the shell the same PATH as the harness in the existing environment override.
     out.push_back("-c");
-    out.push_back(codex_shell_no_keychain_setting());
+    out.push_back(codex_shell_no_keychain_setting(path));
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
@@ -1309,17 +1339,19 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
         ::close(home_fd);
         return Status::refused("Grok account_home has unsafe group/world write bits");
     }
-    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
-    st = write_private_file_at(home_fd, profile_name, render_grok_agent_md(include_project_tools));
     ::close(home_fd);
+    int room_fd = -1;
+    st = open_or_mkdir_chain(std::string(account_home), {"room"}, room_fd);
+    if (!st.is_ok()) return st;
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    st = write_private_file_at(room_fd, profile_name, render_grok_agent_md(include_project_tools));
+    ::close(room_fd);
     if (!st.is_ok()) return st;
 
-    for (const auto& chain : std::vector<std::vector<std::string>>{{"room"}, {".grok", "tmp"}}) {
-        int dfd = -1;
-        st = open_or_mkdir_chain(std::string(account_home), chain, dfd);
-        if (!st.is_ok()) return st;
-        ::close(dfd);
-    }
+    int tmp_fd = -1;
+    st = open_or_mkdir_chain(std::string(account_home), {".grok", "tmp"}, tmp_fd);
+    if (!st.is_ok()) return st;
+    ::close(tmp_fd);
     int ag_fd = -1;
     st = open_or_mkdir_chain(std::string(account_home), {".grok", "agents"}, ag_fd);
     if (!st.is_ok()) return st;
@@ -1333,7 +1365,7 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
     fs::create_directories(home / "room", ec);
     fs::create_directories(home / ".grok" / "tmp", ec);
     const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
-    Status st = write_win32_file(home, profile_name, render_grok_agent_md(include_project_tools));
+    Status st = write_win32_file(home / "room", profile_name, render_grok_agent_md(include_project_tools));
     if (!st.is_ok()) return st;
     return write_win32_file(home / ".grok" / "agents", "nexus-worker.md", render_grok_worker_md());
 #endif
@@ -1406,7 +1438,10 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path ag_dir = fs::path(std::string(account_home)) / "room" / ".agents" / "agents";
+    const fs::path room = fs::path(std::string(account_home)) / "room";
+    fs::create_directories(room, ec);
+    if (ec) return Status::failed("cannot make Muse room directory: " + ec.message());
+    const fs::path ag_dir = room / ".agents" / "agents";
     if (include_project_tools) {
         for (const auto& d : kDefs) {
             Status st = write_win32_file(ag_dir, std::string(d.name) + ".md",
@@ -1850,8 +1885,12 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                 return Status::ok();
             }
             inner = {opts.binary, "app-server", "--stdio"};
+            std::string_view shell_path;
+#if !defined(_WIN32)
+            if (const auto path = out.env.find("PATH"); path != out.env.end()) shell_path = path->second;
+#endif
             const auto ov = codex_config_overrides(opts.wall, opts.model, opts.effort, opts.include_project_tools,
-                                                   opts.max_subagents);
+                                                   opts.max_subagents, shell_path);
             inner.insert(inner.end(), ov.begin(), ov.end());
             if (opts.memory_off) {
                 for (const std::string_view o : kCodexMemoryOff) {
@@ -1922,7 +1961,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             if (opts.login) {
                 inner = {opts.binary, "login", "--device-auth"};
             } else {
-                const std::string profile = opts.account_home + "/" +
+                const std::string profile = opts.account_home + "/room/" +
                                             (opts.include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md");
                 inner = {opts.binary, "agent", "--no-leader", "--agent-profile", profile, "stdio"};
                 out.env["GROK_MAX_CONCURRENT_SUBAGENTS"] = std::to_string(clamp_max_subagents(opts.max_subagents));
