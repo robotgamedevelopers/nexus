@@ -66,8 +66,8 @@ struct Server {
                 account("paid", "claude", "api", "") + "]}");
         put("nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"bo\",\"accounts\":" + bo + ",\"admin\":true}]}");
         if (codex_login) {
-            fs::create_directories(base / "harness/codex/bo/.codex");
-            put("harness/codex/bo/.codex/auth.json", "{\"made\":\"up\"}");
+            fs::create_directories(base / "harness-accounts/codex/bo/c/.codex");
+            put("harness-accounts/codex/bo/c/.codex/auth.json", "{\"made\":\"up\"}");
         }
         test::store_claude_fixture_tokens(base / "nexus-config");
         open();

@@ -141,7 +141,7 @@ struct EngineConfig {
     std::string login_home;
     // Row 1.16: this server's machine name (v1's server config `machine`), matched without case, as is the whole host
     // name, against the machine of each AI's default instance; an AI whose instance is here works in its "dir". Empty:
-    // the host name up to its first dot (v1's serverMachine), which run_unified_l6_side sets and the engine falls back to.
+    // the `machine` line of <state_dir>/config, else the host name up to its first dot (v1's serverMachine).
     std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
@@ -505,6 +505,8 @@ public:
     void tick_terminals();
     [[nodiscard]] int terminals_ready_fd() const;
     std::size_t tick_bus();
+    // Whether an import holds every AI (import_hold.h).
+    bool import_held() const noexcept { return import_held_; }
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
     [[nodiscard]] bool drivers_at_work() const;
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
@@ -582,6 +584,12 @@ public:
     [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
 
     [[nodiscard]] bool has_configured_roster() const noexcept { return !roster_ais_.empty(); }
+    [[nodiscard]] bool on_roster(std::string_view ai) const noexcept {
+        for (const std::string& a : roster_ais_) {
+            if (a == ai) return true;
+        }
+        return false;
+    }
     [[nodiscard]] core::platform::Status reload_configured_roster();
     [[nodiscard]] std::uint64_t engine_now_ms() const noexcept;
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
@@ -703,7 +711,8 @@ private:
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
                                        const std::string& ai, const std::string& failure);
-    store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+    store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                 const std::vector<sync::PromptOutboxRecord>* waiting = nullptr);
     bool recover_prompts_ = true;
     bool prompts_from_before_ = true;  // until the first recovery: what is being handed over is another server's
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
@@ -816,6 +825,10 @@ private:
     bool pending_failed_login_seeds_ = true;
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
+    bool import_held_ = false;
+    bool said_unreleased_ = false;
+    // Reads the hold at an open; ends it when the person's word is there.
+    void look_at_import_hold(bool opening);
     void retry_failed_login_seed_notice();
     bool move_legacy_account_homes();
     std::set<std::pair<std::string, std::string>> logged_failed_seed_notices_;

@@ -28,6 +28,7 @@ void UnifiedServerEngine::begin_vendor_usage(const std::string& sid, std::uint64
         log_usage(account, "not run: " + why);
         usage_over(account, std::nullopt);
     };
+    if (import_held_) return over("the AIs are held until the person's word");  // import_hold.h
     if (drivers_->account_signed_out(account)) return over("the account is signed out");
     // The home's login is the one that would be asked about, and nobody asked about another account's.
     if (!login_home_taken(config.ai_name, config.harness, config.account_home, account).empty())
@@ -96,7 +97,7 @@ void UnifiedServerEngine::vendor_usage_ended(const std::string& sid, const std::
     // Signed out, or its home given to another account, meanwhile: what was read is not this account's.
     const bool same = !drivers_->account_signed_out(account) &&
                       login_home_taken(config.ai_name, config.harness, config.account_home, account).empty();
-    if (same && got.renew && !claude_desk_->stopping.load()) {
+    if (same && got.renew && !import_held_ && !claude_desk_->stopping.load()) {
         lookup->look.launch = std::make_shared<drivers::LookLaunch>();
         const auto* now = drivers_->session(sid);
         const auto st = now != nullptr && now->shown_account() == account ? drivers_->look_launch(sid, *lookup->look.launch)

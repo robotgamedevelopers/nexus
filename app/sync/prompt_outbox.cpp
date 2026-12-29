@@ -550,14 +550,32 @@ store::Status claim_next_queued_prompt(store::Store& store,
     return store::Status::ok();
 }
 
+store::Status waiting_prompts(store::Store& store, std::vector<PromptOutboxRecord>& out) {
+    out.clear();
+    for (const auto& row : store.list(kKindPromptOutbox, kOutboxEntryPrefix)) {
+        PromptOutboxRecord rec;
+        if (!decode_prompt_outbox_record(row.value, rec)) return store::Status::failed("corrupt prompt outbox record: " + row.key);
+        rec.store_key = row.key;
+        if (rec.state == PromptOutboxState::Queued && rec.action.empty()) out.push_back(std::move(rec));
+    }
+    return store::Status::ok();
+}
+
+// How far a session's prompts have come only grows: those an import held back were shown, and said so, before they were given.
+static store::Status say_applied(store::Transaction& tx, const std::string& session_id, std::uint64_t place) {
+    const auto was = tx.get(kKindSessionPromptsApplied, session_id);
+    std::uint64_t applied = 0;
+    if (was && decode_u64_be(was->value, applied) && applied >= place) return store::Status::ok();
+    return tx.put(kKindSessionPromptsApplied, session_id, encode_u64_be(place));
+}
+
 store::Status complete_dispatching_prompt(store::Store& store, const std::string& store_key) {
     if (store_key.empty()) return store::Status::refused("complete_dispatching_prompt: empty key");
     return store.transact([&](store::Transaction& tx) -> store::Status {
         // With the row's end, the session's word of how far it has come: its outcome is already published.
         PromptOutboxRecord row;
         if (const auto held = tx.get(kKindPromptOutbox, store_key); held && decode_prompt_outbox_record(held->value, row)) {
-            const auto said = tx.put(kKindSessionPromptsApplied, row.session_id, encode_u64_be(row.enqueue_seq));
-            if (!said.is_ok()) return said;
+            if (const auto said = say_applied(tx, row.session_id, row.enqueue_seq); !said.is_ok()) return said;
         }
         return tx.erase(kKindPromptOutbox, store_key);
     });
@@ -681,7 +699,11 @@ store::Status publish_session_projection(store::Store& store,
     const auto prev_st = store.get(kKindSessionStatus, sid_str);
     const bool tx_same = writes.empty();
     const bool st_same = prev_st.has_value() && prev_st->value == status_bytes;
-    if (tx_same && st_same && queue_same) {
+    std::uint64_t applied = 0;
+    const auto prev_applied = input.prompts_applied == 0 ? std::nullopt : store.get(kKindSessionPromptsApplied, sid_str);
+    const bool applied_same = input.prompts_applied == 0 ||
+                              (prev_applied && decode_u64_be(prev_applied->value, applied) && applied >= input.prompts_applied);
+    if (tx_same && st_same && queue_same && applied_same) {
         transcript.settle(store, canonical_sid, true);
         return store::Status::ok();
     }
@@ -694,6 +716,9 @@ store::Status publish_session_projection(store::Store& store,
         if (!st_same) {
             store::Status s2 = tx.put(kKindSessionStatus, sid_str, status_bytes);
             if (!s2.is_ok()) return s2;
+        }
+        if (!applied_same) {
+            if (const auto said = say_applied(tx, sid_str, input.prompts_applied); !said.is_ok()) return said;
         }
         if (!queue_same) {
             return input.queued_person_prompts.empty() ? tx.erase(kKindSessionPromptQueue, sid_str)

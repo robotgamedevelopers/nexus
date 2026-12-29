@@ -84,6 +84,8 @@ public:
         // The account's sign-in is over, whichever way it ended (tick, the one place that hears an end): a start that waits
         // for its login asks again, as nothing else would ever let it go.
         std::function<void(const std::string& account)> over;
+        // An import waits for the person's word (import_hold.h): no login is used, so none is made.
+        std::function<bool()> held;
         std::function<std::uint64_t()> now_ms;
         // A test's run in place of the real one.
         std::function<signin::LoginEnd(const signin::LoginJob& job)> run;

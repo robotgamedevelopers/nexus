@@ -235,6 +235,8 @@ using PromptFateFn = std::function<PromptFate(const PromptOutboxRecord&)>;
 [[nodiscard]] store::Status claim_next_queued_prompt(store::Store& store,
                                                      std::optional<PromptOutboxRecord>& out_claimed,
                                                      const PromptHoldFn& hold = {});
+// The prompts that wait in the outbox, oldest first; no act on a session is among them.
+[[nodiscard]] store::Status waiting_prompts(store::Store& store, std::vector<PromptOutboxRecord>& out);
 [[nodiscard]] store::Status complete_dispatching_prompt(store::Store& store,
                                                         const std::string& store_key);
 
@@ -255,6 +257,9 @@ struct SessionProjectionInput {
     std::uint64_t open_turn_id = 0;
     std::vector<SyncedTranscriptEntry> transcript_entries;
     std::vector<std::string> queued_person_prompts;
+    // The last place in the outbox of those among them that wait there still (an import that is held): said with them, in one
+    // commit, so that the window that sent one stops showing its own. 0: none.
+    std::uint64_t prompts_applied = 0;
     std::string growing_text;
     bool growing_peer = false;
     bool growing_continuing = false;

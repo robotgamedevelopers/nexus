@@ -287,6 +287,12 @@ Status MemFs::sync_dir(const std::string& dir) {
         return s;
     }
     auto dit = dirs_.find(dir);
+    if (dit == dirs_.end()) {
+        // The directory a made one is in: this disk has no names of directories to lose.
+        for (const auto& [name, state] : dirs_) {
+            if (name.size() > dir.size() + 1 && name.compare(0, dir.size() + 1, dir + "/") == 0) return Status::ok();
+        }
+    }
     if (dit == dirs_.end() || dit->second.unlinked) {
         return Status::not_found("missing directory: " + dir);
     }

@@ -3,11 +3,13 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
+#include "app/migration/homes_check.h"
 #include "app/migration/importer_gate.h"
 #include "app/runtime/loader.h"
 #include "app/engine/server_wrap_store.h"
 #include "app/engine/no_core_dumps.h"
 
+#include <chrono>
 #include <charconv>
 #include <iostream>
 #include <cstdio>
@@ -70,6 +72,10 @@ int main(int argc, char** argv) {
     std::string v2_root_dir;
     std::string import_from;
     std::string import_to;
+    std::string import_client;
+    std::string import_home;
+    std::string import_mas_owner, import_workspace_org, import_profile;
+    bool check_homes = false;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -128,11 +134,22 @@ int main(int argc, char** argv) {
         else if (arg == "--v2-root-dir") v2_root_dir = next_val();
         else if (arg == "--from") import_from = next_val();
         else if (arg == "--to") import_to = next_val();
+        else if (arg == "--client") import_client = next_val();
+        else if (arg == "--home") import_home = next_val();
+        else if (arg == "--mas-owner") import_mas_owner = next_val();
+        else if (arg == "--workspace-org") import_workspace_org = next_val();
+        else if (arg == "--profile") import_profile = next_val();
         else if (arg == "--release-v1") release_v1 = true;
+        else if (arg == "--check-homes") check_homes = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
         else if (arg == "--launchd-domain") launchd_domain = next_val();
+        else if (mode == "import" || mode == "self-check") {
+            // A mistyped flag is not what was asked for, and an import without it would say all is well.
+            std::fprintf(stderr, "nexus-engine %s: %s is no option of it\n", mode.c_str(), arg.c_str());
+            return 2;
+        }
     }
 
     // Row 1.16: the person's login home (each AI's memory and home root, as v1's server HOME), when --home-dir names
@@ -160,11 +177,32 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());
             return 1;
         }
-        std::printf("nexus-engine self-check ok: wall=%s modules=%zu self_tests=%zu\n",
+        std::printf("nexus-engine self-check ok: wall=%s modules=%zu self_tests=%zu%s\n",
                     eng.active_wall_plan().ok() ? "ok" : "refused",
                     eng.loaded_starlark_modules(),
-                    eng.passed_starlark_tests());
-        return 0;
+                    eng.passed_starlark_tests(), eng.import_held() ? " ais=held" : "");
+        // An imported server, before the person's word: whether each AI's program would get its wall, with nothing started.
+        if (!eng.import_held()) return 0;
+        bool good = eng.active_wall_plan().ok();
+        if (eng.loaded_starlark_modules() == 0) {
+            good = false;
+            std::printf("scripts: REFUSED: none were loaded (--repo-root names the directory that has scripts/)\n");
+        }
+        for (const auto& s : eng.bus().snapshot().sessions) {
+            const std::string sid = std::to_string(s.id);
+            const auto* snap = eng.drivers().session(sid);
+            if (s.archived || snap == nullptr) continue;
+            if (eng.has_configured_roster() && !eng.on_roster(snap->config.ai_name)) {
+                std::printf("wall of %s, session %s: none: ais.json does not name it, so nothing starts it\n", snap->config.ai_name.c_str(), sid.c_str());
+                continue;
+            }
+            const auto ws = snap->config.binary.empty() ? nexus::app::drivers::Status::refused("no program is named for its harness")
+                                                        : eng.drivers().check_wall(sid);
+            good = good && ws.is_ok();
+            std::printf("wall of %s, session %s: %s\n", snap->config.ai_name.c_str(), sid.c_str(),
+                        ws.is_ok() ? "ok" : ("REFUSED: " + ws.message()).c_str());
+        }
+        return good ? 0 : 3;  // 3: it opens, and something would not start
     }
 
     if (mode == "server" || mode == "window") {
@@ -304,8 +342,23 @@ int main(int argc, char** argv) {
     if (mode == "import") {
         if (import_from.empty() || import_to.empty()) {
             std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required "
-                                 "(with --release-v1: --to is the imported state dir)\n");
+                                 "(with --release-v1: --to is the imported state dir); at the switch also --home <the home "
+                                 "of v1's login>, whose secret store an import needs to be released, and --client <v1's "
+                                 "window dir, ~/.nexus/client>; --mas-owner and --workspace-org when the import says it "
+                                 "found neither; --profile <dir> when v1's drivers name two that differ\n");
             return 2;
+        }
+        // Before the person's word (app/engine/import_hold.h): what was carried by whole directories, all the way down.
+        if (check_homes) {
+            nexus::app::migration::HomesCheckReport homes;
+            if (const auto st = nexus::app::migration::check_homes(import_from, import_to, homes); !st.ok()) {
+                std::fprintf(stderr, "nexus-engine import --check-homes %s: %s%s%s\n", nexus::app::migration::status_code_name(st.code),
+                             st.message.c_str(), st.fix.empty() ? "" : "; ", st.fix.c_str());
+                return 1;
+            }
+            std::printf("nexus-engine import --check-homes ok: directories=%zu entries=%llu bytes=%llu\n", homes.trees,
+                        static_cast<unsigned long long>(homes.entries), static_cast<unsigned long long>(homes.bytes));
+            return 0;
         }
         // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
         if (release_v1) {
@@ -320,34 +373,39 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::printf("nexus-engine import --release-v1 ok: wakes=%llu sessions=%llu open_turns=%llu "
-                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu\n",
+                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu ended_work=%llu\n",
                         static_cast<unsigned long long>(gate_rep.wakes),
                         static_cast<unsigned long long>(gate_rep.sessions),
                         static_cast<unsigned long long>(gate_rep.open_turns),
                         static_cast<unsigned long long>(gate_rep.shown_prompts),
                         static_cast<unsigned long long>(gate_rep.person_prompts),
                         static_cast<unsigned long long>(gate_rep.held_messages),
-                        static_cast<unsigned long long>(gate_rep.interrupted));
+                        static_cast<unsigned long long>(gate_rep.interrupted),
+                        static_cast<unsigned long long>(gate_rep.ended_work));
             for (const auto& line : gate_rep.notices) std::printf("notice release: %s\n", line.c_str());
             return 0;
         }
         nexus::app::migration::ImportOptions iopts;
         iopts.from = import_from;
         iopts.to = import_to;
-        // The words a person will read in an imported tab are Starlark's, as every other's are.
-        nexus::starlark::CapabilityHost word_caps;
-        nexus::starlark::StarlarkHost word_host(word_caps);
-        const bool has_words = !cfg.game_root().empty() && word_host.load_game_tree(cfg.game_root()).ok;
-        iopts.words = [&](const std::string& key, const std::string& arg) -> std::string {
-            if (!has_words) return {};
-            const auto w = word_host.call("scripts/views/session_labels.star", key, "[\"" + arg + "\"]");
-            nexus::starlark::detail::JsonValue v;
-            std::string why;
-            if (!w.ok || !nexus::starlark::detail::parse_json(w.result_json, v, why)) return {};
-            const auto* s = v.as_string();
-            return s != nullptr ? *s : std::string();
-        };
+        iopts.client_dir = import_client;
+        iopts.home_dir = import_home;
+        iopts.mas_owner = import_mas_owner;
+        iopts.workspace_org = import_workspace_org;
+        iopts.profile = import_profile;
         nexus::app::migration::ImportReport irep;
+        // What took its time, of a switch in which v1 is stopped meanwhile.
+        struct Times final : nexus::app::migration::ImportObserver {
+            std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+            std::vector<std::pair<std::string, double>> slow;
+            void on_step(std::string_view step, std::string_view kind) override {
+                const auto now = std::chrono::steady_clock::now();
+                const double s = std::chrono::duration<double>(now - last).count();
+                last = now;
+                if (s >= 0.5) slow.emplace_back(std::string(step) + (kind.empty() ? "" : " " + std::string(kind)), s);
+            }
+        } times;
+        iopts.observer = &times;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
             std::string fix_words = st.fix;
             if (!fix_words.empty() && !cfg.game_root().empty()) {
@@ -379,6 +437,7 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(tally.count), tally.sha256.c_str());
         }
         for (const auto& [name, line] : irep.notices) std::printf("notice %s: %s\n", name.c_str(), line.c_str());
+        for (const auto& [what, s] : times.slow) std::printf("time %s %.1f s\n", what.c_str(), s);
         return 0;
     }
 

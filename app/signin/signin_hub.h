@@ -122,6 +122,8 @@ public:
         // Whether this server can sign the account in with its provider's program. Unset: yes. One it cannot is asked for by
         // a paste, where its provider has one, as without a runner.
         std::function<bool(const HubAccount& account)> signs_in;
+        // Nothing signs in yet, and will.
+        std::function<bool()> held;
     };
 
     // `keeper` may be null: then this server takes no secrets. Both outlive the hub.
