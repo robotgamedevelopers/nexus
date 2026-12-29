@@ -212,6 +212,7 @@ struct SessionSnapshot {
         // Scrubbed text owned by this pending steer until its write intent commits.
         std::optional<std::string> recovery_text{};
         std::size_t queued_person_parts = 0; // still owned by the original queue until write intent
+        std::string queued_person_entry{};    // scrubbed, newly shown text to keep with write intent
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
@@ -538,7 +539,8 @@ public:
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
                            std::optional<std::vector<std::string>> bus_shown = std::nullopt,
-                           SteerFailure* failure = nullptr, std::size_t queued_person_parts = 0);
+                           SteerFailure* failure = nullptr, std::size_t queued_person_parts = 0,
+                           std::string queued_person_entry = {});
 
     static constexpr std::string_view kSplitBeforeQueue = "mixed wake needs separate queue entries";
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";

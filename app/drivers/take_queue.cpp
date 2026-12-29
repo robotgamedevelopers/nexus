@@ -120,12 +120,12 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
     std::string entry;
     const std::size_t parts = join_persons_prompts(rt, join, text, &entry);
     const std::uint64_t steer_id = rt.next_steer_id;
-    const std::uint64_t turn = rt.snap.open_turn;
     const bool was_peer = rt.snap.open_turn_is_peer;
     if (parts == 0) return Status::refused(std::string(kSteerLineTooLarge));
+    const auto entry_index = rt.snap.transcript.size();
     SteerFailure failure = SteerFailure::Other;
     const Status ss = steer_open_turn(session_id, text, /*person=*/true, nullptr, now_ms, std::nullopt,
-                                      &failure, parts);
+                                      &failure, parts, scrub_text(entry));
     const bool uncertain = failure == SteerFailure::Uncertain;
     // Ownership leaves the queue with write intent. An ambiguous write cannot restore the originals.
     written = uncertain || rt.adapter->in_flight_steers().count(steer_id) != 0;
@@ -137,9 +137,12 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
             rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != before, {}, false});
         }
     }
-    if (!entry.empty()) {
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
-                                                                     turn, scrub_text(entry), false});
+    // The intent already kept this entry. Put any output sealed by the steer before it in the final transcript.
+    if (!entry.empty() && rt.snap.transcript.size() > entry_index + 1) {
+        const auto at = rt.snap.transcript.begin() + static_cast<std::ptrdiff_t>(entry_index);
+        auto shown = *at;
+        rt.snap.transcript.erase(at);
+        rt.snap.transcript.push_back(std::move(shown));
     }
     if (!uncertain) rt.take.steered.push_back({steer_id, std::move(text)});
     return persist_session(rt.snap);

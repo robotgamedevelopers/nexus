@@ -3682,7 +3682,14 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             originals.push_back(std::move(rt.snap.queue.front()));
             rt.snap.queue.pop_front();
         }
+        const std::size_t transcript_before = rt.snap.transcript.size();
+        if (!ps.queued_person_entry.empty()) {
+            // A cut after write intent may not replay the steer. Keep the person's text in that same commit.
+            rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+                SessionSnapshot::TranscriptItem::Kind::UserPrompt, rt.snap.open_turn, ps.queued_person_entry, false});
+        }
         const auto restore_originals = [&] {
+            rt.snap.transcript.resize(transcript_before);
             rt.snap.queue.insert(rt.snap.queue.begin(), std::make_move_iterator(originals.begin()),
                                  std::make_move_iterator(originals.end()));
         };
@@ -3759,7 +3766,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
 Status DriverSessionManager::steer_open_turn(const std::string& session_id, std::string text, bool person,
                                              std::string* yield_notice_out, std::uint64_t now_ms,
                                              std::optional<std::vector<std::string>> bus_shown,
-                                             SteerFailure* failure, std::size_t queued_person_parts) {
+                                             SteerFailure* failure, std::size_t queued_person_parts,
+                                             std::string queued_person_entry) {
     if (failure) *failure = SteerFailure::Other;
     const auto refuse_size = [&] {
         if (failure) *failure = SteerFailure::TooLarge;
@@ -3862,7 +3870,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     std::optional<std::string> recovery_text;
     if (queued_person_parts == 0) recovery_text = scrub_text(text);
     rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{
-        sid, std::move(text), person, bus_shown, attempt, std::move(recovery_text), queued_person_parts});
+        sid, std::move(text), person, bus_shown, attempt, std::move(recovery_text), queued_person_parts,
+        std::move(queued_person_entry)});
     const auto drop_this_steer = [&rt, sid]() {
         auto& q = rt.snap.pending_steers;
         const std::size_t before = q.size();
