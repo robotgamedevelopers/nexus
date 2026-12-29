@@ -81,7 +81,11 @@ public:
                                               std::string account,
                                               std::string key_name,
                                               std::string request_id,
-                                              std::string line = {});
+                                              std::string line = {},
+                                              std::size_t most_bytes = 16384);
+    // What is typed is on its way: the field takes nothing until it is let go again.
+    void hold(bool held) noexcept { held_ = held; }
+    bool held() const noexcept { return held_; }
 
     // R240: Paste populates centered masked pill WITHOUT closing before Enter.
     [[nodiscard]] Status paste(std::string_view text);
@@ -117,9 +121,12 @@ private:
                      std::string key_name,
                      std::string request_id,
                      bool ai_initiated,
-                     std::string line);
+                     std::string line,
+                     std::size_t most_bytes);
 
     AskCardState card_;
+    std::size_t most_bytes_ = 16384;
+    bool held_ = false;
     std::optional<SecretResultNotice> last_notice_;
     std::vector<SecretResultNotice> notices_;
 };

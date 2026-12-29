@@ -114,6 +114,8 @@ def entry_look(kind, facts = {}, layer = {}, scale = 1):
             max_width_percent = ui["person_bubble_max_percent"],
             balanced = True,
             room_inset = _left_edge(config, scale) + room if panel else 0,
+            # One spacing round images: the one the row over the prompt keeps.
+            image_gap = ui["footer_padding"] * scale,
             inks = style["message_inks"],
             text = reply_look(layer, "person", scale),
         )
@@ -275,25 +277,36 @@ def resets_line(at, config):
         ampm = clock["am"] if at["hour"] < 12 else clock["pm"],
     )
 
+def grouped(n):
+    """A whole number with a comma between each three digits: 1048576 is 1,048,576."""
+    digits = str(n)
+    out = ""
+    for i in range(len(digits)):
+        out += ("," if i and (len(digits) - i) % 3 == 0 else "") + digits[i]
+    return out
+
 def foot(state, layer = {}, scale = 1):
-    """What stands under the entries and is none, top to bottom: why a prompt was not sent, why a sign-in failed, how
-    much was cut from a paste, and "Out of credits" while it is so."""
+    """What stands under the entries and is none, top to bottom: what the server says of the session, what the
+    window says itself (why a prompt was not sent), that an image was not copied,
+    why a sign-in failed, how much was cut from a paste or a quote, and "Out of credits" while it is so."""
     config = client_config(layer)
     session = state.get("session", {})
     nodes = []
     notice = state.get("secrets", {}).get("notices", {}).get(session.get("id", ""))
-    said = {
-        "problem": session.get("problem", ""),
-        "sign_in": notice_text(notice, session.get("device_code", "")) if notice else "",
-        "cut": session.get("cut", ""),
-    }
-    for name in ["problem", "sign_in", "cut"]:
-        if said[name]:
-            nodes.append({"kind": "bubble", "key": name, "look": entry_look("notice", {}, layer, scale), "text": said[name]})
+    image, cut = session.get("image_not_copied", ""), session.get("cut")
+    for name, text in [
+        ("problem", session.get("problem", "")),
+        ("said", session.get("said", "")),
+        ("image_not_copied", say(config, "image_copy_failed", image = image) if image else ""),
+        ("sign_in", notice_text(notice, session.get("device_code", "")) if notice else ""),
+        ("cut", say(config, "cut_prompt", omitted = grouped(cut["omitted"]), given = grouped(cut["given"])) if cut else ""),
+    ]:
+        if text:
+            nodes.append({"kind": "bubble", "key": name, "look": entry_look("notice", {}, layer, scale), "text": text})
     credits = session.get("credits")
     if credits:
         lines = [{"text": say(config, "credits_out")}]
-        for text in [credits.get("account", ""), resets_line(credits.get("resets"), config)]:
+        for text in [credits.get("email", "") or credits.get("label", "") or credits.get("account", ""), resets_line(credits.get("resets"), config)]:
             if text:
                 lines.append({"text": text, "role": "body"})
         nodes.append({"kind": "bubble", "key": "credits", "look": entry_look("credits", {}, layer, scale), "lines": lines})
@@ -339,7 +352,7 @@ def goal(state, layer = {}, scale = 1):
     top = ui["footer_padding"] * scale
     return {
         "text": text,
-        "role": "strong",
+        "weight": ui["bold_weight"],
         "ink": style["goal_ink"],
         "fill": style.get("goal_fill", panel_fill),
         "radius": config["prompt_style"]["radius"] * scale,
@@ -352,6 +365,7 @@ def goal(state, layer = {}, scale = 1):
         "lamp": {
             "ink": config["prompt_style"]["caret_ink"],
             "still": not style["idle_animations"],
+            "battery_idle_seconds": style["battery_animation_idle_seconds"],
             "curve": style["scanner_curve"],
             "motion": style["scanner_motion"],
             "seconds": style["scanner_seconds"],
@@ -362,6 +376,15 @@ def goal(state, layer = {}, scale = 1):
             "glow_strength": ui["scanner_glow_strength"],
         },
     }
+
+def sent_flash(state, layer = {}):
+    """How a message just sent lights up as it becomes an entry; None while the settings give it no light of its own."""
+    style = client_config(layer)["transcript_style"]
+    if style["person_flash_peak"] <= 1:
+        return None
+    return {"peak": style["person_flash_peak"], "seconds": style["person_flash_seconds"],
+            # A command is no message.
+            "sending": [text for text in state.get("prompt", {}).get("sending", []) if not text.startswith("/")]}
 
 # ---- The view -------------------------------------------------------------------------------------------------------
 
@@ -388,7 +411,7 @@ def transcript_node(state, layer = {}, scale = 1, under = []):
         "children": foot(state, layer, scale),
         "waiting": under,
     }
-    for name, part in [("bar", bar(state, layer, scale)), ("goal", goal(state, layer, scale))]:
+    for name, part in [("bar", bar(state, layer, scale)), ("goal", goal(state, layer, scale)), ("flash", sent_flash(state, layer))]:
         if part != None:
             node[name] = part
     return node
@@ -443,6 +466,17 @@ def test_the_foot_says_what_the_state_does():
     said += [line["text"] for node in foot(state) for line in node.get("lines", [])]
     if "Not sent." not in said or "ada@example.com" not in said:
         fail("the foot: %s" % said)
+
+def test_the_credits_name_their_account():
+    """By its email, else its label, else its name (v1 Hub::creditsAccountText)."""
+    for credits, want in [
+        ({"account": "main", "email": "ada@example.com", "label": "Work"}, "ada@example.com"),
+        ({"account": "main", "email": "", "label": "Work"}, "Work"),
+        ({"account": "main", "email": "", "label": ""}, "main"),
+    ]:
+        state = dict(_STATE, session = dict(_STATE["session"], credits = credits))
+        if [line["text"] for line in foot(state)[0]["lines"]][1:] != [want]:
+            fail("the credits' account: " + want)
 
 def test_a_sign_ins_notice_stands_in_its_own_tab():
     notice = {"code": "device-code", "account": "acct-a", "provider": "grok", "detail": ""}

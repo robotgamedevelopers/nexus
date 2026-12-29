@@ -186,24 +186,6 @@ ALLOWED_ROOT_KEYS = [
     "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_text",
 ]
 
-# show, unset and undo still read these. Set is refused: the frame does not apply them.
-# These are origin/main's client settings this list added. ui_fonts and ui_keys were already
-# listed; the frame applies the canvas colour and the selected-tab opacity, and nothing from those two.
-# overlay_opacity, ui_flags, ui_style, transcript_style, tab_labels, window_keys,
-# lock_idle_minutes and the other tab_style fields can still be set, though v2's frame
-# applies none of them. Refusing them would break recorded v1 cases C04, C07 and C12.
-# The Prax window (row 4.3) is what makes those settings true.
-UNAPPLIED_ROOTS = [
-    "account_auto_label", "account_picker_keys", "account_picker_shortcuts",
-    "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
-    "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys", "help",
-    "limit_choice_keys", "message_card", "modals",
-    "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
-    "prompt_selection_shortcuts", "prompt_style", "quote_style", "repeating_keys", "sign_in_on_select",
-    "tab_types", "terminal_undo_close_kept",
-    "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
-]
-
 _HEX_DIGITS = "0123456789abcdefABCDEF"
 
 def is_hex_color(v):
@@ -239,12 +221,6 @@ def check_locked(key):
         if key == lp or key.startswith(lp + ".") or lp.startswith(key + "."):
             return {"ok": False, "error": "locked setting '{}': {}".format(key, why)}
     return {"ok": True}
-
-def window_applies(root):
-    if type(root) != "string" or root in UNAPPLIED_ROOTS:
-        name = root if type(root) == "string" else ""
-        return {"applies": False, "error": "v2's window does not apply " + name + " yet."}
-    return {"applies": True}
 
 def _is_num(v):
     return type(v) in ["int", "float"]
@@ -356,9 +332,7 @@ def _validate_merged(merged):
     return {"ok": True, "palette": pal}
 
 # Defaults for the client settings origin/main's table has and this validator did not.
-# A person's ui-layer.json names these keys. show, unset and undo read them. Set is refused
-# (window_applies): v2's window does not apply the root yet. theme_mode, client_lock and
-# rescue_chord are v2 keys and are not in this table.
+# theme_mode, client_lock and rescue_chord are v2 keys and are not in this table.
 #
 # From origin/main policy/rules/config.json:
 #   account_menu, account_picker_shortcuts, account_switch_keys, centered_account_menu (true),
@@ -727,6 +701,18 @@ def _header_problem(layer):
     keys = layer.get("reload_dashboard_keys", [])
     if type(keys) != "list" or any([type(k) != "string" for k in keys]):
         return "reload_dashboard_keys must be a list of chords"
+    style = layer.get("ui_style", {})
+    if type(style) == "dict":
+        # The text scale's (v1.0.80: src/window_app.cpp, by its limits).
+        zoom = {"zoom_step": 0.1, "zoom_min": 0.5, "zoom_max": 2, "default_zoom_desktop": 1, "default_zoom_mobile": 0.8}
+        zoom.update({k: v for k, v in style.items() if k in zoom})
+        if any([type(v) not in ["int", "float"] for v in zoom.values()]):
+            return "ui_style's zoom settings are numbers"
+        for name, low, high in [("zoom_step", 0.01, 1), ("zoom_min", 0.1, 1), ("zoom_max", 1, 8),
+                                ("default_zoom_desktop", zoom["zoom_min"], zoom["zoom_max"]),
+                                ("default_zoom_mobile", zoom["zoom_min"], zoom["zoom_max"])]:
+            if zoom[name] < low or zoom[name] > high:
+                return "ui_style." + name + " must be from " + str(low) + " to " + str(high)
     clock = layer.get("clock", {})
     if type(clock) != "dict":
         return "clock must be an object"
@@ -745,20 +731,11 @@ def _header_problem(layer):
             return "clock." + name + " is no setting the window knows"
     return ""
 
-def resolve_theme(layer = {}, palette_name = "dark"):
-    if type(layer) != "dict":
-        return {"ok": False, "error": "layer must be a dict"}
-    if "dashboards" in layer:
-        return {"ok": False, "error": "dashboards is locked to the client profile"}
-    problem = _header_problem(layer)
-    if problem:
-        return {"ok": False, "error": problem}
-    eff_mode = layer.get("theme_mode", palette_name)
-    if type(eff_mode) != "string" or eff_mode not in PALETTES:
-        return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
-    pal_def = PALETTES[eff_mode]
+def _theme_under(layer, mode):
+    """The shipped theme of a palette with a person's layer over it."""
+    pal_def = PALETTES[mode]
     base = _merge_dict({
-        "theme_mode": eff_mode,
+        "theme_mode": mode,
         "tab_style": dict(FIXED_CHROME["tab_style"]),
         "strip_border_height": FIXED_CHROME["strip_border_height"],
         "tab_divider_height": FIXED_CHROME["tab_divider_height"],
@@ -776,7 +753,38 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         "radii": dict(RADII),
         "typography": dict(TYPOGRAPHY),
     }, V1_LAYER_DEFAULTS)
-    merged = _merge_dict(base, layer)
+    return _merge_dict(base, layer)
+
+def drawn_theme(layer = {}, palette_name = "dark"):
+    """The theme the window draws with: {"ok", "theme"}. Whether a layer is one to draw with is decided before, by
+    window_settings.star check_layer, as v1.0.80 decided it; here only what cannot be put together is refused."""
+    if type(layer) != "dict":
+        return {"ok": False, "error": "layer must be a dict"}
+    mode = layer.get("theme_mode", palette_name)
+    if mode not in PALETTES:
+        return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
+    theme = _theme_under(layer, mode)
+    for name in ["tab_style", "ui_palette", "ui_colors", "transcript_style"]:
+        if type(theme[name]) != "dict":
+            return {"ok": False, "error": name + " must be an object"}
+    # The header's line, whose two heights are ui_style's (v1.0.80: src/view.cpp strip).
+    for name in ["strip_border_height", "tab_divider_height"]:
+        theme[name] = theme.get("ui_style", {}).get(name, theme[name])
+    theme["palette"] = dict(PALETTES[mode], **theme["ui_palette"])
+    return {"ok": True, "theme": theme}
+
+def resolve_theme(layer = {}, palette_name = "dark"):
+    if type(layer) != "dict":
+        return {"ok": False, "error": "layer must be a dict"}
+    if "dashboards" in layer:
+        return {"ok": False, "error": "dashboards is locked to the client profile"}
+    problem = _header_problem(layer)
+    if problem:
+        return {"ok": False, "error": problem}
+    eff_mode = layer.get("theme_mode", palette_name)
+    if type(eff_mode) != "string" or eff_mode not in PALETTES:
+        return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
+    merged = _theme_under(layer, eff_mode)
     v = _validate_merged(merged)
     if not v["ok"]:
         return v
@@ -980,13 +988,9 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
     if not sp["ok"]:
         return sp
     parts = sp["parts"]
-    # The lock first. ui_keys holds a locked field and is also unapplied, so the
-    # permanent refusal wins. An unlocked root the window does not apply is refused after.
     lk = check_locked(key)
     if not lk["ok"]:
         return lk
-    if op == "set" and parts[0] in UNAPPLIED_ROOTS:
-        return {"ok": False, "error": "v2's window does not apply " + parts[0] + " yet."}
     prev = _get_path(layer, parts)
     if op == "set":
         next_layer = _set_path(layer, parts, value)
@@ -1145,20 +1149,19 @@ def test_theme_tokens_and_locked_refusals():
         bad_sound = apply_layer_op({}, [], "set", key, value, "emma", "no")
         if bad_sound["ok"]:
             fail(key + " must be refused: " + repr(value))
-    refused_font = apply_layer_op({}, [], "set", "ui_fonts.body", "Serif", "emma", "no")
-    if refused_font["ok"] or refused_font["error"] != "v2's window does not apply ui_fonts yet.":
-        fail("set of ui_fonts must be refused")
     cleared = apply_layer_op({"sounds": {"tab": "ding"}}, [], "unset", "sounds.tab", None, "emma", "clear")
     if not cleared["ok"] or cleared["layer"].get("sounds", None) != None:
         fail("unset of sounds.tab must still clear it")
 
 def test_header_settings_are_checked():
     good = {"show_tabs": False, "tab_navigation_wrap": False, "tab_navigation": {"Command+J": 1},
+            "ui_style": {"zoom_max": 8, "zoom_step": 0.25},
             "clock": {"visible": False, "format": "{hour24}", "weekdays": ["a"] * 7, "months": ["b"] * 12, "am": "", "pm": ""}}
     if not resolve_theme(good)["ok"]:
         fail("the header's settings can be set: " + resolve_theme(good)["error"])
     for bad in [{"show_tabs": 0}, {"reload_dashboard_keys": "Command+R"}, {"tab_navigation": []}, {"tab_navigation": {"Command+J": "next"}}, {"tab_navigation_wrap": "no"},
-                {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
+                {"ui_style": {"zoom_max": 8.1}}, {"ui_style": {"zoom_max": "2"}}, {"ui_style": {"zoom_step": 0}}, {"ui_style": {"zoom_min": 2}},
+                {"ui_style": {"default_zoom_desktop": 3}}, {"clock": 0}, {"clock": {"weekdays": ["a"] * 6}}, {"clock": {"months": [1] * 12}}, {"clock": {"format": 7}},
                 {"clock": {"am": "x" * 65}}, {"clock": {"zone": "UTC"}}]:
         if resolve_theme(bad)["ok"]:
             fail("a value the header cannot be drawn with is refused")

@@ -2,6 +2,7 @@
 
 #include "app/signin/private_link.h"
 #include "app/sync/sync.h"
+#include "app/terminals/terminal_link.h"
 #include "core/link/link.h"
 
 #include <cstdint>
@@ -19,12 +20,25 @@ namespace nexus::app::engine {
 class SspSyncBridge : public sync::ChannelTransport {
 public:
     explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
-        : session_(session), conn_id_(conn_id) {}
+        : session_(session), conn_id_(conn_id), peer_restarts_(session.peer_restarts()) {}
 
     std::uint64_t connection_id() const override { return conn_id_; }
     void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
 
     void reset() { ids_.clear(); ++conn_id_; }
+
+    // The window's end ticks its link here. A server that restarted ended every channel (Session::peer_restarted), so
+    // the link that comes back is a new connection, under a new id: UnifiedWindowEngine::tick_window_sync sees it and
+    // starts the window's sync again. An outage without a restart keeps the channels and all that was sent on them, and
+    // is no new connection.
+    core::link::Status tick_link() {
+        const auto status = session_.tick();
+        if (peer_restarts_ != session_.peer_restarts()) {
+            peer_restarts_ = session_.peer_restarts();
+            reset();
+        }
+        return status;
+    }
 
     // This end cannot go on with the link.
     void let_go() {
@@ -103,7 +117,7 @@ private:
             core::link::ChannelStatus st;
             if (!session_.channel_status(id, st)) continue;
             if (st.name == sync::kChannelState || st.name == sync::kChannelCmd || st.name == sync::kChannelBlob ||
-                st.name == signin::kPrivateChannel) {
+                st.name == signin::kPrivateChannel || st.name == terminals::kChannelTerminals) {
                 act(st);
             }
         }
@@ -112,6 +126,7 @@ private:
     core::link::Session& session_;
     std::uint64_t conn_id_ = 1;
     std::map<std::string, core::link::ChannelId> ids_;
+    std::uint64_t peer_restarts_ = 0;
     bool dropped_ = false;
 };
 

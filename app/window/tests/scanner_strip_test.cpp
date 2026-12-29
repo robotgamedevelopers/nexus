@@ -155,11 +155,28 @@ void nudgeFlashes() {
     const auto flash = idle.at(1, Look::Grey, 1);
     CHECK(flash.lamps.size() == 1 && flash.lamps[0].level == 255 && flash.lamps[0].lit == 255 && flash.animating);
     CHECK(idle.at(1.4, Look::Grey, 1).lamps[0].lit == 0);
-    // The clock the caret and a goal's outline take: from the start of the work, and from the restart after a nudge.
-    CHECK(r.strips.clock(kA, 5, false, kStyle) == 5 - (3.4 + kStyle.nudge_seconds + kStyle.nudge_dark_seconds));
-    CHECK(r.strips.clock(kA, 5, true, kStyle) == 5 - 3.4 && r.strips.clock(kB, 5, false, kStyle) == 5);
     idle.strips.nudge(kB, 1);       // a session with no strip: nothing
     CHECK(idle.strips.size() == 1);
+}
+
+// The working light's clock, which the prompt's caret goes by: from the start of the work, or from the restart after the
+// last nudge; it runs on when the AI stops, and is the frame's time for a session with no strip.
+void theClockIsTheSweeps() {
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+    Rig r;
+    CHECK(near(r.strips.clock(kA, 7), 7));
+    (void)r.at(10, Look::Pulse, 1);
+    CHECK(near(r.strips.clock(kA, 12.5), 2.5));
+    r.strips.nudge(kA, 13);
+    (void)r.at(13, Look::Pulse, 1);
+    const double restart = 13 + kStyle.nudge_seconds + kStyle.nudge_dark_seconds;
+    CHECK(near(r.strips.clock(kA, 15), 15 - restart));
+    (void)r.at(16, Look::Grey, 1);
+    CHECK(near(r.strips.clock(kA, 17), 17 - restart));
+    // With no motion the light restarts at the nudge itself.
+    r.strips.nudge(kA, 18);
+    (void)r.at(18, Look::Pulse, 1, true);
+    CHECK(near(r.strips.clock(kA, 18.5), 0.5));
 }
 
 // Each session has its own strip: one left and shown again is where it would be had it never been left, whatever showed
@@ -201,6 +218,7 @@ int main() {
     opensAndCloses();
     lostStartsAfresh();
     nudgeFlashes();
+    theClockIsTheSweeps();
     eachSessionItsOwn();
     if (failures) return 1;
     std::puts("scanner strip: all passed");

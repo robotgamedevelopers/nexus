@@ -58,6 +58,7 @@ struct CommittedLoadView {
     std::size_t runs = 0;           // git runs submitted for this load
     bool in_flight = false;         // a run of this load is out
     std::uint64_t stale_in_flight = 0;  // runs of superseded loads still out (their answers are dropped)
+    std::string pronouns;           // the definition's, once it is known
 };
 
 // What a finished load gives: ok with the committed text, or the refusal, for the session it was for.

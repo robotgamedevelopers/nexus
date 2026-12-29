@@ -435,7 +435,17 @@ public:
     void reveal_viewport_match(std::uint64_t entry_id, std::size_t offset,
                                const TranscriptViewport& viewport, float height);
 
-    void adopt_synced_content(SessionTranscript&& next);
+    void adopt_synced_content(SessionTranscript&& next) { adopt_synced_content(std::move(next), 0); }
+    // `next` is what stands after the first `base` entries, which are the ones there are (continuing()).
+    // `older`: so many of them are older than all it had, and nothing new.
+    void adopt_synced_content(SessionTranscript&& next, std::size_t base, std::size_t older = 0);
+    // An empty transcript whose entries are numbered on from `next_id`.
+    static SessionTranscript continuing(std::uint64_t next_id) {
+        SessionTranscript out;
+        out.next_id_ = next_id;
+        return out;
+    }
+    std::uint64_t next_id() const noexcept { return next_id_; }
 
     bool begin_viewport_selection(std::size_t line, float x) noexcept;
     void extend_viewport_selection(std::size_t line, float x) noexcept;
@@ -467,7 +477,7 @@ public:
                                                float viewport_h,
                                                bool pinned_to_bottom) noexcept;
 
-    TranscriptHandoverState export_handover() const;
+    TranscriptHandoverState export_handover(bool with_entries = true) const;     // else its scroll alone
     void restore_handover(const TranscriptHandoverState& st);
 
 private:
@@ -553,6 +563,7 @@ private:
     mutable float scroll_y_ = 0.0f;
     bool following_latest_ = true;
     bool unread_tail_ = false;
+    bool left_out_ = false;     // the window before handed over its place alone: the entries come from the server
     std::vector<TranscriptEntry> entries_;
 };
 

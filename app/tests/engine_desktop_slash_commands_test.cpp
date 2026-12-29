@@ -137,8 +137,7 @@ void test_desktop_slash_command_suite(const char* repo_root) {
         // 3. Malformed / unavailable / hint slash commands never crash or wedge the session.
         submit_expecting_notice("/model a b c", "Use /model [model [effort]]",
                                 "malformed /model with extra args produced usage notice");
-        submit_expecting_notice("/info extra", "Use /info",
-                                "malformed /info with extra arg produced usage notice");
+        submit_expecting_notice("/info extra", "**Session info**", "/info with words after it is /info");
         submit_expecting_notice("/help", "/help is unavailable in this client",
                                 "/help produced unavailable notice");
 
@@ -161,8 +160,7 @@ void test_desktop_slash_command_suite(const char* repo_root) {
             input.kind = ci::InputKind::key_down;
             input.key_sym = 13;
             desktop.window().route_input(input);
-            const auto& said = desktop.transcript(alpha_id)->committed_entries().back();
-            require(said.kind == window::TranscriptEntryKind::Notice && said.text.find("Use /account") != std::string::npos,
+            require(desktop.shell().problem_lines().of(alpha_id).find("Use /account") != std::string::npos,
                     "/select produced account hint notice");
             auto& draft = desktop.shell().draft_for_session(alpha_id);
             require(draft.text == "/select example" && desktop.window_sync()->pending_command_count() == 0, "and was not sent");
