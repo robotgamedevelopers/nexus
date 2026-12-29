@@ -379,8 +379,9 @@ struct WakeDeliveryOutcome {
     // the next pass, as before; kRetryOnNewMail: on new mail or a change of holds). Kept in memory only: a server
     // that starts again tries at once, as v1 does (its failed-start count is not durable either).
     std::uint64_t retry_at_ms = 0;
-    // No part of this batch was taken. Retry the oldest alone, through all the same gates.
-    bool retry_single = false;
+    // No part was taken. Retry a smaller prefix through all the same gates.
+    enum class Split { None, Oldest, BeforeOwnerChange };
+    Split split = Split::None;
 };
 
 // A8 boundary: wakes a session driver and probes ambiguous in-flight turns after driver exit.

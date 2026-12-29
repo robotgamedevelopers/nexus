@@ -151,7 +151,9 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     if (req.message_ids.size() > 1 && (st.message() == drivers::DriverSessionManager::kPromptLineTooLarge ||
                                        st.message() == drivers::DriverSessionManager::kSplitBeforeQueue)) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-        out.retry_single = true;
+        out.split = st.message() == drivers::DriverSessionManager::kSplitBeforeQueue
+                        ? bus::WakeDeliveryOutcome::Split::BeforeOwnerChange
+                        : bus::WakeDeliveryOutcome::Split::Oldest;
         return out;
     }
     if (!running) {

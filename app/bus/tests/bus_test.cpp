@@ -34,8 +34,17 @@ public:
     std::string fail_detail = "mock driver launch failed";
     std::vector<WakeDeliveryRequest> delivered;
     MemoryStoreBackend* conflict_on_finish = nullptr;
+    bool defer_prompt = false;
+    int split_requests = 0;
 
     WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+        if (defer_prompt && req.includes_self_wake && req.peer_mail) {
+            ++split_requests;
+            WakeDeliveryOutcome out;
+            out.kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.split = WakeDeliveryOutcome::Split::BeforeOwnerChange;
+            return out;
+        }
         delivered.push_back(req);
         if (conflict_on_finish) conflict_on_finish->inject_conflict_once();
         if (next_kind == WakeDeliveryOutcome::Kind::FailedStart) {
@@ -404,7 +413,9 @@ void test_stop_separates_self_wakes_from_external_work() {
     clock.advance(60'000);
     check(bus.tick() == 1, "stop wake materialize the self occurrence");
 
+    sink.defer_prompt = true;
     const auto first = bus.dispatch_session(beta);
+    check(sink.split_requests == 1, "deferred sink refused the mixed batch before taking it");
     check(first.status.ok && first.delivered_messages == 2 && sink.delivered.size() == 1,
           "external wake may share the peer prompt, self wake waits");
     if (sink.delivered.empty()) return;

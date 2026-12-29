@@ -205,6 +205,8 @@ private:
     // One call only: a rejected merged take already consumed these notices.
     struct ReplayRetry {
         std::optional<std::uint64_t> order;  // ordinary mail has rank zero
+        WakeDeliveryOutcome::Split split = WakeDeliveryOutcome::Split::None;
+        bool new_mail = false;
         std::string summary;
         std::string friend_notes;
     };

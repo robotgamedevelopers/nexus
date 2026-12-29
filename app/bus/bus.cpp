@@ -2072,8 +2072,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     ReplayRetry fallback;
     auto report = dispatch_batch(session_id, scratch, replay_only, fallback);
     if (!fallback.order) return report;
-    // v1 Supervisor::batchBus: the driver rejected the combined line before
-    // taking it. Retry the oldest alone, with a fresh attempt and all gates.
+    // The driver rejected the combined line before taking it. Retry a prefix
+    // once, with a fresh attempt and all gates.
     auto retry = dispatch_batch(session_id, scratch, replay_only, fallback);
     retry.attempted_messages += report.attempted_messages;
     return retry;
@@ -2284,7 +2284,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             bool timer_in_batch = false;
             for (BusMessage* candidate : candidates) {
                 auto& m = *candidate;
-                if (retry.order && (!batch.empty() || m.replay_order != *retry.order)) break;
+                if (retry.order && m.replay_order != *retry.order) break;
                 // One durable priority per handoff. A lower rank must not ride a higher rank past the driver queue.
                 if (!batch.empty() && batch.front()->replay_order != m.replay_order) break;
                 if (fault_ != BusFault::DeliverWhileOff) {
@@ -2328,6 +2328,18 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 batch.insert(batch.end(), rest.begin(), rest.end());
             }
 
+            // Apply the limit after promotion, in the order the driver actually saw.
+            if (retry.order) {
+                std::size_t take = 1;
+                if (retry.split == WakeDeliveryOutcome::Split::BeforeOwnerChange) {
+                    while (take < batch.size() &&
+                           self_scheduled_wake(*batch[take]) == self_scheduled_wake(*batch.front())) ++take;
+                }
+                batch.resize(take);
+                if (overdue.size() > take) overdue.resize(take);
+                // An admission refusal did not spend the new arrival's one retry.
+                scratch.req.new_mail = retry.new_mail;
+            }
             attempt_id = st.next_attempt++;
             const std::uint64_t turn_no = ++st.session_turns[session_id];
             const bool woke_off = woke_from_off_.erase(session_id) > 0;
@@ -2477,8 +2489,12 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
         if (fault_ != BusFault::FinishForget) unrecorded_finishes_[session_id] = std::move(fin);
         return rep;
     }
-    if (fin.outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater && fin.outcome.retry_single &&
-        rep.attempted_messages > 1) retry.order = scratch.req.replay_order;
+    if (fin.outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater &&
+        fin.outcome.split != WakeDeliveryOutcome::Split::None && rep.attempted_messages > 1) {
+        retry.order = scratch.req.replay_order;
+        retry.split = fin.outcome.split;
+        retry.new_mail = scratch.req.new_mail;
+    }
     if (fin.outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
         rep.failure_detail = fin.outcome.detail;
         rep.status = Status::Refused("wake_failed", fin.outcome.detail.empty() ? "wake sink failed to start" : fin.outcome.detail,
