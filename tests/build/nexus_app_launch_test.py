@@ -139,10 +139,17 @@ def main():
             check(seen == f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{BARE}",
                   f"with a shell that hangs it has v1's three places ({time.monotonic() - began:.1f} s): {seen}")
         finally:
+            # Asked to quit, not killed: a killed one's server goes on for a moment, writing in what is removed below.
             for p in started:
                 if p.poll() is None:
+                    p.terminate()
+            for p in started:
+                try:
+                    p.wait(60)
+                except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait()
+            wait_for("every server to end", 60, lambda: not servers(state) and not servers(scratch / "other"))
 
     if failures:
         sys.exit(f"{len(failures)} failed")
