@@ -27,6 +27,14 @@ void wipe_prefix(std::string& s, std::size_t n) {
 
 void wipe_str(std::string& s) { wipe_prefix(s, s.size()); }
 
+struct WipeGuard {
+    explicit WipeGuard(std::string& s) : target(s) {}
+    ~WipeGuard() { wipe_str(target); }
+    WipeGuard(const WipeGuard&) = delete;
+    WipeGuard& operator=(const WipeGuard&) = delete;
+    std::string& target;
+};
+
 std::string url_encode(std::string_view s, bool upper) {
     const char* hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     std::string out;
@@ -152,6 +160,11 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
         return a.needle < b.needle;
     });
+    for (std::size_t r = 0; r < next->rules.size(); ++r) {
+        const std::string& needle = next->rules[r].needle;
+        if (needle.size() < 2) continue;
+        next->by_first[static_cast<unsigned char>(needle[0])].push_back(r);
+    }
     table_ = std::move(next);
 }
 
@@ -287,9 +300,8 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const auto tbl = redactor_.snapshot();
     auto blocks_swallow = [&](std::string_view rest) {
         if (rest.empty()) return false;
-        for (const auto& rule : tbl->rules) {
-            const std::string& needle = rule.needle;
-            if (needle.size() < 2 || needle[0] != rest[0]) continue;
+        for (const std::size_t r : tbl->by_first[static_cast<unsigned char>(rest[0])]) {
+            const std::string& needle = tbl->rules[r].needle;
             const std::size_t k = std::min(needle.size(), rest.size());
             if (rest.substr(0, k) != std::string_view(needle).substr(0, k)) continue;
             if (k == needle.size()) return true;
@@ -302,38 +314,82 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     // A partial needle stays swallowed until the next byte can decide. A whole needle, or a
     // non-token character, leaves the swallow. Anything still held is dropped in finish().
     std::string carried;
+    WipeGuard carried_wipe{carried};
     auto walk_swallow = [&](std::string raw) -> bool {
+        WipeGuard raw_wipe{raw};
         std::string kept;
-        for (std::size_t i = 0; i < raw.size(); ++i) {
-            const auto ch = static_cast<unsigned char>(raw[i]);
-            if (!is_token_char(ch)) {
-                carried.assign(kept);
-                carried.append(raw.data() + i, raw.size() - i);
-                wipe_str(swallow_hold_);
-                return false;
-            }
-            kept.push_back(raw[i]);
-            bool exact = false, longer = false;
-            for (const auto& rule : tbl->rules) {
-                const std::string& needle = rule.needle;
-                if (needle.size() < 2 || needle[0] != kept[0] || kept.size() > needle.size()) continue;
+        WipeGuard kept_wipe{kept};
+        auto classify = [&](bool& exact, bool& longer) {
+            exact = false;
+            longer = false;
+            if (kept.empty()) return;
+            for (const std::size_t r : tbl->by_first[static_cast<unsigned char>(kept[0])]) {
+                const std::string& needle = tbl->rules[r].needle;
+                if (kept.size() > needle.size()) continue;
                 if (std::string_view(needle).substr(0, kept.size()) != std::string_view(kept)) continue;
                 if (kept.size() == needle.size()) exact = true;
                 else longer = true;
             }
-            if (exact && !longer) {
-                carried.assign(kept);
-                carried.append(raw.data() + i + 1, raw.size() - (i + 1));
+        };
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            const auto ch = static_cast<unsigned char>(raw[i]);
+            if (!is_token_char(ch)) {
+                // A held prefix is emitted only when the bytes that follow still begin a needle.
+                // Bytes that do not are dropped from the front, one at a time, as on a token.
+                const std::string_view follows(raw.data() + i, raw.size() - i);
+                bool keep = false;
+                while (!keep) {
+                    if (!kept.empty() || !follows.empty()) {
+                        const unsigned char key = static_cast<unsigned char>(kept.empty() ? follows[0] : kept[0]);
+                        for (const std::size_t r : tbl->by_first[key]) {
+                            const std::string& needle = tbl->rules[r].needle;
+                            const std::size_t avail = kept.size() + follows.size();
+                            const std::size_t k = std::min(needle.size(), avail);
+                            bool matched = k > 0;
+                            for (std::size_t n = 0; matched && n < k; ++n) {
+                                const char c = n < kept.size() ? kept[n] : follows[n - kept.size()];
+                                if (c != needle[n]) matched = false;
+                            }
+                            if (matched) {
+                                keep = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (keep || kept.empty()) break;
+                    wipe_prefix(kept, 1);
+                }
+                if (keep) {
+                    carried.assign(kept);
+                    carried.append(follows.data(), follows.size());
+                } else {
+                    wipe_str(kept);
+                    carried.assign(follows.data(), follows.size());
+                }
                 wipe_str(swallow_hold_);
                 return false;
             }
-            if (!exact && !longer) wipe_str(kept);
+            kept.push_back(raw[i]);
+            // A failed continuation drops leading bytes until what remains starts a needle.
+            for (;;) {
+                bool exact = false, longer = false;
+                classify(exact, longer);
+                if (exact && !longer) {
+                    carried.assign(kept);
+                    carried.append(raw.data() + i + 1, raw.size() - (i + 1));
+                    wipe_str(swallow_hold_);
+                    return false;
+                }
+                if (exact || longer || kept.empty()) break;
+                wipe_prefix(kept, 1);
+            }
         }
         swallow_hold_ = std::move(kept);
         return true;
     };
     if (swallowing_secret_token_) {
         std::string raw;
+        WipeGuard raw_wipe{raw};
         raw.swap(swallow_hold_);
         raw.append(chunk.data(), chunk.size());
         if (walk_swallow(std::move(raw))) return {};
@@ -426,16 +482,18 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         if (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) {
             const std::string_view rest(buffer_.data() + emit_len, buffer_.size() - emit_len);
             bool whole = false;
-            for (const auto& rule : tbl->rules) {
-                const std::string& needle = rule.needle;
-                if (needle.size() < 2 || rest.size() < needle.size() || needle[0] != rest[0]) continue;
+            for (const std::size_t r : tbl->by_first[static_cast<unsigned char>(rest[0])]) {
+                const std::string& needle = tbl->rules[r].needle;
+                if (rest.size() < needle.size()) continue;
                 if (rest.substr(0, needle.size()) == needle) {
                     whole = true;
                     break;
                 }
             }
             if (!whole && blocks_swallow(rest)) {
+                cuts_.deliver_past(emit_len);
                 std::string suffix(rest);
+                WipeGuard suffix_wipe{suffix};
                 wipe_memory(buffer_.data() + emit_len, suffix.size());
                 buffer_.resize(emit_len);
                 if (!walk_swallow(std::move(suffix))) buffer_.append(carried);
