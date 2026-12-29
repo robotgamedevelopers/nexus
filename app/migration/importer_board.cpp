@@ -72,6 +72,8 @@ public:
                 bool exists = false;
                 const Status st = v1.read_file(file_rel(n.id, f.name), bytes, exists, V1Growth::Replaced, file_bounds(f));
                 if (!st.ok() && st.code != StatusCode::Refused) return st;
+                // A note taken off the board has no files: v1 removes them then (src/server/drivers.cpp), and its record names them still.
+                if (st.ok() && !exists && !n.taken_by.empty()) continue;
                 if (!st.ok() || !exists || bytes.size() != f.size) {
                     // v1 has not what its note names, and cannot save it for anybody either: no reason to leave v1's data behind.
                     left_.push_back("note " + n.id + "'s file " + f.name + (st.ok() && !exists ? " is missing in v1" : " is not the file v1 was given (" +

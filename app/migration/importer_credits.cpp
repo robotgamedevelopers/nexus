@@ -31,7 +31,7 @@ public:
         // Checksum: SHA-256 over "<account>\t<seconds>\n" for each, in the accounts' order. Count: the accounts.
         std::string summed;
         if (!out_.empty()) {
-            std::unique_ptr<store::Store> st;
+            std::shared_ptr<store::Store> st;
             if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
             const auto done = st->transact([&](store::Transaction& tx) {
                 for (const V1CreditEntry& e : out_) {

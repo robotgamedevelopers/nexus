@@ -189,6 +189,11 @@ public:
     // renew, a grant, a service) carries nothing when it is false, and says so in a notice.
     bool stopped() const noexcept { return stopped_; }
 
+    // v1's session store as the first kind that needed it read it (importer_v1_state.h read_v1_session_store): a large one is
+    // parsed once, and every kind has the same.
+    const std::shared_ptr<const V1StoreState>& session_store() const noexcept { return session_store_; }
+    void keep_session_store(std::shared_ptr<const V1StoreState> s) { session_store_ = std::move(s); }
+
     // The run's --mas-owner and --workspace-org (ImportOptions), empty when not given.
     const std::string& mas_owner() const noexcept { return mas_owner_; }
     const std::string& workspace_org() const noexcept { return workspace_org_; }
@@ -342,6 +347,7 @@ private:
     void saw(FileSeen seen);
     std::vector<DirSeen> dirs_seen_;
     std::string mas_owner_, workspace_org_, profile_;
+    std::shared_ptr<const V1StoreState> session_store_;
     bool sealed_ = false;
     bool stopped_ = false;
     std::string to_;
@@ -414,6 +420,10 @@ public:
     using Maker = std::function<Status(int dir, const std::string& name)>;
     [[nodiscard]] Status place(std::string_view rel, const Maker& make);
     [[nodiscard]] Status sync_all() const { return sync_ ? sync_() : Status::Ok(); }
+
+    // The A2 store under <to>/store, open once for every kind (importer_v1_state.h open_v2_store): null until one needs it.
+    const std::shared_ptr<store::Store>& store() const noexcept { return store_; }
+    void keep_store(std::shared_ptr<store::Store> s) { store_ = std::move(s); }
     void set_placer(std::function<Status(const std::string& path, const Maker& make)> placer, std::function<Status()> sync) {
         placer_ = std::move(placer);
         sync_ = std::move(sync);
@@ -428,6 +438,7 @@ private:
     std::set<std::string> made_;
     std::function<Status(const std::string& path, const Maker& make)> placer_;
     std::function<Status()> sync_;
+    std::shared_ptr<store::Store> store_;
 };
 
 // ---- One kind of data ----

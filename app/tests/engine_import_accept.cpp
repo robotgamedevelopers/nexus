@@ -676,6 +676,56 @@ int main(int argc, char** argv) {
         mig::testing::put_v1_store(v1, mig::testing::make_v1_live_shape(v1, v1 + "-homes", this_host()));
         return 0;
     }
+    if (mode == "fixture-busy") {
+        // The measure of one used for months: fixture-live with 200 conversations more, 24,000 messages, a board of 735 notes with
+        // 330 MB of files, and 1,000 cairns. For the time a switch takes, not for what it carries.
+        const std::string v1 = std::filesystem::absolute(argv[2]).string();
+        auto st = mig::testing::make_v1_live_shape(v1, v1 + "-homes", this_host());
+        const mig::V1Session like = st.sessions[9];
+        char id[64];
+        std::uint64_t n = 0;
+        for (std::uint64_t s = 14; s < 214; ++s) {
+            mig::V1Session& v = st.sessions[s];
+            v.id = s;
+            v.info = like.info;
+            v.info.closed = v.info.archived = s % 8 != 0;
+            v.info.archived_ms = v.info.closed ? mig::testing::kT0 : 0;
+            v.driver.next_turn = 2;
+            for (int i = 0; i < 220; ++i) {
+                v.transcript.push_back(mig::testing::fixture_entry(i % 3 == 0 ? 0 : i % 3 == 1 ? 1 : 2, std::string(600, 'a' + i % 26), mig::testing::kT0 + ++n));
+                if (i >= 120) continue;
+                std::snprintf(id, sizeof id, "nx-%d-%032llx", 1 + i % 5, static_cast<unsigned long long>(n));
+                mig::V1Entry e = mig::testing::fixture_entry(5, "nexus/ash\nSeeds\n\n" + std::string(900, 'b'), mig::testing::kT0 + n);
+                e.bus_prompt = mig::testing::fixture_bus_prompt("ash", id, "2026-09-21T13:40:00Z", "Seeds", std::string(900, 'b'));
+                v.transcript.push_back(e);
+                for (const char* head : {"nexus:held:", "nexus:mail:"}) st.raw_applied[head + std::to_string(s) + ":" + id] = 1;
+            }
+        }
+        st.next_session = 214;
+        mig::testing::put_v1_store(v1, st);
+        mig::V1NotesState notes = mig::testing::fixture_notes();
+        const mig::V1BoardNote shared = notes.board[0];
+        notes.board.clear();
+        for (std::uint64_t b = 1; b <= 735; ++b) {
+            mig::V1BoardNote note = shared;
+            note.id = "nb-" + notes.epoch + "-" + std::to_string(b);
+            note.taken_by = b % 4 == 0 ? "ash" : "";
+            note.taken_at_ms = b % 4 == 0 ? mig::testing::kT0 : 0;
+            note.files.clear();
+            for (int f = 0; f < 2; ++f) {
+                mig::V1NoteFile file;
+                file.name = "part-" + std::to_string(f);
+                file.size = 300000;
+                note.files.push_back(file);
+                if (b % 4 != 0) mig::testing::fixture_put(v1 + "/notes/files/" + note.id + "/" + file.name, std::string(300000, 'c' + f));
+            }
+            notes.board.push_back(note);
+        }
+        notes.next_id = 736;
+        mig::testing::fixture_put(v1 + "/notes/notes", mig::encode_v1_notes(notes));
+        for (int c = 0; c < 1000; ++c) mig::testing::fixture_put(v1 + "/cairn/alder/note-" + std::to_string(c) + ".md", std::string(4000, 'd'));
+        return 0;
+    }
     if (mode == "fixture-homes") {
         const std::string v1 = std::filesystem::absolute(argv[2]).string(), homes = v1 + "-homes";
         auto st = mig::testing::make_v1_with_homes(v1, homes, this_host());
@@ -711,6 +761,6 @@ int main(int argc, char** argv) {
         mig::testing::put_v1_store(v1, st);
         return 0;
     }
-    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|sizes|fixture|fixture-homes|fixture-live <directory>\n");
+    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|sizes|fixture|fixture-homes|fixture-live|fixture-busy <directory>\n");
     return 2;
 }

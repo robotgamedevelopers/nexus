@@ -329,6 +329,18 @@ def notice(d):
             b"not still running:%s]" % (nid or d.next, again, b"".join(b"\n- " + line for line in lines)))
 
 
+def heads(applied, kind):
+    """Every beginning, up to a colon, of the applied keys of `kind`: whether one begins so is looked up, not searched for each time."""
+    out = set()
+    for key in applied:
+        if key.startswith(kind):
+            at = key.find(b":", len(kind))
+            while at >= 0:
+                out.add(key[:at + 1])
+                at = key.find(b":", at + 1)
+    return out
+
+
 def kept(applied, head, parts):
     """(ai, id, the fields of the hex body, the counter) of each applied key of src/sync/ledger.h under `head`."""
     for key, count in applied.items():
@@ -690,6 +702,8 @@ def main():
     listed = {a["name"].encode(): a for a in (roster or {}).get("ais", (roster or {}).get("friends", []))}
     gone = {s.ai for s in sessions.values()} - set(listed) if roster is not None else set()
 
+    returned = heads(applied, b"nexus:mail-returned:")
+
     def waits(sid, s):
         """The prompts waiting for a session's driver at v1's next start: those of the turn cut there again, then the rest."""
         if s.ai in gone:  # its turn's go back to their senders
@@ -698,7 +712,7 @@ def main():
                                 if e[0] == 5 and message(e[2])}
         return [prompts[m] for m in dict.fromkeys(d.mail) if d.turn and m in prompts
                 and applied.get(b"nexus:mail:%d:%s" % (sid, m))
-                and not any(k.startswith(b"nexus:mail-returned:%s:%d:" % (m, sid)) for k in applied)
+                and b"nexus:mail-returned:%s:%d:" % (m, sid) not in returned
                 and not any(w.startswith(prompts[m] + b"\n\n(From nexus: ") for w in d.waiting)], d.waiting
 
     def kept_back(sid, s):
@@ -713,7 +727,7 @@ def main():
     copies, lines, stage = {}, [], {"delivered": 0, "returned": 0, "held": 0}
     for sid in sorted(sessions):
         s = sessions[sid]
-        start = shown(s.entries)
+        start, back = shown(s.entries), kept_back(sid, s)
         for n, (kind, _text, prompt, _at) in enumerate(s.entries):
             found = message(prompt) if kind == 5 and prompt else None
             if found is None:
@@ -721,7 +735,7 @@ def main():
             mid, native = found
             at = b"%d:%s" % (sid, mid)
             became = "delivered"
-            if any(k.startswith(b"nexus:mail-returned:%s:%d:" % (mid, sid)) for k in applied):
+            if b"nexus:mail-returned:%s:%d:" % (mid, sid) in returned:
                 became = "returned"
             elif native and applied.get(b"nexus:held:" + at) and not applied.get(b"nexus:mail:" + at):
                 left = applied.get(b"nexus:merge-moved:" + at, 0) % 2 or applied.get(b"nexus:merge-mail-back:" + at)
@@ -729,7 +743,7 @@ def main():
             elif (native and n >= start and s.ai in gone and not s.info.closed and s.driver.turn and mid in s.driver.mail
                   and applied.get(b"nexus:mail:" + at)):
                 became = "returned"
-            if became == "delivered" and any(w.startswith(prompt) for w in kept_back(sid, sessions[sid])):
+            if became == "delivered" and any(w.startswith(prompt) for w in back):
                 became = "held"
             copies.setdefault(mid if native else (mid, len(copies)), {}).setdefault(sid, (became, mid))
     for held in copies.values():
@@ -758,6 +772,8 @@ def main():
         lines.append(b"%s %d %s\n" % (nid, taken != b"", sha(text).encode()))
         for name, n in attached:
             data = read(os.path.join(os.fsencode(v1), b"notes", b"files", nid, name))
+            if data is None and taken:
+                continue  # v1 removes a taken note's files, and its record names them still
             if data is None or len(data) != n:
                 print("a note's file is missing or not its size: v2 has the note without it", file=sys.stderr)
                 continue

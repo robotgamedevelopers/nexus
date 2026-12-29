@@ -251,7 +251,7 @@ public:
         }
         bs_.server_guid = guid;
         const std::string stamped_meta = bus::encode_meta(bs_);
-        std::unique_ptr<store::Store> st;
+        std::shared_ptr<store::Store> st;
         if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
         // Kept as v2's own server keeps them, by its writer; a very long one in transactions of its own, which the import's
         // marker covers. The checksum is over each session whole, whatever records it is kept in.

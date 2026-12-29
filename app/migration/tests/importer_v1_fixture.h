@@ -175,6 +175,7 @@ inline V1NotesState fixture_notes() {
     taken.text = "Take the ladder back.";
     taken.taken_by = "alder";
     taken.taken_at_ms = kT0 + 500;
+    taken.files.push_back(seeds);  // v1 removed it when the note was taken, and names it still
     notes.board.push_back(taken);
     return notes;
 }

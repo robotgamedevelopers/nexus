@@ -89,7 +89,7 @@ std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
 
 // The v2 store under <to>/store, for every kind that writes records (row 5.3): made by the first kind that opens it,
 // and opened as it is by each after (the sink makes every directory new, so a second make of it would be refused).
-[[nodiscard]] Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out);
+[[nodiscard]] Status open_v2_store(ImportSink& v2, std::string_view kind, std::shared_ptr<store::Store>& out);
 
 // Why v1 does not read `rel`, a file or directory below its root that another login could have written (its ReadOwned and
 // ownerPath: this login's, with no write for its group or the others); empty when only this login can. A link is the reader's

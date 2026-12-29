@@ -330,6 +330,7 @@ void board_bad_file() {
     Status st = import(v1, t.path + "/v2a", rep);
     check(st.ok() && said().find("seeds.txt is not the file v1 was given") != std::string::npos,
           "a file not the size its note gives is named, and the rest comes: " + st.message + said());
+    check(said().find(kTakenNoteId) == std::string::npos, "a taken note's file, which v1 removes, is not said to be missing: " + said());
     fs::remove(file);
     st = import(v1, t.path + "/v2b", rep);
     check(st.ok() && said().find("seeds.txt is missing in v1: the note comes without it") != std::string::npos,

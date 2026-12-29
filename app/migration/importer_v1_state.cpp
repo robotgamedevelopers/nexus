@@ -34,6 +34,10 @@ Status refused(std::string_view kind, const std::string& what, const Status& st)
 }  // namespace
 
 Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& out) {
+    if (const auto had = v1.session_store()) {
+        out = *had;
+        return Status::Ok();
+    }
     out = V1StoreState{};
     std::string snap, log;
     bool has_snap = false, has_log = false;
@@ -53,6 +57,7 @@ Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& 
     if (const Status st = parse_v1_store_bytes(bytes_of(snap), has_snap, bytes_of(log), has_log, out); !st.ok()) {
         return refused(kind, "v1's session store", st);
     }
+    v1.keep_session_store(std::make_shared<const V1StoreState>(out));
     return Status::Ok();
 }
 
@@ -110,17 +115,22 @@ Status v2_server_of(const store::Store& st, std::string& out) {
     return Status::Ok();
 }
 
-Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out) {
-    out.reset();
+Status open_v2_store(ImportSink& v2, std::string_view kind, std::shared_ptr<store::Store>& out) {
+    out = v2.store();
+    if (out) return Status::Ok();
     std::vector<std::string> names;
     if (const auto ls = v2.fs().list(v2.root(), names); !ls.is_ok()) {
         return Status::IoError("import: " + std::string(kind) + ": " + v2.root() + " did not list: " + ls.message());
     }
     store::OpenOptions opts;
     opts.create_if_missing = std::find(names.begin(), names.end(), "store") == names.end();
-    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, out); !os.is_ok()) {
+    opts.auto_compact_bytes = 0;  // run_import ends with one snapshot; one for every few MiB would write the store anew each time
+    std::unique_ptr<store::Store> made;
+    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, made); !os.is_ok()) {
         return Status::IoError("import: " + std::string(kind) + ": the v2 store did not open: " + os.message());
     }
+    out = std::move(made);
+    v2.keep_store(out);
     return Status::Ok();
 }
 

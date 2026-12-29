@@ -1882,6 +1882,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     if (const Status st = from_store(sink.fs().list(to, wrote), "import: list " + to); !st.ok()) return st;
     report.store = std::find(wrote.begin(), wrote.end(), "store") != wrote.end();
     if (report.store) {
+        sink.keep_store(nullptr);  // closed, and its lock with it
         std::unique_ptr<store::Store> written;  // read back from the disk
         store::OpenOptions so;
         so.create_if_missing = false;
