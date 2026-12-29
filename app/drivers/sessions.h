@@ -297,7 +297,7 @@ struct SessionSnapshot {
     // (engine.cpp projection_stamp). An entry changed in place, its length the same, must move it.
     mutable std::uint64_t revision = 0;
     bool compacting = false;    // the harness compacts the AI's context now; in memory only, as in v1
-    // The account the person chose while a turn or a child agent ran: taken once neither does (session_account.cpp).
+    // The account the person chose while a turn ran: taken once none is open (session_account.cpp).
     struct NextAccount {
         std::string account;
         Harness harness = Harness::Mock;
@@ -1189,6 +1189,7 @@ private:
             bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
+            bool held_back = false;             // Grok, Antigravity: a turn of the harness's own kept the opener's from being told
         };
         Settings settings;
         // The question for the harness's models that is not answered yet (model_catalog.cpp), and the pages so far.

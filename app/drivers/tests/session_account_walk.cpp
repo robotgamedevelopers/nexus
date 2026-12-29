@@ -126,10 +126,10 @@ public:
         while (trace_.size() < steps) step();
     }
 
-    // A choice waited for a turn and for a child agent, lifted a limit, came through a restart, an AI was told to go on,
+    // A choice waited for a turn, ended an idle driver with its child agents, lifted a limit, came through a restart, an AI was told to go on,
     // and what was sent back to an account waited for the driver that had left it, and went when that had gone.
     bool fired() const {
-        return faulty_ ? fault_fired_ : waited_turn_ && waited_agent_ && lifted_ && restarted_ && went_on_ && compacted_ && held_ && let_go_;
+        return faulty_ ? fault_fired_ : waited_turn_ && ended_agents_ && lifted_ && restarted_ && went_on_ && compacted_ && held_ && let_go_;
     }
 
     void write(const std::string& path) const {
@@ -194,9 +194,10 @@ private:
             ok(mgr_->set_account(kSid, std::move(change), ++now_), "choose");
         }
         waited_turn_ = waited_turn_ || (open_before && snap().next_account);
-        waited_agent_ = waited_agent_ || (!open_before && snap().next_account);
+        if (!open_before && snap().next_account) fail("a choice waits with no turn open");
+        ended_agents_ = ended_agents_ || (!open_before && !out_before && !agents_.empty() && snap().child_count == 0);
         lifted_ = lifted_ || (out_before && !snap().credits.out());
-        if (snap().child_count == 0) agents_.clear();   // a limit ends the wait for them
+        if (snap().child_count == 0) agents_.clear();   // they end with the driver of the account that is left
         went_on_ = went_on_ || (!open_before && queued == 0 && snap().open_turn != 0);
         record("choose", to);
     }
@@ -212,10 +213,13 @@ private:
                 return record("send");
             case 2: case 3:
                 return choose();
-            case 4:
+            case 4: {
                 if (!open) return;
+                const bool chosen = s.next_account.has_value();
                 say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
+                if (chosen && snap().child_count == 0) agents_.clear();     // the choice is taken here
                 return record("done");
+            }
             case 5:
                 if (!open || below(3) != 0) return;
                 say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})");
@@ -317,7 +321,7 @@ private:
     std::size_t tasks_ = 0;
     std::vector<std::string> agents_;
     bool waited_turn_ = false;
-    bool waited_agent_ = false;
+    bool ended_agents_ = false; // with credits left
     bool lifted_ = false;
     bool restarted_ = false;
     bool went_on_ = false;
