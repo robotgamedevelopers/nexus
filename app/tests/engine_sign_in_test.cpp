@@ -810,8 +810,8 @@ void finished_during_the_stop(const std::string& root) {
     require(over.server->claude_renewals_left_ms() == 0, "nothing left to save");
 }
 
-// A tab on the account, closed since, that kept a home of its own: the login does not go there, but to the home a start of the
-// AI on that account reads. An open tab's own home is where it goes.
+// A tab on the account, open or closed since, that kept a home of its own: the login does not go there, but to the home a
+// start of the AI on that account reads.
 void a_closed_tabs_home_gets_no_login(const std::string& root) {
     for (const bool closed : {true, false}) {
         Rig r("engine-sign-in-whose", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root, {}, false, true);
