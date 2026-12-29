@@ -646,7 +646,8 @@ def homes(v1, sessions):
     brought, files, size, lines = 0, 0, 0, []
     for name in sorted(ais) if free else []:
         root = os.path.join(v1, "ais", name, "memory")
-        rels = [r for r in tree(root) if os.stat(os.path.join(root, r)).st_nlink == 1] if ais[name].get("memory", roster.get("memory", True)) is True else []
+        # One shut to this login stays in v1, and the import names it.
+        rels = [r for r in tree(root) if os.stat(os.path.join(root, r)).st_nlink == 1 and os.access(os.path.join(root, r), os.R_OK)] if ais[name].get("memory", roster.get("memory", True)) is True else []
         brought += bool(rels)
         for rel in rels:
             data = read(os.path.join(root, rel))
