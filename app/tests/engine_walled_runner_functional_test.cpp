@@ -6,7 +6,7 @@
 //  5. Mid-run `cancel_job(job_id)` with a live walled child + grandchild: group killed (`ESRCH`) + 1 cancelled reply.
 //  6. Mid-run `on_async_connection_closed(conn_id)` with a live walled child + grandchild: group killed (`ESRCH`),
 //     `0` replies delivered, and `has_active_async_work()` drains cleanly to `false`.
-#include "app/drivers/wall_spec.h"
+#include "app/drivers/startup_text.h"
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/engine/walled_runner.h"
