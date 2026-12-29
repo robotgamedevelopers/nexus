@@ -68,11 +68,13 @@ std::string canonical_vault_secret_name(std::string_view account, std::string_vi
 // vendor login seed across the configured roster (`primary_accounts[j]` is each AI's primary account:
 // `preferred` when non-empty, else `accounts.front()`). Returns the AI with `primary_accounts[j] == account`
 // whose name matches `account` case-insensitively if any, else the first matching AI in roster order,
-// or "" when no AI has `account` as its primary account (no winner = no seed).
+// else, given each AI's linked accounts, the first AI in roster order that lists it: every account's login goes to one
+// AI, and to one home (drivers/rooms.h harness_home). "" when there is none (no winner = no seed).
 [[nodiscard]] std::string designated_login_seed_recipient(
     std::string_view account,
     const std::vector<std::string>& ai_names,
-    const std::vector<std::string>& primary_accounts);
+    const std::vector<std::string>& primary_accounts,
+    const std::vector<std::vector<std::string>>& linked_accounts = {});
 
 [[nodiscard]] Status parse_v1_accounts_json(std::string_view text, V1Registry& reg);
 [[nodiscard]] Status parse_v1_ais_json(std::string_view text, V1Registry& reg);
