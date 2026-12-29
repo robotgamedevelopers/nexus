@@ -4289,6 +4289,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         return ps;
     }
     rt.recovery.work = false;  // a recovery still owed tells the AI nothing to go on (v1 blankSlate)
+    rt.go_on_owed = false;  // cancel the sign-in retry only once the stop survives rollback
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
     rt.take = {};
     rt.discard_steers_for_turn = rt.snap.open_turn;
@@ -5124,14 +5125,17 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
+        // The account still needs attention after a stop, but a sibling lifting
+        // that stop must not make the failed turn eligible to continue.
+        const auto resume_turn = stopped_turn ? 0 : failed_turn;
         bool renewing = false;  // the turn is cut and goes on by itself: no failure the person is shown
         if (er->code == proto::ErrorCode::NoCredential) {
-            renewing = hold_for_renewal(rt, failed_turn, now_ms) || ask_login_reach(rt, *er, failed_turn, now_ms);
-            if (!renewing) hold_for_sign_in(rt, failed_turn, now_ms);
+            renewing = hold_for_renewal(rt, resume_turn, now_ms) || ask_login_reach(rt, *er, resume_turn, now_ms);
+            if (!renewing) hold_for_sign_in(rt, resume_turn, now_ms);
         } else if (er->code == proto::ErrorCode::Unreachable) {
             // A harness that answered its session's request so has no session: the next turn starts a fresh one.
             if (er->ambiguous) rt.refused_login = rt.proc != nullptr;
-            (void)login_cut(rt, failed_turn, now_ms, true);
+            (void)login_cut(rt, resume_turn, now_ms, true);
         } else if (er->code == proto::ErrorCode::UsageLimit && !stopped_turn) {
             if (failed_turn != 0) {
                 rt.snap.last_turn_errored = true;
