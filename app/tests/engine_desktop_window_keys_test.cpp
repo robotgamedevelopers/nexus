@@ -13,6 +13,7 @@
 // every key away. Real ServerSync, WindowSync and WindowShell; no driver runs and nothing waits on time.
 #include "desktop_test_harness.h"
 
+#include "app/engine/secret_service.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_painter.h"
 
@@ -287,6 +288,236 @@ void test_live_keys(const char* repo_root) {
     require(has(painter->theme, "Courier") && !has(desktop.window().window_layer(), "241"), "the rest of the layer loads");
 }
 
+double held_seconds = 100;      // the time of the frames and the input in test_typed_early
+
+// What is typed for a prompt that is only coming (UnifiedWindowEngine::take_early): the words are in that tab's draft at
+// once, Enter is not pressed for him, and nothing is kept anywhere else. Each case is judged by itself.
+int test_typed_early(const char* repo_root) {
+    constexpr std::uint32_t kBackspace = 8, kEnter = 13;
+    Scratch state("nexus-typed-early");
+    write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},)"
+        R"({"name":"beta","accounts":["fixture"]}]})");
+    PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.repo_root = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b9a1";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.composer_checkpoint_path = (state.path / "composers.bin").string();
+    config.roster_selection_path = (state.path / "selection.bin").string();
+    config.frame_time_override = [](std::uint64_t) {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(held_seconds)));
+    };
+    engine::UnifiedServerEngine server(config);
+    const auto opening = server.open();
+    if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
+    const auto type = [](engine::UnifiedWindowEngine& window, std::string_view text) {
+        ci::Input input;
+        input.kind = ci::InputKind::text;
+        input.text = std::string(text);
+        window.route_input(input);
+    };
+    const auto key = [](engine::UnifiedWindowEngine& window, std::uint32_t sym) {
+        ci::Input input;
+        input.kind = ci::InputKind::key_down;
+        input.key_sym = sym;
+        window.route_input(input);
+        input.kind = ci::InputKind::key_up;
+        window.route_input(input);
+    };
+    std::ofstream(state.path / "notes.txt", std::ios::binary) << "the notes";
+    ci::Input pasted_file;
+    pasted_file.kind = ci::InputKind::paste;
+    pasted_file.files = {(state.path / "notes.txt").string()};
+    pasted_file.text = pasted_file.files[0];
+    int failed = 0;
+    const auto check = [&failed](bool ok, const std::string& what) {
+        if (ok) return;
+        ++failed;
+        std::cerr << "FAIL typed early: " << what << "\n";
+    };
+    std::uint64_t beta_session = 0;
+    std::vector<std::uint8_t> handover;
+    {
+        Desktop desktop(server, config);
+        auto& shell = desktop.shell();
+        auto& window = desktop.window();
+        const auto alpha = desktop.tab("alpha"), beta = desktop.tab("beta");
+        beta_session = beta.session_id;
+        const auto draft = [&](const window::TabState& t) { return shell.draft_for_session(t.session_id).text; };
+        const auto choose = [&](const window::TabState& t) {
+            require(shell.select_tab(t.tab_id, 0).is_ok(), "choose a tab");
+            require(shell.focused_composer_session() == 0, "its composer is not there yet");
+        };
+        const auto wipe = [&](const window::TabState& t) { shell.draft_for_session(t.session_id) = {}; };
+
+        // Its own tab's, whichever is chosen after it, and back again.
+        desktop.select(alpha);
+        choose(beta);
+        type(window, "wordz");
+        key(window, kBackspace);
+        type(window, "s");
+        choose(alpha);
+        key(window, 'o');       // a key that writes comes before its text, as the system sends them
+        type(window, "others");
+        desktop.render_once();
+        check(draft(beta) == "words" && draft(alpha) == "others",
+              "each tab has what was typed for it: '" + draft(beta) + "' and '" + draft(alpha) + "'");
+        wipe(alpha);
+        wipe(beta);
+
+        // Enter too early sends nothing, least of all words from before that he has not seen; pressed again it does.
+        choose(beta);
+        shell.draft_for_session(beta.session_id).text = "delete the old branch ";
+        shell.draft_for_session(beta.session_id).caret = shell.draft_for_session(beta.session_id).selection_anchor = 22;
+        type(window, "ok");
+        key(window, kEnter);
+        desktop.pump();
+        check(draft(beta) == "delete the old branch ok", "an early Enter does not send an old draft: '" + draft(beta) + "'");
+        key(window, kEnter);
+        check(draft(beta).empty(), "once the composer is there Enter is Enter: '" + draft(beta) + "'");
+        desktop.pump();
+        wipe(beta);
+
+        // A secret card comes with the first frame, or is open and not drawn yet: the words are the tab's, not the secret's.
+        const auto& card = shell.secret_dialog();
+        choose(alpha);
+        choose(beta);
+        type(window, "fix the tests");
+        key(window, kEnter);
+        type(window, "and the docs");
+        require(shell.open_secret_prompt(beta.tab_id, "beta", "fixture", "EXAMPLE_KEY").is_ok(), "an AI asks for a secret");
+        type(window, " too");
+        key(window, kEnter);
+        check(card.is_open() && card.card().pill.secret_bytes.empty(), "a card nobody has seen has nothing of what is typed");
+        desktop.render_once();
+        check(card.is_open() && card.card().pill.secret_bytes.empty(), "nor when it is drawn");
+        check(draft(beta) == "fix the tests\nand the docs too", "it is the tab's draft: '" + draft(beta) + "'");
+        type(window, "x");
+        check(card.card().pill.secret_bytes.size() == 1, "typed at the drawn card it is the card's");
+        (void)shell.cancel_secret_dialog();
+        desktop.pump();
+        wipe(beta);
+        // The same in a tab whose composer is there.
+        desktop.select(beta);
+        require(shell.open_secret_prompt(beta.tab_id, "beta", "fixture", "EXAMPLE_KEY").is_ok(), "another ask");
+        type(window, "still mine");
+        check(card.card().pill.secret_bytes.empty() && draft(beta) == "still mine", "typed as a card opens: '" + draft(beta) + "'");
+        // Another card in its place, with no frame between: this one he has not seen.
+        (void)shell.cancel_secret_dialog();
+        wipe(beta);
+        require(shell.open_secret_prompt(beta.tab_id, "beta", "fixture", "SECOND_KEY").is_ok(), "a second ask");
+        desktop.render_once();
+        (void)shell.cancel_secret_dialog();
+        require(shell.open_secret_prompt(beta.tab_id, "beta", "fixture", "THIRD_KEY").is_ok(), "and a third");
+        type(window, "for the prompt");
+        check(card.card().pill.secret_bytes.empty() && draft(beta) == "for the prompt", "a second card is as unseen as the first");
+        // A window is not replaced while a card is up: core would hold the rest of the secret for the next window's prompt.
+        check(window.card_takes_keys(), "the window says that a card has the keys, and is not replaced");
+        (void)shell.cancel_secret_dialog();
+        check(!window.card_takes_keys(), "it does no more once the card is gone");
+        // And core is told before it asks the server, which ends with its answer.
+        (void)window.take_update_hold();
+        require(shell.open_secret_prompt(beta.tab_id, "beta", "fixture", "FOURTH_KEY").is_ok(), "a fourth");
+        const auto holds = window.take_update_hold();
+        check(holds && holds->name == ci::kWindowHoldsChannel && holds->payload == std::vector<std::uint8_t>{1}, "an update waits for the card");
+        (void)shell.cancel_secret_dialog();
+        const auto over = window.take_update_hold();
+        check(over && over->payload == std::vector<std::uint8_t>{0}, "and no longer");
+        desktop.pump();
+        wipe(beta);
+
+        // The card goes by itself while he types: the rest of the secret is no draft. A moment later he types as ever.
+        require(server.secrets() != nullptr && server.secrets()->ask_vault(beta.session_id, "EXAMPLE_KEY",
+                    [](const signin::SecretReply&) {}, false).empty(), "an AI asks, through the server");
+        desktop.pump();
+        require(card.is_open(), "its card is up");
+        type(window, "MADE_UP_");
+        clock.advance(11 * 60 * 1000);
+        (void)server.tick_bus();
+        desktop.pump();
+        require(!card.is_open(), "the ask has ended");
+        type(window, "SECRET_VALUE");
+        check(draft(beta).empty(), "the rest of the secret is in no draft: '" + draft(beta) + "'");
+        wipe(beta);
+        held_seconds += 1.5;
+        type(window, "words");
+        check(draft(beta) == "words", "and then he types as ever: '" + draft(beta) + "'");
+
+        // A file pasted for a prompt that is only coming is above that prompt when it comes, whichever tab is chosen since; its
+        // path is not typed.
+        wipe(beta);
+        wipe(alpha);
+        desktop.select(alpha);
+        choose(beta);
+        window.route_input(pasted_file);
+        choose(alpha);
+        window.finish_prompt_files({});
+        desktop.render_once();
+        const auto files = [&](const window::TabState& t) { return shell.draft_for_session(t.session_id).quoted_images; };
+        check(files(beta).size() == 1 && files(beta)[0].path == "notes.txt" && window::ready_image(files(beta)[0]) &&
+                  draft(beta).empty() && files(alpha).empty() && draft(alpha).empty(), "a file pasted early is its tab's");
+
+        // Replaced: the next window has the words.
+        wipe(beta);
+        desktop.select(alpha);
+        choose(beta);
+        type(window, "carried over");
+        require(window.save_handover(handover).ok(), "hand over");
+        check(draft(beta) == "carried over", "the words are in the draft that is handed over");
+        wipe(beta);
+        require(window.flush_composer_checkpoint_for_test().ok(), "kept");
+    }
+    // A window that knows no tab yet (another's words are to come), and a card over it: a secret typed there is in no draft
+    // and in no file.
+    {
+        sync::MemoryChannelPair link;
+        engine::UnifiedWindowEngine window(config);
+        require(window.open(&link.window_side(), true).ok(), "a window that waits for another's words");
+        const std::string secret = "MADE_UP_SECRET_VALUE";
+        type(window, "before");
+        require(window.shell().open_ai_vault_prompt(0, "beta", "fixture", "EXAMPLE_KEY", "ask-1", "a made-up reason").is_ok(), "a card over all of it");
+        for (const char c : secret) type(window, std::string_view(&c, 1));
+        // They come, and now it knows a tab whose draft could have it.
+        require(window.restore_handover(handover).ok(), "the other's words come");
+        type(window, "!");
+        (void)window.shell().cancel_secret_dialog();
+        std::vector<std::uint8_t> out;
+        require(window.save_handover(out).ok(), "hand over");
+        check(std::string(out.begin(), out.end()).find(secret) == std::string::npos, "no secret in what is handed over");
+        check(window.shell().draft_for_session(beta_session).text.find(secret) == std::string::npos, "no secret in a draft");
+        require(window.flush_composer_checkpoint_for_test().ok(), "on the disk");
+    }
+    {
+        std::ifstream file(config.composer_checkpoint_path, std::ios::binary);
+        const std::string kept((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        check(kept.find("MADE_UP_SECRET_VALUE") == std::string::npos, "no secret in the composers' file");
+        std::filesystem::remove(config.composer_checkpoint_path);
+    }
+    // Two windows, one after the other, that end before their first frame: what was typed in each is there after both.
+    for (const char* text : {"one ", "two"}) {
+        sync::MemoryChannelPair link;
+        engine::UnifiedWindowEngine window(config);
+        require(window.open(&link.window_side(), false).ok(), "a window that has only just come");
+        type(window, text);
+        // No tab is there yet: a file goes where the words go.
+        window.route_input(pasted_file);
+        window.finish_prompt_files({});
+        const auto& attached = window.shell().draft_for_session(beta_session).quoted_images;
+        check(attached.size() == 1 && window::ready_image(attached[0]), "a file pasted in a window that has only just come");
+        require(window.flush_composer_checkpoint_for_test().ok(), "on the disk");
+    }
+    Desktop desktop(server, config);
+    const auto& both = desktop.shell().draft_for_session(beta_session).text;
+    check(both == "one two", "typed in two windows that were lost: '" + both + "'");
+    return failed;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -296,6 +527,7 @@ int main(int argc, char** argv) {
     }
     try {
         test_live_keys(argv[1]);
+        if (test_typed_early(argv[1]) != 0) return 1;
     } catch (const std::exception& e) {
         std::cerr << "FAIL engine_desktop_window_keys: " << e.what() << "\n";
         return 1;
