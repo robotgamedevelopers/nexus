@@ -17,6 +17,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -88,6 +89,57 @@ bool any_file_holds(const std::filesystem::path& root, const std::string& text) 
         if (bytes.find(text) != std::string::npos) return true;
     }
     return false;
+}
+
+// In v1.0.80 the desktop owns its shell (src/main.cpp:24-26,227), so updating the server leaves
+// a foreground program alone. Quitting the desktop is a separate case and starts a fresh shell.
+// Probe the running program after a window handover, then after the server asks to hand over.
+// Its answers include its own PID. Neither PTY echo nor a restored picture can supply them.
+void test_upgrade_with_program(const engine::EngineConfig& config, const std::filesystem::path& home) {
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "open before the terminal upgrade");
+    std::vector<std::uint8_t> window_state, server_state;
+    terminals::TerminalId id = 0;
+    int pid = 0;
+    {
+        Desktop desktop(server, config);
+        auto& link = *desktop.window().window_terminals();
+        link.create("tab-3", home.string(), 100, 30);
+        require(wait(server, desktop, [&] { return opened_by(desktop, "tab-3") != nullptr; }), "upgrade terminal opens");
+        id = opened_by(desktop, "tab-3")->id;
+        link.input(id, "/bin/sh -c 'echo $$ > job.pid; echo armed-$((6*7)); "
+                       "while read word; do echo answered-$word-$$-ok; done'\r");
+        require(shows(server, desktop, "tab-3", "armed-42"), "foreground job is waiting for input");
+        std::ifstream(home / "job.pid") >> pid;
+        require(pid > 0, "record the waiting program's PID");
+        require(desktop.window().save_handover(window_state).ok(), "hand over the window with a program waiting");
+    }
+    const auto probe = [&](engine::UnifiedServerEngine& owner, Desktop& desktop, const std::string& word) {
+        auto& link = *desktop.window().window_terminals();
+        require(wait(owner, desktop, [&] { return link.current(); }), "terminal list after handover");
+        const auto terminal = opened_by(desktop, "tab-3");
+        require(terminal && terminal->id == id, "update lost the terminal with a running foreground job");
+        link.input(id, word + "\r");
+        require(shows(owner, desktop, "tab-3", "answered-" + word + "-" + std::to_string(pid) + "-ok"),
+                "the original foreground job still answers new input");
+    };
+    {
+        Desktop desktop(server, config, &window_state);
+        probe(server, desktop, "window");
+        const auto drain = server.drain_for_upgrade(server_state);
+        if (!drain.ok()) {
+            require(drain.code == core::platform::Code::busy && drain.what.find("terminal") != std::string::npos,
+                    "only a live terminal should defer this otherwise idle update");
+            probe(server, desktop, "deferred");
+            return;
+        }
+    }
+    // The server's nexus.runtime.drain handler closes the old engine before passing on the payload.
+    server.close();
+    engine::UnifiedServerEngine next(config);
+    require(next.open(true).ok() && next.restore_handover(server_state).ok(), "open the replacement server");
+    Desktop desktop(next, config);
+    probe(next, desktop, "updated");
 }
 
 void test_terminals(const char* repo_root) {
@@ -180,6 +232,7 @@ void test_terminals(const char* repo_root) {
                 "and gets no shell");
         require(server.terminals_ready_fd() == -1, "no shell started");
     }
+    test_upgrade_with_program(config, home.path);
 }
 
 }  // namespace
