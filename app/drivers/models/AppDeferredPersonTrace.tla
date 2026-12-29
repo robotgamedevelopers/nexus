@@ -1,6 +1,6 @@
 ----------------------- MODULE AppDeferredPersonTrace -----------------------
 EXTENDS Naturals, Sequences, AppDeferredPersonTraceData
-VARIABLES phase, disk, shown, owner, i
+VARIABLES phase, disk, shown, owner, down, i
 M == INSTANCE AppDeferredPerson WITH Fault <- "none"
 
 \* A ready driver starts directly at the model's intent boundary. The other
@@ -20,7 +20,7 @@ Init ==
        ELSE M!Init
 
 Next ==
-    IF i = Len(Path) THEN UNCHANGED <<i, phase, disk, shown, owner>>
+    IF i = Len(Path) THEN UNCHANGED <<i, phase, disk, shown, owner, down>>
     ELSE /\ i' = i + 1
          /\ CASE Path[i+1] = "intent" -> M!Intent
               [] Path[i+1] = "write" -> M!Write /\ phase' = "sent"
