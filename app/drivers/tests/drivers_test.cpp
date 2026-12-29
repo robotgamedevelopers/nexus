@@ -8985,7 +8985,15 @@ void test_handover_refreshes_previous_wall_version() {
         cfg.account_home = (home.path / "account").string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
-        CHECK(mgr->start_driver(cfg.session_id).is_ok());
+        // A process still waiting for its ACP session cannot be handed over.
+        const auto start_ready = [&] {
+            if (harness == Harness::Antigravity) {
+                open_vendor_session(*mgr, host, cfg.session_id, "refresh-acp");
+            } else {
+                CHECK(mgr->start_driver(cfg.session_id).is_ok());
+            }
+        };
+        start_ready();
         std::map<std::string, HandoverProcessState> held;
         auto& state = held[cfg.session_id];
         CHECK(mgr->detach_session_for_handover(cfg.session_id, state).is_ok());
@@ -8999,7 +9007,7 @@ void test_handover_refreshes_previous_wall_version() {
         state.launch_key.resize(offset);
         CHECK(open_swap_test_mgr(*store, host, "g", home.path.string(), held, mgr, {}, 0, authority).is_ok());
         CHECK(mgr->driver_pid(cfg.session_id) == -1);
-        CHECK(mgr->start_driver(cfg.session_id).is_ok());
+        start_ready();
         CHECK(mgr->driver_pid(cfg.session_id) != state.pid);
         CHECK(host.spawned_specs().size() == 2);
         for (const auto& spec : host.spawned_specs()) {
