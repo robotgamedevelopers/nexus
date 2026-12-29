@@ -1166,6 +1166,28 @@ void rpc_refusal_is_believed_once_the_provider_answers() {
     }
 }
 
+// The person chose another account while the turn that was refused still ran: what the network says of the old login is
+// nothing to the new one, and neither is the go on the refusal owed.
+void a_late_answer_is_not_the_new_accounts() {
+    for (Harness h : kRpcLogins) {
+        Rig r;
+        Reach net;
+        net.on(r);
+        rpc_turn(r, h, open_answered_by(h, error_body(-32000, "Authentication required"), true));
+        CHECK(net.asked.size() == 1);
+        const auto was = r.s("v1").config;
+        DriverSessionManager::AccountChange change;
+        change.next = {"acct-b", h, was.binary, was.account_home, {}, {}, was.limited, was.api_billed};
+        CHECK(r.mgr->set_account("v1", std::move(change), 1400).is_ok());
+        CHECK(r.s("v1").config.account == "acct-b");
+        CHECK(r.mgr->login_reach_state("v1") == "ok");
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "", 1500).is_ok());
+        CHECK(!r.s("v1").sign_in_held && !r.mgr->account_signed_out("acct-b") && !r.mgr->account_signed_out("acct-a"));
+        for (std::uint64_t now = 2000; now < 60'000; now += 5000) (void)r.mgr->poll_session("v1", 0, now);
+        CHECK(r.host.wrote("The session was interrupted") == 0);
+    }
+}
+
 // Supervisor::owe and recover (supervisor.cpp:2654-2702): the login is kept, nobody is signed out, another AI's message
 // waits, and once the provider answers the cut turn goes on with nobody typing.
 void rpc_refusal_the_network_explains_is_tried_again() {
@@ -2072,6 +2094,7 @@ const Case kCases[] = {
     {"child_agents_of_a_refused_driver_are_told_of", child_agents_of_a_refused_driver_are_told_of},
     {"a_stop_while_codex_reads_its_account", a_stop_while_codex_reads_its_account},
     {"a_restart_while_codex_reads_its_account", a_restart_while_codex_reads_its_account},
+    {"a_late_answer_is_not_the_new_accounts", a_late_answer_is_not_the_new_accounts},
 };
 
 } // namespace

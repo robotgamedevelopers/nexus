@@ -1055,6 +1055,71 @@ void a_rejected_deferred_peer_frame_keeps_its_attempt() {
     std::printf("  PASS a_rejected_deferred_peer_frame_keeps_its_attempt\n");
 }
 
+// A session closed while its opener still waits for Claude's own turn: another AI's message goes to the session that stays,
+// under the attempt the bus knows it by, and the person's is said first in "Not sent". The closed one keeps neither, and
+// sends nothing when it is loaded again.
+void a_closed_session_keeps_no_deferred_prompt() {
+    for (const bool person : {false, true}) {
+        Rig r(Harness::Claude);
+        SessionConfig other = r.snap().config;
+        other.session_id = "t";
+        CHECK(r.mgr->create_or_update_session(other).is_ok());
+        CHECK(r.mgr->blank_slate("t").is_ok());
+        claude_with_a_held_own_turn(r);
+        constexpr BusGive give{17, 42};
+        constexpr std::uint64_t now = 4000 * 1000ULL;
+        std::uint64_t turn = 0;
+        if (person) {
+            CHECK(r.mgr->submit_prompt("s", "BEHIND-IT", &turn, false, now).is_ok());
+            CHECK(r.mgr->submit_prompt("s", "AND-AFTER", nullptr, false, now + 1).is_ok());
+        } else {
+            bool woke = false;
+            CHECK(r.mgr->check_session_credit_reset("s", now, woke).is_ok());
+            CHECK(r.mgr->submit_bus_prompt("s", "BEHIND-IT", give, &turn).is_ok());
+        }
+        CHECK(turn != 0 && r.count("BEHIND-IT") == 0);
+        CHECK(r.mgr->set_aside_session("s", "Not sent:", "t").is_ok());
+        CHECK(r.snap().queue.empty() && !r.snap().deferred_person_prompt && !r.snap().deferred_bus_prompt && r.count("BEHIND-IT") == 0);
+        const auto& heir = *r.mgr->session("t");
+        CHECK(heir.queue.size() == (person ? 0u : 1u));
+        if (!person) {
+            CHECK(heir.queue.front().give == give.attempt && r.mgr->has_queued_bus_attempt(give.attempt));
+        } else {
+            const std::string& said = r.snap().transcript.back().text;
+            CHECK(said.find("BEHIND-IT") != std::string::npos && said.find("BEHIND-IT") < said.find("AND-AFTER"));
+        }
+        // As the store has it, too: both at once, or neither.
+        r.mgr.reset();
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(r.snap().queue.empty() && !r.snap().deferred_person_prompt && !r.snap().deferred_bus_prompt);
+        CHECK(r.mgr->session("t")->queue.size() == (person ? 0u : 1u));
+        if (!person) CHECK(r.mgr->session("t")->queue.front().give == give.attempt);
+    }
+    std::printf("  PASS a_closed_session_keeps_no_deferred_prompt\n");
+}
+
+// A /goal that opened the turn and waits for Claude's own turn is a command still: over a restart of the server, and for an
+// empty Enter, which joins no prompt to it.
+void a_deferred_goal_goes_again_as_a_command() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    CHECK(r.mgr->set_goal("s", "win", 300'000, 1500).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.count("/goal win") == 0);
+    CHECK(r.mgr->submit_prompt("s", "and-then", nullptr, false, 1510).is_ok());
+    CHECK(r.mgr->take_queue("s", "\n\n", 1520).is_ok());
+    CHECK(r.count("/goal win") == 0 && r.count("and-then") == 0);
+    r.mgr.reset();
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
+    for (std::uint64_t now = 4000 * 1000ULL, i = 0; i < 12 && r.count("and-then") == 0; ++i, now += 6000) {
+        CHECK(r.mgr->poll_session("s", 0, now).is_ok());
+        if (r.snap().open_turn != 0) r.out(kResult, now + 1);
+    }
+    CHECK(r.count(R"("content":"/goal win")") == 1);
+    CHECK(r.count("and-then") == 1);
+    std::printf("  PASS a_deferred_goal_goes_again_as_a_command\n");
+}
+
 // The same empty Enter with another AI's message as the unwritten prompt: the bus counts it as given, so it is sent.
 void an_empty_enter_keeps_another_ais_unsent_prompt() {
     Rig r(Harness::Claude);
@@ -1303,6 +1368,8 @@ int main() {
     a_turn_that_carried_nothing_settles_no_summary();
     an_unwritten_prompt_settles_no_summary();
     a_closed_session_keeps_no_unsent_mail();
+    a_closed_session_keeps_no_deferred_prompt();
+    a_deferred_goal_goes_again_as_a_command();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();
     a_setting_waits_for_claudes_background_handover();
