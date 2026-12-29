@@ -1258,14 +1258,22 @@ class Run:
             subprocess.run(self.way("open-app", ["/usr/bin/open"]) + [self.s.get("installed") or self.installed])
 
     def start(self, cmd):
+        log = None
         if not cmd and self.app:
-            cmd = shlex.join(self.way("open-app", ["/usr/bin/open"]) + [self.installed])
+            opener, log = self.way("open-app", ["/usr/bin/open"]), self.path("v2.log")
+            os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))  # launchd would make it readable to all
+            plain = shlex.join(opener + [self.installed])
+            cmd = shlex.join(opener + ["--stdout", log, "--stderr", log, self.installed])
         if not cmd:
             say("  not started: no --start-v2")
             return
         self.s["v2_ran"] = True
         self.save()  # before the command: if this run is cut, nothing takes v2's state from under it
         r = self.command(cmd)
+        if log and r.returncode and not self.v2_processes():  # launchd may not write there (another drive): v2 starts all the same
+            say("  not opened with its log at %s (exit %d): opened without one" % (log, r.returncode))
+            cmd, log = plain, None
+            r = self.command(cmd)
         for _ in range(100):  # `open` says nothing of whether the app runs
             if r.returncode == 0 and self.v2_processes():
                 break
@@ -1275,7 +1283,10 @@ class Run:
         if not self.v2_processes():
             self.s.pop("v2_ran")
             self.save()
-            raise Stop("v2 does not run on %s after --start-v2 (it exited %d): look at its log, then run this again" % (self.to, r.returncode))
+            raise Stop("v2 does not run on %s after --start-v2 (it exited %d): %s, then run this again" % (
+                self.to, r.returncode, "look at " + log if log else "it has no log, look at what the screen says"))
+        if log:
+            say("  what v2 says goes to " + log)
         say("  every AI is held: look at v2")
 
     def serve(self, seconds):
