@@ -153,7 +153,7 @@ private:
             ok(mgr_->submit_prompt(kSid, "words-" + std::to_string(++sent_), nullptr, false, ++now_), "prompt");
             return record("person");
         case 2:
-            if (held || snap().queue.size() > 3) return;
+            if (held || snap().queue.size() > 3 || below(2) != 0) return;
             peers_.insert(++sent_);
             ok(mgr_->submit_prompt(kSid, "words-" + std::to_string(sent_), nullptr, true, ++now_), "message");
             return record("peer");
@@ -165,7 +165,7 @@ private:
         case 5:
         case 6: {
             if (!open_turn || stopped) return;
-            const bool reset = below(3) == 0 && !peers_wait();
+            const bool reset = below(3) != 0 && !peers_wait();
             if (held && !reset) return;     // the time that is known stays
             const std::uint64_t at = now_ / 1000 + 5000;
             say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour")" +
@@ -176,17 +176,17 @@ private:
         case 7: {
             if (waits != Waits::Account) return;
             const std::size_t to = other();
-            for (const auto& a : snap().limit.tried) {
-                if (a == account(to)) {
-                    ok(mgr_->leave_at_limit(kSid), "leave");
-                    return record("leave");
-                }
+            bool leaves = below(3) == 0;    // what is left may be known to be out
+            for (const auto& a : snap().limit.tried) leaves = leaves || a == account(to);
+            if (leaves) {
+                ok(mgr_->leave_at_limit(kSid), "leave");
+                return record("leave");
             }
             go_to(to, true);
             return record("move", to);
         }
         case 8: {
-            if (open_turn || stopped) return;
+            if (open_turn || stopped || below(2) != 0) return;
             const std::size_t to = other();
             go_to(to, false);
             return record("choose", to);

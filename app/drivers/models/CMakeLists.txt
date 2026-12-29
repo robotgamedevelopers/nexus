@@ -557,11 +557,11 @@ app_drivers_tlc(app_drivers_tlc_limit_moves_again AppLimitMoves witnesses/WAppLi
 app_drivers_tlc(app_drivers_tlc_limit_moves_stop_keeps AppLimitMoves witnesses/WAppLimitMovesStopKeeps.cfg invariant PROPERTY StopEndsIt)
 foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_limit_moves_trace_${seed} AppLimitMovesTrace AppLimitMovesTrace.cfg pass
-                    WALK app_drivers_limit_moves_walk DATA AppLimitMovesTraceData SEED ${seed} STEPS 160)
+                    WALK app_drivers_limit_moves_walk DATA AppLimitMovesTraceData SEED ${seed} STEPS 400)
 endforeach()
 # A faulty walk: a restart that forgets which accounts refused.
 app_drivers_tlc(app_drivers_tlc_limit_moves_trace_faulty_forget AppLimitMovesTrace AppLimitMovesTrace.cfg deadlock
-                WALK app_drivers_limit_moves_walk DATA AppLimitMovesTraceData SEED 1 STEPS 160 FAULTY forget)
+                WALK app_drivers_limit_moves_walk DATA AppLimitMovesTraceData SEED 1 STEPS 400 FAULTY forget)
 
 # The models Codex offers, asked for page by page (app/drivers/model_catalog.cpp): one driver's whole list or none.
 app_drivers_tlc(app_drivers_tlc_catalog_ask AppCatalogAsk AppCatalogAsk.cfg pass NODEADLOCK)
