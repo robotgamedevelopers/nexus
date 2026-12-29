@@ -167,21 +167,25 @@ public:
         }
         if (store_.sessions.empty()) return Status::Ok();
         if (const Status st = plan_vendor_homes(v1, store_, has_roster_ ? &roster_ : nullptr, homes_); !st.ok()) return st;
+        for (auto& [id, s] : store_.sessions) {
+            const std::size_t shown = v1_context_start(s.transcript);
+            for (std::size_t i = shown; i < s.transcript.size(); ++i) {
+                std::string& text = s.transcript[i].text;
+                if (text.size() <= kCutAt) continue;
+                read_notices_.push_back(std::string(kCameWithout) + "session " + std::to_string(id) + " of " + s.info.ai_name + ": its entry " +
+                                        std::to_string(i + 1 - shown) + " is " + std::to_string(text.size()) + " bytes, and comes with its beginning");
+                text = cut_entry(text);
+            }
+        }
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
         build();
-        for (auto& snap : snaps_) {
+        for (const auto& snap : snaps_) {
             const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
             const std::string most = " bytes, over the " + std::to_string(store::kMaxValueBytes) + " v2's store holds in one record";
             if (const std::size_t n = drivers::encode_session_head(snap).size(); n > kMostHead) {
                 return Status::Refused(who + " is " + std::to_string(n) + " bytes, over the " + std::to_string(kMostHead) + " a session that is to go on may have");
             }
             for (std::size_t i = 0; i < snap.transcript.size(); ++i) {
-                std::string& text = snap.transcript[i].text;
-                if (text.size() > kCutAt) {
-                    read_notices_.push_back(kCameWithout + "session " + snap.config.session_id + " of " + snap.config.ai_name + ": its entry " +
-                                            std::to_string(i + 1) + " is " + std::to_string(text.size()) + " bytes, and comes with its beginning");
-                    text = cut_entry(text);
-                }
                 // An escaped byte is at most six: the entry is encoded only when it could be too long.
                 if (snap.transcript[i].text.size() < store::kMaxValueBytes / 8) continue;
                 if (const std::size_t n = drivers::encode_transcript_item(snap.transcript[i]).size(); n > store::kMaxValueBytes) {
