@@ -513,7 +513,11 @@ int test_typed_early(const char* repo_root) {
         (void)server.tick_bus();
         desktop.pump();
         require(!card.is_open(), "the ask has ended");
-        type(window, "SECRET_VALUE");
+        // Slowly, from paper: the second is a quiet one, and starts again with each key that is dropped.
+        for (const char* part : {"SEC", "RET", "_VAL", "UE"}) {
+            type(window, part);
+            held_seconds += 0.6;
+        }
         check(draft(beta).empty(), "the rest of the secret is in no draft: '" + draft(beta) + "'");
         wipe(beta);
         held_seconds += 1.5;
@@ -533,6 +537,17 @@ int test_typed_early(const char* repo_root) {
         const auto files = [&](const window::TabState& t) { return shell.draft_for_session(t.session_id).quoted_images; };
         check(files(beta).size() == 1 && files(beta)[0].path == "notes.txt" && window::ready_image(files(beta)[0]) &&
                   draft(beta).empty() && files(alpha).empty() && draft(alpha).empty(), "a file pasted early is its tab's");
+
+        // A long text pasted early is a file, as it is once the prompt is there.
+        wipe(beta);
+        desktop.select(alpha);
+        choose(beta);
+        ci::Input long_paste;
+        long_paste.kind = ci::InputKind::paste;
+        long_paste.text = std::string(40000, 'a');
+        window.route_input(long_paste);
+        check(draft(beta).empty() && files(beta).size() == 1 && files(beta)[0].path == "pasted.txt" &&
+                  window::quoted_bytes(files(beta)[0]).size() == 40000, "a long text pasted early is a file, whole");
 
         // Replaced: the next window has the words.
         wipe(beta);
@@ -569,6 +584,23 @@ int test_typed_early(const char* repo_root) {
         const std::string kept((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         check(kept.find("MADE_UP_SECRET_VALUE") == std::string::npos, "no secret in the composers' file");
         std::filesystem::remove(config.composer_checkpoint_path);
+    }
+    // A terminal is in front before the server's tabs are there, as in a window that has just taken over: what is typed is the
+    // terminal's, and no AI's draft has it.
+    {
+        sync::MemoryChannelPair link;
+        engine::UnifiedWindowEngine window(config);
+        require(window.open(&link.window_side(), false).ok(), "a window before its tabs");
+        window::TabState terminal;
+        terminal.tab_id = 9001;
+        terminal.group = window::TabGroup::Terminal;
+        terminal.title = "zsh";
+        require(window.shell().open_tab(terminal).is_ok() && window.shell().select_tab(9001, 0).is_ok(), "a terminal is in front");
+        type(window, "MADE_UP_SUDO_PASSWORD");
+        window.route_input(pasted_file);
+        window.finish_prompt_files({});
+        const auto& kept = window.shell().draft_for_session(beta_session);
+        check(kept.text.find("SUDO") == std::string::npos && kept.quoted_images.empty(), "typed into a terminal: '" + kept.text + "'");
     }
     // Two windows, one after the other, that end before their first frame: what was typed in each is there after both.
     for (const char* text : {"one ", "two"}) {

@@ -457,6 +457,32 @@ void a_file_on_its_page(const char* root) {
     require(r.shown() != page && waits(r.shown()), "what loads is above its prompt, and the message is on its way");
 }
 
+// The files above the prompt of a session that is closed go with it (v1.0.80 src/frame_host.cpp dropTabsNotIn): nobody sees
+// them, and an update would wait for them for ever. What is above another prompt stays.
+void files_of_a_closed_session(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    r.press('n', kCommand);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "a second session");
+    const auto made = r.shown();
+    const auto attach = [&](std::uint64_t sid, std::size_t bytes) {
+        window::QuotedImageRef file;
+        file.path = "notes.bin";
+        file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(bytes, std::uint8_t{'n'});
+        r.desktop->shell().draft_for_session(sid).quoted_images.push_back(std::move(file));
+    };
+    attach(first, 5);
+    attach(made, std::size_t(9) << 20);
+    r.desktop->pump();
+    require(r.desktop->window().holds_an_update() && r.draft(made).quoted_images.size() == 1, "an update waits for it");
+    r.type("/close");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return !r.is_open(made); }), "the session is closed");
+    r.desktop->pump();
+    require(!r.desktop->window().holds_an_update(), "and an update waits no more");
+    require(r.draft(first).quoted_images.size() == 1, "the other session's file is where it was");
+}
+
 // A conversation longer than one message may be is no hindrance to a new window: the server gives it again.
 void a_long_one_is_handed_over(const char* root) {
     Rig r(root);
@@ -609,6 +635,7 @@ int main(int argc, char** argv) {
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
         a_file_on_its_page(argv[1]);
+        files_of_a_closed_session(argv[1]);
         typed_new_and_close(argv[1]);
         a_long_one_is_handed_over(argv[1]);
         std::cout << "desktop session life: 11/11 phases passed\n";

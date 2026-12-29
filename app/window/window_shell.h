@@ -335,6 +335,10 @@ public:
     const ProblemLines& problem_lines() const noexcept { return problem_lines_; }
     // The tabs, or their sessions, changed.
     void keep_problem_lines();
+    // The files above a prompt that no tab has go: nobody sees them, and they would count, and hold an update, for ever
+    // (v1.0.80 src/frame_host.cpp dropTabsNotIn). The words stay. Once the server's tabs are in the strip.
+    void drop_files_of_no_tab();
+    bool in_a_tab(std::uint64_t session) const;
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
     SoundEvents& sounds() noexcept { return sounds_; }

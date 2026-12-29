@@ -8009,6 +8009,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         show_loaded_session(tab.tab_id);
     }
     shell_.keep_problem_lines();
+    shell_.drop_files_of_no_tab();
     if (roster_selection_) {
         if (restore_roster_selection_) {
             shell_.sounds().set_held(true);     // the selection the window kept, not a press
@@ -8456,8 +8457,9 @@ bool UnifiedWindowEngine::prompt_is_coming() const {
     if (!win_sync_ || !shell_.client_lock().draws_content()) return false;
     if (shell_.secret_dialog_covers()) return secret_drawn_ != open_secret();
     if (shell_.is_prompt_suppressed()) return false;
-    if (!roster_came_) return true;
     const auto* tab = shell_.tab_strip().active_tab();
+    if (tab != nullptr && tab->group != window::TabGroup::Ai) return false;     // it is typed into a terminal, say
+    if (!roster_came_) return true;
     return tab != nullptr && tab->group == window::TabGroup::Ai && tab->session_id != 0 && !shell_.active_tab_drawn();
 }
 
@@ -8498,6 +8500,7 @@ bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double
     using core::interface::InputKind;
     namespace mod = core::interface::mod;
     constexpr std::uint32_t kBackspace = 8, kEnter = 13;
+    constexpr std::size_t kPasteFileBytes = 4096;       // window_prompt.star PASTE_FILE_BYTES
     const auto sym = input.key_sym;
     // A key that writes comes with its text, and is nothing by itself. The two ranges are the keys that write none, X11's
     // and AppKit's (arrows, function keys): those, and a chord, do what they do.
@@ -8508,9 +8511,12 @@ bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double
     const bool words = !input.read_failed && input.files.empty() && input.image_bytes == 0;
     const bool text = !input.composing && (input.kind == InputKind::text || (input.kind == InputKind::paste && words));
     if (!(key || text)) return false;
-    // The rest of a secret, typed on as its card went: a moment, until he has seen that it is gone.
+    // The rest of a secret, typed on as its card went: until he has stopped for a moment, and so seen that it is gone.
     constexpr double kUnseen = 1;
-    if (secret_went_ && now_sec - *secret_went_ < kUnseen && !shell_.secret_dialog_covers()) return true;
+    if (secret_went_ && now_sec - *secret_went_ < kUnseen && !shell_.secret_dialog_covers()) {
+        secret_went_ = now_sec;
+        return true;
+    }
     secret_went_.reset();
     if (!prompt_is_coming() || !shell_.record_user_input(now_sec)) return false;     // the lock may be due
     const auto known = early_target();
@@ -8530,6 +8536,11 @@ bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double
     const auto put = [&draft](std::string_view words) {
         window::draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, words);
     };
+    if (known != 0 && input.kind == InputKind::paste && input.text.size() >= kPasteFileBytes) {
+        attach_pasted_text(known, input.text);
+        checkpoint_composers();
+        return true;
+    }
     if (std::exchange(early_line_, 0) == session && text && !draft.text.empty()) put("\n");
     if (text) put(input.text);
     else window::draft_edit::erase(draft.text, draft.caret, draft.selection_anchor, false);

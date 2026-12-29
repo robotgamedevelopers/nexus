@@ -992,15 +992,25 @@ Status WindowShell::commit_session_selection(std::uint64_t tab_id, double now_se
     return select_session(tab_id, pending, now_sec);
 }
 
-void WindowShell::keep_problem_lines() {
-    problem_lines_.keep([this](std::uint64_t session) {
-        const auto& tabs = tabs_.tabs();
-        return std::any_of(tabs.begin(), tabs.end(), [&](const TabState& tab) {
-            const auto* others = tab_sessions(tab.tab_id);
-            return tab.session_id == session ||
-                (others != nullptr && std::find(others->begin(), others->end(), session) != others->end());
-        });
+bool WindowShell::in_a_tab(std::uint64_t session) const {
+    const auto& tabs = tabs_.tabs();
+    return std::any_of(tabs.begin(), tabs.end(), [&](const TabState& tab) {
+        const auto* others = tab_sessions(tab.tab_id);
+        return tab.session_id == session ||
+            (others != nullptr && std::find(others->begin(), others->end(), session) != others->end());
     });
+}
+
+void WindowShell::keep_problem_lines() {
+    problem_lines_.keep([this](std::uint64_t session) { return in_a_tab(session); });
+}
+
+void WindowShell::drop_files_of_no_tab() {
+    for (auto& [session, draft] : drafts_) {
+        if (draft.quoted_images.empty() || in_a_tab(session)) continue;
+        (void)composer::take_images(draft, [](const QuotedImageRef&) { return true; });
+        ++composer_revision_;
+    }
 }
 
 Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
