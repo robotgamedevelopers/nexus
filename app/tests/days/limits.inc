@@ -6,7 +6,7 @@ const S word = (seed == 101 ? "FIRST_LIMIT" : "WORK_LIMIT") + suffix;
 const S other = "SECOND_TAB" + suffix;
 const S retry = "Continue the unfinished request below";
 auto current = [&] { return snap(who); };
-const bool fable = seed == 108 || seed == 109 || seed == 115 || seed == 117;
+const bool fable = seed == 108 || seed == 109 || seed == 115 || seed == 117 || seed == 119 || seed == 121 || seed == 123;
 const bool single = seed == 103 || seed == 104 || seed == 111;
 const bool stop = seed == 104;
 const bool two = seed == 105;
@@ -116,6 +116,9 @@ auto watch = server.store().watch({"driver_session", sid}, [&](const store::Watc
     }
 });
 if (!after && seed != 101) {
+    if (seed >= 118 && seed <= 125) {
+#include "timing.inc"
+    }
     auto refuse = [&](const S &target) {
         auto pid = server.drivers().driver_pid(target);
         require(pid > 0, "active mock");
