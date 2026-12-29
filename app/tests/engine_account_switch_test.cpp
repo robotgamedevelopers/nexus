@@ -1,0 +1,294 @@
+// The person moves a session between two of its AI's accounts, /account (v1.0.80 Hub::set, src/sync/hub.cpp:3075-3205;
+// Supervisor::setAccount, src/server/supervisor.cpp:648-691): two accounts of one harness and two harnesses, the AI's main
+// tab and another. Each account has a home of its own, with its login; none is moved, and no driver starts in another's.
+// Made-up names and logins, a stand-in process host, the clock given, everything under the test's own directory.
+#include "app/drivers/json.h"
+#include "app/engine/engine.h"
+#include "app/engine/secret_service.h"
+#include "app/outbound/tests/check.h"
+#include "claude_token_fixture.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <memory>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace drv = nexus::app::drivers;
+using namespace nexus::app;
+
+std::string read(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+class Host final : public drv::MockProcessHost {
+public:
+    std::vector<std::string> lines;
+    int threads = 0;
+    std::string goal;       // what Codex answers its thread's goal is
+    Host() {
+        set_reply_handler([this](std::string_view line) -> std::vector<std::string> {
+            lines.emplace_back(line);
+            drv::JsonValue doc;
+            if (!drv::parse_json(line, doc).is_ok() || !doc.get_u64("id").has_value()) return {};
+            const std::string method = doc.get_str("method").value_or("");
+            std::string result = "{}";
+            if (method == "account/read") result = R"({"account":{"type":"chatgpt","planType":"plus"}})";
+            else if (method == "thread/start") result = "{\"thread\":{\"id\":\"thread-" + std::to_string(++threads) + "\"}}";
+            else if (method == "turn/start") result = R"({"turn":{"id":"t"}})";
+            else if (method != "initialize") return {};
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}"};
+        });
+    }
+    std::string home(std::size_t back = 0) const {      // of the driver started `back` before the last
+        const auto& specs = spawned_specs();
+        if (specs.size() <= back) return {};
+        const auto& env = specs[specs.size() - 1 - back].env;
+        const auto at = env.find("HOME");
+        return at == env.end() ? std::string() : at->second;
+    }
+    std::string line_with(const std::string& words) const {
+        for (auto it = lines.rbegin(); it != lines.rend(); ++it) if (it->find(words) != std::string::npos) return *it;
+        return {};
+    }
+    std::size_t sent(const std::string& words) const {
+        return static_cast<std::size_t>(std::count_if(lines.begin(), lines.end(), [&](const auto& l) { return l.find(words) != std::string::npos; }));
+    }
+};
+
+struct Server {
+    fs::path base;
+    Host host;
+    bus::ManualClock clock;
+    std::unique_ptr<engine::UnifiedServerEngine> eng;
+
+    explicit Server(const std::string& name) : base(fs::absolute("switch-" + name)) {
+        fs::remove_all(base);
+        fs::create_directories(base / "nexus-config");
+        fs::create_directories(base / "bin");
+        for (const char* p : {"claude", "codex", "nexus-wall-exec"}) {
+            put(std::string("bin/") + p, "#!/bin/sh\nexit 0\n");
+            fs::permissions(base / "bin" / p, fs::perms::owner_all);
+        }
+        const auto at = [&](const char* p) { return "\"" + (base / "bin" / p).generic_string() + "\""; };
+        put("nexus-config/driver-launch.json",
+            "{\"version\":1,\"binaries\":{\"claude\":" + at("claude") + ",\"codex\":" + at("codex") + "}}");
+        const auto account = [](const std::string& name, const std::string& provider) {
+            return "{\"name\":\"" + name + "\",\"provider\":\"" + provider + "\",\"billing\":\"subscription\"}";
+        };
+        put("nexus-config/accounts.json", "{\"version\":3,\"owner\":\"pat\",\"accounts\":[" + account("one", "codex") + "," +
+                                              account("two", "codex") + "," + account("sun", "claude") + "," +
+                                              account("moon", "claude") + "," + account("others", "codex") + "]}");
+        put("nexus-config/ais.json",
+            R"({"version":2,"ais":[{"name":"bo","accounts":["one","two","sun","moon"],"admin":true},)"
+            R"({"name":"cy","accounts":["others"],"admin":true}]})");
+        test::store_claude_fixture_tokens(base / "nexus-config");
+        put(login("one"), "of-one");
+        put(login("two"), "of-two");
+        clock.set(1'800'000'000'000ULL);
+        start();
+    }
+    ~Server() {
+        if (eng) eng->close();
+        std::error_code ec;
+        fs::remove_all(base, ec);
+    }
+    std::string home(const std::string& account) const {
+        if (account == "sun" || account == "moon") return (base / "harness/claude/bo").string();
+        return (account == "one" ? base / "harness/codex/bo" : base / "harness-accounts/codex/bo" / account).string();
+    }
+    static std::string login(const std::string& account) {
+        return (account == "one" ? std::string("harness/codex/bo") : "harness-accounts/codex/bo/" + account) + "/.codex/auth.json";
+    }
+    void put(const std::string& rel, const std::string& text) {
+        fs::create_directories((base / rel).parent_path());
+        for (fs::path p = (base / rel).parent_path(); p != base; p = p.parent_path()) fs::permissions(p, fs::perms::owner_all);
+        std::ofstream(base / rel) << text;
+        fs::permissions(base / rel, fs::perms::owner_read | fs::perms::owner_write);
+    }
+    void start() {
+        if (eng) eng->close();
+        engine::EngineConfig cfg;
+        cfg.state_dir = base.string();
+        cfg.game_dir = NEXUS_TEST_REPO_ROOT;
+        cfg.driver_process_host_override = &host;
+        cfg.clock_override = &clock;
+        cfg.login_reaches_drivers = true;
+        cfg.wall_exec_bin = (base / "bin/nexus-wall-exec").string();
+        eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        const auto st = eng->open();
+        CHECK_MSG(st.ok(), st.what);
+    }
+    std::string tab_of(const std::string& ai) {
+        for (const auto& id : eng->drivers().session_ids()) if (snap(id).config.ai_name == ai) return id;
+        return {};
+    }
+    const drv::SessionSnapshot& snap(const std::string& id) { return *eng->drivers().session(id); }
+    void run(int ticks = 60) {
+        for (int i = 0; i < ticks; ++i) {
+            clock.advance(100);
+            (void)eng->tick_bus();
+        }
+    }
+    // As the window asks (act: SignInHub::act_claim): an account that is signed in is gone to at once.
+    std::string choose(const std::string& id, const std::string& account) {
+        signin::PrivateAction a;
+        a.kind = signin::PrivateActionKind::SignInClaim;
+        a.session = std::stoull(id);
+        a.account = account;
+        return eng->secrets()->hub().act("window", a);
+    }
+    void prompt(const std::string& id, const std::string& words) {
+        CHECK(eng->drivers().submit_prompt(id, words, nullptr, false, clock.now_ms()).is_ok());
+        run();
+        CHECK_MSG(snap(id).open_turn != 0, words + ": no turn; " + snap(id).last_error_message);
+    }
+    void answer(const std::string& id) {
+        const auto thread = snap(id).vendor_session_id;
+        if (snap(id).config.harness == drv::Harness::Claude) {
+            host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"v"})");
+            host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"x","session_id":"v"})");
+        } else {
+            host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + thread +
+                                    R"(","turn":{"id":"t","status":"completed"}}})");
+        }
+        run();
+        CHECK_MSG(snap(id).open_turn == 0, "the turn did not end");
+    }
+    std::size_t notices(const std::string& id, const std::string& text) {
+        std::size_t n = 0;
+        for (const auto& item : snap(id).transcript) n += item.text == text ? 1u : 0u;
+        return n;
+    }
+    void logins_stay() {
+        CHECK(read(base / login("one")) == "of-one" && read(base / login("two")) == "of-two");
+    }
+};
+
+const std::string kGoOn = "Switched to another account. Please continue";
+
+// Two Codex accounts, on the AI's main tab: there and back.
+void between_two_of_one_kind() {
+    Server s("codex");
+    const std::string id = s.tab_of("bo");
+    CHECK(s.snap(id).config.account == "one" && s.snap(id).config.account_home == s.home("one"));
+    s.prompt(id, "first-words");
+    CHECK_MSG(s.host.home() == s.home("one"), s.host.home());
+    s.answer(id);
+    const std::size_t started = s.host.spawned_specs().size();
+
+    CHECK(s.choose(id, "two").empty());
+    CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two"));
+    CHECK_MSG(s.notices(id, "Switched to two") == 1, "the conversation says where it went");
+    s.run();
+    CHECK(s.host.spawned_specs().size() == started + 1);
+    CHECK_MSG(s.host.home() == s.home("two"), s.host.home());
+    // A fresh conversation there, told what was said, and to go on, once.
+    CHECK(s.snap(id).vendor_session_id == "thread-2" && s.host.sent(kGoOn) == 1);
+    CHECK(s.host.line_with(kGoOn).find("The person: first-words") != std::string::npos);
+    s.answer(id);
+    s.run();
+    CHECK(s.host.sent(kGoOn) == 1);
+    s.logins_stay();
+
+    s.start();      // the next server keeps it there
+    CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two"));
+    CHECK(s.choose(id, "one").empty());
+    s.run();
+    CHECK(s.snap(id).config.account == "one" && s.host.home() == s.home("one"));
+    s.logins_stay();
+}
+
+// While a turn runs the choice waits for its end, and what the person sends meanwhile goes on the new account.
+void a_turn_runs_to_its_end() {
+    for (const bool restart : {false, true}) {
+        Server s(restart ? "turn-restart" : "turn");
+        const std::string id = s.tab_of("bo");
+        s.prompt(id, "first-words");
+        const auto turn = s.snap(id).open_turn;
+        CHECK(s.choose(id, "two").empty());
+        s.run();
+        CHECK(s.snap(id).open_turn == turn && s.snap(id).config.account == "one");      // not cut
+        CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
+        if (restart) s.start();
+        else s.answer(id);
+        s.run();
+        CHECK(s.snap(id).config.account == "two" && s.host.home() == s.home("two"));
+        CHECK_MSG(s.host.sent("second-words") == 1, "sent " + std::to_string(s.host.sent("second-words")) + " times");
+        CHECK(s.notices(id, "Switched to two") == 1 && s.snap(id).next_account.empty());
+        s.logins_stay();
+    }
+}
+
+// Two tabs of one AI on two accounts of one kind work beside each other, each in its own account's home.
+void two_tabs_beside_each_other() {
+    Server s("tabs");
+    const std::string main_tab = s.tab_of("bo");
+    std::uint64_t sid = 0;
+    CHECK(s.eng->bus().open_session("bo", sid, {}, "local", true).ok);
+    drv::SessionConfig cfg = s.snap(main_tab).config;
+    cfg.session_id = std::to_string(sid);
+    CHECK(s.eng->drivers().create_or_update_session(cfg).is_ok());
+    const std::string other = cfg.session_id;
+    CHECK(s.choose(other, "two").empty());
+    s.prompt(main_tab, "main-words");
+    CHECK(s.host.home() == s.home("one"));
+    s.prompt(other, "other-words");
+    CHECK(s.host.home() == s.home("two") && s.host.home(1) == s.home("one"));
+    CHECK(s.snap(main_tab).open_turn != 0 && s.snap(other).open_turn != 0);
+    s.logins_stay();
+}
+
+// To Claude, whose login the vault holds, between two of its accounts, and back to Codex; an account that is not the AI's
+// is refused, and so is one another AI has.
+void between_kinds() {
+    Server s("kinds");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");
+    s.answer(id);
+    for (const char* account : {"sun", "moon", "two"}) {
+        CHECK_MSG(s.choose(id, account).empty(), account);
+        s.run();
+        CHECK_MSG(s.snap(id).config.account == account, s.snap(id).config.account);
+        CHECK_MSG(s.host.home() == s.home(account), s.host.home());
+        CHECK(s.snap(id).config.harness == (std::string(account) == "two" ? drv::Harness::Codex : drv::Harness::Claude));
+        s.answer(id);
+    }
+    CHECK(s.host.sent(kGoOn) == 3);
+    CHECK(!s.choose(id, "others").empty() && !s.choose(id, "nobodys").empty());
+    CHECK(s.snap(id).config.account == "two");
+    s.logins_stay();
+}
+
+// A stopped AI goes to the account and stays stopped; a new tab with nothing said is told nothing.
+void nothing_is_sent_to_a_stopped_ai() {
+    Server s("stopped");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");
+    s.answer(id);
+    CHECK(s.eng->drivers().blank_slate(id, nullptr).is_ok());
+    CHECK(s.choose(id, "two").empty());
+    s.run();
+    CHECK(s.snap(id).config.account == "two" && s.snap(id).open_turn == 0 && s.host.sent(kGoOn) == 0);
+    Server t("new");
+    const std::string fresh = t.tab_of("bo");
+    CHECK(t.choose(fresh, "two").empty());
+    t.run();
+    CHECK(t.snap(fresh).config.account == "two" && t.host.sent(kGoOn) == 0 && t.host.spawned_specs().empty());
+}
+
+}  // namespace
+
+int main() {
+    between_two_of_one_kind();
+    a_turn_runs_to_its_end();
+    two_tabs_beside_each_other();
+    between_kinds();
+    nothing_is_sent_to_a_stopped_ai();
+    return check::finish("engine_account_switch_test");
+}

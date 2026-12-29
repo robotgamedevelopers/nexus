@@ -1,5 +1,7 @@
 #include "app/engine/tab_start.h"
 
+#include "app/drivers/rooms.h"
+
 #include <algorithm>
 
 namespace nexus::app::engine {
@@ -10,6 +12,16 @@ std::string home_key(drivers::Harness harness, const std::string& ai) {
 
 bool login_in_home(drivers::Harness harness) {
     return harness != drivers::Harness::Claude && harness != drivers::Harness::Mock;
+}
+
+std::string home_of_account(const std::string& state_dir, const LaunchRoster& roster, drivers::Harness harness,
+                            const std::string& ai, const std::string& account) {
+    if (!login_in_home(harness)) return drivers::harness_home(state_dir, harness, ai);
+    const auto key = home_key(harness, ai);
+    const auto first = roster.home_account.find(key);
+    // One whose account could not be confirmed is started by nobody (below), and is not left for another meanwhile.
+    const bool own = roster.unconfirmed_homes.count(key) != 0 || account.empty() || (first != roster.home_account.end() && first->second == account);
+    return drivers::harness_home(state_dir, harness, ai, own ? std::string() : account);
 }
 
 std::string tab_start_refusal(const LaunchRoster& roster, const drivers::SessionConfig& tab) {
@@ -65,12 +77,6 @@ std::string tab_start_refusal(const LaunchRoster& roster, const drivers::Session
         if (roster.unconfirmed_homes.count(key)) {
             return session + " has a " + harness + " home whose account could not be confirmed from the incomplete "
                    "roster, so the prompt was not sent.";
-        }
-        const auto home = roster.home_account.find(key);
-        if (home != roster.home_account.end() && home->second != tab.account) {
-            return session + " runs on the account " + tab.account + ", and " + tab.ai_name + "'s " + harness +
-                   " login is the account " + home->second + "'s, so the prompt was not sent. nexus-server does not yet "
-                   "keep a login for each of an AI's " + harness + " accounts. Set the session to " + home->second + ".";
         }
     }
     return {};
