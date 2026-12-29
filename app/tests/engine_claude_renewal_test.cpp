@@ -192,7 +192,7 @@ struct Rig {
     }
     // A title read shares this queue. It stays unrun. The count is a renewal or a usage lookup, so a second one of those is still seen.
     int jobs() {
-        auto* async = eng->shared_async_jobs();
+        auto async = eng->shared_async_jobs();
         int ran = 0;
         for (;;) {
             std::uint64_t id = 0;
