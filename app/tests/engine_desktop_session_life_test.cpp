@@ -510,6 +510,24 @@ void stopped_before_it_is_made(const char* root) {
     require(r.draft(made).held_text == "do not start" && r.draft(made).quoted_images.size() == 1, "the message is in its prompt");
 }
 
+// A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
+void closed_before_it_is_made(const char* root) {
+    Rig r(root);
+    r.answer = true;
+    const auto old = r.shown();
+    r.act(sync::kCmdSessionStop, old);
+    require(r.server->bus().stopped("alpha"), "stopped");
+    const auto given = r.prompts.size();
+    r.press('n', kCommand);
+    r.press('w', kCommand);
+    require(r.shown() == old, "its page is gone");
+    require(r.desktop->pump_until([&] {
+                return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha").size() == 1;
+            }), "what came is archived");
+    r.desktop->pump(20);
+    require(r.server->bus().stopped("alpha") && r.prompts.size() == given, "and the AI is stopped still, given nothing");
+}
+
 // The same from the pick of an archived session on, until it is open again (v1.0.80 src/sync/mirror.h awaitLoadShown).
 void pressed_while_it_loads(const char* root) {
     Rig r(root);
@@ -868,6 +886,7 @@ int main(int argc, char** argv) {
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
         stopped_before_it_is_made(argv[1]);
+        closed_before_it_is_made(argv[1]);
         pressed_while_it_loads(argv[1]);
         restarted_while_it_loads(argv[1]);
         where_it_works(argv[1], false);

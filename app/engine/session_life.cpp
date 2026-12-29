@@ -367,13 +367,13 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     const auto from = page != nullptr ? page->asked_from : tab->session_id;
     if (from != 0) asked.like = std::to_string(from);
     asked.name = name;
-    asked.opening = opening_prompt();
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(sync::kCmdSessionNew, sync::encode_new_session_payload(asked), &seq);
     if (!sent.is_ok()) return sent;
     if (page != nullptr) leave_new_page(*page, "left");
     NewSession made;
     made.command_seq = seq;
+    made.opening = opening_prompt();
     show_new_page(std::move(made));
     return sent;
 }
@@ -549,6 +549,10 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
     // What stood unsent in a loaded session's prompt goes with nothing that was entered on the page.
     auto own = std::exchange(shell_.draft_for_session(sid), {});
+    if (!made.opening.empty()) {
+        if (const auto sent = send_session_action(sync::kCmdSessionOpening, sid, made.opening); !sent.is_ok())
+            std::fprintf(stderr, "nexus window: %s: %s\n", sync::kCmdSessionOpening, sent.message.c_str());
+    }
     for (auto& one : std::exchange(made.entered, {})) {
         // While a message's files are on their way, what came after it waits.
         const auto going = draft_uploads_.find(sid);

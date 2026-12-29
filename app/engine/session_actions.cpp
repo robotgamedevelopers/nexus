@@ -66,6 +66,13 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
     }
 
     if (row.action == sync::kCmdSessionClose) return close_session(sid);
+    if (row.action == sync::kCmdSessionOpening) {
+        if (!sync::note_session_opening(*store_, sid, row.prompt).is_ok()) {
+            std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
+        }
+        send_opening(sid, row.prompt, now_ms);
+        return store_->failed() ? drivers::Status::failed("the store failed") : drivers::Status::ok();
+    }
     if (row.action == sync::kCmdSessionSetAccount) return choose_account(sid, row.prompt, row.request_id, now_ms);
 
     const bool model = row.action == sync::kCmdSessionSetModel;

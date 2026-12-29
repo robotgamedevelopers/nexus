@@ -728,6 +728,7 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    void send_opening(const std::string& sid, const std::string& opening, std::uint64_t now_ms);
     bool person_starts_ai(const std::string& sid, std::uint64_t now_ms);
     // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
     void note_roster_aside(const std::vector<std::string>& notices);
@@ -1244,6 +1245,7 @@ private:
         // An archived session on its way back, `made` from the start (v1 Mirror::awaitLoadShown); `place`: its load's in the
         // server's outbox.
         bool loads = false;
+        std::string opening;        // what a new one's AI is sent first
         std::uint64_t place = 0;
         std::string request;        // the server's name for it, once it has answered
         // Its page is in view from the press, as a session with a number of the window's own, and what the person enters

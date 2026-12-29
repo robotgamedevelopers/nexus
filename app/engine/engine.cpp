@@ -4737,19 +4737,19 @@ static bool only_opening_owed(const store::Store& store, const store::Record& re
     return receipt && bytes_to_str(receipt->value) == std::to_string(row.allocated_id);
 }
 
+// Once, though a crash brings it here again: a session that was given something is past its opening.
+void UnifiedServerEngine::send_opening(const std::string& sid, const std::string& opening, std::uint64_t now_ms) {
+    const auto* made = drivers_->session(sid);
+    if (opening.empty() || made == nullptr || made->next_turn != 1 || !made->queue.empty()) return;
+    const auto opened = drivers_->submit_opening(sid, opening, now_ms);
+    if (!opened.is_ok() || !person_starts_ai(sid, now_ms)) {
+        std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n", sid.c_str(), opened.message().c_str());
+    }
+}
+
 store::Status UnifiedServerEngine::provision_window_sessions() {
     const auto pending = store_->list(kKindSessionCreate);
     if (pending.empty()) return store::Status::ok();
-    // Once, though a crash brings the request here again: a session that was given something is past its opening.
-    const auto send_opening = [&](const std::string& sid, const std::string& opening) {
-        const auto* made = drivers_->session(sid);
-        if (opening.empty() || made == nullptr || made->next_turn != 1 || !made->queue.empty()) return;
-        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-        const auto opened = drivers_->submit_opening(sid, opening, now_ms);
-        if (!opened.is_ok() || !person_starts_ai(sid, now_ms)) {
-            std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n", sid.c_str(), opened.message().c_str());
-        }
-    };
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
@@ -4757,7 +4757,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             // Made while an import held the AIs (import_hold.h): its opening goes with the person's word, and it is all
             // that is left to do. The session is theirs since, its name and all.
             if (import_held_) continue;
-            send_opening(std::to_string(row.allocated_id), row.opening);
+            send_opening(std::to_string(row.allocated_id), row.opening, bus_clock_ ? bus_clock_->now_ms() : 0ULL);
             if (store_->failed()) return store::Status::failed("the store failed");
             const auto done = store_->transact([&](store::Transaction& tx) { return tx.erase(kKindSessionCreate, record.key); });
             if (!done.is_ok()) return done;
@@ -4838,7 +4838,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
                 std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
             }
         }
-        if (!import_held_) send_opening(config.session_id, row.opening);
+        if (!import_held_) send_opening(config.session_id, row.opening, bus_clock_ ? bus_clock_->now_ms() : 0ULL);
         if (store_->failed()) return store::Status::failed("the store failed");
 
         const auto finished = finish_session_create(record, row.allocated_id, row.ai, {}, import_held_ && !row.opening.empty());
