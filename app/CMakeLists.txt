@@ -1599,7 +1599,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
-        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background)
+        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background title)
             add_test(NAME app_engine_upgrade_keeps_${upgrade_case}
                      COMMAND app_engine_upgrade_keeps_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${upgrade_case}
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
@@ -1607,6 +1607,12 @@ if(NEXUS_UNIFIED_ENGINE)
                                  FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         endforeach()
         unset(upgrade_case)
+        add_executable(app_engine_picker_session_name_test tests/picker_session_name_test.cpp)
+        target_link_libraries(app_engine_picker_session_name_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_picker_session_name_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_picker_session_name_test COMMAND app_engine_picker_session_name_test)
+        set_tests_properties(app_engine_picker_session_name_test PROPERTIES LABELS unit TIMEOUT 30
+                             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         # Mail for an AI with no running driver starts it; mail for one that is down waits (EngineBusWakeSink).
         add_executable(app_engine_bus_mail_starts_driver_test tests/engine_bus_mail_starts_driver_test.cpp)
         target_link_libraries(app_engine_bus_mail_starts_driver_test PRIVATE nexus_app_engine)

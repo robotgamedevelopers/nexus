@@ -14,6 +14,12 @@
 
 namespace nexus::app::engine {
 
+// The name an archived session is listed under. The person's name, else the harness's, else the prompt's.
+// Empty once a prompt name was decided, and a goal line is not a name.
+[[nodiscard]] std::string picker_session_name(const store::Store& store, const drivers::SessionSnapshot& snap,
+                                              const std::string& session_id);
+
+
 class PickerFacts {
 public:
     // Whether a window may be shown the session (the engine's own rule for its open ones, less that it is open).

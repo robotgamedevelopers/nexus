@@ -190,11 +190,34 @@ struct Rig {
         (void)eng->tick_bus();
         return jobs();
     }
+    // A title read shares this queue. It stays unrun. The count is a renewal or a usage lookup, so a second one of those is still seen.
     int jobs() {
+        auto async = eng->shared_async_jobs();
         int ran = 0;
-        while (eng->shared_async_jobs()->run_next_manual_work()) ++ran;
+        for (;;) {
+            std::uint64_t id = 0;
+            bool found = false;
+            for (const auto& job : async->snapshot_jobs()) {
+                if (job.tool_name != "claude-renewal" && job.tool_name != "claude-usage") continue;
+                if (job.state != nexus::app::engine::AsyncJobState::running) continue;
+                id = job.job_id;
+                found = true;
+                break;
+            }
+            if (!found || !async->finish_manual_worker(id)) break;
+            ++ran;
+        }
         (void)eng->drain_async_completions();
         return ran;
+    }
+    bool title_unread() {
+        for (const auto& job : eng->shared_async_jobs()->snapshot_jobs()) {
+            if (job.tool_name != "claude_session_title" || job.replies_delivered != 0) continue;
+            if (job.state == nexus::app::engine::AsyncJobState::running ||
+                job.state == nexus::app::engine::AsyncJobState::queued)
+                return true;
+        }
+        return false;
     }
     void answer() {
         host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"vend-1"})");
@@ -306,6 +329,7 @@ void renewed_while_idle_and_never_under_a_turn() {
     r.answer();
     CHECK(r.look(60000) == 1);
     CHECK(r.grant() == 2);
+    CHECK(r.title_unread());
     CHECK(r.host.tokens.size() == 1);
     CHECK(r.person("prompt-two").is_ok());
     CHECK(r.host.tokens.size() == 2 && r.host.tokens.back() == access_of(2));

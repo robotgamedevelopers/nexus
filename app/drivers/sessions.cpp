@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cstdio>
 #include "sessions.h"
+#include "sync/session_called.h"
 #include "fresh_summary.h"
 #include "login_words.h"
 #include "startup_text.h"
@@ -36,6 +37,42 @@ namespace {
 std::string session_working_dir(const SessionConfig& cfg) {
     return driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, cfg.session_id, cfg.include_project_tools);
 }
+
+// The first person line already in the session, when no prompt name is held. The line being sent is used only when
+// the transcript has none that can name it. A slash command, a peer line and the session goal are not names. The
+// opening is skipped only when it is the first of what remains.
+store::Status note_first_person_name(store::Store& store, const SessionSnapshot& snap, std::string_view present) {
+    const std::string& session_id = snap.config.session_id;
+    sync::CalledNames names;
+    if (!sync::load_called_names(store, session_id, names)) return store::Status::ok();
+    if (!names.prompt_kept && !names.prompt_decided) {
+        bool first = true;
+        for (const auto& item : snap.transcript) {
+            if (item.kind != SessionSnapshot::TranscriptItem::Kind::UserPrompt || item.peer) continue;
+            const auto text = sync::trim_session_name(item.text);
+            if (text.empty() || text.front() == '/') continue;
+            if (!snap.goal.empty() && text == snap.goal) continue;
+            if (first) {
+                first = false;
+                if (sync::text_is_opening(text, sync::opening_of(names))) continue;
+            }
+            const auto kept = sync::kept_session_name(text);
+            if (kept.empty()) continue;
+            names.prompt = kept;
+            names.prompt_decided = true;
+            names.prompt_kept = true;
+            return sync::write_called_names(store, session_id, names);
+        }
+        if (!first) {
+            names.prompt_decided = true;
+            names.prompt.clear();
+            names.prompt_kept = false;
+            return sync::write_called_names(store, session_id, names);
+        }
+    }
+    return sync::note_prompt_session_name_once(store, session_id, present);
+}
+
 
 std::string antigravity_tab_room(const SessionConfig& cfg) {
     return driver_tab_room(cfg.harness, cfg.session_id, cfg.include_project_tools);
@@ -3226,6 +3263,13 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         return ps;
     }
     rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
+    // The thread result never reaches feed_vendor_line. A name that cannot be stored is logged there and does not
+    // fail the open.
+    if (thread != nullptr && thread->is_object()) {
+        std::vector<proto::DriverMessage> named;
+        rt.adapter->take_codex_thread_name(*thread, named);
+        for (const auto& ev : named) (void)apply_driver_message(rt, ev, now_ms);
+    }
     rt.codex_boot = Runtime::CodexBoot::Ready;
     // The goal the thread holds already. One that cannot be asked is not worth the driver (v1 backends.py:1789, optional).
     (void)rt.proc->write_line(rt.adapter->encode_goal_query());
@@ -3629,10 +3673,32 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         for (const auto& text : *queued->bus_shown) {
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Bus, turn, text, is_peer});
         }
-    } else if (!is_wake && !shown && !prompt.empty() && !rt.take.entry_shown) {
-        rt.snap.transcript.push_back(
-            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
+    bool remember_prompt_name = false;
+    if (!is_wake && !shown && !prompt.empty() && !rt.take.entry_shown &&
+        !(queued != nullptr && queued->bus_shown)) {
+        const std::string named_prompt = scrub_text(prompt);
+        rt.snap.transcript.push_back(
+            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, named_prompt, is_peer});
+        const bool goal_line = !rt.snap.goal.empty() && named_prompt == rt.snap.goal;
+        remember_prompt_name = !is_peer && !command && !goal_line;
+        if (goal_line && !is_peer) {
+            // The lines already there are read first. Decided, with no name, only when they give none.
+            if (!note_first_person_name(store_, rt.snap, "").is_ok() ||
+                !sync::note_prompt_line_decided(store_, rt.snap.config.session_id).is_ok()) {
+                std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
+                             rt.snap.config.session_id.c_str());
+            }
+        }
+    }
+    const auto keep_prompt_name = [&]() {
+        if (!remember_prompt_name) return;
+        remember_prompt_name = false;
+        if (!note_first_person_name(store_, rt.snap, scrub_text(prompt)).is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
+                         rt.snap.config.session_id.c_str());
+        }
+    };
     if (!adopt) images_given(rt, full_prompt, turn);
     rt.snap.go_on_owed = false;  // a turn opens: what was owed is settled (v1 writeNext)
     rt.snap.sign_in_go_on_owed = false;
@@ -3784,6 +3850,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         // The open already owns the bus attempt. Let the bus reconcile that receipt
         // instead of submitting a second copy if the recovery checkpoint fails.
         if (!saved.is_ok() && delivery_uncertain) *delivery_uncertain = true;
+        keep_prompt_name();
         return saved;
     }
     if (!uncertain_write.empty()) {
@@ -3802,6 +3869,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (turn_out) *turn_out = turn;
         if (delivery_uncertain) *delivery_uncertain = true;
         // Its Error closes the turn and commits; a failed commit is returned as it is (fail-stop), never retried.
+        keep_prompt_name();
         return apply_driver_message(rt, error, now_ms);
     }
     if (!ws.is_ok()) {
@@ -3828,6 +3896,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.reach.cut = false;   // it finds out for itself; `tries` stays until a turn is answered (sign_in.cpp)
     rt.go_on_owed = false;  // any turn that opens settles the "go on" a refused login owed (sign_in.cpp)
     // This prompt crossed a turn Claude had begun itself: that turn ends first, inside this one.
+    keep_prompt_name();
     return adopt ? Status::ok() : replay_own_lines(rt, rt.adapter->take_crossed_lines(), now_ms);
 }
 
@@ -4476,6 +4545,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             rt.snap.queue.pop_front();
         }
         const std::size_t transcript_before = rt.snap.transcript.size();
+        const std::string person_named = ps.queued_person_entry;
         if (!ps.queued_person_entry.empty()) {
             // A cut after write intent may not replay the steer. Keep the person's text in that same commit.
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
@@ -4518,6 +4588,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
                 }
                 return written.status;
             }
+            if (!person_named.empty() &&
+                !note_first_person_name(store_, rt.snap, person_named).is_ok()) {
+                std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
+                             rt.snap.config.session_id.c_str());
+            }
             // Some bytes may have been accepted. Retire that host without retrying this frame.
             rt.snap.pending_steers.pop_front();
             rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -4528,6 +4603,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             // Leave the committed peer give on the cut turn. Only a server cut
             // may replay it, with a warning that the driver might have read it.
             return Status::ok();
+        }
+        if (!person_named.empty() &&
+            !note_first_person_name(store_, rt.snap, person_named).is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
+                         rt.snap.config.session_id.c_str());
         }
         rt.jobs.finished.clear();  // as at a prompt: the harness is alive to tell the AI of those
         const std::uint64_t dispatched_id = ps.steer_id;
@@ -5674,6 +5754,13 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         return drain_queue_internal(rt, now_ms);
     }
     if (const auto* said = std::get_if<proto::Goal>(&msg)) return goal_reported(rt, *said);
+    if (const auto* named = std::get_if<proto::HarnessName>(&msg)) {
+        if (!sync::note_harness_session_name(store_, rt.snap.config.session_id, scrub_text(named->text)).is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not keep the harness session name\n",
+                         rt.snap.config.session_id.c_str());
+        }
+        return Status::ok();
+    }
     if (tx) {
         if (rt.snap.open_turn == 0 || tx->turn != rt.snap.open_turn) return Status::ok();
         if (!rt.turn_redactor) rt.turn_redactor = make_turn_redactor();
@@ -5764,6 +5851,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.vendor_session_id = ses->id;
         rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
         rt.resuming = false;
+        arm_claude_title(rt);
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools) {
             write_antigravity_seat_mcp_config(rt);
         }
@@ -6156,6 +6244,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
         Status drained = drain_queue_internal(rt, now_ms);
         if (login_proved) (void)clear_account_sign_in_hold(proved, now_ms);
+        arm_claude_title(rt);
         return drained;
     }
     return Status::ok();
@@ -7416,6 +7505,74 @@ bool DriverSessionManager::all_turns_quiet(Harness harness) const {
         if (rt.snap.config.harness == harness && rt.snap.open_turn != 0) return false;
     }
     return true;
+}
+
+
+void DriverSessionManager::arm_claude_title(Runtime& rt) {
+    if (rt.snap.config.harness != Harness::Claude) return;
+    claude_title_learn(rt.claude_title, rt.snap.vendor_session_id);
+}
+
+std::optional<ClaudeTitleJob> DriverSessionManager::begin_claude_title(const std::string& session_id) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return std::nullopt;
+    Runtime& rt = it->second;
+    ClaudeTitleMemory& memory = rt.claude_title;
+    if (rt.snap.config.harness != Harness::Claude || !memory.due || memory.inflight) return std::nullopt;
+    if (rt.snap.config.account_home.empty() || !claude_session_id_ok(memory.state.session)) {
+        memory.due = false;
+        return std::nullopt;
+    }
+    ClaudeTitleJob job;
+    job.ai_name = rt.snap.config.ai_name;
+    job.vendor_id = memory.state.session;
+    job.epoch = memory.epoch;
+    job.request.account_home = rt.snap.config.account_home;
+    job.request.project_dir = rt.snap.config.project_dir;
+    job.request.state = memory.state;
+    memory.inflight = true;
+    return job;
+}
+
+void DriverSessionManager::finish_claude_title(const std::string& session_id, std::string_view vendor_id,
+                                              std::uint64_t epoch, const ClaudeTitleResult& result) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return;
+    Runtime& rt = it->second;
+    ClaudeTitleMemory& memory = rt.claude_title;
+    const bool same_session = rt.snap.config.harness == Harness::Claude &&
+                              rt.snap.vendor_session_id == vendor_id && memory.state.session == vendor_id;
+    if (!same_session || memory.epoch != epoch) {
+        memory.inflight = false;
+        // A late answer for a session already replaced leaves the new one's read due. This one is dropped when it
+        // still names the session held here, or when the harness is no longer Claude. An older epoch of this same
+        // session stays due, so the read that replaced it still runs.
+        if (!same_session &&
+            (memory.state.session == vendor_id || rt.snap.config.harness != Harness::Claude))
+            memory.due = false;
+        return;
+    }
+    memory.inflight = false;
+    if (result.code == ClaudeTitleResult::Code::Ready || result.code == ClaudeTitleResult::Code::More) {
+        memory.state = result.state;
+        if (result.code == ClaudeTitleResult::Code::Ready && !result.say.empty() &&
+            !sync::note_harness_session_name(store_, rt.snap.config.session_id, scrub_text(result.say)).is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not keep the harness session name\n",
+                         rt.snap.config.session_id.c_str());
+        }
+        memory.due = result.code == ClaudeTitleResult::Code::More;
+    } else {
+        memory.due = false;
+    }
+}
+
+void DriverSessionManager::drop_claude_title_read(const std::string& session_id, std::string_view vendor_id,
+                                                 std::uint64_t epoch) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return;
+    ClaudeTitleMemory& memory = it->second.claude_title;
+    memory.inflight = false;
+    if (memory.state.session == vendor_id && memory.epoch == epoch) memory.due = false;
 }
 
 } // namespace nexus::app::drivers

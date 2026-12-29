@@ -801,7 +801,7 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
         return submit_session_archive(tab.tab_id, target->session_id, sound_event::kSessionClosed);
     }
 
-    const std::string name = target->label.empty() ? "session" : target->label;
+    const std::string name = target->label.empty() ? "new session" : target->label;
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
                                      (target->clear ? "Clear " : "Archive ") + name + "?",
                                      target->label, target->clear};
@@ -2038,7 +2038,7 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         // Another window can close this AI's other session while the question is open, so yes would clear what the
         // question said to archive. Ask again with the words that match now.
         if (target->clear != asked.clear) {
-            const std::string name = target->label.empty() ? "session" : target->label;
+            const std::string name = target->label.empty() ? "new session" : target->label;
             pending_archive_ = PendingArchive{asked.tab_id, target->session_id,
                                              (target->clear ? "Clear " : "Archive ") + name + "?",
                                              target->label, target->clear};

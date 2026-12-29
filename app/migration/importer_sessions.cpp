@@ -8,7 +8,7 @@
 //                           server id is drawn here, as the engine would at its first open (server_guid.h); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
 //   info                    the AI, the harness, the account, the model and the effort; every session is
-//                           this server's ("local"), one on another of its AI's instances under that instance's name; /name as the bus slug; closed or archived as archived. The AI's
+//                           this server's ("local"), one on another of its AI's instances under that instance's name; the person's /name as the bus slug and as session_name; closed or archived as archived. The AI's
 //                           continuing session (its lowest-numbered open one on the default instance, where v1's
 //                           Hub::deliverBus sends its mail) keeps its account while ais.json lists it for the AI, and
 //                           else takes the one ais.json gives it, with its harness: what the engine starts that AI's
@@ -47,8 +47,8 @@
 //                           afresh and its first prompt carries a summary, as v1 owes it (supervisor.cpp:2183-2212).
 //   a goal                  of an open session, with when nexus gives it again (app/drivers/goal_command.cpp). One its harness
 //                           holds goes with that conversation: where it starts afresh, a notice asks for the goal again.
-//   not carried here        the names, when it was archived: importer_session_facts.cpp. Ended work:
-//                           importer_ended_work.cpp.
+//   not carried here        the harness's name and the prompt's, and when it was archived:
+//                           importer_session_facts.cpp. Ended work: importer_ended_work.cpp.
 #include "importer.h"
 #include "importer_gate.h"
 #include "importer_homes.h"
@@ -64,6 +64,8 @@
 #include "../engine/server_guid.h"
 #include "../jobs/jobs.h"
 #include "../store/schema.h"
+#include "../sync/prompt_outbox.h"
+#include "../sync/session_called.h"
 #include "../store/store.h"
 
 #include "v1_parsers.h"
@@ -80,6 +82,7 @@ namespace {
 
 namespace bus = nexus::app::bus;
 namespace drivers = nexus::app::drivers;
+namespace sync = nexus::app::sync;
 
 constexpr std::string_view kKind = "sessions";
 const store::SchemaVersion kPendingSchema{1, 1, 1};
@@ -250,7 +253,8 @@ public:
 
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record written, in the order written
-        // (the driver session records by id, what v1 still owes by id, then bus.meta), as they are without v2's server id (importer.h KindTally). Count: the sessions.
+        // (the driver session records by id, the person's session_name, what v1 still owes by id, then bus.meta),
+        // as they are without v2's server id (importer.h KindTally). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
         notices_ = read_notices_;
@@ -289,7 +293,18 @@ public:
             snap.global_id = guid + "." + snap.config.session_id;  // v2 sets aside a session that names another server
             all.push_back(&snap);
         }
+        // The person's /name (v1 SessionInfo::name, the bus slug). Empty after the same keep as /name writes nothing.
+        // An import already made is left as it is.
+        std::vector<std::pair<std::string, store::Bytes>> person_names;
+        for (const auto& sep : bs_.sessions) {
+            const std::string kept = sync::kept_session_name(sep.slug);
+            if (kept.empty()) continue;
+            person_names.emplace_back(std::to_string(sep.id), store::Bytes(kept.begin(), kept.end()));
+        }
         const auto committed = drivers::SessionRecords(*st).commit(all, [&](store::Transaction& tx) {
+            for (const auto& [key, bytes] : person_names) {
+                if (auto s = tx.put(sync::kKindSessionName, key, bytes); !s.is_ok()) return s;
+            }
             for (auto& [key, bytes] : pending_) {
                 if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
             }
@@ -301,6 +316,10 @@ public:
             return tx.put("bus.meta", "state", store::Bytes(stamped_meta.begin(), stamped_meta.end()));
         });
         if (!committed.is_ok()) return Status::IoError("import: sessions: " + committed.message());
+        for (const auto& [key, bytes] : person_names) {
+            summed += std::string(sync::kKindSessionName) + "\n" + key + "\n" +
+                      std::to_string(bytes.size()) + "\n" + std::string(bytes.begin(), bytes.end());
+        }
         for (const auto& [key, bytes] : pending_) {
             summed += std::string(kV1PendingKind) + "\n" + key + "\n" + std::to_string(bytes.size()) + "\n" +
                       std::string(bytes.begin(), bytes.end());

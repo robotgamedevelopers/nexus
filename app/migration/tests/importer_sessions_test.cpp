@@ -34,6 +34,7 @@
 #include "../../bus/types.h"
 #include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
+#include "../../sync/prompt_outbox.h"
 #include "../../store/fs.h"
 #include "../../store/schema.h"
 #include "../../store/store.h"
@@ -323,6 +324,16 @@ void sessions_end_to_end() {
     check(by_id[1].ai_name == "alder" && !by_id[1].archived && by_id[1].has_replied && by_id[1].instance == "local",
           "alder's session 1 is open on the default instance and has replied");
     check(by_id[3].archived && by_id[3].slug == "old-work", "session 3 is archived with its name");
+    {
+        store::Record named;
+        check(s2->get_into(nexus::app::sync::kKindSessionName, "3", named) &&
+                  std::string(named.value.begin(), named.value.end()) == "old-work",
+              "the person's name is kept as session_name");
+        store::Record none;
+        check(!s2->get_into(nexus::app::sync::kKindSessionName, "1", none) &&
+                  !s2->get_into(nexus::app::sync::kKindSessionName, "2", none),
+              "a session the person did not name has no session_name");
+    }
     std::uint64_t alder_uid = 0, birch_uid = 0;
     for (const auto& ai : bs.ais) {
         if (ai.name == "alder") alder_uid = ai.ai_uid;
@@ -714,6 +725,76 @@ void bad_store_refuses() {
           "two faults are both named: " + st.message);
 }
 
+
+// Stella's first morning: five live sessions the person named (Garden), five their harness named (Field),
+// and five archived ones the person named (Winter). The first prompt is "Plant something." and is not the name.
+void stella_morning_titles() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st;
+    st.next_session = 16;
+    const char* seats[5] = {"claude", "codex", "grok", "muse", "antigravity"};
+    for (unsigned i = 0; i < 5; ++i) {
+        for (unsigned row = 0; row < 3; ++row) {
+            const unsigned sid = i + 1 + row * 5;
+            V1Session& s = st.sessions[sid];
+            s.id = sid;
+            s.info.ai_name = "alder";
+            s.info.harness = seats[i];
+            s.info.account = "acct-north";
+            const std::string label =
+                std::string(row == 0 ? "Garden " : row == 1 ? "Field " : "Winter ") + std::to_string(sid);
+            if (row != 1) s.info.name = label;
+            s.info.harness_name = row == 1 ? label : "Automatic";
+            s.info.prompt_name = "Plant something";
+            if (row != 0) {
+                s.transcript.push_back(fixture_entry(0, "Plant something.", kT0 + 1000));
+                s.transcript.push_back(fixture_entry(1, "grew", kT0 + 2000));
+                s.driver.next_turn = 2;
+            }
+            if (row == 2) {
+                s.info.closed = true;
+                s.info.archived = true;
+                s.info.archived_ms = kT0 + 4000;
+            }
+        }
+    }
+    make_v1_from(v1, st);
+    ImportReport rep;
+    const Status imported = import(v1, to, rep);
+    check(imported.ok(), "the morning imports: " + imported.message);
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> db;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, db).is_ok() && db, "the morning store opens");
+    if (!db) return;
+    for (unsigned i = 0; i < 5; ++i) {
+        for (unsigned row = 0; row < 3; ++row) {
+            const unsigned sid = i + 1 + row * 5;
+            const std::string key = std::to_string(sid);
+            const std::string label =
+                std::string(row == 0 ? "Garden " : row == 1 ? "Field " : "Winter ") + key;
+            store::Record own;
+            const bool has = db->get_into(nexus::app::sync::kKindSessionName, key, own);
+            const std::string stored = has ? std::string(own.value.begin(), own.value.end()) : std::string();
+            if (row == 1) check(!has, "a harness-named session has no person's name: " + key);
+            else check(has && stored == label, "the person's name is session_name " + key + " got " + stored);
+        }
+    }
+    check(nexus::app::sync::note_imported_session_names(*db).is_ok(), "the harness names are kept");
+    for (unsigned i = 0; i < 5; ++i) {
+        for (unsigned row = 0; row < 3; ++row) {
+            const unsigned sid = i + 1 + row * 5;
+            const std::string key = std::to_string(sid);
+            const std::string label =
+                std::string(row == 0 ? "Garden " : row == 1 ? "Field " : "Winter ") + key;
+            const std::string shown = nexus::app::sync::read_session_name(*db, key);
+            check(shown == label, "the menu name is " + label + " got " + shown);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -729,6 +810,7 @@ int main() {
     too_long_is_no_length();
     too_long_an_entry_refuses();
     cleared_stays_cleared();
+    stella_morning_titles();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_sessions_test: %d check(s) failed\n", failures);
         return 1;

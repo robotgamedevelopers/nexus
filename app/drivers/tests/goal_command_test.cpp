@@ -2,6 +2,7 @@
 // shows, what a stop leaves owed, and the text of a kept goal sent again. The codex answers are 0.167.2's shapes
 // (drivers/rpc/fixtures). Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+#include "sync/session_called.h"
 
 #include "bus_given.h"
 
@@ -31,6 +32,12 @@ int g_checks = 0;
             std::abort();                                                           \
         }                                                                           \
     } while (0)
+
+std::string called_name(const st::Store& store) {
+    nexus::app::sync::CalledNames names;
+    CHECK(nexus::app::sync::load_called_names(store, "1", names));
+    return nexus::app::sync::called_label(names);
+}
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
 constexpr std::uint64_t kEvery = 300'000;
@@ -692,7 +699,234 @@ void test_a_wake_that_waits_is_told_once() {
     CHECK(place(kGoalClear) == 0 && place("go on now") == 1 && place("cut mail") == 2 && place("mail") == 3);
 }
 
+void finish_turn(Rig& r) {
+    proto::Done d;
+    d.turn = r.snap().open_turn;
+    d.outcome = proto::Outcome::Ok;
+    r.say(proto::encode_driver_message(d));
+}
+
+void test_a_goal_does_not_name_the_session() {
+    Rig r(Harness::Mock);
+    r.goal("win");
+    CHECK(called_name(*r.store).empty());
+    finish_turn(r);
+    r.send("Hello there");
+    CHECK(called_name(*r.store) == "Hello there");
+}
+
+void test_a_stored_line_names_the_session_before_this_prompt() {
+    Rig r(Harness::Mock);
+    r.send("Plant the tree");
+    finish_turn(r);
+    CHECK(r.store->transact([&](st::Transaction& tx) {
+        return tx.erase(nexus::app::sync::kKindSessionCalled, "1");
+    }).is_ok());
+    r.send("Water it");
+    CHECK(called_name(*r.store) == "Plant the tree");
+}
+
+void test_a_slash_line_does_not_name_the_session() {
+    Rig r(Harness::Mock);
+    r.send("/goal climb the hill");
+    CHECK(called_name(*r.store).empty());
+    finish_turn(r);
+    r.send("Hello there");
+    CHECK(called_name(*r.store) == "Hello there");
+}
+
+void test_a_harness_name_is_scrubbed() {
+    Rig r(Harness::Mock);
+    r.send("hello");
+    proto::HarnessName named;
+    named.text = "sk-ant-api03-fictionalSecretToken9988776655";
+    r.say(proto::encode_driver_message(named));
+    const auto name = called_name(*r.store);
+    CHECK(name.find("sk-ant") == std::string::npos);
+    CHECK(name.find("REDACTED") != std::string::npos);
+}
+
+void test_a_changed_goal_does_not_name_the_session() {
+    Rig r(Harness::Mock);
+    r.goal("win");
+    finish_turn(r);
+    r.goal("draw");
+    finish_turn(r);
+    r.send("Hello there");
+    CHECK(called_name(*r.store) == "Hello there");
+}
+
+void test_a_title_is_kept_when_the_read_is_done() {
+    Rig r(Harness::Claude, "claude-title-ready");
+    ClaudeTitleResult more;
+    more.code = ClaudeTitleResult::Code::More;
+    more.say = "old title";
+    more.state.ai = "old title";
+    more.state.said = "old title";
+    r.mgr->finish_claude_title("1", "", 0, more);
+    CHECK(called_name(*r.store).empty());
+    ClaudeTitleResult ready;
+    ready.code = ClaudeTitleResult::Code::Ready;
+    ready.say = "new title";
+    ready.state.ai = "new title";
+    ready.state.said = "new title";
+    r.mgr->finish_claude_title("1", "", 0, ready);
+    CHECK(called_name(*r.store) == "new title");
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-ready");
+}
+
+void test_an_old_title_does_not_land() {
+    {
+        Rig r(Harness::Mock);
+        ClaudeTitleResult landed;
+        landed.code = ClaudeTitleResult::Code::Ready;
+        landed.say = "Old title";
+        landed.state.said = "Old title";
+        r.mgr->finish_claude_title("1", "", 0, landed);
+        CHECK(called_name(*r.store).empty());
+    }
+    {
+        Rig r(Harness::Claude, "claude-title-vendor");
+        ClaudeTitleResult primed;
+        primed.code = ClaudeTitleResult::Code::More;
+        primed.state.session = "sess-old";
+        primed.state.off = 4;
+        r.mgr->finish_claude_title("1", "", 0, primed);
+        ClaudeTitleResult landed;
+        landed.code = ClaudeTitleResult::Code::Ready;
+        landed.say = "Old title";
+        landed.state.session = "sess-old";
+        landed.state.said = "Old title";
+        landed.state.ai = "Old title";
+        r.mgr->finish_claude_title("1", "sess-old", 0, landed);
+        CHECK(called_name(*r.store).empty());
+        std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-vendor");
+    }
+}
+
+
+void test_a_move_does_not_reread_the_title() {
+    Rig r(Harness::Claude, "claude-title-move");
+    r.send("Title turn.");
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
+    CHECK(r.snap().open_turn != 0);
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-old"})");
+    CHECK(r.snap().vendor_session_id == "sess-old");
+    const auto inflight = r.mgr->begin_claude_title("1");
+    CHECK(inflight.has_value());
+    CHECK(inflight->vendor_id == "sess-old");
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 0);
+    const auto home = r.snap().config.account_home;
+    CHECK(r.mgr->set_account("1", {{"other", Harness::Claude, "/bin/driver", home, {}, {}}, "", "", {}, false},
+                             ++r.now)
+              .is_ok());
+    CHECK(r.snap().vendor_session_id.empty());
+    ClaudeTitleResult ready;
+    ready.code = ClaudeTitleResult::Code::Ready;
+    ready.say = "Old title";
+    ready.state.session = "sess-old";
+    ready.state.said = "Old title";
+    ready.state.ai = "Old title";
+    r.mgr->finish_claude_title("1", inflight->vendor_id, inflight->epoch, ready);
+    nexus::app::sync::CalledNames names;
+    CHECK(nexus::app::sync::load_called_names(*r.store, "1", names));
+    CHECK(names.harness.empty());
+    CHECK(names.prompt == "Title turn.");
+    int reads = 0;
+    for (int i = 0; i < 5; ++i) {
+        r.poll();
+        const auto again = r.mgr->begin_claude_title("1");
+        if (!again) continue;
+        ++reads;
+        ClaudeTitleResult absent;
+        absent.code = ClaudeTitleResult::Code::Absent;
+        r.mgr->finish_claude_title("1", again->vendor_id, again->epoch, absent);
+    }
+    CHECK(reads == 0);
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-move");
+}
+
+void test_an_older_epoch_stays_due() {
+    Rig r(Harness::Claude, "claude-title-epoch");
+    r.send("Title turn.");
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
+    CHECK(r.snap().open_turn != 0);
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-1"})");
+    CHECK(r.snap().vendor_session_id == "sess-1");
+    const auto first = r.mgr->begin_claude_title("1");
+    CHECK(first.has_value());
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 0);
+    ClaudeTitleResult absent;
+    absent.code = ClaudeTitleResult::Code::Absent;
+    r.mgr->finish_claude_title("1", first->vendor_id, first->epoch, absent);
+    CHECK(r.mgr->begin_claude_title("1").has_value());
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-epoch");
+}
+
+void test_a_late_answer_keeps_the_new_sessions_due() {
+    Rig r(Harness::Claude, "claude-title-late");
+    r.send("Title turn.");
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
+    CHECK(r.snap().open_turn != 0);
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-old"})");
+    CHECK(r.snap().vendor_session_id == "sess-old");
+    const auto old = r.mgr->begin_claude_title("1");
+    CHECK(old.has_value());
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-new"})");
+    CHECK(r.snap().vendor_session_id == "sess-new");
+    ClaudeTitleResult late;
+    late.code = ClaudeTitleResult::Code::Ready;
+    late.say = "Old title";
+    late.state.session = "sess-old";
+    late.state.said = "Old title";
+    late.state.ai = "Old title";
+    r.mgr->finish_claude_title("1", old->vendor_id, old->epoch, late);
+    const auto again = r.mgr->begin_claude_title("1");
+    CHECK(again.has_value());
+    CHECK(again->vendor_id == "sess-new");
+    CHECK(called_name(*r.store) != "Old title");
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-late");
+}
+
+void test_a_goal_line_keeps_the_earlier_prompt() {
+    Rig r(Harness::Mock);
+    r.send("Plant the tree");
+    finish_turn(r);
+    CHECK(r.store->transact([&](st::Transaction& tx) {
+        return tx.erase(nexus::app::sync::kKindSessionCalled, "1");
+    }).is_ok());
+    r.goal("climb the hill");
+    CHECK(called_name(*r.store) == "Plant the tree");
+}
+
+void test_a_claude_title_stays_due() {
+    Rig r(Harness::Claude, "claude-name-home");
+    ClaudeTitleResult result;
+    result.code = ClaudeTitleResult::Code::More;
+    result.state.session = "sess-1";
+    result.state.off = 9;
+    r.mgr->finish_claude_title("1", "", 0, result);
+    const auto job = r.mgr->begin_claude_title("1");
+    CHECK(job.has_value());
+    CHECK(job->request.state.off == 9);
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-name-home");
+}
+
 int main() {
+    test_a_goal_does_not_name_the_session();
+    test_a_changed_goal_does_not_name_the_session();
+    test_a_title_is_kept_when_the_read_is_done();
+    test_an_old_title_does_not_land();
+    test_a_move_does_not_reread_the_title();
+    test_an_older_epoch_stays_due();
+    test_a_late_answer_keeps_the_new_sessions_due();
+    test_a_goal_line_keeps_the_earlier_prompt();
+    test_a_stored_line_names_the_session_before_this_prompt();
+    test_a_slash_line_does_not_name_the_session();
+    test_a_claude_title_stays_due();
+    test_a_harness_name_is_scrubbed();
     test_a_title_is_no_tools_name();
     test_a_wake_waits_for_the_clear();
     test_a_wake_that_waits_is_told_once();

@@ -1228,10 +1228,9 @@ private:
     void show_loaded_session(std::uint64_t tab_id);
     void apply_new_session_results();
     std::string opening_prompt();
-    std::string new_session_failed(const std::string& why);
     struct NewSession {
         std::uint64_t tab_id;
-        std::uint64_t asked_from;   // where a failure is said
+        std::uint64_t asked_from;   // the session this one was asked from
         std::uint64_t command_seq;
         std::string request;        // the server's name for it, once it has answered
         // Its page is in view from the press, as a session with a number of the window's own, and what the person enters

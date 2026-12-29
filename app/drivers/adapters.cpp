@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "harness_name.h"
 #include "provider_refusal.h"
 #include "muse_boot.h"
 #include "wall_spec.h"
@@ -3633,6 +3634,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
         return Status::ok();
     }
+    // After the replay drop: a replayed title is not this session's. Codex is never dropped there.
+    if (harness_ == Harness::Codex) take_codex_name_line(method, params, events_out);
+    if (harness_ == Harness::Muse) take_muse_name_line(method, params, events_out);
+    if (harness_ == Harness::Grok || harness_ == Harness::Antigravity)
+        take_acp_title_line(method, params, events_out);
 
     if (harness_ == Harness::Grok && params && params->is_object() && !method.empty() &&
         grok_own_line(line, method, *params, active_turn, events_out)) {
@@ -3848,6 +3854,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 goal_.thread_id = *tid;
                 events_out.push_back(proto::Session{*tid});
             }
+            // The thread just bound, or the one already bound. A different thread is not this session.
+            if (auto tid = thr->get_str("id"); tid && !tid->empty() && *tid == vendor_sid_)
+                take_codex_thread_name(*thr, events_out);
         } else if (harness_ == Harness::Muse) {
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
                 auto msid = ses->get_str("sessionId");
@@ -4890,6 +4899,36 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     }
 
     return Status::ok();
+}
+
+
+void HarnessAdapter::say_harness_name(std::string text, std::vector<proto::DriverMessage>& events_out) {
+    if (harness_name_said_ && *harness_name_said_ == text) return;
+    harness_name_said_ = text;
+    events_out.push_back(proto::HarnessName{std::move(text)});
+}
+
+void HarnessAdapter::take_codex_thread_name(const JsonValue& thread, std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex) return;
+    if (auto name = codex_thread_name(thread)) say_harness_name(std::move(*name), events_out);
+}
+
+void HarnessAdapter::take_codex_name_line(std::string_view method, const JsonValue* params,
+                                          std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex) return;
+    if (auto name = codex_name_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
+}
+
+void HarnessAdapter::take_muse_name_line(std::string_view method, const JsonValue* params,
+                                         std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Muse) return;
+    if (auto name = muse_name_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
+}
+
+void HarnessAdapter::take_acp_title_line(std::string_view method, const JsonValue* params,
+                                         std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Grok && harness_ != Harness::Antigravity) return;
+    if (auto name = acp_title_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
 }
 
 } // namespace nexus::app::drivers
