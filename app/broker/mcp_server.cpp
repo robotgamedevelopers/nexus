@@ -116,6 +116,7 @@ std::string_view not_yet_in_v2(std::string_view name) {
         {"nexus_sprint", " In v2 show and queue are not summed up yet, with full or without, and --repo takes no directory."},
         {"nexus_reserve", " Not served in v2 yet: every call is refused."},
         {"nexus_config", " Not served in v2 yet: use nexus_registry."},
+        {"nexus_sandbox", " In v2 only the admin AI can use it so far. Your own shell is already held by your wall; for code you do not trust, ask the admin AI."},
         {"nexus_tools", " The catalog and manuals are v1's; in v2 nexus_reserve and nexus_config are not served yet."},
         {"nexus_secrets", " In v2 exec is for the admin AI and its children alone."},
         {"nexus_bus_send", " In v2 an AI outside nexus, and all of an AI's tabs at once, are not reached yet."},

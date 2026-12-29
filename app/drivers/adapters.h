@@ -139,8 +139,8 @@ public:
     // The admin AI's shell guards (hook_calls.h): with set_guard_hooks, Claude's initialize registers nexus's
     // PreToolUse callback. feed_vendor_line takes each hook_callback naming it, whatever was registered, before any
     // other reading of the line; the session manager takes them to be judged.
-    void set_guard_hooks(bool on) { guard_hooks_ = on; }
-    bool guard_hooks() const { return guard_hooks_; }
+    void set_guard_hooks(GuardHooks hooks) { guard_hooks_ = hooks; }
+    GuardHooks guard_hooks() const { return guard_hooks_; }
     std::vector<HookCall> take_hook_calls() { return std::exchange(hook_calls_, {}); }
     // Claude's init message's claude_code_version: nothing before the message, "" when it did not say.
     const std::optional<std::string>& claude_init_version() const { return claude_init_version_; }
@@ -682,7 +682,7 @@ private:
     CodexTurnImages codex_images_;
 
     // The admin AI's shell guards (hook_calls.h).
-    bool guard_hooks_ = false;
+    GuardHooks guard_hooks_ = GuardHooks::None;
     std::optional<std::string> claude_init_version_;
     std::vector<HookCall> hook_calls_;
     // Requests from the harness (swap row 2.4).

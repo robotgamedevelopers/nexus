@@ -2774,6 +2774,9 @@ Status UnifiedServerEngine::open_components(
         }
         return st;
     };
+    bcfg.directory.own_secret_names = [this](const broker::CallerContext& caller, std::vector<std::string>& names) {
+        return secrets_ && secrets_->own_names(caller.ai_name, caller.account, names);
+    };
     // A secret a call names for a play (nexus_fleet secrets), and never an account's sign-in.
     bcfg.directory.handed_secret = [this, own_then_server](const broker::CallerContext& caller, std::string_view name,
                                                            std::string& out) {

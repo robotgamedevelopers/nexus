@@ -4164,6 +4164,27 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
         CHECK(worker_open.find("Committed README.") != std::string::npos);
         CHECK(worker_open.find("invoke_subagent") == std::string::npos);
+
+        // As the engine runs it: a stored session that never heard of the setting is told of the tools its endpoint serves,
+        // and of the nova-* commands that they replace, and of no tool it does not have.
+        mgr->set_served_tools([](const SessionConfig&) { return std::set<std::string>{"nexus_bus_send", "nexus_cairn"}; });
+        const fs::path room_served = nbs_tmp.path / "room-served";
+        fs::create_directories(room_served);
+#if !defined(_WIN32)
+        ::chmod(room_served.c_str(), 0700);
+#endif
+        SessionConfig cfg_served = cfg_closed;
+        cfg_served.session_id = "s-served";
+        cfg_served.account_home = room_served.string();
+        CHECK(mgr->create_or_update_session(cfg_served).is_ok());
+        CHECK(mgr->load_instructions_and_room("s-served", ireq).is_ok());
+        CHECK(mgr->start_driver("s-served").is_ok());
+        const std::string worker_served = read_text_file(room_served / "room/tab-s-served/.agents/agents/nexus-worker/agent.md");
+        CHECK(worker_served.find("Use nexus_bus_send to send or reply as yourself.") != std::string::npos);
+        CHECK(worker_served.find("\n\nInside nexus, use the nexus MCP tools, not the nova-* commands.") != std::string::npos);
+        CHECK(worker_served.find("- `nova-cairn` -> nexus_cairn") != std::string::npos);
+        CHECK(worker_served.find("nexus_sprint") == std::string::npos);
+        mgr->set_served_tools(nullptr);
     }
 
     // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,

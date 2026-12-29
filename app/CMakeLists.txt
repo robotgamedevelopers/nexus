@@ -1968,7 +1968,7 @@ if(NEXUS_UNIFIED_ENGINE)
             if(name STREQUAL "engine_tools")
                 test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
                     offered=each_harness_is_offered_v1s_tools
-                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
+                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,an_ai_is_told_the_names_of_its_own_secrets,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
                     kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
@@ -2015,6 +2015,29 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_seat_endpoint_functional_test COMMAND app_engine_seat_endpoint_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_functional_test)
         set_tests_properties(app_engine_seat_endpoint_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        # The nexus tools as a session of v1.0.80 had them, through the whole engine.
+        foreach(name
+                parity_item12_cairn_roadmap_helpers
+                parity_item21_secret_names)
+            add_executable(app_${name}_test tests/${name}_test.cpp)
+            target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
+            target_include_directories(app_${name}_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_${name}_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_${name}_test PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_${name}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            if(TARGET nexus-wall-exec)
+                add_dependencies(app_${name}_test nexus-wall-exec)
+            endif()
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            add_test(NAME app_${name}_test COMMAND app_${name}_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            set_tests_properties(app_${name}_test PROPERTIES LABELS functional TIMEOUT 120)
+        endforeach()
 
         # What a project_shell run does to files and processes, apart from any engine.
         add_executable(app_engine_shell_files_test tests/engine_shell_files_test.cpp)

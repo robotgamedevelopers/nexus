@@ -3203,6 +3203,12 @@ void test_p_health_v1_cases_and_version_reply() {
         if (t.name == "nexus_health" && t.description == "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).") ++described;
     }
     CHECK(described == 2);
+    // One that v2 does not serve to every AI yet says so, and what to do instead.
+    int sandbox = 0;
+    for (const auto& t : build_broker_tool_registry(true)) {
+        if (t.name == "nexus_sandbox" && t.description.find("In v2 only the admin AI can use it so far. Your own shell is already held by your wall; for code you do not trust, ask the admin AI.") != std::string::npos) ++sandbox;
+    }
+    CHECK(sandbox == 1);
     std::printf("  PASS test_p_health_v1_cases_and_version_reply\n");
 }
 

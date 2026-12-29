@@ -896,6 +896,11 @@ std::string render_claude_mcp_config_json(std::string_view mcp_socket, std::opti
     server["type"] = "stdio";
     server["command"] = cmd.command;
     server["args"] = JsonValue(std::move(args));
+    // As v1 gave its own server (drivers/claude/src/driver.ts:553-555): its tools are there from the start, never behind a
+    // search, and a call runs as long as the AI's own timeoutSeconds says. Without it Claude ends one that is silent for
+    // half an hour.
+    server["alwaysLoad"] = true;
+    server["timeout"] = kClaudeMcpTimeoutMs;
 
     JsonValue::Object servers;
     servers["nexus"] = JsonValue(std::move(server));
