@@ -135,9 +135,12 @@ int open_dirs(int home, const std::vector<std::string>& dirs, bool make, std::ve
             errno = err;
             return -1;
         }
-        if (!own_directory(next, 022)) {
+        struct stat st{};
+        const bool told = ::fstat(next, &st) == 0;
+        if (!told || !own_directory(next, 022)) {
+            const int untold = errno;
             ::close(next);
-            errno = ENOTDIR;    // no place for a login
+            errno = told ? ENOTDIR : untold;    // no place for a login
             return -1;
         }
         at = next;
@@ -145,19 +148,27 @@ int open_dirs(int home, const std::vector<std::string>& dirs, bool make, std::ve
     return at;
 }
 
-// All of a small private file; nothing when it is not one. `unread`: it could not be told just now.
+// All of a small private file; nothing when it is not one. `unread`: it could not be told just now, or not all of it.
 std::optional<std::string> private_text(int dir, const char* name, std::size_t most, bool& unread) {
     const Fd f(::openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     unread = f.fd < 0 && (errno == EACCES || errno == EPERM || !means_none(errno));
+    if (f.fd < 0) return std::nullopt;
     struct stat st{};
-    if (f.fd < 0 || ::fstat(f.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 ||
-        (st.st_mode & 077) != 0 || st.st_size < 0 || static_cast<std::size_t>(st.st_size) > most) {
+    unread = ::fstat(f.fd, &st) != 0;
+    if (unread || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 || (st.st_mode & 077) != 0 ||
+        st.st_size < 0 || static_cast<std::size_t>(st.st_size) > most) {
         return std::nullopt;
     }
     std::string text(static_cast<std::size_t>(st.st_size), '\0');
-    const ssize_t n = ::read(f.fd, text.data(), text.size());
-    unread = n < 0;
-    if (n != static_cast<ssize_t>(text.size())) return std::nullopt;
+    std::size_t have = 0;
+    while (have < text.size()) {
+        const ssize_t n = ::read(f.fd, text.data() + have, text.size() - have);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        have += static_cast<std::size_t>(n);
+    }
+    unread = have != text.size();
+    if (unread) return std::nullopt;
     return text;
 }
 
@@ -313,8 +324,8 @@ std::string LoginHome::login_stamp() {
 }
 
 std::optional<LoginHome::Record> LoginHome::read_record(bool* unread) const {
-    bool later = false;
-    const std::optional<std::string> text = private_text(fd_, kRecord, 2048, later);
+    bool later = look("record") != 0;
+    const std::optional<std::string> text = later ? std::nullopt : private_text(fd_, kRecord, 2048, later);
     if (unread != nullptr) *unread = later;
     if (!text) return std::nullopt;
     std::vector<std::string> lines;
@@ -336,9 +347,14 @@ std::optional<LoginHome::Record> LoginHome::read_record(bool* unread) const {
     return ok ? std::optional<Record>(std::move(r)) : std::nullopt;
 }
 
-bool LoginHome::journalled() const {
+bool LoginHome::journalled(bool* unread) const {
     struct stat st{};
-    return ::fstatat(fd_, kRecord, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    const int told = look("journal");
+    if (told != 0) errno = told;
+    const bool there = told == 0 && ::fstatat(fd_, kRecord, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    const bool later = !there && errno != ENOENT;
+    if (unread != nullptr) *unread = later;
+    return there || later;
 }
 
 bool LoginHome::publish(const Record& record) {
@@ -363,10 +379,13 @@ bool LoginHome::forget() {
     return sync_fd(fd_);
 }
 
-bool LoginHome::staged(const Record& record) const {
+bool LoginHome::staged(const Record& record, bool* unread) const {
     struct stat st{};
-    return ::fstatat(fd_, record.stage.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
-           st.st_uid == ::geteuid() && (st.st_mode & 0777) == 0700 && identity_of(st) == record.stage_id;
+    const int told = look("stage");
+    if (told != 0) errno = told;
+    const bool there = told == 0 && ::fstatat(fd_, record.stage.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0;
+    if (unread != nullptr) *unread = !there && !means_none(errno);
+    return there && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & 0777) == 0700 && identity_of(st) == record.stage_id;
 }
 
 void LoginHome::remove_stage(const std::string& name) {
@@ -437,7 +456,9 @@ int LoginHome::recover(bool own_run) {
     std::string now;
     if (!stamp_under(home_, current)) return fail("the account's login was not read", errno);
     if (record->confirming) {
-        if (!staged(*record) || (!own_run && current != record->prior)) return give_up(*record, login_status::kNotKept);
+        const bool there = staged(*record, &unread);
+        if (unread) return fail("the sign-in's directory was not read", errno);
+        if (!there || (!own_run && current != record->prior)) return give_up(*record, login_status::kNotKept);
         if (!stage_stamp(record->stage, now)) return fail("the new login was not read", errno);
         if (now.empty()) return give_up(*record, login_status::kNotKept);
         const Confirmed said = confirmed_ ? Confirmed::Yes : env_.confirm ? env_.confirm(path_ + "/" + record->stage) : Confirmed::Unreachable;
@@ -456,7 +477,9 @@ int LoginHome::recover(bool own_run) {
     }
     if (current != record->stamp) {
         int accepted = login_status::kOk;
-        if (!staged(*record) || (!own_run && current != record->prior)) return give_up(*record, login_status::kNotKept);
+        const bool there = staged(*record, &unread);
+        if (unread) return fail("the sign-in's directory was not read", errno);
+        if (!there || (!own_run && current != record->prior)) return give_up(*record, login_status::kNotKept);
         if (!stage_stamp(record->stage, now, &accepted)) return fail("the new login was not read", errno);
         if (now != record->stamp) return give_up(*record, login_status::kNotKept);
         if (accepted != login_status::kOk) return give_up(*record, accepted);
@@ -504,7 +527,8 @@ int LoginHome::settle() {
     if (out == login_status::kUnconfirmed) {
         if (const auto record = read_record()) out = give_up(*record, login_status::kFailed);
     }
-    if (out == kAgain || journalled()) return out == login_status::kOk ? login_status::kNotKept : out;
+    bool unread = false;
+    if (out == kAgain || journalled(&unread)) return out == login_status::kOk && !unread ? login_status::kNotKept : out;
     if (!sweep()) return fail("the account's home was not read", errno);
     return out == login_status::kOk ? out : login_status::kFailed;
 }
@@ -538,7 +562,10 @@ int LoginHome::commit() {
         struct stat st{};
         if (::fstatat(fd_, stage_name_.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return fail("the sign-in's directory", errno);
         // A record there now is another's: settle() left none, and the lock is held.
-        if (journalled()) return login_status::kNotKept;
+        bool unread = false;
+        if (journalled(&unread)) {
+            return unread ? fail("the sign-in's record was not read", errno) : login_status::kNotKept;
+        }
         const Record record{prior_, stamp, stage_name_, identity_of(st), env_.account, static_cast<bool>(env_.confirm)};
         if (!publish(record)) return fail("the sign-in's record was not written", errno);
         published_ = stamp;

@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -338,6 +339,58 @@ void never_anothers() {
     clear(base);
 }
 
+// A run was killed before its move, and the disk cannot say for a moment what it left: the record and the login in its
+// stage stay, and the next look finishes it. Nobody signs in again.
+void unread_for_a_moment() {
+    const fs::path base = fs::canonical(fs::current_path()) / "login-run-unread";
+    const std::string made = R"({"providers":{"meta":{"mechanism":"oauth","access_token":"made-up"}}})";
+    for (const std::string which : {"record", "journal", "stage"}) {
+        clear(base);
+        const fs::path home = base / "home";
+        fs::create_directories(home);
+        fs::permissions(home, fs::perms::owner_all);
+        std::string why, bad;
+        const auto open = [&](bool killed) {
+            LoginHome::Env env;
+            env.step = [killed](const char* change) {
+                if (killed && std::string(change) == "promote") throw 1;
+            };
+            env.look = [&bad](const char* look) { return bad == look ? EIO : 0; };
+            return LoginHome::open(home.string(), "muse", std::move(env), &why);
+        };
+        {
+            const auto run = open(true);
+            const fs::path file = fs::path(run->make_stage(&why)) / ".config/muse/auth.json";
+            fs::create_directories(file.parent_path());
+            fs::permissions(file.parent_path().parent_path(), fs::perms::owner_all);
+            fs::permissions(file.parent_path(), fs::perms::owner_all);
+            std::ofstream(file) << made;
+            fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+            if (which == "journal") {       // nothing is written over a record that could not be looked for
+                bad = which;
+                CHECK(run->commit() == LoginHome::kAgain && fs::exists(file));
+                bad.clear();
+            }
+            try {
+                (void)run->commit();
+                CHECK(false);
+            } catch (int) {
+                run->killed();
+            }
+        }
+        bad = which;
+        {
+            const auto run = open(false);
+            CHECK(run->settle() == (which == "journal" ? login_status::kOk : LoginHome::kAgain));
+        }
+        bad.clear();
+        const auto run = open(false);
+        CHECK(run->settle() == (which == "journal" ? login_status::kFailed : login_status::kOk));     // kFailed: none was left
+        CHECK(read(home / ".config/muse/auth.json") == made && !run->journalled());
+    }
+    clear(base);
+}
+
 // The home is an AI's: whatever it left where the login goes is moved out of the way, and never followed.
 void obstructed() {
     const std::string saves = "mkdir \"$HOME/.gemini/antigravity-cli\"; printf '%s' '" + kGoogle +
@@ -591,6 +644,7 @@ int main() {
     obstructed();
     confirmed_once_each();
     never_anothers();
+    unread_for_a_moment();
     antigravity();
     muse();
     claude();
