@@ -1,5 +1,7 @@
 #include "desktop_test_harness.h"
 
+#include "../drivers/bus_given.h"
+
 #include <iostream>
 #include <optional>
 #include <string>
@@ -16,7 +18,14 @@ constexpr char kTurn1Partial[] = "Turn 1 partial ";
 constexpr char kTurn1Suffix[] = "settled.";
 constexpr char kTurn1Answer[] = "Turn 1 partial settled.";
 
-constexpr char kReqAPrompt[] = "Req A crashed mid-dispatch: MUST NEVER AUTO-REPLAY.";
+// Handed over by a server that died before the driver had stored it: it goes once, first (v1 stores a prompt in the step
+// that counts it).
+constexpr char kReqAPrompt[] = "Req A, whose server died before the driver had it.";
+constexpr char kReqAPartial[] = "Req A sent ";
+constexpr char kReqASuffix[] = "after all.";
+constexpr char kReqAAnswer[] = "Req A sent after all.";
+// Handed over, and in the driver's record already: never again.
+constexpr char kReqCPrompt[] = "Req C, which the driver had stored: never twice.";
 constexpr char kReqBPrompt[] = "Req B queued behind crashed Req A: MUST DRAIN ONCE.";
 constexpr char kReqBPartial[] = "Req B drained ";
 constexpr char kReqBSuffix[] = "cleanly.";
@@ -40,6 +49,7 @@ void test_outbox_crash_during_dispatch_recovery(const char* repo_root) {
     unsigned t1_sends = 0;
     unsigned req_a_sends = 0;
     unsigned req_b_sends = 0;
+    unsigned req_c_sends = 0;
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
         if (seat != "alpha") return {};
         if (line.find(kTurn1Prompt) != std::string_view::npos) {
@@ -51,6 +61,13 @@ void test_outbox_crash_during_dispatch_recovery(const char* repo_root) {
         }
         if (line.find(kReqAPrompt) != std::string_view::npos) {
             ++req_a_sends;
+            return {
+                R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"obx-ra"}}})",
+                make_text_delta(kReqAPartial),
+            };
+        }
+        if (line.find(kReqCPrompt) != std::string_view::npos) {
+            ++req_c_sends;
             return {};
         }
         if (line.find(kReqBPrompt) != std::string_view::npos) {
@@ -137,7 +154,7 @@ void test_outbox_crash_during_dispatch_recovery(const char* repo_root) {
         require(outbox_row_count(server.store()) == 2u, "2 outbox rows persisted before simulated crash");
     }
 
-    // 3. Reopen server + Desktop: req_a recovers as visibly uncertain (NEVER replayed); req_b drains once.
+    // 3. Reopen server + Desktop: req_a goes once, ahead of req_b, which was sent after it.
     {
         engine::UnifiedServerEngine server(config);
         const auto opening = server.open();
@@ -148,34 +165,53 @@ void test_outbox_crash_during_dispatch_recovery(const char* repo_root) {
         require(alpha.session_id == alpha_id, "reopened roster retained alpha session identity");
         desktop.select(alpha);
 
-        // Wait for req_b to drain and stream, and verify uncertain_dispatch banner for req_a.
-        const auto* rb_stream = wait_for_stream(desktop, alpha_id);
-        require(req_a_sends == 0u, "crashed Dispatching req_a was NEVER auto-replayed");
-        require(req_b_sends == 1u && rb_stream &&
-                    is_visible_stream_prefix(rb_stream->streaming_text(), kReqBPartial),
-                "queued req_b drained once and streamed cleanly");
-
+        const auto* ra_stream = wait_for_stream(desktop, alpha_id);
+        require(req_a_sends == 1u && req_b_sends == 0u && ra_stream &&
+                    is_visible_stream_prefix(ra_stream->streaming_text(), kReqAPartial),
+                "req_a, lost by the server that died, went first");
+        enqueue_completion(host, "alpha", kReqASuffix, kReqAAnswer);
+        require(desktop.pump_until([&] {
+                    const auto* view = desktop.transcript(alpha_id);
+                    return req_b_sends == 1u && view && is_visible_stream_prefix(view->streaming_text(), kReqBPartial);
+                }),
+                "req_b followed it");
+        require(req_a_sends == 1u, "each went once");
         const auto* status = desktop.shell().session_status_for(alpha_id);
-        require(status != nullptr && status->uncertain_dispatch &&
-                    status->uncertain_request_id == req_a_id,
-                "WindowShell surfaced uncertain_dispatch + exact req_a request_id");
-        const auto banner = desktop.shell().active_session_status_banner();
-        require(banner.has_value() && banner->active && !banner->summary.empty(),
-                "WindowShell exposed visible SessionStatusBanner for uncertain dispatch");
+        require(status == nullptr || !status->uncertain_dispatch, "nothing is said of a delivery in doubt");
         desktop.verify_render_clean();
 
-        // Complete req_b cleanly -> 4 committed entries total (Turn 1 + req_b).
+        // Complete req_b cleanly -> 6 committed entries total.
         enqueue_completion(host, "alpha", kReqBSuffix, kReqBAnswer);
         require(desktop.pump_until([&] {
                     const auto* view = desktop.transcript(alpha_id);
-                    return view && view->streaming_text().empty() && view->committed_entries().size() == 4 &&
+                    return view && view->streaming_text().empty() && view->committed_entries().size() == 6 &&
                            view->committed_entries()[0].text == kTurn1Prompt &&
                            view->committed_entries()[1].text == kTurn1Answer &&
-                           view->committed_entries()[2].text == kReqBPrompt &&
-                           view->committed_entries()[3].text == kReqBAnswer;
+                           view->committed_entries()[2].text == kReqAPrompt &&
+                           view->committed_entries()[3].text == kReqAAnswer &&
+                           view->committed_entries()[4].text == kReqBPrompt &&
+                           view->committed_entries()[5].text == kReqBAnswer;
                 }),
-                "req_b settled cleanly (4 total entries) without req_a ever entering transcript");
+                "both settled, in the order they were sent");
         require(outbox_row_count(server.store()) == 0u, "outbox fully drained after recovery");
+        // The evidence is the driver's own, stored with the prompt.
+        require(drivers::person_given(server.store(), std::to_string(alpha_id)) == req_b_id, "the record names req_b");
+        // A server that dies after the driver stored the prompt, and before the outbox is told.
+        std::string req_c_id;
+        require(server.store().transact([&](store::Transaction& tx) -> store::Status {
+                    sync::SyncCommand cmd;
+                    cmd.client_id = "crash-win";
+                    cmd.client_epoch = 1;
+                    cmd.cmd_seq = 103;
+                    cmd.name = sync::kCmdSessionSubmitPrompt;
+                    const std::string sid = std::to_string(alpha_id);
+                    if (auto st = sync::enqueue_prompt_in_tx(tx, cmd, {sid, kReqCPrompt}, req_c_id); !st.is_ok()) return st;
+                    return tx.put(std::string(drivers::kPersonGivenKind), sid,
+                                  store::Bytes(req_c_id.begin(), req_c_id.end()), store::SchemaVersion{1, 1, 1});
+                }).is_ok(), "req_c stored");
+        std::optional<sync::PromptOutboxRecord> claimed;
+        require(sync::claim_next_queued_prompt(server.store(), claimed).is_ok() && claimed && claimed->request_id == req_c_id,
+                "req_c is being handed over");
         desktop.verify_render_clean();
     }
 
@@ -193,15 +229,17 @@ void test_outbox_crash_during_dispatch_recovery(const char* repo_root) {
 
         require(outbox_row_count(server.store()) == 0u, "outbox empty on second reopen");
         const auto* view = desktop.transcript(alpha_id);
-        require(view && view->streaming_text().empty() && view->committed_entries().size() == 4 &&
+        require(view && view->streaming_text().empty() && view->committed_entries().size() == 6 &&
                     view->committed_entries()[0].text == kTurn1Prompt &&
                     view->committed_entries()[1].text == kTurn1Answer &&
-                    view->committed_entries()[2].text == kReqBPrompt &&
-                    view->committed_entries()[3].text == kReqBAnswer,
+                    view->committed_entries()[2].text == kReqAPrompt &&
+                           view->committed_entries()[3].text == kReqAAnswer &&
+                           view->committed_entries()[4].text == kReqBPrompt &&
+                    view->committed_entries()[5].text == kReqBAnswer,
                 "second reopen preserved Turn 1 and req_b verbatim");
         desktop.verify_render_clean();
-        require(t1_sends == 1u && req_a_sends == 0u && req_b_sends == 1u,
-                "zero replay across both reopens (t1=1, req_a=0, req_b=1)");
+        require(t1_sends == 1u && req_a_sends == 1u && req_b_sends == 1u && req_c_sends == 0u,
+                "zero replay across both reopens (t1=1, req_a=1, req_b=1, req_c=0)");
     }
 }
 

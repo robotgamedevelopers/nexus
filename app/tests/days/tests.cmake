@@ -1,0 +1,30 @@
+# One server and five real child processes speaking scripted harness protocols.
+# The first five seeds rotate every role through every harness. The wider nightly
+# set repeats them and shuffles the rest. Cap concurrent days on large runners.
+find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+add_executable(app_engine_days_test tests/days/day_sim.cpp)
+target_link_libraries(app_engine_days_test PRIVATE nexus_app_engine nexus_app_window_prax)
+target_compile_options(app_engine_days_test PRIVATE ${app_warnings})
+if(TARGET app_engine_account_switch_test)
+    target_compile_definitions(app_engine_days_test PRIVATE DAY_ACCOUNT_HOMES=1)
+endif()
+
+function(nexus_desktop_day name)
+    add_test(NAME app_engine_days_${name} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/run.py" "$<TARGET_FILE:app_engine_days_test>"
+             "${CMAKE_CURRENT_SOURCE_DIR}/.." ${ARGN})
+endfunction()
+
+foreach(seed RANGE 1 5)
+    nexus_desktop_day(pr_${seed} ${seed})
+    set_tests_properties(app_engine_days_pr_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 60)
+endforeach()
+foreach(shard RANGE 1 8)
+    set(seeds)
+    foreach(seed RANGE ${shard} 80 8)
+        list(APPEND seeds ${seed})
+    endforeach()
+    nexus_desktop_day(nightly_${shard} ${seeds})
+    set_tests_properties(app_engine_days_nightly_${shard} PROPERTIES LABELS "functional;e2e;nightly" TIMEOUT 0)
+endforeach()
+unset(seeds)

@@ -75,7 +75,7 @@ std::shared_ptr<CloudCodeEndpoint> make_system_cloud_code_endpoint();
 
 // What a look needs of the server, all of it asked for on the loop.
 struct VendorLook {
-    // The whole look, from the person's ask, its wait for a worker too: inside ClaudeUsageAsks::kAnswerMs, so that its
+    // The whole look, from the person's ask, its wait for a worker too: short enough for a person who watches the card, so that its
     // figure is there when the /usage is answered. Within it the program has kProgramMs and each call kCallMs.
     static constexpr std::uint64_t kLookMs = 15000;
     static constexpr std::uint64_t kProgramMs = 9000;

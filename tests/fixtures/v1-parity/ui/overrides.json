@@ -20,35 +20,350 @@
       }
     },
     {
+      "case": "C07-set-number",
+      "reason": "nexus_ui refuses overlay_opacity until the overlay draws it, rather than say a change is live that is not, row 4.8.",
+      "patch": {
+        "expect": {
+          "isError": true,
+          "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: v2's window does not apply overlay_opacity yet."
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C08-show-shipped",
+      "reason": "overlay_opacity was refused at C07, so show gives the shipped value and none of the person's, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"effective\":1,\"key\":\"overlay_opacity\",\"locked\":null,\"shipped\":1}}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C09-validator-range",
+      "reason": "overlay_opacity is refused by name before its value is looked at, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: v2's window does not apply overlay_opacity yet."
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C10-set-json-string",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},\"ok\":true,\"text\":\"ui_colors.clock_ink: the shipped default -> \\\"#ffcc00\\\".\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffcc00\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C11-set-over-yours",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},\"ok\":true,\"text\":\"ui_colors.clock_ink: \\\"#ffcc00\\\" -> \\\"#00ff00\\\".\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C12-set-bool",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},\"ok\":true,\"text\":\"ui_flags.mac_mode: the shipped default -> false.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
       "case": "C13-server-key",
-      "reason": "An unknown root lists v1's 60 client settings plus client_lock, rescue_chord, and theme_mode, row 4.16.",
+      "reason": "An unknown root lists v1's 60 client settings plus client_lock, rescue_chord, and theme_mode, row 4.16. The log and the layer have no overlay_opacity, refused at C07, row 4.8.",
       "patch": {
         "expect": {
           "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, client_lock, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, rescue_chord, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, theme_mode, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C14-malformed-key",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C15-locked",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C16-locked-parent",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C17-locked-child-unset",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C18-dashboard-script",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C19-show-locked",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
         }
       }
     },
     {
       "case": "C20-show-unknown-field",
-      "reason": "An unknown field uses the theme.star note. origin/main still says client/window.star, row 4.16.",
+      "reason": "An unknown field uses the theme.star note. origin/main still says client/window.star, row 4.16. The log and the layer have no overlay_opacity, refused at C07, row 4.8.",
       "patch": {
         "expect": {
           "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"key\":\"ui_colors.no_such_ink\",\"locked\":null,\"note\":\"not in the config: the window's rules (scripts/views/theme.star) give its default\"}}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
         }
       }
     },
     {
       "case": "C21-show-server-key",
-      "reason": "Show of an unknown root lists the same 63 names as set does, row 4.16.",
+      "reason": "Show of an unknown root lists the same 63 names as set does, row 4.16. The log and the layer have no overlay_opacity, refused at C07, row 4.8.",
       "patch": {
         "expect": {
           "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, client_lock, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, rescue_chord, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, theme_mode, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C22-blank-who",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C23-unset",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"},\"ok\":true,\"text\":\"ui_colors.clock_ink: \\\"#00ff00\\\" -> the shipped default.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C24-unset-absent",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"},\"ok\":true,\"text\":\"ui_colors.clock_ink: the shipped default -> the shipped default.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C25-history",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"history\":[{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}],\"ok\":true}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C26-undo-1",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"},\"ok\":true,\"text\":\"Undid change 5: ui_colors.clock_ink is the shipped default again.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C27-undo-2",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"},\"ok\":true,\"text\":\"Undid change 4: ui_colors.clock_ink is \\\"#00ff00\\\" again.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C28-undo-3",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"},\"ok\":true,\"text\":\"Undid change 3: ui_flags.mac_mode is the shipped default again.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C29-undo-4",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"},\"ok\":true,\"text\":\"Undid change 2: ui_colors.clock_ink is \\\"#ffcc00\\\" again.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffcc00\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C30-undo-5",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"},\"ok\":true,\"text\":\"Undid change 1: ui_colors.clock_ink is the shipped default again.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    }\n  },\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C31-undo-6",
+      "reason": "The change v1 takes back here is the overlay_opacity of C07, which v2 refused, so this undo is of the one before it, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"ai\":\"{AI}\",\"before\":\"linear\",\"key\":\"transcript_style.scanner_motion\",\"n\":11,\"time\":\"{TIME}\",\"undoes\":0,\"verb\":\"undo\",\"who\":\"sam\"},\"ok\":true,\"text\":\"Undid change 0: transcript_style.scanner_motion is the shipped default again.\"}"
+        },
+        "after": {
+          "layer": "{\n  \"settings\": {},\n  \"version\": 1\n}\n",
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"linear\",\"key\":\"transcript_style.scanner_motion\",\"n\":11,\"time\":\"{TIME}\",\"undoes\":0,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C32-undo-7",
+      "reason": "With C07 refused there is one change fewer to take back, and nothing is left at the seventh undo, row 4.8.",
+      "patch": {
+        "expect": {
+          "isError": true,
+          "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: there is nothing to undo"
+        },
+        "after": {
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"linear\",\"key\":\"transcript_style.scanner_motion\",\"n\":11,\"time\":\"{TIME}\",\"undoes\":0,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "C33-history-after-undo",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"history\":[{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"},{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"},{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"},{\"ai\":\"{AI}\",\"before\":\"linear\",\"key\":\"transcript_style.scanner_motion\",\"n\":11,\"time\":\"{TIME}\",\"undoes\":0,\"verb\":\"undo\",\"who\":\"sam\"}],\"ok\":true}"
+        },
+        "after": {
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"linear\",\"key\":\"transcript_style.scanner_motion\",\"n\":11,\"time\":\"{TIME}\",\"undoes\":0,\"verb\":\"undo\",\"who\":\"sam\"}\n"
+        }
+      }
+    },
+    {
+      "case": "D01-set-for-show-all",
+      "reason": "The log and the layer have no overlay_opacity, which nexus_ui refused at C07, so later changes are numbered one lower, row 4.8.",
+      "patch": {
+        "expect": {
+          "text": "The window on {HOST} ({DIR}): {\"entry\":{\"after\":\"#123456\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":12,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"},\"ok\":true,\"text\":\"ui_colors.clock_ink: the shipped default -> \\\"#123456\\\".\"}"
+        },
+        "after": {
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"linear\",\"key\":\"transcript_style.scanner_motion\",\"n\":11,\"time\":\"{TIME}\",\"undoes\":0,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#123456\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":12,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
         }
       }
     },
     {
       "case": "D02-show-all",
-      "reason": "v2 keeps v1's fifteen locks and adds eleven, so show lists 26, row 4.16.",
+      "reason": "v2 keeps v1's fifteen locks and adds eleven, so show lists 26, row 4.16. The log and the layer have no overlay_opacity, refused at C07, row 4.8.",
       "patch": {
         "expect": {
           "json": {
@@ -161,6 +476,9 @@
               ]
             }
           }
+        },
+        "after": {
+          "history": "{\"after\":\"linear\",\"ai\":\"{AI}\",\"key\":\"transcript_style.scanner_motion\",\"n\":0,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":1,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":2,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"after\":false,\"ai\":\"{AI}\",\"key\":\"ui_flags.mac_mode\",\"n\":3,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":4,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":5,\"time\":\"{TIME}\",\"verb\":\"unset\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":6,\"time\":\"{TIME}\",\"undoes\":5,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#00ff00\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":7,\"time\":\"{TIME}\",\"undoes\":4,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":false,\"key\":\"ui_flags.mac_mode\",\"n\":8,\"time\":\"{TIME}\",\"undoes\":3,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#ffcc00\",\"ai\":\"{AI}\",\"before\":\"#00ff00\",\"key\":\"ui_colors.clock_ink\",\"n\":9,\"time\":\"{TIME}\",\"undoes\":2,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"#ffcc00\",\"key\":\"ui_colors.clock_ink\",\"n\":10,\"time\":\"{TIME}\",\"undoes\":1,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"ai\":\"{AI}\",\"before\":\"linear\",\"key\":\"transcript_style.scanner_motion\",\"n\":11,\"time\":\"{TIME}\",\"undoes\":0,\"verb\":\"undo\",\"who\":\"sam\"}\n{\"after\":\"#123456\",\"ai\":\"{AI}\",\"key\":\"ui_colors.clock_ink\",\"n\":12,\"time\":\"{TIME}\",\"verb\":\"set\",\"who\":\"sam\"}\n"
         }
       }
     }

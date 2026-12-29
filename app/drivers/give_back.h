@@ -27,36 +27,41 @@ inline std::optional<std::vector<std::string>> shown_already(const SessionSnapsh
     return std::vector<std::string>{};
 }
 
-// Returns how many were given back.
+// Returns how many were given back. `goals`: the harness holds goals, and a command of the person's for one goes back as
+// a command, its entry shown already when it was written (goal_command.cpp); `goals_back` counts those.
 inline std::size_t give_back_steers(SessionSnapshot& snap, bool stopped_turn,
                                     std::vector<HarnessAdapter::UntakenSteer> untaken,
-                                    std::deque<SessionSnapshot::PendingSteer> unwritten) {
+                                    std::deque<SessionSnapshot::PendingSteer> unwritten, bool goals = false,
+                                    std::size_t* goals_back = nullptr) {
     std::deque<SessionSnapshot::QueuedPrompt> back;
+    const auto give = [&](std::string text, bool person, std::optional<std::vector<std::string>> shown, std::uint64_t bus_give,
+                          bool was_written) {
+        const bool command = person && goals && text.rfind("/goal ", 0) == 0;
+        if (command && goals_back != nullptr) ++*goals_back;
+        const bool text_is_clear = text == kGoalClear;      // nexus's own word, which nothing shows
+        SessionSnapshot::QueuedPrompt again{std::move(text), !person, false, command && (was_written || text_is_clear), std::move(shown)};
+        again.command = command;
+        again.give = bus_give;
+        back.push_back(std::move(again));
+    };
     for (auto& u : untaken) {
         if (stopped_turn && !stop_rule::keptByStop(!u.person)) continue;
         std::optional<std::vector<std::string>> shown;
-        std::uint64_t give = 0;
+        std::uint64_t bus_give = 0;
         if (!u.person) {
             const auto sent = std::find_if(snap.peer_steers_sent.begin(), snap.peer_steers_sent.end(),
                                            [&](const auto& s) { return s.steer_id == u.steer_id; });
             if (sent != snap.peer_steers_sent.end()) {
                 shown = shown_already(*sent);
-                give = sent->give;
+                bus_give = sent->give;
             }
         }
-        auto& prompt = back.emplace_back();
-        prompt.text = std::move(u.text);
-        prompt.is_peer = !u.person;
-        prompt.bus_shown = std::move(shown);
-        prompt.give = give;
+        give(std::move(u.text), u.person, std::move(shown), bus_give, true);
     }
     for (auto& p : unwritten) {
         if (stopped_turn && !stop_rule::keptByStop(!p.person)) continue;
-        auto& prompt = back.emplace_back();
-        prompt.text = std::move(p.text);
-        prompt.is_peer = !p.person;
-        prompt.bus_shown = shown_already(p);
-        prompt.give = p.give;
+        auto shown = shown_already(p);
+        give(std::move(p.text), p.person, std::move(shown), p.give, false);
     }
     // The person who prompted after the stop, before the stopped turn closed, still goes first.
     auto at = snap.queue.begin();

@@ -68,14 +68,36 @@ void UnifiedServerEngine::hide_claude_sign_in(std::string_view account, std::str
     shared_redactor_->set_secret_views(name, all);
 }
 
+namespace {
+// What a server over a test's drivers asks its providers through, unless the test brings a stand-in: nothing leaves.
+constexpr const char* kNoProvider = "this server runs a test's drivers and reaches no provider";
+struct NoTokenEndpoint final : TokenEndpoint {
+    Answer refresh(const drivers::claude_renewal::OAuthSettings&, const ClaudeSignIn&, const std::function<bool()>&,
+                   const std::atomic<bool>&) override {
+        Answer none;
+        none.why = kNoProvider;
+        return none;
+    }
+};
+struct NoCloudCodeEndpoint final : CloudCodeEndpoint {
+    Answer post(const std::string&, const vault::SecretBytes&, const std::string&, std::uint64_t, const std::atomic<bool>&) override {
+        return {0, {}, kNoProvider};
+    }
+};
+struct NoUsageEndpoint final : UsageEndpoint {
+    Answer usage(const vault::SecretBytes&, const std::atomic<bool>&) override { return {0, {}, kNoProvider}; }
+};
+}  // namespace
+
 void UnifiedServerEngine::open_claude_renewals() {
     claude_desk_ = std::make_shared<ClaudeRenewalDesk>();
-    claude_desk_->endpoint =
-        cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override : make_system_token_endpoint();
-    claude_desk_->usage =
-        cfg_.claude_usage_endpoint_override ? cfg_.claude_usage_endpoint_override : make_system_usage_endpoint();
-    claude_desk_->cloud =
-        cfg_.cloud_code_endpoint_override ? cfg_.cloud_code_endpoint_override : make_system_cloud_code_endpoint();
+    const bool of_a_test = cfg_.driver_process_host_override != nullptr;
+    claude_desk_->endpoint = cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override
+                             : of_a_test ? std::make_shared<NoTokenEndpoint>() : make_system_token_endpoint();
+    claude_desk_->usage = cfg_.claude_usage_endpoint_override ? cfg_.claude_usage_endpoint_override
+                          : of_a_test ? std::make_shared<NoUsageEndpoint>() : make_system_usage_endpoint();
+    claude_desk_->cloud = cfg_.cloud_code_endpoint_override ? cfg_.cloud_code_endpoint_override
+                          : of_a_test ? std::make_shared<NoCloudCodeEndpoint>() : make_system_cloud_code_endpoint();
     const auto now = [this] { return static_cast<double>(bus_clock_ ? bus_clock_->now_ms() : 0ULL); };
     // The tokens inside each stored record (the vault feeds the redactor the record whole).
     for (const auto& [account, email] : roster_account_emails_) {
@@ -124,7 +146,6 @@ void UnifiedServerEngine::open_claude_renewals() {
 void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
     if (!claude_desk_ || claude_desk_->stopping.load()) return;
     ClaudeRenewalDesk& desk = *claude_desk_;
-    answer_usage(desk.asks.waited_out(now_ms, session_account()));
     if (roster_account_emails_.empty()) return;
     desk.out.erase(std::remove_if(desk.out.begin(), desk.out.end(), [](const auto& o) { return o->over.load(); }),
                    desk.out.end());
@@ -262,7 +283,7 @@ void UnifiedServerEngine::tell_claude_account(const std::string& account, const 
     if (text == nullptr || text->empty()) return;
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* snap = drivers_->session(sid);
-        if (snap != nullptr && snap->config.account == account && (!only_waiting || drivers_->start_waits(sid)) &&
+        if (snap != nullptr && snap->shown_account() == account && (!only_waiting || drivers_->start_waits(sid)) &&
             drivers_->tab_is_open(sid))
             (void)drivers_->append_mid_turn_notice(sid, *text);
     }
@@ -284,31 +305,36 @@ void UnifiedServerEngine::claude_sign_in_stored(const std::string& account) {
 
 // ---- What an account has used, for the person who asks (claude_usage.h) ----
 
-bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_ms) {
-    if (claude_desk_) claude_desk_->asks.asks_anew(sid);
-    account_chosen(sid);
+drivers::Status UnifiedServerEngine::usage_asked(const std::string& sid) {
     const auto* snap = drivers_->session(sid);
-    if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->config.account)) return false;
-    claude_desk_->asks.waits(sid, now_ms);
-    return true;
+    if (snap == nullptr) return drivers::Status::not_found("unknown session: " + sid);
+    const std::string account = snap->shown_account();
+    std::uint64_t card = 0;
+    if (const auto shown = drivers_->show_usage(sid, card); !shown.is_ok()) return shown;
+    account_chosen(sid);
+    if (claude_desk_ && claude_desk_->asks.on_its_way(account)) claude_desk_->asks.shows(account, sid, card);
+    else if (card == 0) std::fprintf(stderr, "nexus engine: /usage in session %s: no usage percentage known; no card shown\n", sid.c_str());
+    return drivers::Status::ok();
 }
 
 std::function<std::string(const std::string&)> UnifiedServerEngine::session_account() const {
     return [this](const std::string& sid) {
         const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-        return snap != nullptr ? snap->config.account : std::string();
+        return snap != nullptr ? snap->shown_account() : std::string();
     };
 }
 
 void UnifiedServerEngine::account_chosen(const std::string& sid) {
     const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-    if (snap == nullptr || !claude_desk_ || snap->config.api_billed || snap->config.account.empty()) return;
+    if (snap == nullptr || !claude_desk_) return;
+    // Of the account shown: a turn may still run on the one before.
+    const drivers::SessionConfig shown = snap->shown_config();
+    if (shown.api_billed || shown.account.empty()) return;
     // Which have a lookup (v1 Server::usageCommand): a verified Claude subscription, a Codex one, an Antigravity one.
-    const drivers::Harness harness = snap->config.harness;
-    const bool claude = harness == drivers::Harness::Claude && roster_account_emails_.count(snap->config.account) != 0;
-    if (!claude && harness != drivers::Harness::Codex && harness != drivers::Harness::Antigravity) return;
+    const bool claude = shown.harness == drivers::Harness::Claude && roster_account_emails_.count(shown.account) != 0;
+    if (!claude && shown.harness != drivers::Harness::Codex && shown.harness != drivers::Harness::Antigravity) return;
     const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-    const std::string account = snap->config.account;
+    const std::string& account = shown.account;
     if (!claude_desk_->asks.ask(account, now_ms)) return;
     if (claude) begin_claude_usage(account, now_ms);
     else begin_vendor_usage(sid, now_ms);
@@ -390,18 +416,16 @@ void UnifiedServerEngine::usage_after_renewal(const std::string& account) {
     begin_claude_usage(account, now_ms);
 }
 
+// Each card asked on the account gets the figures its lookup read, where it stands (AGENTS.md "The usage card").
 void UnifiedServerEngine::usage_over(const std::string& account, std::optional<std::uint64_t> reset_s) {
-    answer_usage(claude_desk_->asks.over(account, reset_s, bus_clock_ ? bus_clock_->now_ms() : 0ULL, session_account()));
-}
-
-// The usage card, or nothing at all (AGENTS.md "The usage card").
-void UnifiedServerEngine::answer_usage(const std::vector<std::string>& sessions) {
-    for (const std::string& sid : sessions) {
-        if (drivers_->usage_report(sid).empty()) {
-            std::fprintf(stderr, "nexus engine: /usage in session %s: no usage percentage known; no card shown\n", sid.c_str());
-        } else if (const auto told = drivers_->submit_user_command(sid, "/usage"); !told.is_ok()) {
-            std::fprintf(stderr, "nexus engine: /usage in session %s was not answered: %s\n", sid.c_str(),
+    for (const auto& [sid, card] : claude_desk_->asks.over(account, reset_s, session_account())) {
+        std::uint64_t drawn = card;
+        const auto told = card != 0 ? drivers_->update_usage(sid, card, account) : drivers_->show_usage(sid, drawn);
+        if (!told.is_ok()) {
+            std::fprintf(stderr, "nexus engine: the usage card of session %s was not written: %s\n", sid.c_str(),
                          told.message().c_str());
+        } else if (drawn == 0) {
+            std::fprintf(stderr, "nexus engine: /usage in session %s: no usage percentage known; no card shown\n", sid.c_str());
         }
     }
 }

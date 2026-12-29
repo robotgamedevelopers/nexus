@@ -369,10 +369,11 @@ void run(const char* repo_root) {
         while (!want.empty() && want.back() == 0) want.pop_back();
         require(ear.plays() == want, "the layer's cue is what plays");
         ear.from_here();
-        // A layer whose cue is no cue silences that cue alone.
+        // A layer the window cannot take is not taken at all: the last good one stands, as in v1.
         set_layer(server, desktop, R"({"sounds":{"tab":"ding"}})");
         desktop.window().sounds().raise(window::sound_event::kTabSelected);
-        ear.hears("", "a cue that names nothing");
+        require(ear.plays() == want, "the last good layer's cue still plays");
+        ear.from_here();
         desktop.window().sounds().raise(window::sound_event::kPromptSent);
         ear.hears("send", "the others play on");
 

@@ -419,9 +419,16 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
         }
         if (waits_to_start(rt) || rt.codex_boot != Runtime::CodexBoot::Ready) return ss;
     }
-    Status os = open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+    Status os = open_go_on(rt, kSignInGoOn, now_ms);
     if (!os.is_ok()) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
     return os;
+}
+
+Status DriverSessionManager::open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms) {
+    if (!rt.snap.goal_clear_owed) return open_turn_internal(rt, std::string(words), true, now_ms, nullptr);
+    // Behind the clear of the goal the person stopped (drain_queue_internal).
+    rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::string(words), false, true});
+    return drain_queue_internal(rt, now_ms);
 }
 
 Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn) {

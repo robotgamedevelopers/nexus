@@ -2,6 +2,7 @@
 // a word (session_settings.cpp): what the conversation shows and what a line's size limit leaves, beside the walk, which
 // checks the order of the prompts. Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+
 #include "json.h"
 #include "muse_answers.h"
 
@@ -95,14 +96,19 @@ struct Rig {
         const Status sent = mgr->submit_prompt("1", text, nullptr, false, ++now);
         if (!sent.is_ok()) std::fprintf(stderr, "a prompt of %zu bytes: %s\n", text.size(), sent.message().c_str());
         CHECK(sent.is_ok());
+        for (int i = 0; i < 4 && snap().config.harness != Harness::Claude && snap().open_turn == 0; ++i)
+            CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
     void say(const std::string& line) {
         host.enqueue_stdout_all(line);
         CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
+    // The lines that hold the text, but for the one with nexus's own instructions, which may hold any words.
     std::size_t count(std::string_view text) const {
         std::size_t n = 0;
-        for (const auto& l : lines) n += l.find(text) != std::string::npos ? 1 : 0;
+        for (const auto& l : lines) {
+            if (l.find("appendSystemPrompt") == std::string::npos && l.find(text) != std::string::npos) ++n;
+        }
         return n;
     }
     // The conversation, one letter and its text an entry: P the person's, A the AI's, N a notice.
@@ -161,14 +167,14 @@ void test_joined_next_turn() {
     g.send("one");
     for (int i = 0; i < 4 && g.snap().open_turn == 0; ++i) CHECK(g.mgr->poll_session("1", 0, ++g.now).is_ok());
     CHECK(g.snap().open_turn == 1);
-    g.send("two");
+    g.send("prompt-b");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
     CHECK(g.count("session/cancel") == 1);
     CHECK(g.mgr->joins_next_take("1"));
     g.send("three");
     CHECK(g.snap().queue.size() == 2);
-    CHECK(g.count("\"two\"") == 0);
+    CHECK(g.count("prompt-b") == 0);
     // The person's stop takes it back.
     CHECK(g.mgr->blank_slate("1").is_ok());
     CHECK(!g.mgr->joins_next_take("1"));
@@ -282,9 +288,7 @@ void test_a_failed_turn_gives_it_back() {
         CHECK(r.count(R"(two\n\nthree)") == 1);
         r.say(reset_ahead ? kLimit
                           : R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})");
-        r.say(kFailed);
-        CHECK(r.snap().open_turn == 1);     // the harness may still take it in
-        r.say(kFailed);
+        r.say(kFailed);     // a turn that failed takes nothing in: its first result ends it (v1 driver.ts:2477)
         if (reset_ahead) {
             CHECK(r.snap().open_turn == 0);
             CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");

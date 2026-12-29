@@ -23,13 +23,13 @@ LookLaunch::~LookLaunch() {
 
 std::string DriverSessionManager::look_refusal(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
-    return it != sessions_.end() && start_refusal_ ? start_refusal_(it->second.snap.config) : std::string();
+    return it != sessions_.end() && start_refusal_ ? start_refusal_(it->second.snap.shown_config()) : std::string();
 }
 
 Status DriverSessionManager::look_launch(const std::string& session_id, LookLaunch& out) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    SessionConfig cfg = it->second.snap.config;
+    SessionConfig cfg = it->second.snap.shown_config();   // of the account its tab shows
     cfg.include_project_tools = false;
     const bool admin = seat_is_admin(cfg.ai_name);
     const bool must_wall = requires_engine_wall(cfg.harness, admin);  // as start_driver: the admin's Antigravity too

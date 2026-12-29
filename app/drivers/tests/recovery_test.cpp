@@ -487,6 +487,15 @@ void clear_restart_and_a_closed_tab() {
     CHECK(r.say(failed(r), 10'100));
     CHECK(r.mgr->clear_session_context("s").is_ok());
     CHECK(poll(r, 60'000) && poll(r, 63'000) && r.count(kGoOn) == 0 && !r.snap().go_on_owed);
+    // /compact too, in the store as well: a server that starts then tells the AI nothing to go on.
+    ServerRig k(Harness::Mock);
+    prompt(k, "work", 10'000);
+    CHECK(k.say(failed(k), 10'100) && k.snap().go_on_owed);
+    DriverSessionManager::Compacted done{};
+    CHECK(k.mgr->compact_session("s", 10'200, done).is_ok() && done == DriverSessionManager::Compacted::Done);
+    const auto stored = whole_session_record(*k.store, "s");
+    SessionSnapshot kept;
+    CHECK(stored && decode_session_record(nexus::app::store::ByteSpan(stored->value), kept).is_ok() && !kept.go_on_owed);
     ServerRig s(Harness::Mock);
     prompt(s, "work", 10'000);
     s.host.inject_crash_all(9);

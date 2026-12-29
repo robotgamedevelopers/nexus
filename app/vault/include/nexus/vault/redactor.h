@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -50,8 +51,21 @@ public:
     explicit Redactor(RedactorConfig cfg = {});
     ~Redactor();
 
-    void add_secret(std::string_view name, const SecretBytes& value);
-    void add_secret_view(std::string_view name, std::string_view value);
+    // With a `scope` (the seat that holds it), a new value of the same name takes the old one's place, a value too short to
+    // scrub too. What it replaced may still be in a file or a reply, so the newest replaced values are scrubbed as well: at
+    // most kReplacedValues of a name, and of one seat no more than kReplacedBytes and kReplacedRules in all their
+    // encodings, the oldest dropped first. A current value is never dropped. Without a scope every value is kept.
+    static constexpr std::size_t kReplacedValues = 7;
+    static constexpr std::size_t kReplacedBytes = 1024 * 1024;
+    static constexpr std::size_t kReplacedRules = 1024;
+    void add_secret(std::string_view name, const SecretBytes& value, std::string_view scope = {});
+    void add_secret_view(std::string_view name, std::string_view value, std::string_view scope = {});
+    std::size_t rule_count() const { return snapshot()->rules.size(); }
+    std::size_t rule_bytes() const {
+        std::size_t n = 0;
+        for (const auto& r : snapshot()->rules) n += r.needle.size();
+        return n;
+    }
     // `values` become the only secrets under `name`, in one step: what else it had is dropped and wiped. For a secret
     // that changes again and again, so that the table does not grow without end.
     void set_secret_views(std::string_view name, const std::vector<std::string_view>& values);
@@ -67,6 +81,10 @@ private:
     struct Candidate {
         std::string needle;
         std::string replacement;
+        std::string scope;          // the seat, empty for one kept for good
+        std::string of;             // the seat and the name it is a value of
+        std::uint64_t added = 0;    // which value, counted over all
+        bool raw = false;           // the value itself, not an encoding of it
     };
     struct NeedleTable {
         std::vector<Candidate> rules;
@@ -77,8 +95,10 @@ private:
 
     // Every form of `value` the scrub looks for, to be shown as <name>.
     void add_candidates(std::string_view name, std::string_view value, std::vector<Candidate>& added) const;
-    // Puts `added` into the table; what is shown as `instead_of` and is not among them goes (empty: nothing goes).
-    void put(std::vector<Candidate> added, const std::string& instead_of);
+    // Puts `added` into the table. `value` under `name` of the seat `scope`: add_secret_view's rules for what it replaces.
+    // `instead_of`: what is shown as that, belongs to no seat and is not among them goes (empty: nothing goes).
+    void add_rules(std::vector<Candidate> added, std::string_view name, std::string_view value, std::string_view scope,
+                   const std::string& instead_of);
     std::shared_ptr<const NeedleTable> snapshot() const;
     // at_end is false only when feed still holds bytes after this slice.
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
@@ -88,6 +108,8 @@ private:
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;
+    std::uint64_t adds_ = 0;
+    std::map<std::string, std::uint64_t> current_;     // by seat and name: the value in force
     std::shared_ptr<const NeedleTable> table_;
 };
 

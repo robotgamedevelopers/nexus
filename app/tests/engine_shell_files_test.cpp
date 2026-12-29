@@ -1,7 +1,8 @@
 // What a project_shell run does on the disk and to processes, apart from any engine (functional: real files beneath
 // its own working directory, real processes it starts itself):
 //   ProtectedPaths: every one a command changed is put back, whatever it made of them, and nothing is written through a
-//     link the command left; a tree of any depth is removed.
+//     link the command left; the large ones are
+//     engine_shell_large_test's and engine_shell_wide_test's.
 //   end_descendants: a program's children, one that left its group and one that forks as fast as it can all end.
 //   toolchain_reads, shell_path_from, login_shell_path: v1's cases (drivers/rpc/test_project_tools.py RoomEnvironment).
 //   antigravity_reads: v1's cases (AntigravityGrants).
@@ -10,6 +11,7 @@
 #include "app/engine/protected_paths.h"
 #include "app/engine/shell_setup.h"
 #include "core/tests/check.h"
+#include "shell_files_fixture.h"
 
 #include <atomic>
 #include <chrono>
@@ -34,52 +36,14 @@
 
 namespace {
 
-namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
-
-fs::path fresh(const std::string& name) {
-    const fs::path dir = fs::current_path() / name;
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-    fs::create_directories(dir);
-    return fs::canonical(dir);
-}
-
-void put(const fs::path& p, const std::string& text) {
-    fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary | std::ios::trunc) << text;
-}
-
-// Every name beneath `dir`, with its kind, mode and content.
-std::map<std::string, std::string> picture(const fs::path& dir) {
-    std::map<std::string, std::string> out;
-    for (const auto& e : fs::recursive_directory_iterator(dir)) {
-        struct stat st{};
-        ::lstat(e.path().c_str(), &st);
-        std::ostringstream text;
-        text << std::oct << st.st_mode << " ";
-        if (S_ISLNK(st.st_mode)) text << fs::read_symlink(e.path()).string();
-        if (S_ISREG(st.st_mode)) text << std::ifstream(e.path(), std::ios::binary).rdbuf();
-        out[e.path().lexically_relative(dir).string()] = text.str();
-    }
-    return out;
-}
+using namespace shell_files;
 
 void test_protected_paths() {
     const fs::path base = fresh("protected");
     const fs::path outside = base / "outside";
     put(outside / "hooks" / "keep", "the server's own\n");
-    auto project = [&](const std::string& name) {
-        const fs::path p = base / name;
-        put(p / ".git" / "config", "[core]\n");
-        put(p / ".git" / "hooks" / "pre-commit", "#!/bin/sh\nexit 0\n");
-        ::chmod((p / ".git" / "hooks" / "pre-commit").c_str(), 0755);
-        put(p / ".git" / "hooks" / "deep" / "er" / "x", "x");
-        fs::create_symlink("pre-commit", p / ".git" / "hooks" / "also");
-        put(p / ".mcp.json", "{}");
-        put(p / "work.txt", "the AI's");
-        return p;
-    };
+    const auto project = [&](const std::string& name) { return project_at(base / name); };
     const auto outside_before = picture(outside);
     using Act = std::function<void(const fs::path&)>;
     const std::vector<std::pair<std::string, Act>> changes = {
@@ -120,21 +84,6 @@ void test_protected_paths() {
     }
     CHECK(picture(outside) == outside_before);
 
-    // What could not be held is not lost for another file's sake: one of 5 MB, and more than is held of all together.
-    const fs::path big = project("big");
-    put(big / ".claude" / "big.db", std::string(5u << 20, 'b'));
-    for (int i = 0; i < 20; ++i) put(big / ".claude" / ("f" + std::to_string(i)), std::string(4u << 20, 'f'));
-    ::mkfifo((big / ".claude" / "pipe").c_str(), 0600);
-    const engine::ProtectedPaths large(big.string());
-    CHECK(large.restore_changed().empty());
-    put(big / ".claude" / "note", "hi");
-    CHECK(large.restore_changed() == ".claude");
-    CHECK(!fs::exists(big / ".claude" / "note") && fs::file_size(big / ".claude" / "big.db") == 5u << 20);
-    for (int i = 0; i < 20; ++i) CHECK(fs::file_size(big / ".claude" / ("f" + std::to_string(i))) == 4u << 20);
-    CHECK(fs::exists(big / ".claude" / "pipe"));
-    put(big / ".claude" / "big.db", std::string(5u << 20, 'c'));  // changed, and it cannot be put back: said
-    CHECK(large.restore_changed() == ".claude");
-
     // .git itself swapped for a link to a folder of the server's: nothing is written there, and .git is a folder again.
     const fs::path p = project("swapped");
     const engine::ProtectedPaths was(p.string());
@@ -143,28 +92,6 @@ void test_protected_paths() {
     CHECK(was.restore_changed() == ".git");
     CHECK(picture(outside) == outside_before);
     CHECK(!fs::is_symlink(p / ".git") && fs::exists(p / ".git" / "hooks" / "pre-commit"));
-
-    // A folder of folders deeper than any stack or descriptor table, which a command may leave.
-    const fs::path deep = project("deep");
-    const engine::ProtectedPaths quiet(deep.string());
-    int at = ::open((deep).c_str(), O_RDONLY | O_DIRECTORY);
-    CHECK(::mkdirat(at, ".claude", 0700) == 0);
-    int in = ::openat(at, ".claude", O_RDONLY | O_DIRECTORY);
-    ::close(at);
-#if defined(__APPLE__)
-    constexpr int kLevels = 1500;  // each step there costs all the steps above it
-#else
-    constexpr int kLevels = 20000;
-#endif
-    for (int i = 0; i < kLevels; ++i) {
-        if (::mkdirat(in, "d", 0700) != 0) break;
-        const int next = ::openat(in, "d", O_RDONLY | O_DIRECTORY);
-        ::close(in);
-        in = next;
-    }
-    ::close(in);
-    CHECK(quiet.restore_changed() == ".claude");
-    CHECK(!fs::exists(deep / ".claude"));
 
     // A worktree's .git is a file: nothing beneath it is there, and that is no change.
     const fs::path tree = base / "worktree";
@@ -181,20 +108,6 @@ void test_protected_paths() {
     CHECK(of_none.restore_changed() == ".git" && !fs::exists(none / ".git"));
     fs::create_directories(none / ".git" / "objects");
     CHECK(of_none.restore_changed().empty() && fs::exists(none / ".git" / "objects"));
-#if defined(__linux__)  // macOS takes no such reading, and makes no such names
-    // Many entries cost no more than files of that size: what does not fit is told by its folder, and stays.
-    const fs::path wide = base / "wide";
-    const std::string name(200, 'n');
-    for (int d = 0; d < 4; ++d) {
-        for (int i = 0; i < 40000; ++i) put(wide / ".claude" / std::to_string(d) / (name + std::to_string(i)), "");
-    }
-    put(wide / ".claude" / "settings.json", "{}");
-    const engine::ProtectedPaths of_wide(wide.string());
-    CHECK(of_wide.restore_changed().empty());
-    put(wide / ".claude" / "settings.json", "{\"x\":1}");
-    CHECK(of_wide.restore_changed() == ".claude" && fs::file_size(wide / ".claude" / "settings.json") == 2u);
-    CHECK(fs::exists(wide / ".claude" / "3" / (name + "39999")));
-#endif
     // One told to stop, stops, and the next goes on.
     const auto held = std::make_shared<engine::ProtectedProject>(none.string());
     std::atomic<bool> cancel{true};
@@ -205,89 +118,9 @@ void test_protected_paths() {
     put(none / ".git" / "config", "the person's");
     CHECK(engine::ProtectedProject::hold(held, cancel)->leave(&cancel).empty());
     CHECK(fs::file_size(none / ".git" / "config") == 12u);
-#if defined(__linux__)  // macOS takes no such reading, and makes no such names
-    // Stopped commands together take one short putting back, whatever goes on filling the folder.
-    {
-        const fs::path busy = project("busy");
-        const auto shared = std::make_shared<engine::ProtectedProject>(busy.string());
-        std::vector<std::unique_ptr<engine::ProtectedProject::Hold>> holds;
-        for (int i = 0; i < 6; ++i) holds.push_back(engine::ProtectedProject::hold(shared, cancel));
-        put(busy / ".git" / "config", "evil");
-        std::atomic<bool> over{false};
-        std::thread filler([&]() {
-            for (int i = 0; !over; ++i) {
-                std::error_code ec;
-                fs::create_directories(busy / ".claude" / std::to_string(i) / "a" / "b", ec);
-            }
-        });
-        const auto t0 = std::chrono::steady_clock::now();
-        // They had ended by themselves; the stop comes while the first of them puts back.
-        std::atomic<bool> stopped{false};
-        std::vector<std::thread> leaving;
-        for (auto& h : holds) leaving.emplace_back([&h, &stopped]() { (void)h->leave(&stopped); });
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        stopped = true;
-        for (std::thread& t : leaving) t.join();
-        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(9));
-        CHECK(fs::file_size(busy / ".git" / "config") == 7u);
-        over = true;
-        filler.join();
-    }
-    // A folder too deep to name by one path is not held, and is left as it is.
-    {
-        const fs::path far = base / "far";
-        fs::create_directories(far / ".claude");
-        const std::string step(100, 's');
-        int in = ::open((far / ".claude").c_str(), O_RDONLY | O_DIRECTORY);
-        for (int i = 0; i < 70; ++i) {
-            CHECK(::mkdirat(in, step.c_str(), 0700) == 0);
-            const int next = ::openat(in, step.c_str(), O_RDONLY | O_DIRECTORY);
-            ::close(in);
-            in = next;
-        }
-        ::close(::openat(in, "bottom", O_WRONLY | O_CREAT, 0600));
-        CHECK(engine::ProtectedPaths(far.string()).restore_changed().empty());
-        CHECK(::faccessat(in, "bottom", F_OK, 0) == 0);
-        ::close(in);
-        const engine::ProtectedPaths nothing((base / "none").string());
-        put(base / "none" / ".claude" / "x", "");
-        fs::remove_all(base / "none" / ".claude");
-        fs::rename(far / ".claude", base / "none" / ".claude");
-        CHECK(nothing.restore_changed() == ".claude");  // what no fs call by path could remove
-    }
-    // Links cost what they say.
-    {
-        const fs::path links = base / "links";
-        fs::create_directories(links / ".claude" / "many");
-        const std::string target(4000, 't');
-        for (int i = 0; i < 30000; ++i) fs::create_symlink(target, links / ".claude" / "many" / std::to_string(i));
-        const engine::ProtectedPaths of_links(links.string());
-        CHECK(of_links.restore_changed().empty());
-        fs::remove_all(links);
-    }
-    // A folder too large to hold keeps nothing beside or above it from being held, whichever was made first.
-    for (const bool first : {true, false}) {
-        const fs::path p = base / (first ? "large-first" : "large-last");
-        auto large_one = [&]() {
-            for (int i = 0; i < 25; ++i) put(p / ".claude" / "worktrees" / "w" / "deep" / std::to_string(i), std::string(3u << 20, 'w'));
-        };
-        if (first) large_one();
-        for (const char* f : {"hooks/pre.sh", "agents/a.md", "commands/c.md"}) put(p / ".claude" / f, "good");
-        if (!first) large_one();
-        const engine::ProtectedPaths of_large(p.string());
-        for (const char* f : {"hooks/pre.sh", "agents/a.md", "commands/c.md"}) put(p / ".claude" / f, "evil");
-        CHECK(of_large.restore_changed() == ".claude");
-        for (const char* f : {"hooks/pre.sh", "agents/a.md", "commands/c.md"}) {
-            std::string text;
-            std::ifstream(p / ".claude" / f) >> text;
-            CHECK(text == "good");
-        }
-        fs::remove_all(p);
-    }
     fs::remove(tree / ".git");
     fs::create_symlink(outside, tree / ".git");
     CHECK(engine::protected_path_that_is_a_link(tree.string()) == ".git");
-#endif
 }
 
 bool gone(pid_t pid) { return ::kill(pid, 0) != 0 && errno == ESRCH; }
@@ -395,6 +228,10 @@ void test_antigravity_reads() {
     fs::create_symlink(data / "brain" / other, data / "brain" / id);
     CHECK(reads(id) == std::vector<std::string>{(data / "mcp" / "nexus_project").string()});
     CHECK(engine::antigravity_reads((state / "elsewhere").string(), other, state.string()).empty());
+    const fs::path second = state / "harness-accounts" / "antigravity" / "emma" / "spare";      // a further account's home
+    fs::create_directories(second / ".gemini/antigravity-cli/brain" / id);
+    CHECK(engine::antigravity_reads(second.string(), id, state.string()) ==
+          std::vector<std::string>{(second / ".gemini/antigravity-cli/brain" / id).string()});
 }
 
 }  // namespace

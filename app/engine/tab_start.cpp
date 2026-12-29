@@ -1,5 +1,7 @@
 #include "app/engine/tab_start.h"
 
+#include "app/drivers/rooms.h"
+
 #include <algorithm>
 
 namespace nexus::app::engine {
@@ -10,6 +12,16 @@ std::string home_key(drivers::Harness harness, const std::string& ai) {
 
 bool login_in_home(drivers::Harness harness) {
     return harness != drivers::Harness::Claude && harness != drivers::Harness::Mock;
+}
+
+std::string home_of_account(const std::string& state_dir, const LaunchRoster& roster, drivers::Harness harness,
+                            const std::string& ai, const std::string& account) {
+    if (!login_in_home(harness)) return drivers::harness_home(state_dir, harness, ai);
+    const auto key = home_key(harness, ai);
+    const auto first = roster.home_account.find(key);
+    // One whose account could not be confirmed is started by nobody (below), and is not left for another meanwhile.
+    const bool own = roster.unconfirmed_homes.count(key) != 0 || account.empty() || (first != roster.home_account.end() && first->second == account);
+    return drivers::harness_home(state_dir, harness, ai, own ? std::string() : account);
 }
 
 std::string tab_start_refusal(const LaunchRoster& roster, const drivers::SessionConfig& tab) {
@@ -66,11 +78,16 @@ std::string tab_start_refusal(const LaunchRoster& roster, const drivers::Session
             return session + " has a " + harness + " home whose account could not be confirmed from the incomplete "
                    "roster, so the prompt was not sent.";
         }
-        const auto home = roster.home_account.find(key);
-        if (home != roster.home_account.end() && home->second != tab.account) {
-            return session + " runs on the account " + tab.account + ", and " + tab.ai_name + "'s " + harness +
-                   " login is the account " + home->second + "'s, so the prompt was not sent. nexus-server does not yet "
-                   "keep a login for each of an AI's " + harness + " accounts. Set the session to " + home->second + ".";
+        // Whoever set the home: a driver never works on another account's login (home_of_account).
+        const std::string own = home_of_account(roster.state_dir, roster, tab.harness, tab.ai_name, tab.account);
+        const bool servers = tab.account_home.rfind(roster.state_dir + "/harness/", 0) == 0 ||
+                             tab.account_home.rfind(roster.state_dir + "/harness-accounts/", 0) == 0;
+        // The AI's first home, while no record says whose it is, is for the account that starts there (fill_launch_roster).
+        const bool unclaimed = roster.home_account.count(key) == 0 &&
+                               tab.account_home == drivers::harness_home(roster.state_dir, tab.harness, tab.ai_name);
+        if (!roster.state_dir.empty() && servers && !unclaimed && tab.account_home != own) {
+            return session + " runs on the account " + tab.account + ", and its " + harness + " home is another account's, so the "
+                   "prompt was not sent.";
         }
     }
     return {};

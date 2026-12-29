@@ -59,15 +59,15 @@ std::string utc_now_iso8601();
 bool decode_ui_layer(const std::string& text, bool exists, JsonValue& settings, std::string& why);
 
 // v2's layer: v1's layer (policy/native/src/ui_layer.rs, lib.rs ui_call) answered over the store, with the window's own
-// Starlark rules (scripts/views/theme.star) as the validator. The layer and its log are kept as v1 kept them, as text:
+// Starlark rules (scripts/views/window_settings.star) as the validator. The layer and its log are kept as v1 kept them, as text:
 // the layer document {"settings":{...},"version":1} (pretty, keys sorted) and the log one compact JSON line per change
 // (n, time, who, ai, verb, key, before, after, undoes), so a migrated v1 layer and log are read as they are. Each change
 // is planned as v1 planned it (undo takes back the last set or unset still in effect and is itself logged), refused when
-// theme.star's check_locked names the key locked, checked with theme.star's resolve_theme over the whole candidate
-// layer, and only then saved. Answers are v1's JSON, keys sorted, numbers in their shortest round-trip form.
+// check_locked names the key locked, or window_applies says the window has nothing that reads it yet, checked with
+// check_layer over the whole candidate layer, and only then saved. Answers are v1's JSON, keys sorted, numbers in their shortest round-trip form.
 class ThemeStarUiLayer final : public UiLayerHost {
 public:
-    // Runs `fn` of theme.star with `args_json` (a JSON array); false with `error` when the call itself failed.
+    // Runs `fn` of window_settings.star with `args_json` (a JSON array); false with `error` when the call itself failed.
     using StarCall = std::function<bool(const std::string& fn, const std::string& args_json, std::string& result_json,
                                         std::string& error)>;
     // The layer document's text and the log's text; `*_exists` false when there is none yet (v1: no file).

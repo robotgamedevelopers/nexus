@@ -650,7 +650,7 @@ inline int64_t TableLebBytes( uint64_t v )
 // nothing rides.
 struct TableIds
 {
-    static const int32_t kCapacity = 135;
+    static const int32_t kCapacity = 137;
     static const int32_t kBuckets = 512;
 
     uint64_t ids[kCapacity];
@@ -1973,14 +1973,14 @@ inline const uint8_t kTableAnnounce[kTableAnnounceBytes] = {
     0x01,
     0x01,
     0x09,
-    0xdc,
-    0x5b,
-    0x34,
-    0x4b,
+    0x7f,
     0xc7,
-    0xa5,
-    0xbb,
-    0x9a,
+    0xb6,
+    0xd3,
+    0x62,
+    0xea,
+    0x2c,
+    0x7e,
     0x02,
     0x0e,
     0x02,
@@ -6197,7 +6197,7 @@ inline bool TableRetainRecordHere( const TableRetain & retain, const uint8_t * r
 // derived from. An id inside a retained record takes its trailer entry from
 // the GENERATED table when it is here and from the CALLER's list otherwise, so
 // no retained id ever enters the generated table and no id is written twice.
-static const int32_t kTableRetainKnownIds = 135;
+static const int32_t kTableRetainKnownIds = 137;
 // INLINE, not static: TableRetainNameable below is an inline function
 // and odr-uses this array, so it must name ONE entity across every unit
 // that includes this header rather than a per-unit copy - the same rule
@@ -6268,6 +6268,7 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0x706dded8faccdf58ull,
     0x72241fba2f15a3dcull,
     0x72c237730f4accd1ull,
+    0x747a6ad4d0a8d71eull,
     0x754ec43fd896d08aull,
     0x7a9c719f37c02041ull,
     0x7bbc035f7b6d0112ull,
@@ -6311,6 +6312,7 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0xbdd23af5501d326dull,
     0xbf9c5c5a8e5efad4ull,
     0xbfd5f6fa29adf974ull,
+    0xc0b6f76ce72a93a0ull,
     0xc2f01118f05367d4ull,
     0xc4b1f4eb0734a1a8ull,
     0xc4bcadba8e631b86ull,
@@ -8334,7 +8336,7 @@ namespace nexuscore {
 // PROTOCOL ID is the type wire's and nothing else, and the BUILD VERSION is
 // what everything cooked or blocked is keyed by. A table edit moves this and
 // never the protocol id; a type edit moves both.
-static const uint64_t BuildVersion = 0x9abba5c74b345bdcull;
+static const uint64_t BuildVersion = 0x7e2cea62d3b6c77full;
 
 } // namespace nexuscore
 
@@ -8786,6 +8788,8 @@ struct Surface
     uint32_t caret_width = 0;
     uint32_t caret_height = 0;
     uint32_t cursor = 0;
+    bool secret_input = false;
+    uint32_t text_epoch = 0;
 };
 
 // table InputFilesText — TABLE-wire storage: relocatable, bounded, defaults in the
@@ -9013,7 +9017,7 @@ inline bool TableEnumRef( TableIds & ids, ChannelOp value, uint64_t & ref )
             ref = ids.ref_at( 25, 0x1f7698c061c208c9ull );
             return true;
         case ChannelOp::Data:
-            ref = ids.ref_at( 95, 0xac8256732f2ee1e5ull );
+            ref = ids.ref_at( 96, 0xac8256732f2ee1e5ull );
             return true;
         case ChannelOp::Close:
             ref = ids.ref_at( 50, 0x5e8250fb85d64c23ull );
@@ -9032,7 +9036,7 @@ inline bool TableEnumRef( TableRetainIds & ids, ChannelOp value, uint64_t & ref 
             ref = ids.ref_at( 25, 0x1f7698c061c208c9ull );
             return true;
         case ChannelOp::Data:
-            ref = ids.ref_at( 95, 0xac8256732f2ee1e5ull );
+            ref = ids.ref_at( 96, 0xac8256732f2ee1e5ull );
             return true;
         case ChannelOp::Close:
             ref = ids.ref_at( 50, 0x5e8250fb85d64c23ull );
@@ -9125,10 +9129,10 @@ inline bool TableEnumRef( TableIds & ids, ProcessOp value, uint64_t & ref )
             ref = ids.ref_at( 60, 0x6ab6f7d87fdbe998ull );
             return true;
         case ProcessOp::Lend:
-            ref = ids.ref_at( 88, 0xa5a871b4bb5f1dd8ull );
+            ref = ids.ref_at( 89, 0xa5a871b4bb5f1dd8ull );
             return true;
         case ProcessOp::Stop:
-            ref = ids.ref_at( 121, 0xd9ad53251f2330a5ull );
+            ref = ids.ref_at( 123, 0xd9ad53251f2330a5ull );
             return true;
         default: return false; // no variant names this value: no wire identity
     }
@@ -9147,10 +9151,10 @@ inline bool TableEnumRef( TableRetainIds & ids, ProcessOp value, uint64_t & ref 
             ref = ids.ref_at( 60, 0x6ab6f7d87fdbe998ull );
             return true;
         case ProcessOp::Lend:
-            ref = ids.ref_at( 88, 0xa5a871b4bb5f1dd8ull );
+            ref = ids.ref_at( 89, 0xa5a871b4bb5f1dd8ull );
             return true;
         case ProcessOp::Stop:
-            ref = ids.ref_at( 121, 0xd9ad53251f2330a5ull );
+            ref = ids.ref_at( 123, 0xd9ad53251f2330a5ull );
             return true;
         default: return false;
     }
@@ -9249,16 +9253,16 @@ inline bool TableEnumRef( TableIds & ids, ProcessNoticeOp value, uint64_t & ref 
             ref = ids.ref_at( 35, 0x352705d86112bc9eull );
             return true;
         case ProcessNoticeOp::Lent:
-            ref = ids.ref_at( 89, 0xa5a881b4bb5f3908ull );
+            ref = ids.ref_at( 90, 0xa5a881b4bb5f3908ull );
             return true;
         case ProcessNoticeOp::Stopped:
-            ref = ids.ref_at( 111, 0xc5fcb9351a03ab2eull );
+            ref = ids.ref_at( 113, 0xc5fcb9351a03ab2eull );
             return true;
         case ProcessNoticeOp::Exited:
-            ref = ids.ref_at( 81, 0x955656e78a18bdccull );
+            ref = ids.ref_at( 82, 0x955656e78a18bdccull );
             return true;
         case ProcessNoticeOp::Failed:
-            ref = ids.ref_at( 106, 0xbf9c5c5a8e5efad4ull );
+            ref = ids.ref_at( 107, 0xbf9c5c5a8e5efad4ull );
             return true;
         default: return false; // no variant names this value: no wire identity
     }
@@ -9277,16 +9281,16 @@ inline bool TableEnumRef( TableRetainIds & ids, ProcessNoticeOp value, uint64_t 
             ref = ids.ref_at( 35, 0x352705d86112bc9eull );
             return true;
         case ProcessNoticeOp::Lent:
-            ref = ids.ref_at( 89, 0xa5a881b4bb5f3908ull );
+            ref = ids.ref_at( 90, 0xa5a881b4bb5f3908ull );
             return true;
         case ProcessNoticeOp::Stopped:
-            ref = ids.ref_at( 111, 0xc5fcb9351a03ab2eull );
+            ref = ids.ref_at( 113, 0xc5fcb9351a03ab2eull );
             return true;
         case ProcessNoticeOp::Exited:
-            ref = ids.ref_at( 81, 0x955656e78a18bdccull );
+            ref = ids.ref_at( 82, 0x955656e78a18bdccull );
             return true;
         case ProcessNoticeOp::Failed:
-            ref = ids.ref_at( 106, 0xbf9c5c5a8e5efad4ull );
+            ref = ids.ref_at( 107, 0xbf9c5c5a8e5efad4ull );
             return true;
         default: return false;
     }
@@ -9403,7 +9407,7 @@ inline bool TableEnumRef( TableIds & ids, SurfaceKind value, uint64_t & ref )
             ref = ids.ref_at( 9, 0x097fa76a0702ef86ull );
             return true;
         case SurfaceKind::Shm:
-            ref = ids.ref_at( 82, 0x984ec219faa39ce9ull );
+            ref = ids.ref_at( 83, 0x984ec219faa39ce9ull );
             return true;
         case SurfaceKind::Dxgi:
             ref = ids.ref_at( 64, 0x72c237730f4accd1ull );
@@ -9425,7 +9429,7 @@ inline bool TableEnumRef( TableRetainIds & ids, SurfaceKind value, uint64_t & re
             ref = ids.ref_at( 9, 0x097fa76a0702ef86ull );
             return true;
         case SurfaceKind::Shm:
-            ref = ids.ref_at( 82, 0x984ec219faa39ce9ull );
+            ref = ids.ref_at( 83, 0x984ec219faa39ce9ull );
             return true;
         case SurfaceKind::Dxgi:
             ref = ids.ref_at( 64, 0x72c237730f4accd1ull );
@@ -9524,16 +9528,16 @@ inline bool TableEnumRef( TableIds & ids, InputKind value, uint64_t & ref )
             ref = ids.ref_at( 12, 0x0c6c9a21286af9d8ull );
             return true;
         case InputKind::KeyUp:
-            ref = ids.ref_at( 79, 0x8bb70afde97bd9b1ull );
+            ref = ids.ref_at( 80, 0x8bb70afde97bd9b1ull );
             return true;
         case InputKind::Text:
             ref = ids.ref_at( 27, 0x2492f5fb1b05b45eull );
             return true;
         case InputKind::PointerDown:
-            ref = ids.ref_at( 69, 0x7e7152ddfdcb1742ull );
+            ref = ids.ref_at( 70, 0x7e7152ddfdcb1742ull );
             return true;
         case InputKind::PointerUp:
-            ref = ids.ref_at( 77, 0x89fbdfd7e6a8d7e7ull );
+            ref = ids.ref_at( 78, 0x89fbdfd7e6a8d7e7ull );
             return true;
         case InputKind::PointerMove:
             ref = ids.ref_at( 43, 0x4a0059a298acef47ull );
@@ -9542,16 +9546,16 @@ inline bool TableEnumRef( TableIds & ids, InputKind value, uint64_t & ref )
             ref = ids.ref_at( 17, 0x179106241f470e78ull );
             return true;
         case InputKind::Scroll:
-            ref = ids.ref_at( 91, 0xa7698b3d20a6d1ecull );
+            ref = ids.ref_at( 92, 0xa7698b3d20a6d1ecull );
             return true;
         case InputKind::Resize:
-            ref = ids.ref_at( 93, 0xa9df513a8df776c1ull );
+            ref = ids.ref_at( 94, 0xa9df513a8df776c1ull );
             return true;
         case InputKind::Focus:
             ref = ids.ref_at( 26, 0x21905715d95b4173ull );
             return true;
         case InputKind::Paste:
-            ref = ids.ref_at( 118, 0xd374c80e17e18808ull );
+            ref = ids.ref_at( 120, 0xd374c80e17e18808ull );
             return true;
         case InputKind::Drop:
             ref = ids.ref_at( 22, 0x1c30a872de45cf8cull );
@@ -9573,16 +9577,16 @@ inline bool TableEnumRef( TableRetainIds & ids, InputKind value, uint64_t & ref 
             ref = ids.ref_at( 12, 0x0c6c9a21286af9d8ull );
             return true;
         case InputKind::KeyUp:
-            ref = ids.ref_at( 79, 0x8bb70afde97bd9b1ull );
+            ref = ids.ref_at( 80, 0x8bb70afde97bd9b1ull );
             return true;
         case InputKind::Text:
             ref = ids.ref_at( 27, 0x2492f5fb1b05b45eull );
             return true;
         case InputKind::PointerDown:
-            ref = ids.ref_at( 69, 0x7e7152ddfdcb1742ull );
+            ref = ids.ref_at( 70, 0x7e7152ddfdcb1742ull );
             return true;
         case InputKind::PointerUp:
-            ref = ids.ref_at( 77, 0x89fbdfd7e6a8d7e7ull );
+            ref = ids.ref_at( 78, 0x89fbdfd7e6a8d7e7ull );
             return true;
         case InputKind::PointerMove:
             ref = ids.ref_at( 43, 0x4a0059a298acef47ull );
@@ -9591,16 +9595,16 @@ inline bool TableEnumRef( TableRetainIds & ids, InputKind value, uint64_t & ref 
             ref = ids.ref_at( 17, 0x179106241f470e78ull );
             return true;
         case InputKind::Scroll:
-            ref = ids.ref_at( 91, 0xa7698b3d20a6d1ecull );
+            ref = ids.ref_at( 92, 0xa7698b3d20a6d1ecull );
             return true;
         case InputKind::Resize:
-            ref = ids.ref_at( 93, 0xa9df513a8df776c1ull );
+            ref = ids.ref_at( 94, 0xa9df513a8df776c1ull );
             return true;
         case InputKind::Focus:
             ref = ids.ref_at( 26, 0x21905715d95b4173ull );
             return true;
         case InputKind::Paste:
-            ref = ids.ref_at( 118, 0xd374c80e17e18808ull );
+            ref = ids.ref_at( 120, 0xd374c80e17e18808ull );
             return true;
         case InputKind::Drop:
             ref = ids.ref_at( 22, 0x1c30a872de45cf8cull );
@@ -9912,6 +9916,8 @@ inline void SurfaceReset( Surface & value )
     value.caret_width = 0;
     value.caret_height = 0;
     value.cursor = 0;
+    value.secret_input = false;
+    value.text_epoch = 0;
 }
 
 inline void InputFilesTextReset( InputFilesText & value )
@@ -10401,12 +10407,12 @@ inline int64_t ManifestMeasureBody( const Ctx & ctx, const TableNumbering & numb
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
-    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 123, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
-    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 71, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
-    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
-    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 80, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
-    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
+    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 121, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
+    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 125, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
+    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
+    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
+    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
+    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
     return bytes;
 }
 
@@ -10417,32 +10423,32 @@ inline bool ManifestSaveBodyFields( const Ctx & ctx, const TableNumbering & numb
     (void) numbering;
     if ( value.major != 0 )
     {
-        w.header( ids.ref_at( 119, 0xd52e23a5083356c2ull ), 8 ); // major
+        w.header( ids.ref_at( 121, 0xd52e23a5083356c2ull ), 8 ); // major
         w.put32( uint32_t( value.major ) );
     }
     if ( value.min_minor != 0 )
     {
-        w.header( ids.ref_at( 123, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
+        w.header( ids.ref_at( 125, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
         w.put32( uint32_t( value.min_minor ) );
     }
     if ( value.minor != 0 )
     {
-        w.header( ids.ref_at( 71, 0x81a1af62b7d5740eull ), 8 ); // minor
+        w.header( ids.ref_at( 72, 0x81a1af62b7d5740eull ), 8 ); // minor
         w.put32( uint32_t( value.minor ) );
     }
     if ( value.schema_build != 0 )
     {
-        w.header( ids.ref_at( 117, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
+        w.header( ids.ref_at( 119, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
         w.put64( uint64_t( value.schema_build ) );
     }
     if ( value.min_readable_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 80, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
+        w.header( ids.ref_at( 81, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
         w.put64( uint64_t( value.min_readable_state_epoch ) );
     }
     if ( value.current_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
+        w.header( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
         w.put64( uint64_t( value.current_state_epoch ) );
     }
     return !w.overflow;
@@ -10769,12 +10775,12 @@ inline int64_t HelloMeasureBody( const Ctx & ctx, const TableNumbering & numberi
         if ( !TableEnumRef( ids, value.side, variant_side ) ) { return -1; }
         bytes += TableLebBytes( ref_side ) + 1 + TableLebBytes( variant_side ); // side: the variant's reference
     }
-    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
-    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 123, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
-    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 71, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
-    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
-    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 80, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
-    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
+    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 121, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
+    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 125, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
+    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
+    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
+    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
+    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
     return bytes;
 }
 
@@ -10793,32 +10799,32 @@ inline bool HelloSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
     }
     if ( value.major != 0 )
     {
-        w.header( ids.ref_at( 119, 0xd52e23a5083356c2ull ), 8 ); // major
+        w.header( ids.ref_at( 121, 0xd52e23a5083356c2ull ), 8 ); // major
         w.put32( uint32_t( value.major ) );
     }
     if ( value.min_minor != 0 )
     {
-        w.header( ids.ref_at( 123, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
+        w.header( ids.ref_at( 125, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
         w.put32( uint32_t( value.min_minor ) );
     }
     if ( value.minor != 0 )
     {
-        w.header( ids.ref_at( 71, 0x81a1af62b7d5740eull ), 8 ); // minor
+        w.header( ids.ref_at( 72, 0x81a1af62b7d5740eull ), 8 ); // minor
         w.put32( uint32_t( value.minor ) );
     }
     if ( value.schema_build != 0 )
     {
-        w.header( ids.ref_at( 117, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
+        w.header( ids.ref_at( 119, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
         w.put64( uint64_t( value.schema_build ) );
     }
     if ( value.min_readable_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 80, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
+        w.header( ids.ref_at( 81, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
         w.put64( uint64_t( value.min_readable_state_epoch ) );
     }
     if ( value.current_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
+        w.header( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
         w.put64( uint64_t( value.current_state_epoch ) );
     }
     return !w.overflow;
@@ -11165,9 +11171,9 @@ inline int64_t HelloReplyMeasureBody( const Ctx & ctx, const TableNumbering & nu
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.accepted != false ) { bytes += TableLebBytes( ids.ref_at( 113, 0xcccea1532e9244a0ull ) ) + 1 + 1; } // accepted
-    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
-    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 71, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
+    if ( value.accepted != false ) { bytes += TableLebBytes( ids.ref_at( 115, 0xcccea1532e9244a0ull ) ) + 1 + 1; } // accepted
+    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 121, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
+    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
     {
         const TableBlob * blob_reason = TableBlobAt( ctx, value.reason ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -11191,17 +11197,17 @@ inline bool HelloReplySaveBodyFields( const Ctx & ctx, const TableNumbering & nu
     (void) numbering;
     if ( value.accepted != false )
     {
-        w.header( ids.ref_at( 113, 0xcccea1532e9244a0ull ), 1 ); // accepted
+        w.header( ids.ref_at( 115, 0xcccea1532e9244a0ull ), 1 ); // accepted
         w.put8( value.accepted ? 1 : 0 );
     }
     if ( value.major != 0 )
     {
-        w.header( ids.ref_at( 119, 0xd52e23a5083356c2ull ), 8 ); // major
+        w.header( ids.ref_at( 121, 0xd52e23a5083356c2ull ), 8 ); // major
         w.put32( uint32_t( value.major ) );
     }
     if ( value.minor != 0 )
     {
-        w.header( ids.ref_at( 71, 0x81a1af62b7d5740eull ), 8 ); // minor
+        w.header( ids.ref_at( 72, 0x81a1af62b7d5740eull ), 8 ); // minor
         w.put32( uint32_t( value.minor ) );
     }
     {
@@ -11448,7 +11454,7 @@ inline int64_t ReadyMeasureBody( const Ctx & ctx, const TableNumbering & numberi
         {
             uint64_t index_detail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_detail, index_detail ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 92, 0xa8a74aa141250df4ull ) ) + 1 + TableLebBytes( index_detail );
+            bytes += TableLebBytes( ids.ref_at( 93, 0xa8a74aa141250df4ull ) ) + 1 + TableLebBytes( index_detail );
         }
     }
     return bytes;
@@ -11473,7 +11479,7 @@ inline bool ReadySaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
         {
             uint64_t index_detail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_detail, index_detail ) ) { return false; }
-            w.header( ids.ref_at( 92, 0xa8a74aa141250df4ull ), 17 ); // detail — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 93, 0xa8a74aa141250df4ull ), 17 ); // detail — a NODE INDEX into the flat node table
             w.putleb( index_detail );
         }
     }
@@ -11803,7 +11809,7 @@ inline int64_t HandoverMeasureBody( const Ctx & ctx, const TableNumbering & numb
         if ( !TableEnumRef( ids, value.side, variant_side ) ) { return -1; }
         bytes += TableLebBytes( ref_side ) + 1 + TableLebBytes( variant_side ); // side: the variant's reference
     }
-    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 125, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
+    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 127, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
     {
         const TableBlob * blob_payload = TableBlobAt( ctx, value.payload ); // *bytes
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -11814,7 +11820,7 @@ inline int64_t HandoverMeasureBody( const Ctx & ctx, const TableNumbering & numb
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
+            bytes += TableLebBytes( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
         }
     }
     return bytes;
@@ -11835,7 +11841,7 @@ inline bool HandoverSaveBodyFields( const Ctx & ctx, const TableNumbering & numb
     }
     if ( value.generation != 0 )
     {
-        w.header( ids.ref_at( 125, 0xe700a2848d46a857ull ), 9 ); // generation
+        w.header( ids.ref_at( 127, 0xe700a2848d46a857ull ), 9 ); // generation
         w.put64( uint64_t( value.generation ) );
     }
     {
@@ -11844,7 +11850,7 @@ inline bool HandoverSaveBodyFields( const Ctx & ctx, const TableNumbering & numb
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return false; }
-            w.header( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
             w.putleb( index_payload );
         }
     }
@@ -12045,7 +12051,7 @@ inline int64_t ChannelMeasureBody( const Ctx & ctx, const TableNumbering & numbe
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 110, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 112, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -12058,7 +12064,7 @@ inline int64_t ChannelMeasureBody( const Ctx & ctx, const TableNumbering & numbe
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
+            bytes += TableLebBytes( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
         }
     }
     {
@@ -12101,7 +12107,7 @@ inline bool ChannelSaveBodyFields( const Ctx & ctx, const TableNumbering & numbe
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 110, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 112, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -12111,7 +12117,7 @@ inline bool ChannelSaveBodyFields( const Ctx & ctx, const TableNumbering & numbe
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return false; }
-            w.header( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
             w.putleb( index_payload );
         }
     }
@@ -12365,7 +12371,7 @@ inline int64_t ProcessRequestArgsTextMeasureBody( const Ctx & ctx, const TableNu
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     return bytes;
 }
@@ -12381,7 +12387,7 @@ inline bool ProcessRequestArgsTextSaveBodyFields( const Ctx & ctx, const TableNu
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -12508,7 +12514,7 @@ inline int64_t ProcessRequestEnvTextMeasureBody( const Ctx & ctx, const TableNum
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     return bytes;
 }
@@ -12524,7 +12530,7 @@ inline bool ProcessRequestEnvTextSaveBodyFields( const Ctx & ctx, const TableNum
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -12655,7 +12661,7 @@ inline int64_t ProcessRequestMeasureBody( const Ctx & ctx, const TableNumbering 
         if ( !TableEnumRef( ids, value.op, variant_op ) ) { return -1; }
         bytes += TableLebBytes( ref_op ) + 1 + TableLebBytes( variant_op ); // op: the variant's reference
     }
-    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 94, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
+    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 95, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
     {
         const TableBlob * blob_executable = TableBlobAt( ctx, value.executable ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -12666,7 +12672,7 @@ inline int64_t ProcessRequestMeasureBody( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_executable = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_executable, index_executable ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 105, 0xbdd23af5501d326dull ) ) + 1 + TableLebBytes( index_executable );
+            bytes += TableLebBytes( ids.ref_at( 106, 0xbdd23af5501d326dull ) ) + 1 + TableLebBytes( index_executable );
         }
     }
     {
@@ -12675,7 +12681,7 @@ inline int64_t ProcessRequestMeasureBody( const Ctx & ctx, const TableNumbering 
         if ( !cursor_args.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_args.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_args = ids.ref_at( 76, 0x894930843ebc9d7cull );
+            const uint64_t ref_args = ids.ref_at( 77, 0x894930843ebc9d7cull );
             int64_t body_args = 0;
             body_args += 1 + TableLebBytes( (uint64_t) ( cursor_args.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_args = 0; elem_i_args < cursor_args.count; elem_i_args++ )
@@ -12694,7 +12700,7 @@ inline int64_t ProcessRequestMeasureBody( const Ctx & ctx, const TableNumbering 
         if ( !cursor_env.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_env.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_env = ids.ref_at( 108, 0xc2f01118f05367d4ull );
+            const uint64_t ref_env = ids.ref_at( 110, 0xc2f01118f05367d4ull );
             int64_t body_env = 0;
             body_env += 1 + TableLebBytes( (uint64_t) ( cursor_env.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_env = 0; elem_i_env < cursor_env.count; elem_i_env++ )
@@ -12717,7 +12723,7 @@ inline int64_t ProcessRequestMeasureBody( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_directory = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_directory, index_directory ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 109, 0xc4b1f4eb0734a1a8ull ) ) + 1 + TableLebBytes( index_directory );
+            bytes += TableLebBytes( ids.ref_at( 111, 0xc4b1f4eb0734a1a8ull ) ) + 1 + TableLebBytes( index_directory );
         }
     }
     if ( value.held != false ) { bytes += TableLebBytes( ids.ref_at( 10, 0x0a9904cc5fa248beull ) ) + 1 + 1; } // held
@@ -12740,7 +12746,7 @@ inline bool ProcessRequestSaveBodyFields( const Ctx & ctx, const TableNumbering 
     }
     if ( value.process_id != 0 )
     {
-        w.header( ids.ref_at( 94, 0xac4cdc292c823672ull ), 9 ); // process_id
+        w.header( ids.ref_at( 95, 0xac4cdc292c823672ull ), 9 ); // process_id
         w.put64( uint64_t( value.process_id ) );
     }
     {
@@ -12749,7 +12755,7 @@ inline bool ProcessRequestSaveBodyFields( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_executable = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_executable, index_executable ) ) { return false; }
-            w.header( ids.ref_at( 105, 0xbdd23af5501d326dull ), 17 ); // executable — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 106, 0xbdd23af5501d326dull ), 17 ); // executable — a NODE INDEX into the flat node table
             w.putleb( index_executable );
         }
     }
@@ -12758,7 +12764,7 @@ inline bool ProcessRequestSaveBodyFields( const Ctx & ctx, const TableNumbering 
         if ( !cursor_args.ok ) { return false; }
         if ( cursor_args.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_args = ids.ref_at( 76, 0x894930843ebc9d7cull );
+            const uint64_t ref_args = ids.ref_at( 77, 0x894930843ebc9d7cull );
             int64_t body_args = 0;
             body_args += 1 + TableLebBytes( (uint64_t) ( cursor_args.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_args = 0; elem_i_args < cursor_args.count; elem_i_args++ )
@@ -12789,7 +12795,7 @@ inline bool ProcessRequestSaveBodyFields( const Ctx & ctx, const TableNumbering 
         if ( !cursor_env.ok ) { return false; }
         if ( cursor_env.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_env = ids.ref_at( 108, 0xc2f01118f05367d4ull );
+            const uint64_t ref_env = ids.ref_at( 110, 0xc2f01118f05367d4ull );
             int64_t body_env = 0;
             body_env += 1 + TableLebBytes( (uint64_t) ( cursor_env.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_env = 0; elem_i_env < cursor_env.count; elem_i_env++ )
@@ -12821,7 +12827,7 @@ inline bool ProcessRequestSaveBodyFields( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_directory = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_directory, index_directory ) ) { return false; }
-            w.header( ids.ref_at( 109, 0xc4b1f4eb0734a1a8ull ), 17 ); // directory — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 111, 0xc4b1f4eb0734a1a8ull ), 17 ); // directory — a NODE INDEX into the flat node table
             w.putleb( index_directory );
         }
     }
@@ -13352,9 +13358,9 @@ inline int64_t ProcessNoticeMeasureBody( const Ctx & ctx, const TableNumbering &
         if ( !TableEnumRef( ids, value.op, variant_op ) ) { return -1; }
         bytes += TableLebBytes( ref_op ) + 1 + TableLebBytes( variant_op ); // op: the variant's reference
     }
-    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 94, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
-    if ( value.os_pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 115, 0xced13b42d3692425ull ) ) + 1 + 8; } // os_pid
-    if ( value.signaled != false ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7edf7e999d1098e0ull ) ) + 1 + 1; } // signaled
+    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 95, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
+    if ( value.os_pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xced13b42d3692425ull ) ) + 1 + 8; } // os_pid
+    if ( value.signaled != false ) { bytes += TableLebBytes( ids.ref_at( 71, 0x7edf7e999d1098e0ull ) ) + 1 + 1; } // signaled
     if ( value.exit_code != 0 ) { bytes += TableLebBytes( ids.ref_at( 11, 0x0bd3d4cba9c10d53ull ) ) + 1 + 4; } // exit_code
     if ( value.descriptor_slot != 0 ) { bytes += TableLebBytes( ids.ref_at( 34, 0x33d14ee7c4b5e9b9ull ) ) + 1 + 4; } // descriptor_slot
     {
@@ -13367,7 +13373,7 @@ inline int64_t ProcessNoticeMeasureBody( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_error = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_error, index_error ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 84, 0x9f7452dd75d54d31ull ) ) + 1 + TableLebBytes( index_error );
+            bytes += TableLebBytes( ids.ref_at( 85, 0x9f7452dd75d54d31ull ) ) + 1 + TableLebBytes( index_error );
         }
     }
     return bytes;
@@ -13388,17 +13394,17 @@ inline bool ProcessNoticeSaveBodyFields( const Ctx & ctx, const TableNumbering &
     }
     if ( value.process_id != 0 )
     {
-        w.header( ids.ref_at( 94, 0xac4cdc292c823672ull ), 9 ); // process_id
+        w.header( ids.ref_at( 95, 0xac4cdc292c823672ull ), 9 ); // process_id
         w.put64( uint64_t( value.process_id ) );
     }
     if ( value.os_pid != 0 )
     {
-        w.header( ids.ref_at( 115, 0xced13b42d3692425ull ), 5 ); // os_pid
+        w.header( ids.ref_at( 117, 0xced13b42d3692425ull ), 5 ); // os_pid
         w.put64( uint64_t( value.os_pid ) );
     }
     if ( value.signaled != false )
     {
-        w.header( ids.ref_at( 70, 0x7edf7e999d1098e0ull ), 1 ); // signaled
+        w.header( ids.ref_at( 71, 0x7edf7e999d1098e0ull ), 1 ); // signaled
         w.put8( value.signaled ? 1 : 0 );
     }
     if ( value.exit_code != 0 )
@@ -13417,7 +13423,7 @@ inline bool ProcessNoticeSaveBodyFields( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_error = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_error, index_error ) ) { return false; }
-            w.header( ids.ref_at( 84, 0x9f7452dd75d54d31ull ), 17 ); // error — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 85, 0x9f7452dd75d54d31ull ), 17 ); // error — a NODE INDEX into the flat node table
             w.putleb( index_error );
         }
     }
@@ -13743,18 +13749,18 @@ inline int64_t FrameTickMeasureBody( const Ctx & ctx, const TableNumbering & num
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 78, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
+    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 79, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
     if ( value.width_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 0, 0x009020d4c0ed5f98ull ) ) + 1 + 4; } // width_px
     if ( value.height_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0x24e3e0fced851837ull ) ) + 1 + 4; } // height_px
     if ( !TableFloatFinite( value.width_logical ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.width_logical ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 72, 0x8501aa610a17257bull ) ) + 1 + 4; } // width_logical
+    if ( table_float_to_bits( value.width_logical ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 73, 0x8501aa610a17257bull ) ) + 1 + 4; } // width_logical
     if ( !TableFloatFinite( value.height_logical ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.height_logical ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 16, 0x16fc7d3272214d76ull ) ) + 1 + 4; } // height_logical
     if ( !TableFloatFinite( value.scale ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.scale ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 59, 0x6aacb9fbb71a1d91ull ) ) + 1 + 4; } // scale
-    if ( value.present_at_ns != 0 ) { bytes += TableLebBytes( ids.ref_at( 65, 0x754ec43fd896d08aull ) ) + 1 + 8; } // present_at_ns
+    if ( value.present_at_ns != 0 ) { bytes += TableLebBytes( ids.ref_at( 66, 0x754ec43fd896d08aull ) ) + 1 + 8; } // present_at_ns
     if ( !TableFloatFinite( value.headroom ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.headroom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 132, 0xfaacfe93d519bdf4ull ) ) + 1 + 4; } // headroom
+    if ( table_float_to_bits( value.headroom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 134, 0xfaacfe93d519bdf4ull ) ) + 1 + 4; } // headroom
     if ( !TableFloatFinite( value.potential_headroom ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.potential_headroom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 20, 0x19312adfd4d3148bull ) ) + 1 + 4; } // potential_headroom
     if ( !TableFloatFinite( value.notch_left ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
@@ -13764,8 +13770,8 @@ inline int64_t FrameTickMeasureBody( const Ctx & ctx, const TableNumbering & num
     if ( !TableFloatFinite( value.notch_right ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.notch_right ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 41, 0x42b5fef087035bf0ull ) ) + 1 + 4; } // notch_right
     if ( !TableFloatFinite( value.notch_bottom ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.notch_bottom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 66, 0x7a9c719f37c02041ull ) ) + 1 + 4; } // notch_bottom
-    if ( value.must_draw != false ) { bytes += TableLebBytes( ids.ref_at( 128, 0xf1e1f66a41ef2823ull ) ) + 1 + 1; } // must_draw
+    if ( table_float_to_bits( value.notch_bottom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 67, 0x7a9c719f37c02041ull ) ) + 1 + 4; } // notch_bottom
+    if ( value.must_draw != false ) { bytes += TableLebBytes( ids.ref_at( 130, 0xf1e1f66a41ef2823ull ) ) + 1 + 1; } // must_draw
     return bytes;
 }
 
@@ -13776,7 +13782,7 @@ inline bool FrameTickSaveBodyFields( const Ctx & ctx, const TableNumbering & num
     (void) numbering;
     if ( value.frame_number != 0 )
     {
-        w.header( ids.ref_at( 78, 0x8b50e967d453049aull ), 9 ); // frame_number
+        w.header( ids.ref_at( 79, 0x8b50e967d453049aull ), 9 ); // frame_number
         w.put64( uint64_t( value.frame_number ) );
     }
     if ( value.width_px != 0 )
@@ -13791,7 +13797,7 @@ inline bool FrameTickSaveBodyFields( const Ctx & ctx, const TableNumbering & num
     }
     if ( table_float_to_bits( value.width_logical ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 72, 0x8501aa610a17257bull ), 10 ); // width_logical
+        w.header( ids.ref_at( 73, 0x8501aa610a17257bull ), 10 ); // width_logical
         if ( !TableFloatFinite( value.width_logical ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.width_logical ) );
     }
@@ -13809,12 +13815,12 @@ inline bool FrameTickSaveBodyFields( const Ctx & ctx, const TableNumbering & num
     }
     if ( value.present_at_ns != 0 )
     {
-        w.header( ids.ref_at( 65, 0x754ec43fd896d08aull ), 9 ); // present_at_ns
+        w.header( ids.ref_at( 66, 0x754ec43fd896d08aull ), 9 ); // present_at_ns
         w.put64( uint64_t( value.present_at_ns ) );
     }
     if ( table_float_to_bits( value.headroom ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 132, 0xfaacfe93d519bdf4ull ), 10 ); // headroom
+        w.header( ids.ref_at( 134, 0xfaacfe93d519bdf4ull ), 10 ); // headroom
         if ( !TableFloatFinite( value.headroom ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.headroom ) );
     }
@@ -13844,13 +13850,13 @@ inline bool FrameTickSaveBodyFields( const Ctx & ctx, const TableNumbering & num
     }
     if ( table_float_to_bits( value.notch_bottom ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 66, 0x7a9c719f37c02041ull ), 10 ); // notch_bottom
+        w.header( ids.ref_at( 67, 0x7a9c719f37c02041ull ), 10 ); // notch_bottom
         if ( !TableFloatFinite( value.notch_bottom ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.notch_bottom ) );
     }
     if ( value.must_draw != false )
     {
-        w.header( ids.ref_at( 128, 0xf1e1f66a41ef2823ull ), 1 ); // must_draw
+        w.header( ids.ref_at( 130, 0xf1e1f66a41ef2823ull ), 1 ); // must_draw
         w.put8( value.must_draw ? 1 : 0 );
     }
     return !w.overflow;
@@ -14388,7 +14394,7 @@ inline int64_t SurfaceMeasureBody( const Ctx & ctx, const TableNumbering & numbe
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 78, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
+    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 79, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
     if ( value.width_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 0, 0x009020d4c0ed5f98ull ) ) + 1 + 4; } // width_px
     if ( value.height_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0x24e3e0fced851837ull ) ) + 1 + 4; } // height_px
     if ( !TableFloatFinite( value.scale ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
@@ -14396,7 +14402,7 @@ inline int64_t SurfaceMeasureBody( const Ctx & ctx, const TableNumbering & numbe
     if ( value.kind != SurfaceKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
@@ -14405,11 +14411,13 @@ inline int64_t SurfaceMeasureBody( const Ctx & ctx, const TableNumbering & numbe
     if ( value.format != 0 ) { bytes += TableLebBytes( ids.ref_at( 54, 0x64db608eefff5c72ull ) ) + 1 + 4; } // format
     if ( value.unchanged != false ) { bytes += TableLebBytes( ids.ref_at( 46, 0x53c99f45fd3c7a3eull ) ) + 1 + 1; } // unchanged
     if ( value.color_space != 0 ) { bytes += TableLebBytes( ids.ref_at( 42, 0x45c7d9315e6c1045ull ) ) + 1 + 4; } // color_space
-    if ( value.caret_x != 0 ) { bytes += TableLebBytes( ids.ref_at( 103, 0xb89564bf307276f7ull ) ) + 1 + 4; } // caret_x
-    if ( value.caret_y != 0 ) { bytes += TableLebBytes( ids.ref_at( 102, 0xb89563bf30727544ull ) ) + 1 + 4; } // caret_y
+    if ( value.caret_x != 0 ) { bytes += TableLebBytes( ids.ref_at( 104, 0xb89564bf307276f7ull ) ) + 1 + 4; } // caret_x
+    if ( value.caret_y != 0 ) { bytes += TableLebBytes( ids.ref_at( 103, 0xb89563bf30727544ull ) ) + 1 + 4; } // caret_y
     if ( value.caret_width != 0 ) { bytes += TableLebBytes( ids.ref_at( 36, 0x36b96bac48f9238full ) ) + 1 + 4; } // caret_width
     if ( value.caret_height != 0 ) { bytes += TableLebBytes( ids.ref_at( 44, 0x4a1ad9eee4f2c972ull ) ) + 1 + 4; } // caret_height
-    if ( value.cursor != 0 ) { bytes += TableLebBytes( ids.ref_at( 130, 0xf927453fbe6252efull ) ) + 1 + 4; } // cursor
+    if ( value.cursor != 0 ) { bytes += TableLebBytes( ids.ref_at( 132, 0xf927453fbe6252efull ) ) + 1 + 4; } // cursor
+    if ( value.secret_input != false ) { bytes += TableLebBytes( ids.ref_at( 65, 0x747a6ad4d0a8d71eull ) ) + 1 + 1; } // secret_input
+    if ( value.text_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 109, 0xc0b6f76ce72a93a0ull ) ) + 1 + 4; } // text_epoch
     return bytes;
 }
 
@@ -14420,7 +14428,7 @@ inline bool SurfaceSaveBodyFields( const Ctx & ctx, const TableNumbering & numbe
     (void) numbering;
     if ( value.frame_number != 0 )
     {
-        w.header( ids.ref_at( 78, 0x8b50e967d453049aull ), 9 ); // frame_number
+        w.header( ids.ref_at( 79, 0x8b50e967d453049aull ), 9 ); // frame_number
         w.put64( uint64_t( value.frame_number ) );
     }
     if ( value.width_px != 0 )
@@ -14442,7 +14450,7 @@ inline bool SurfaceSaveBodyFields( const Ctx & ctx, const TableNumbering & numbe
     if ( value.kind != SurfaceKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
@@ -14469,12 +14477,12 @@ inline bool SurfaceSaveBodyFields( const Ctx & ctx, const TableNumbering & numbe
     }
     if ( value.caret_x != 0 )
     {
-        w.header( ids.ref_at( 103, 0xb89564bf307276f7ull ), 8 ); // caret_x
+        w.header( ids.ref_at( 104, 0xb89564bf307276f7ull ), 8 ); // caret_x
         w.put32( uint32_t( value.caret_x ) );
     }
     if ( value.caret_y != 0 )
     {
-        w.header( ids.ref_at( 102, 0xb89563bf30727544ull ), 8 ); // caret_y
+        w.header( ids.ref_at( 103, 0xb89563bf30727544ull ), 8 ); // caret_y
         w.put32( uint32_t( value.caret_y ) );
     }
     if ( value.caret_width != 0 )
@@ -14489,8 +14497,18 @@ inline bool SurfaceSaveBodyFields( const Ctx & ctx, const TableNumbering & numbe
     }
     if ( value.cursor != 0 )
     {
-        w.header( ids.ref_at( 130, 0xf927453fbe6252efull ), 8 ); // cursor
+        w.header( ids.ref_at( 132, 0xf927453fbe6252efull ), 8 ); // cursor
         w.put32( uint32_t( value.cursor ) );
+    }
+    if ( value.secret_input != false )
+    {
+        w.header( ids.ref_at( 65, 0x747a6ad4d0a8d71eull ), 1 ); // secret_input
+        w.put8( value.secret_input ? 1 : 0 );
+    }
+    if ( value.text_epoch != 0 )
+    {
+        w.header( ids.ref_at( 109, 0xc0b6f76ce72a93a0ull ), 8 ); // text_epoch
+        w.put32( uint32_t( value.text_epoch ) );
     }
     return !w.overflow;
 }
@@ -15059,6 +15077,72 @@ inline bool SurfaceLoadBody( TableReader & r, const TableNodeMap & nodes, Surfac
                 value.cursor = decoded_v;
                 break;
             }
+            case 0x747a6ad4d0a8d71eull: // secret_input
+            {
+                if ( kind != 1 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                if ( !r.has( 1 ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                { const uint8_t bool_byte = r.get8(); if ( bool_byte > 1 )
+                {
+                    r.report->damaged = true;
+                    } value.secret_input = bool_byte != 0;
+                }
+                break;
+            }
+            case 0xc0b6f76ce72a93a0ull: // text_epoch
+            {
+                if ( kind != 8 )
+                {
+                    if ( TableKindWidens( kind, 8 ) )
+                    {
+                        // WIDENED (§4): a kind that grew since the writer decodes
+                        // exactly at its own width, the value lands, one widened counts
+                        uint64_t widened_v = 0;
+                        if ( !TableReadUnsignedAt( r, kind, widened_v ) )
+                        {
+                            r.report->damaged = true;
+                            return false;
+                        }
+                        uint32_t decoded_v = (uint32_t) widened_v;
+                        value.text_epoch = decoded_v;
+                        r.report->widened++;
+                        break;
+                    }
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                if ( !r.has( 4 ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                uint32_t decoded_v = uint32_t( r.get32() );
+                value.text_epoch = decoded_v;
+                break;
+            }
             case 0xffffffffffffffffull:
             {
                 if ( !r.skip( kind ) )
@@ -15092,7 +15176,7 @@ inline int64_t InputFilesTextMeasureBody( const Ctx & ctx, const TableNumbering 
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     return bytes;
 }
@@ -15108,7 +15192,7 @@ inline bool InputFilesTextSaveBodyFields( const Ctx & ctx, const TableNumbering 
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -15234,16 +15318,16 @@ inline int64_t InputMeasureBody( const Ctx & ctx, const TableNumbering & numberi
     if ( value.kind != InputKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
     if ( value.modifiers != 0 ) { bytes += TableLebBytes( ids.ref_at( 37, 0x38daeded343ba679ull ) ) + 1 + 4; } // modifiers
     if ( value.key_code != 0 ) { bytes += TableLebBytes( ids.ref_at( 18, 0x17a08cf4c2ebe840ull ) ) + 1 + 4; } // key_code
-    if ( value.key_sym != 0 ) { bytes += TableLebBytes( ids.ref_at( 90, 0xa610624230541d68ull ) ) + 1 + 4; } // key_sym
+    if ( value.key_sym != 0 ) { bytes += TableLebBytes( ids.ref_at( 91, 0xa610624230541d68ull ) ) + 1 + 4; } // key_sym
     if ( value.repeated != false ) { bytes += TableLebBytes( ids.ref_at( 2, 0x030d2d09c307831bull ) ) + 1 + 1; } // repeated
-    if ( value.composing != false ) { bytes += TableLebBytes( ids.ref_at( 107, 0xbfd5f6fa29adf974ull ) ) + 1 + 1; } // composing
+    if ( value.composing != false ) { bytes += TableLebBytes( ids.ref_at( 108, 0xbfd5f6fa29adf974ull ) ) + 1 + 1; } // composing
     {
         const TableBlob * blob_text = TableBlobAt( ctx, value.text ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -15254,13 +15338,13 @@ inline int64_t InputMeasureBody( const Ctx & ctx, const TableNumbering & numberi
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 131, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 133, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
     if ( !TableFloatFinite( value.x ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.x ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 97, 0xaf63f54c86021707ull ) ) + 1 + 4; } // x
+    if ( table_float_to_bits( value.x ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 98, 0xaf63f54c86021707ull ) ) + 1 + 4; } // x
     if ( !TableFloatFinite( value.y ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.y ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 96, 0xaf63f44c86021554ull ) ) + 1 + 4; } // y
+    if ( table_float_to_bits( value.y ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 97, 0xaf63f44c86021554ull ) ) + 1 + 4; } // y
     if ( !TableFloatFinite( value.dx ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.dx ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 6, 0x08914807b53b97b1ull ) ) + 1 + 4; } // dx
     if ( !TableFloatFinite( value.dy ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
@@ -15272,8 +15356,8 @@ inline int64_t InputMeasureBody( const Ctx & ctx, const TableNumbering & numberi
     if ( value.height_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0x24e3e0fced851837ull ) ) + 1 + 4; } // height_px
     if ( !TableFloatFinite( value.scale ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.scale ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 59, 0x6aacb9fbb71a1d91ull ) ) + 1 + 4; } // scale
-    if ( value.clicks != 0 ) { bytes += TableLebBytes( ids.ref_at( 99, 0xb2f9583e6f8cb8b4ull ) ) + 1 + 4; } // clicks
-    if ( value.scroll_lines != false ) { bytes += TableLebBytes( ids.ref_at( 100, 0xb3062363f2bf4360ull ) ) + 1 + 1; } // scroll_lines
+    if ( value.clicks != 0 ) { bytes += TableLebBytes( ids.ref_at( 100, 0xb2f9583e6f8cb8b4ull ) ) + 1 + 4; } // clicks
+    if ( value.scroll_lines != false ) { bytes += TableLebBytes( ids.ref_at( 101, 0xb3062363f2bf4360ull ) ) + 1 + 1; } // scroll_lines
     if ( value.selection_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0x2a45b589c33e68aeull ) ) + 1 + 4; } // selection_start
     if ( value.selection_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 14, 0x12ea17079fa45a9bull ) ) + 1 + 4; } // selection_end
     {
@@ -15295,8 +15379,8 @@ inline int64_t InputMeasureBody( const Ctx & ctx, const TableNumbering & numberi
             bytes += TableLebBytes( ref_files ) + 1 + TableLebBytes( (uint64_t) ( body_files ) ) + ( body_files );
         }
     }
-    if ( value.image_bytes != 0 ) { bytes += TableLebBytes( ids.ref_at( 74, 0x88cfca040e16c4caull ) ) + 1 + 8; } // image_bytes
-    if ( value.read_failed != false ) { bytes += TableLebBytes( ids.ref_at( 101, 0xb58de25feb51d16full ) ) + 1 + 1; } // read_failed
+    if ( value.image_bytes != 0 ) { bytes += TableLebBytes( ids.ref_at( 75, 0x88cfca040e16c4caull ) ) + 1 + 8; } // image_bytes
+    if ( value.read_failed != false ) { bytes += TableLebBytes( ids.ref_at( 102, 0xb58de25feb51d16full ) ) + 1 + 1; } // read_failed
     return bytes;
 }
 
@@ -15308,7 +15392,7 @@ inline bool InputSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
     if ( value.kind != InputKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
@@ -15325,7 +15409,7 @@ inline bool InputSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
     }
     if ( value.key_sym != 0 )
     {
-        w.header( ids.ref_at( 90, 0xa610624230541d68ull ), 8 ); // key_sym
+        w.header( ids.ref_at( 91, 0xa610624230541d68ull ), 8 ); // key_sym
         w.put32( uint32_t( value.key_sym ) );
     }
     if ( value.repeated != false )
@@ -15335,7 +15419,7 @@ inline bool InputSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
     }
     if ( value.composing != false )
     {
-        w.header( ids.ref_at( 107, 0xbfd5f6fa29adf974ull ), 1 ); // composing
+        w.header( ids.ref_at( 108, 0xbfd5f6fa29adf974ull ), 1 ); // composing
         w.put8( value.composing ? 1 : 0 );
     }
     {
@@ -15344,19 +15428,19 @@ inline bool InputSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 131, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 133, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
     if ( table_float_to_bits( value.x ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 97, 0xaf63f54c86021707ull ), 10 ); // x
+        w.header( ids.ref_at( 98, 0xaf63f54c86021707ull ), 10 ); // x
         if ( !TableFloatFinite( value.x ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.x ) );
     }
     if ( table_float_to_bits( value.y ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 96, 0xaf63f44c86021554ull ), 10 ); // y
+        w.header( ids.ref_at( 97, 0xaf63f44c86021554ull ), 10 ); // y
         if ( !TableFloatFinite( value.y ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.y ) );
     }
@@ -15405,12 +15489,12 @@ inline bool InputSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
     }
     if ( value.clicks != 0 )
     {
-        w.header( ids.ref_at( 99, 0xb2f9583e6f8cb8b4ull ), 8 ); // clicks
+        w.header( ids.ref_at( 100, 0xb2f9583e6f8cb8b4ull ), 8 ); // clicks
         w.put32( uint32_t( value.clicks ) );
     }
     if ( value.scroll_lines != false )
     {
-        w.header( ids.ref_at( 100, 0xb3062363f2bf4360ull ), 1 ); // scroll_lines
+        w.header( ids.ref_at( 101, 0xb3062363f2bf4360ull ), 1 ); // scroll_lines
         w.put8( value.scroll_lines ? 1 : 0 );
     }
     if ( value.selection_start != 0 )
@@ -15456,12 +15540,12 @@ inline bool InputSaveBodyFields( const Ctx & ctx, const TableNumbering & numberi
     }
     if ( value.image_bytes != 0 )
     {
-        w.header( ids.ref_at( 74, 0x88cfca040e16c4caull ), 9 ); // image_bytes
+        w.header( ids.ref_at( 75, 0x88cfca040e16c4caull ), 9 ); // image_bytes
         w.put64( uint64_t( value.image_bytes ) );
     }
     if ( value.read_failed != false )
     {
-        w.header( ids.ref_at( 101, 0xb58de25feb51d16full ), 1 ); // read_failed
+        w.header( ids.ref_at( 102, 0xb58de25feb51d16full ), 1 ); // read_failed
         w.put8( value.read_failed ? 1 : 0 );
     }
     return !w.overflow;
@@ -16437,14 +16521,14 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
     if ( value.body.type != BodyType::None ) // None elides — the absence of the field is the None
     {
-        bytes += TableLebBytes( ids.ref_at( 114, 0xcd4de79bc6c93295ull ) ) + 1;
+        bytes += TableLebBytes( ids.ref_at( 116, 0xcd4de79bc6c93295ull ) ) + 1;
         switch ( value.body.type )
         {
             case BodyType::None: break;
             case BodyType::Hello:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 86, 0xa430d84680aabd0bull );
+                const uint64_t arm_ref = ids.ref_at( 87, 0xa430d84680aabd0bull );
                 {
                     const int64_t arm_body = HelloMeasureBody( ctx, numbering, ids, value.body.hello );
                     if ( arm_body < 0 ) { return -1; }
@@ -16456,7 +16540,7 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
             case BodyType::HelloReply:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 124, 0xdfcc82ea1037e488ull );
+                const uint64_t arm_ref = ids.ref_at( 126, 0xdfcc82ea1037e488ull );
                 {
                     const int64_t arm_body = HelloReplyMeasureBody( ctx, numbering, ids, value.body.hello_reply );
                     if ( arm_body < 0 ) { return -1; }
@@ -16468,7 +16552,7 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
             case BodyType::Ready:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 75, 0x8935baf305f374b4ull );
+                const uint64_t arm_ref = ids.ref_at( 76, 0x8935baf305f374b4ull );
                 {
                     const int64_t arm_body = ReadyMeasureBody( ctx, numbering, ids, value.body.ready );
                     if ( arm_body < 0 ) { return -1; }
@@ -16480,7 +16564,7 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
             case BodyType::Heartbeat:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 133, 0xff29a08298a13117ull );
+                const uint64_t arm_ref = ids.ref_at( 135, 0xff29a08298a13117ull );
                 {
                     const int64_t arm_body = HeartbeatMeasureBody( ctx, numbering, ids, value.body.heartbeat );
                     if ( arm_body < 0 ) { return -1; }
@@ -16492,7 +16576,7 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
             case BodyType::Handover:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 120, 0xd97e65c7c952bd0aull );
+                const uint64_t arm_ref = ids.ref_at( 122, 0xd97e65c7c952bd0aull );
                 {
                     const int64_t arm_body = HandoverMeasureBody( ctx, numbering, ids, value.body.handover );
                     if ( arm_body < 0 ) { return -1; }
@@ -16504,7 +16588,7 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
             case BodyType::Channel:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 87, 0xa5013e9ad5caeda4ull );
+                const uint64_t arm_ref = ids.ref_at( 88, 0xa5013e9ad5caeda4ull );
                 {
                     const int64_t arm_body = ChannelMeasureBody( ctx, numbering, ids, value.body.channel );
                     if ( arm_body < 0 ) { return -1; }
@@ -16528,7 +16612,7 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
             case BodyType::ProcessNotice:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 112, 0xc951e31459719977ull );
+                const uint64_t arm_ref = ids.ref_at( 114, 0xc951e31459719977ull );
                 {
                     const int64_t arm_body = ProcessNoticeMeasureBody( ctx, numbering, ids, value.body.process_notice );
                     if ( arm_body < 0 ) { return -1; }
@@ -16540,7 +16624,7 @@ inline int64_t PacketMeasureBody( const Ctx & ctx, const TableNumbering & number
             case BodyType::FrameTick:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 67, 0x7bbc035f7b6d0112ull );
+                const uint64_t arm_ref = ids.ref_at( 68, 0x7bbc035f7b6d0112ull );
                 {
                     const int64_t arm_body = FrameTickMeasureBody( ctx, numbering, ids, value.body.frame_tick );
                     if ( arm_body < 0 ) { return -1; }
@@ -16586,12 +16670,12 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
     (void) numbering;
     if ( value.body.type != BodyType::None )
     {
-        w.header( ids.ref_at( 114, 0xcd4de79bc6c93295ull ), 15 ); // body
+        w.header( ids.ref_at( 116, 0xcd4de79bc6c93295ull ), 15 ); // body
         switch ( value.body.type )
         {
             case BodyType::Hello:
             {
-                const uint64_t arm_ref = ids.ref_at( 86, 0xa430d84680aabd0bull );
+                const uint64_t arm_ref = ids.ref_at( 87, 0xa430d84680aabd0bull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HelloMeasureBody( ctx, numbering, ids, value.body.hello );
@@ -16605,7 +16689,7 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
             }
             case BodyType::HelloReply:
             {
-                const uint64_t arm_ref = ids.ref_at( 124, 0xdfcc82ea1037e488ull );
+                const uint64_t arm_ref = ids.ref_at( 126, 0xdfcc82ea1037e488ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HelloReplyMeasureBody( ctx, numbering, ids, value.body.hello_reply );
@@ -16619,7 +16703,7 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
             }
             case BodyType::Ready:
             {
-                const uint64_t arm_ref = ids.ref_at( 75, 0x8935baf305f374b4ull );
+                const uint64_t arm_ref = ids.ref_at( 76, 0x8935baf305f374b4ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = ReadyMeasureBody( ctx, numbering, ids, value.body.ready );
@@ -16633,7 +16717,7 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
             }
             case BodyType::Heartbeat:
             {
-                const uint64_t arm_ref = ids.ref_at( 133, 0xff29a08298a13117ull );
+                const uint64_t arm_ref = ids.ref_at( 135, 0xff29a08298a13117ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HeartbeatMeasureBody( ctx, numbering, ids, value.body.heartbeat );
@@ -16647,7 +16731,7 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
             }
             case BodyType::Handover:
             {
-                const uint64_t arm_ref = ids.ref_at( 120, 0xd97e65c7c952bd0aull );
+                const uint64_t arm_ref = ids.ref_at( 122, 0xd97e65c7c952bd0aull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HandoverMeasureBody( ctx, numbering, ids, value.body.handover );
@@ -16661,7 +16745,7 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
             }
             case BodyType::Channel:
             {
-                const uint64_t arm_ref = ids.ref_at( 87, 0xa5013e9ad5caeda4ull );
+                const uint64_t arm_ref = ids.ref_at( 88, 0xa5013e9ad5caeda4ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = ChannelMeasureBody( ctx, numbering, ids, value.body.channel );
@@ -16689,7 +16773,7 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
             }
             case BodyType::ProcessNotice:
             {
-                const uint64_t arm_ref = ids.ref_at( 112, 0xc951e31459719977ull );
+                const uint64_t arm_ref = ids.ref_at( 114, 0xc951e31459719977ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = ProcessNoticeMeasureBody( ctx, numbering, ids, value.body.process_notice );
@@ -16703,7 +16787,7 @@ inline bool PacketSaveBodyFields( const Ctx & ctx, const TableNumbering & number
             }
             case BodyType::FrameTick:
             {
-                const uint64_t arm_ref = ids.ref_at( 67, 0x7bbc035f7b6d0112ull );
+                const uint64_t arm_ref = ids.ref_at( 68, 0x7bbc035f7b6d0112ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = FrameTickMeasureBody( ctx, numbering, ids, value.body.frame_tick );
@@ -33119,12 +33203,12 @@ inline int64_t ManifestMeasureBodyRetain( const Ctx & ctx, const TableNumbering 
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
-    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 123, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
-    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 71, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
-    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
-    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 80, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
-    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
+    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 121, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
+    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 125, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
+    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
+    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
+    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
+    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -33136,32 +33220,32 @@ inline bool ManifestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering 
     (void) numbering;
     if ( value.major != 0 )
     {
-        w.header( ids.ref_at( 119, 0xd52e23a5083356c2ull ), 8 ); // major
+        w.header( ids.ref_at( 121, 0xd52e23a5083356c2ull ), 8 ); // major
         w.put32( uint32_t( value.major ) );
     }
     if ( value.min_minor != 0 )
     {
-        w.header( ids.ref_at( 123, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
+        w.header( ids.ref_at( 125, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
         w.put32( uint32_t( value.min_minor ) );
     }
     if ( value.minor != 0 )
     {
-        w.header( ids.ref_at( 71, 0x81a1af62b7d5740eull ), 8 ); // minor
+        w.header( ids.ref_at( 72, 0x81a1af62b7d5740eull ), 8 ); // minor
         w.put32( uint32_t( value.minor ) );
     }
     if ( value.schema_build != 0 )
     {
-        w.header( ids.ref_at( 117, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
+        w.header( ids.ref_at( 119, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
         w.put64( uint64_t( value.schema_build ) );
     }
     if ( value.min_readable_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 80, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
+        w.header( ids.ref_at( 81, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
         w.put64( uint64_t( value.min_readable_state_epoch ) );
     }
     if ( value.current_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
+        w.header( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
         w.put64( uint64_t( value.current_state_epoch ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -33494,12 +33578,12 @@ inline int64_t HelloMeasureBodyRetain( const Ctx & ctx, const TableNumbering & n
         if ( !TableEnumRef( ids, value.side, variant_side ) ) { return -1; }
         bytes += TableLebBytes( ref_side ) + 1 + TableLebBytes( variant_side ); // side: the variant's reference
     }
-    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
-    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 123, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
-    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 71, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
-    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
-    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 80, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
-    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
+    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 121, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
+    if ( value.min_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 125, 0xde2d1759f9d39f69ull ) ) + 1 + 4; } // min_minor
+    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
+    if ( value.schema_build != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd1b497a7393c47a1ull ) ) + 1 + 8; } // schema_build
+    if ( value.min_readable_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 81, 0x949e2228ace408dcull ) ) + 1 + 8; } // min_readable_state_epoch
+    if ( value.current_state_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ) ) + 1 + 8; } // current_state_epoch
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -33519,32 +33603,32 @@ inline bool HelloSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
     }
     if ( value.major != 0 )
     {
-        w.header( ids.ref_at( 119, 0xd52e23a5083356c2ull ), 8 ); // major
+        w.header( ids.ref_at( 121, 0xd52e23a5083356c2ull ), 8 ); // major
         w.put32( uint32_t( value.major ) );
     }
     if ( value.min_minor != 0 )
     {
-        w.header( ids.ref_at( 123, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
+        w.header( ids.ref_at( 125, 0xde2d1759f9d39f69ull ), 8 ); // min_minor
         w.put32( uint32_t( value.min_minor ) );
     }
     if ( value.minor != 0 )
     {
-        w.header( ids.ref_at( 71, 0x81a1af62b7d5740eull ), 8 ); // minor
+        w.header( ids.ref_at( 72, 0x81a1af62b7d5740eull ), 8 ); // minor
         w.put32( uint32_t( value.minor ) );
     }
     if ( value.schema_build != 0 )
     {
-        w.header( ids.ref_at( 117, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
+        w.header( ids.ref_at( 119, 0xd1b497a7393c47a1ull ), 9 ); // schema_build
         w.put64( uint64_t( value.schema_build ) );
     }
     if ( value.min_readable_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 80, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
+        w.header( ids.ref_at( 81, 0x949e2228ace408dcull ), 9 ); // min_readable_state_epoch
         w.put64( uint64_t( value.min_readable_state_epoch ) );
     }
     if ( value.current_state_epoch != 0 )
     {
-        w.header( ids.ref_at( 98, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
+        w.header( ids.ref_at( 99, 0xb0db8de7b3dd4b2eull ), 9 ); // current_state_epoch
         w.put64( uint64_t( value.current_state_epoch ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -33897,9 +33981,9 @@ inline int64_t HelloReplyMeasureBodyRetain( const Ctx & ctx, const TableNumberin
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.accepted != false ) { bytes += TableLebBytes( ids.ref_at( 113, 0xcccea1532e9244a0ull ) ) + 1 + 1; } // accepted
-    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 119, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
-    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 71, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
+    if ( value.accepted != false ) { bytes += TableLebBytes( ids.ref_at( 115, 0xcccea1532e9244a0ull ) ) + 1 + 1; } // accepted
+    if ( value.major != 0 ) { bytes += TableLebBytes( ids.ref_at( 121, 0xd52e23a5083356c2ull ) ) + 1 + 4; } // major
+    if ( value.minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 72, 0x81a1af62b7d5740eull ) ) + 1 + 4; } // minor
     {
         const TableBlob * blob_reason = TableBlobAt( ctx, value.reason ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -33924,17 +34008,17 @@ inline bool HelloReplySaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
     (void) numbering;
     if ( value.accepted != false )
     {
-        w.header( ids.ref_at( 113, 0xcccea1532e9244a0ull ), 1 ); // accepted
+        w.header( ids.ref_at( 115, 0xcccea1532e9244a0ull ), 1 ); // accepted
         w.put8( value.accepted ? 1 : 0 );
     }
     if ( value.major != 0 )
     {
-        w.header( ids.ref_at( 119, 0xd52e23a5083356c2ull ), 8 ); // major
+        w.header( ids.ref_at( 121, 0xd52e23a5083356c2ull ), 8 ); // major
         w.put32( uint32_t( value.major ) );
     }
     if ( value.minor != 0 )
     {
-        w.header( ids.ref_at( 71, 0x81a1af62b7d5740eull ), 8 ); // minor
+        w.header( ids.ref_at( 72, 0x81a1af62b7d5740eull ), 8 ); // minor
         w.put32( uint32_t( value.minor ) );
     }
     {
@@ -34187,7 +34271,7 @@ inline int64_t ReadyMeasureBodyRetain( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_detail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_detail, index_detail ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 92, 0xa8a74aa141250df4ull ) ) + 1 + TableLebBytes( index_detail );
+            bytes += TableLebBytes( ids.ref_at( 93, 0xa8a74aa141250df4ull ) ) + 1 + TableLebBytes( index_detail );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -34213,7 +34297,7 @@ inline bool ReadySaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_detail = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_detail, index_detail ) ) { return false; }
-            w.header( ids.ref_at( 92, 0xa8a74aa141250df4ull ), 17 ); // detail — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 93, 0xa8a74aa141250df4ull ), 17 ); // detail — a NODE INDEX into the flat node table
             w.putleb( index_detail );
         }
     }
@@ -34556,7 +34640,7 @@ inline int64_t HandoverMeasureBodyRetain( const Ctx & ctx, const TableNumbering 
         if ( !TableEnumRef( ids, value.side, variant_side ) ) { return -1; }
         bytes += TableLebBytes( ref_side ) + 1 + TableLebBytes( variant_side ); // side: the variant's reference
     }
-    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 125, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
+    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 127, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
     {
         const TableBlob * blob_payload = TableBlobAt( ctx, value.payload ); // *bytes
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -34567,7 +34651,7 @@ inline int64_t HandoverMeasureBodyRetain( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
+            bytes += TableLebBytes( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -34589,7 +34673,7 @@ inline bool HandoverSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering 
     }
     if ( value.generation != 0 )
     {
-        w.header( ids.ref_at( 125, 0xe700a2848d46a857ull ), 9 ); // generation
+        w.header( ids.ref_at( 127, 0xe700a2848d46a857ull ), 9 ); // generation
         w.put64( uint64_t( value.generation ) );
     }
     {
@@ -34598,7 +34682,7 @@ inline bool HandoverSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return false; }
-            w.header( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
             w.putleb( index_payload );
         }
     }
@@ -34805,7 +34889,7 @@ inline int64_t ChannelMeasureBodyRetain( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 110, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
+            bytes += TableLebBytes( ids.ref_at( 112, 0xc4bcadba8e631b86ull ) ) + 1 + TableLebBytes( index_name );
         }
     }
     {
@@ -34818,7 +34902,7 @@ inline int64_t ChannelMeasureBodyRetain( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
+            bytes += TableLebBytes( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ) ) + 1 + TableLebBytes( index_payload );
         }
     }
     {
@@ -34862,7 +34946,7 @@ inline bool ChannelSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_name = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_name, index_name ) ) { return false; }
-            w.header( ids.ref_at( 110, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 112, 0xc4bcadba8e631b86ull ), 17 ); // name — a NODE INDEX into the flat node table
             w.putleb( index_name );
         }
     }
@@ -34872,7 +34956,7 @@ inline bool ChannelSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering &
         {
             uint64_t index_payload = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_payload, index_payload ) ) { return false; }
-            w.header( ids.ref_at( 116, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 118, 0xcfb8a9d063b5e9e5ull ), 17 ); // payload — a NODE INDEX into the flat node table
             w.putleb( index_payload );
         }
     }
@@ -35132,7 +35216,7 @@ inline int64_t ProcessRequestArgsTextMeasureBodyRetain( const Ctx & ctx, const T
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -35149,7 +35233,7 @@ inline bool ProcessRequestArgsTextSaveBodyFieldsRetain( const Ctx & ctx, const T
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -35282,7 +35366,7 @@ inline int64_t ProcessRequestEnvTextMeasureBodyRetain( const Ctx & ctx, const Ta
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -35299,7 +35383,7 @@ inline bool ProcessRequestEnvTextSaveBodyFieldsRetain( const Ctx & ctx, const Ta
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -35436,7 +35520,7 @@ inline int64_t ProcessRequestMeasureBodyRetain( const Ctx & ctx, const TableNumb
         if ( !TableEnumRef( ids, value.op, variant_op ) ) { return -1; }
         bytes += TableLebBytes( ref_op ) + 1 + TableLebBytes( variant_op ); // op: the variant's reference
     }
-    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 94, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
+    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 95, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
     {
         const TableBlob * blob_executable = TableBlobAt( ctx, value.executable ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -35447,7 +35531,7 @@ inline int64_t ProcessRequestMeasureBodyRetain( const Ctx & ctx, const TableNumb
         {
             uint64_t index_executable = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_executable, index_executable ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 105, 0xbdd23af5501d326dull ) ) + 1 + TableLebBytes( index_executable );
+            bytes += TableLebBytes( ids.ref_at( 106, 0xbdd23af5501d326dull ) ) + 1 + TableLebBytes( index_executable );
         }
     }
     {
@@ -35456,7 +35540,7 @@ inline int64_t ProcessRequestMeasureBodyRetain( const Ctx & ctx, const TableNumb
         if ( !cursor_args.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_args.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_args = ids.ref_at( 76, 0x894930843ebc9d7cull );
+            const uint64_t ref_args = ids.ref_at( 77, 0x894930843ebc9d7cull );
             int64_t body_args = 0;
             body_args += 1 + TableLebBytes( (uint64_t) ( cursor_args.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_args = 0; elem_i_args < cursor_args.count; elem_i_args++ )
@@ -35475,7 +35559,7 @@ inline int64_t ProcessRequestMeasureBodyRetain( const Ctx & ctx, const TableNumb
         if ( !cursor_env.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_env.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_env = ids.ref_at( 108, 0xc2f01118f05367d4ull );
+            const uint64_t ref_env = ids.ref_at( 110, 0xc2f01118f05367d4ull );
             int64_t body_env = 0;
             body_env += 1 + TableLebBytes( (uint64_t) ( cursor_env.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_env = 0; elem_i_env < cursor_env.count; elem_i_env++ )
@@ -35498,7 +35582,7 @@ inline int64_t ProcessRequestMeasureBodyRetain( const Ctx & ctx, const TableNumb
         {
             uint64_t index_directory = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_directory, index_directory ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 109, 0xc4b1f4eb0734a1a8ull ) ) + 1 + TableLebBytes( index_directory );
+            bytes += TableLebBytes( ids.ref_at( 111, 0xc4b1f4eb0734a1a8ull ) ) + 1 + TableLebBytes( index_directory );
         }
     }
     if ( value.held != false ) { bytes += TableLebBytes( ids.ref_at( 10, 0x0a9904cc5fa248beull ) ) + 1 + 1; } // held
@@ -35522,7 +35606,7 @@ inline bool ProcessRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
     }
     if ( value.process_id != 0 )
     {
-        w.header( ids.ref_at( 94, 0xac4cdc292c823672ull ), 9 ); // process_id
+        w.header( ids.ref_at( 95, 0xac4cdc292c823672ull ), 9 ); // process_id
         w.put64( uint64_t( value.process_id ) );
     }
     {
@@ -35531,7 +35615,7 @@ inline bool ProcessRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
         {
             uint64_t index_executable = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_executable, index_executable ) ) { return false; }
-            w.header( ids.ref_at( 105, 0xbdd23af5501d326dull ), 17 ); // executable — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 106, 0xbdd23af5501d326dull ), 17 ); // executable — a NODE INDEX into the flat node table
             w.putleb( index_executable );
         }
     }
@@ -35540,7 +35624,7 @@ inline bool ProcessRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
         if ( !cursor_args.ok ) { return false; }
         if ( cursor_args.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_args = ids.ref_at( 76, 0x894930843ebc9d7cull );
+            const uint64_t ref_args = ids.ref_at( 77, 0x894930843ebc9d7cull );
             int64_t body_args = 0;
             body_args += 1 + TableLebBytes( (uint64_t) ( cursor_args.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_args = 0; elem_i_args < cursor_args.count; elem_i_args++ )
@@ -35571,7 +35655,7 @@ inline bool ProcessRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
         if ( !cursor_env.ok ) { return false; }
         if ( cursor_env.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_env = ids.ref_at( 108, 0xc2f01118f05367d4ull );
+            const uint64_t ref_env = ids.ref_at( 110, 0xc2f01118f05367d4ull );
             int64_t body_env = 0;
             body_env += 1 + TableLebBytes( (uint64_t) ( cursor_env.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_env = 0; elem_i_env < cursor_env.count; elem_i_env++ )
@@ -35603,7 +35687,7 @@ inline bool ProcessRequestSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
         {
             uint64_t index_directory = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_directory, index_directory ) ) { return false; }
-            w.header( ids.ref_at( 109, 0xc4b1f4eb0734a1a8ull ), 17 ); // directory — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 111, 0xc4b1f4eb0734a1a8ull ), 17 ); // directory — a NODE INDEX into the flat node table
             w.putleb( index_directory );
         }
     }
@@ -36140,9 +36224,9 @@ inline int64_t ProcessNoticeMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         if ( !TableEnumRef( ids, value.op, variant_op ) ) { return -1; }
         bytes += TableLebBytes( ref_op ) + 1 + TableLebBytes( variant_op ); // op: the variant's reference
     }
-    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 94, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
-    if ( value.os_pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 115, 0xced13b42d3692425ull ) ) + 1 + 8; } // os_pid
-    if ( value.signaled != false ) { bytes += TableLebBytes( ids.ref_at( 70, 0x7edf7e999d1098e0ull ) ) + 1 + 1; } // signaled
+    if ( value.process_id != 0 ) { bytes += TableLebBytes( ids.ref_at( 95, 0xac4cdc292c823672ull ) ) + 1 + 8; } // process_id
+    if ( value.os_pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 117, 0xced13b42d3692425ull ) ) + 1 + 8; } // os_pid
+    if ( value.signaled != false ) { bytes += TableLebBytes( ids.ref_at( 71, 0x7edf7e999d1098e0ull ) ) + 1 + 1; } // signaled
     if ( value.exit_code != 0 ) { bytes += TableLebBytes( ids.ref_at( 11, 0x0bd3d4cba9c10d53ull ) ) + 1 + 4; } // exit_code
     if ( value.descriptor_slot != 0 ) { bytes += TableLebBytes( ids.ref_at( 34, 0x33d14ee7c4b5e9b9ull ) ) + 1 + 4; } // descriptor_slot
     {
@@ -36155,7 +36239,7 @@ inline int64_t ProcessNoticeMeasureBodyRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_error = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_error, index_error ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 84, 0x9f7452dd75d54d31ull ) ) + 1 + TableLebBytes( index_error );
+            bytes += TableLebBytes( ids.ref_at( 85, 0x9f7452dd75d54d31ull ) ) + 1 + TableLebBytes( index_error );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -36177,17 +36261,17 @@ inline bool ProcessNoticeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
     }
     if ( value.process_id != 0 )
     {
-        w.header( ids.ref_at( 94, 0xac4cdc292c823672ull ), 9 ); // process_id
+        w.header( ids.ref_at( 95, 0xac4cdc292c823672ull ), 9 ); // process_id
         w.put64( uint64_t( value.process_id ) );
     }
     if ( value.os_pid != 0 )
     {
-        w.header( ids.ref_at( 115, 0xced13b42d3692425ull ), 5 ); // os_pid
+        w.header( ids.ref_at( 117, 0xced13b42d3692425ull ), 5 ); // os_pid
         w.put64( uint64_t( value.os_pid ) );
     }
     if ( value.signaled != false )
     {
-        w.header( ids.ref_at( 70, 0x7edf7e999d1098e0ull ), 1 ); // signaled
+        w.header( ids.ref_at( 71, 0x7edf7e999d1098e0ull ), 1 ); // signaled
         w.put8( value.signaled ? 1 : 0 );
     }
     if ( value.exit_code != 0 )
@@ -36206,7 +36290,7 @@ inline bool ProcessNoticeSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbe
         {
             uint64_t index_error = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_error, index_error ) ) { return false; }
-            w.header( ids.ref_at( 84, 0x9f7452dd75d54d31ull ), 17 ); // error — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 85, 0x9f7452dd75d54d31ull ), 17 ); // error — a NODE INDEX into the flat node table
             w.putleb( index_error );
         }
     }
@@ -36538,18 +36622,18 @@ inline int64_t FrameTickMeasureBodyRetain( const Ctx & ctx, const TableNumbering
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 78, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
+    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 79, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
     if ( value.width_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 0, 0x009020d4c0ed5f98ull ) ) + 1 + 4; } // width_px
     if ( value.height_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0x24e3e0fced851837ull ) ) + 1 + 4; } // height_px
     if ( !TableFloatFinite( value.width_logical ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.width_logical ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 72, 0x8501aa610a17257bull ) ) + 1 + 4; } // width_logical
+    if ( table_float_to_bits( value.width_logical ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 73, 0x8501aa610a17257bull ) ) + 1 + 4; } // width_logical
     if ( !TableFloatFinite( value.height_logical ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.height_logical ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 16, 0x16fc7d3272214d76ull ) ) + 1 + 4; } // height_logical
     if ( !TableFloatFinite( value.scale ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.scale ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 59, 0x6aacb9fbb71a1d91ull ) ) + 1 + 4; } // scale
-    if ( value.present_at_ns != 0 ) { bytes += TableLebBytes( ids.ref_at( 65, 0x754ec43fd896d08aull ) ) + 1 + 8; } // present_at_ns
+    if ( value.present_at_ns != 0 ) { bytes += TableLebBytes( ids.ref_at( 66, 0x754ec43fd896d08aull ) ) + 1 + 8; } // present_at_ns
     if ( !TableFloatFinite( value.headroom ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.headroom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 132, 0xfaacfe93d519bdf4ull ) ) + 1 + 4; } // headroom
+    if ( table_float_to_bits( value.headroom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 134, 0xfaacfe93d519bdf4ull ) ) + 1 + 4; } // headroom
     if ( !TableFloatFinite( value.potential_headroom ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.potential_headroom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 20, 0x19312adfd4d3148bull ) ) + 1 + 4; } // potential_headroom
     if ( !TableFloatFinite( value.notch_left ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
@@ -36559,8 +36643,8 @@ inline int64_t FrameTickMeasureBodyRetain( const Ctx & ctx, const TableNumbering
     if ( !TableFloatFinite( value.notch_right ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.notch_right ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 41, 0x42b5fef087035bf0ull ) ) + 1 + 4; } // notch_right
     if ( !TableFloatFinite( value.notch_bottom ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.notch_bottom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 66, 0x7a9c719f37c02041ull ) ) + 1 + 4; } // notch_bottom
-    if ( value.must_draw != false ) { bytes += TableLebBytes( ids.ref_at( 128, 0xf1e1f66a41ef2823ull ) ) + 1 + 1; } // must_draw
+    if ( table_float_to_bits( value.notch_bottom ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 67, 0x7a9c719f37c02041ull ) ) + 1 + 4; } // notch_bottom
+    if ( value.must_draw != false ) { bytes += TableLebBytes( ids.ref_at( 130, 0xf1e1f66a41ef2823ull ) ) + 1 + 1; } // must_draw
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -36572,7 +36656,7 @@ inline bool FrameTickSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
     (void) numbering;
     if ( value.frame_number != 0 )
     {
-        w.header( ids.ref_at( 78, 0x8b50e967d453049aull ), 9 ); // frame_number
+        w.header( ids.ref_at( 79, 0x8b50e967d453049aull ), 9 ); // frame_number
         w.put64( uint64_t( value.frame_number ) );
     }
     if ( value.width_px != 0 )
@@ -36587,7 +36671,7 @@ inline bool FrameTickSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
     }
     if ( table_float_to_bits( value.width_logical ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 72, 0x8501aa610a17257bull ), 10 ); // width_logical
+        w.header( ids.ref_at( 73, 0x8501aa610a17257bull ), 10 ); // width_logical
         if ( !TableFloatFinite( value.width_logical ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.width_logical ) );
     }
@@ -36605,12 +36689,12 @@ inline bool FrameTickSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
     }
     if ( value.present_at_ns != 0 )
     {
-        w.header( ids.ref_at( 65, 0x754ec43fd896d08aull ), 9 ); // present_at_ns
+        w.header( ids.ref_at( 66, 0x754ec43fd896d08aull ), 9 ); // present_at_ns
         w.put64( uint64_t( value.present_at_ns ) );
     }
     if ( table_float_to_bits( value.headroom ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 132, 0xfaacfe93d519bdf4ull ), 10 ); // headroom
+        w.header( ids.ref_at( 134, 0xfaacfe93d519bdf4ull ), 10 ); // headroom
         if ( !TableFloatFinite( value.headroom ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.headroom ) );
     }
@@ -36640,13 +36724,13 @@ inline bool FrameTickSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
     }
     if ( table_float_to_bits( value.notch_bottom ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 66, 0x7a9c719f37c02041ull ), 10 ); // notch_bottom
+        w.header( ids.ref_at( 67, 0x7a9c719f37c02041ull ), 10 ); // notch_bottom
         if ( !TableFloatFinite( value.notch_bottom ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.notch_bottom ) );
     }
     if ( value.must_draw != false )
     {
-        w.header( ids.ref_at( 128, 0xf1e1f66a41ef2823ull ), 1 ); // must_draw
+        w.header( ids.ref_at( 130, 0xf1e1f66a41ef2823ull ), 1 ); // must_draw
         w.put8( value.must_draw ? 1 : 0 );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -37190,7 +37274,7 @@ inline int64_t SurfaceMeasureBodyRetain( const Ctx & ctx, const TableNumbering &
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 78, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
+    if ( value.frame_number != 0 ) { bytes += TableLebBytes( ids.ref_at( 79, 0x8b50e967d453049aull ) ) + 1 + 8; } // frame_number
     if ( value.width_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 0, 0x009020d4c0ed5f98ull ) ) + 1 + 4; } // width_px
     if ( value.height_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0x24e3e0fced851837ull ) ) + 1 + 4; } // height_px
     if ( !TableFloatFinite( value.scale ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
@@ -37198,7 +37282,7 @@ inline int64_t SurfaceMeasureBodyRetain( const Ctx & ctx, const TableNumbering &
     if ( value.kind != SurfaceKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
@@ -37207,11 +37291,13 @@ inline int64_t SurfaceMeasureBodyRetain( const Ctx & ctx, const TableNumbering &
     if ( value.format != 0 ) { bytes += TableLebBytes( ids.ref_at( 54, 0x64db608eefff5c72ull ) ) + 1 + 4; } // format
     if ( value.unchanged != false ) { bytes += TableLebBytes( ids.ref_at( 46, 0x53c99f45fd3c7a3eull ) ) + 1 + 1; } // unchanged
     if ( value.color_space != 0 ) { bytes += TableLebBytes( ids.ref_at( 42, 0x45c7d9315e6c1045ull ) ) + 1 + 4; } // color_space
-    if ( value.caret_x != 0 ) { bytes += TableLebBytes( ids.ref_at( 103, 0xb89564bf307276f7ull ) ) + 1 + 4; } // caret_x
-    if ( value.caret_y != 0 ) { bytes += TableLebBytes( ids.ref_at( 102, 0xb89563bf30727544ull ) ) + 1 + 4; } // caret_y
+    if ( value.caret_x != 0 ) { bytes += TableLebBytes( ids.ref_at( 104, 0xb89564bf307276f7ull ) ) + 1 + 4; } // caret_x
+    if ( value.caret_y != 0 ) { bytes += TableLebBytes( ids.ref_at( 103, 0xb89563bf30727544ull ) ) + 1 + 4; } // caret_y
     if ( value.caret_width != 0 ) { bytes += TableLebBytes( ids.ref_at( 36, 0x36b96bac48f9238full ) ) + 1 + 4; } // caret_width
     if ( value.caret_height != 0 ) { bytes += TableLebBytes( ids.ref_at( 44, 0x4a1ad9eee4f2c972ull ) ) + 1 + 4; } // caret_height
-    if ( value.cursor != 0 ) { bytes += TableLebBytes( ids.ref_at( 130, 0xf927453fbe6252efull ) ) + 1 + 4; } // cursor
+    if ( value.cursor != 0 ) { bytes += TableLebBytes( ids.ref_at( 132, 0xf927453fbe6252efull ) ) + 1 + 4; } // cursor
+    if ( value.secret_input != false ) { bytes += TableLebBytes( ids.ref_at( 65, 0x747a6ad4d0a8d71eull ) ) + 1 + 1; } // secret_input
+    if ( value.text_epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 109, 0xc0b6f76ce72a93a0ull ) ) + 1 + 4; } // text_epoch
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -37223,7 +37309,7 @@ inline bool SurfaceSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering &
     (void) numbering;
     if ( value.frame_number != 0 )
     {
-        w.header( ids.ref_at( 78, 0x8b50e967d453049aull ), 9 ); // frame_number
+        w.header( ids.ref_at( 79, 0x8b50e967d453049aull ), 9 ); // frame_number
         w.put64( uint64_t( value.frame_number ) );
     }
     if ( value.width_px != 0 )
@@ -37245,7 +37331,7 @@ inline bool SurfaceSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering &
     if ( value.kind != SurfaceKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
@@ -37272,12 +37358,12 @@ inline bool SurfaceSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering &
     }
     if ( value.caret_x != 0 )
     {
-        w.header( ids.ref_at( 103, 0xb89564bf307276f7ull ), 8 ); // caret_x
+        w.header( ids.ref_at( 104, 0xb89564bf307276f7ull ), 8 ); // caret_x
         w.put32( uint32_t( value.caret_x ) );
     }
     if ( value.caret_y != 0 )
     {
-        w.header( ids.ref_at( 102, 0xb89563bf30727544ull ), 8 ); // caret_y
+        w.header( ids.ref_at( 103, 0xb89563bf30727544ull ), 8 ); // caret_y
         w.put32( uint32_t( value.caret_y ) );
     }
     if ( value.caret_width != 0 )
@@ -37292,8 +37378,18 @@ inline bool SurfaceSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering &
     }
     if ( value.cursor != 0 )
     {
-        w.header( ids.ref_at( 130, 0xf927453fbe6252efull ), 8 ); // cursor
+        w.header( ids.ref_at( 132, 0xf927453fbe6252efull ), 8 ); // cursor
         w.put32( uint32_t( value.cursor ) );
+    }
+    if ( value.secret_input != false )
+    {
+        w.header( ids.ref_at( 65, 0x747a6ad4d0a8d71eull ), 1 ); // secret_input
+        w.put8( value.secret_input ? 1 : 0 );
+    }
+    if ( value.text_epoch != 0 )
+    {
+        w.header( ids.ref_at( 109, 0xc0b6f76ce72a93a0ull ), 8 ); // text_epoch
+        w.put32( uint32_t( value.text_epoch ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
     return !w.overflow;
@@ -37868,6 +37964,72 @@ inline bool SurfaceLoadBodyRetain( TableReader & r, const TableNodeMap & nodes, 
                 value.cursor = decoded_v;
                 break;
             }
+            case 0x747a6ad4d0a8d71eull: // secret_input
+            {
+                if ( kind != 1 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                if ( !r.has( 1 ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                { const uint8_t bool_byte = r.get8(); if ( bool_byte > 1 )
+                {
+                    r.report->damaged = true;
+                    } value.secret_input = bool_byte != 0;
+                }
+                break;
+            }
+            case 0xc0b6f76ce72a93a0ull: // text_epoch
+            {
+                if ( kind != 8 )
+                {
+                    if ( TableKindWidens( kind, 8 ) )
+                    {
+                        // WIDENED (§4): a kind that grew since the writer decodes
+                        // exactly at its own width, the value lands, one widened counts
+                        uint64_t widened_v = 0;
+                        if ( !TableReadUnsignedAt( r, kind, widened_v ) )
+                        {
+                            r.report->damaged = true;
+                            return false;
+                        }
+                        uint32_t decoded_v = (uint32_t) widened_v;
+                        value.text_epoch = decoded_v;
+                        r.report->widened++;
+                        break;
+                    }
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                if ( !r.has( 4 ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                uint32_t decoded_v = uint32_t( r.get32() );
+                value.text_epoch = decoded_v;
+                break;
+            }
             case 0xffffffffffffffffull:
             {
                 if ( !r.skip( kind ) )
@@ -37901,7 +38063,7 @@ inline int64_t InputFilesTextMeasureBodyRetain( const Ctx & ctx, const TableNumb
         int32_t len_value = 0;
         const char * text_value = schema_table_text_at_( ctx, value.value, len_value );
         if ( text_value == NULL ) { return -1; }
-        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
+        if ( len_value > 0 ) { bytes += TableLebBytes( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ) ) + 1 + TableLebBytes( (uint64_t) ( len_value ) ) + ( len_value ); }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -37918,7 +38080,7 @@ inline bool InputFilesTextSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
         if ( text_value == NULL ) { return false; }
         if ( len_value > 0 )
         {
-            w.header( ids.ref_at( 68, 0x7ce4fd9430e80ceaull ), 12 ); // value
+            w.header( ids.ref_at( 69, 0x7ce4fd9430e80ceaull ), 12 ); // value
             w.putleb( (uint64_t) len_value );
             w.raw( text_value, len_value );
         }
@@ -38050,16 +38212,16 @@ inline int64_t InputMeasureBodyRetain( const Ctx & ctx, const TableNumbering & n
     if ( value.kind != InputKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return -1; } // no variant names this value
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return -1; }
         bytes += TableLebBytes( ref_kind ) + 1 + TableLebBytes( variant_kind ); // kind: the variant's reference
     }
     if ( value.modifiers != 0 ) { bytes += TableLebBytes( ids.ref_at( 37, 0x38daeded343ba679ull ) ) + 1 + 4; } // modifiers
     if ( value.key_code != 0 ) { bytes += TableLebBytes( ids.ref_at( 18, 0x17a08cf4c2ebe840ull ) ) + 1 + 4; } // key_code
-    if ( value.key_sym != 0 ) { bytes += TableLebBytes( ids.ref_at( 90, 0xa610624230541d68ull ) ) + 1 + 4; } // key_sym
+    if ( value.key_sym != 0 ) { bytes += TableLebBytes( ids.ref_at( 91, 0xa610624230541d68ull ) ) + 1 + 4; } // key_sym
     if ( value.repeated != false ) { bytes += TableLebBytes( ids.ref_at( 2, 0x030d2d09c307831bull ) ) + 1 + 1; } // repeated
-    if ( value.composing != false ) { bytes += TableLebBytes( ids.ref_at( 107, 0xbfd5f6fa29adf974ull ) ) + 1 + 1; } // composing
+    if ( value.composing != false ) { bytes += TableLebBytes( ids.ref_at( 108, 0xbfd5f6fa29adf974ull ) ) + 1 + 1; } // composing
     {
         const TableBlob * blob_text = TableBlobAt( ctx, value.text ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -38070,13 +38232,13 @@ inline int64_t InputMeasureBodyRetain( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 131, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
+            bytes += TableLebBytes( ids.ref_at( 133, 0xfa04f4ef1995407eull ) ) + 1 + TableLebBytes( index_text );
         }
     }
     if ( !TableFloatFinite( value.x ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.x ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 97, 0xaf63f54c86021707ull ) ) + 1 + 4; } // x
+    if ( table_float_to_bits( value.x ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 98, 0xaf63f54c86021707ull ) ) + 1 + 4; } // x
     if ( !TableFloatFinite( value.y ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
-    if ( table_float_to_bits( value.y ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 96, 0xaf63f44c86021554ull ) ) + 1 + 4; } // y
+    if ( table_float_to_bits( value.y ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 97, 0xaf63f44c86021554ull ) ) + 1 + 4; } // y
     if ( !TableFloatFinite( value.dx ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.dx ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 6, 0x08914807b53b97b1ull ) ) + 1 + 4; } // dx
     if ( !TableFloatFinite( value.dy ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
@@ -38088,8 +38250,8 @@ inline int64_t InputMeasureBodyRetain( const Ctx & ctx, const TableNumbering & n
     if ( value.height_px != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0x24e3e0fced851837ull ) ) + 1 + 4; } // height_px
     if ( !TableFloatFinite( value.scale ) ) { return -1; } // a NaN or an infinity is refused (§3.3)
     if ( table_float_to_bits( value.scale ) != table_float_to_bits( 0.0f ) ) { bytes += TableLebBytes( ids.ref_at( 59, 0x6aacb9fbb71a1d91ull ) ) + 1 + 4; } // scale
-    if ( value.clicks != 0 ) { bytes += TableLebBytes( ids.ref_at( 99, 0xb2f9583e6f8cb8b4ull ) ) + 1 + 4; } // clicks
-    if ( value.scroll_lines != false ) { bytes += TableLebBytes( ids.ref_at( 100, 0xb3062363f2bf4360ull ) ) + 1 + 1; } // scroll_lines
+    if ( value.clicks != 0 ) { bytes += TableLebBytes( ids.ref_at( 100, 0xb2f9583e6f8cb8b4ull ) ) + 1 + 4; } // clicks
+    if ( value.scroll_lines != false ) { bytes += TableLebBytes( ids.ref_at( 101, 0xb3062363f2bf4360ull ) ) + 1 + 1; } // scroll_lines
     if ( value.selection_start != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0x2a45b589c33e68aeull ) ) + 1 + 4; } // selection_start
     if ( value.selection_end != 0 ) { bytes += TableLebBytes( ids.ref_at( 14, 0x12ea17079fa45a9bull ) ) + 1 + 4; } // selection_end
     {
@@ -38111,8 +38273,8 @@ inline int64_t InputMeasureBodyRetain( const Ctx & ctx, const TableNumbering & n
             bytes += TableLebBytes( ref_files ) + 1 + TableLebBytes( (uint64_t) ( body_files ) ) + ( body_files );
         }
     }
-    if ( value.image_bytes != 0 ) { bytes += TableLebBytes( ids.ref_at( 74, 0x88cfca040e16c4caull ) ) + 1 + 8; } // image_bytes
-    if ( value.read_failed != false ) { bytes += TableLebBytes( ids.ref_at( 101, 0xb58de25feb51d16full ) ) + 1 + 1; } // read_failed
+    if ( value.image_bytes != 0 ) { bytes += TableLebBytes( ids.ref_at( 75, 0x88cfca040e16c4caull ) ) + 1 + 8; } // image_bytes
+    if ( value.read_failed != false ) { bytes += TableLebBytes( ids.ref_at( 102, 0xb58de25feb51d16full ) ) + 1 + 1; } // read_failed
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -38125,7 +38287,7 @@ inline bool InputSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
     if ( value.kind != InputKind::None )
     {
         if ( !TableEnumNamed( value.kind ) ) { return false; }
-        const uint64_t ref_kind = ids.ref_at( 127, 0xef9c96d721673243ull );
+        const uint64_t ref_kind = ids.ref_at( 129, 0xef9c96d721673243ull );
         uint64_t variant_kind = 0;
         if ( !TableEnumRef( ids, value.kind, variant_kind ) ) { return false; }
         w.header( ref_kind, 30 ); w.putleb( variant_kind ); // kind
@@ -38142,7 +38304,7 @@ inline bool InputSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
     }
     if ( value.key_sym != 0 )
     {
-        w.header( ids.ref_at( 90, 0xa610624230541d68ull ), 8 ); // key_sym
+        w.header( ids.ref_at( 91, 0xa610624230541d68ull ), 8 ); // key_sym
         w.put32( uint32_t( value.key_sym ) );
     }
     if ( value.repeated != false )
@@ -38152,7 +38314,7 @@ inline bool InputSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
     }
     if ( value.composing != false )
     {
-        w.header( ids.ref_at( 107, 0xbfd5f6fa29adf974ull ), 1 ); // composing
+        w.header( ids.ref_at( 108, 0xbfd5f6fa29adf974ull ), 1 ); // composing
         w.put8( value.composing ? 1 : 0 );
     }
     {
@@ -38161,19 +38323,19 @@ inline bool InputSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_text = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_text, index_text ) ) { return false; }
-            w.header( ids.ref_at( 131, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 133, 0xfa04f4ef1995407eull ), 17 ); // text — a NODE INDEX into the flat node table
             w.putleb( index_text );
         }
     }
     if ( table_float_to_bits( value.x ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 97, 0xaf63f54c86021707ull ), 10 ); // x
+        w.header( ids.ref_at( 98, 0xaf63f54c86021707ull ), 10 ); // x
         if ( !TableFloatFinite( value.x ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.x ) );
     }
     if ( table_float_to_bits( value.y ) != table_float_to_bits( 0.0f ) )
     {
-        w.header( ids.ref_at( 96, 0xaf63f44c86021554ull ), 10 ); // y
+        w.header( ids.ref_at( 97, 0xaf63f44c86021554ull ), 10 ); // y
         if ( !TableFloatFinite( value.y ) ) { return false; } // a NaN or an infinity is refused (§3.3)
         w.put32( table_float_to_bits( value.y ) );
     }
@@ -38222,12 +38384,12 @@ inline bool InputSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
     }
     if ( value.clicks != 0 )
     {
-        w.header( ids.ref_at( 99, 0xb2f9583e6f8cb8b4ull ), 8 ); // clicks
+        w.header( ids.ref_at( 100, 0xb2f9583e6f8cb8b4ull ), 8 ); // clicks
         w.put32( uint32_t( value.clicks ) );
     }
     if ( value.scroll_lines != false )
     {
-        w.header( ids.ref_at( 100, 0xb3062363f2bf4360ull ), 1 ); // scroll_lines
+        w.header( ids.ref_at( 101, 0xb3062363f2bf4360ull ), 1 ); // scroll_lines
         w.put8( value.scroll_lines ? 1 : 0 );
     }
     if ( value.selection_start != 0 )
@@ -38273,12 +38435,12 @@ inline bool InputSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & n
     }
     if ( value.image_bytes != 0 )
     {
-        w.header( ids.ref_at( 74, 0x88cfca040e16c4caull ), 9 ); // image_bytes
+        w.header( ids.ref_at( 75, 0x88cfca040e16c4caull ), 9 ); // image_bytes
         w.put64( uint64_t( value.image_bytes ) );
     }
     if ( value.read_failed != false )
     {
-        w.header( ids.ref_at( 101, 0xb58de25feb51d16full ), 1 ); // read_failed
+        w.header( ids.ref_at( 102, 0xb58de25feb51d16full ), 1 ); // read_failed
         w.put8( value.read_failed ? 1 : 0 );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -39260,14 +39422,14 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
     if ( value.body.type != BodyType::None ) // None elides — the absence of the field is the None
     {
-        bytes += TableLebBytes( ids.ref_at( 114, 0xcd4de79bc6c93295ull ) ) + 1;
+        bytes += TableLebBytes( ids.ref_at( 116, 0xcd4de79bc6c93295ull ) ) + 1;
         switch ( value.body.type )
         {
             case BodyType::None: break;
             case BodyType::Hello:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 86, 0xa430d84680aabd0bull );
+                const uint64_t arm_ref = ids.ref_at( 87, 0xa430d84680aabd0bull );
                 {
                     const int64_t arm_body = HelloMeasureBodyRetain( ctx, numbering, ids, value.body.hello, retain, TableRetainStepInto( path, 0, (uint32_t) ( 0 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39279,7 +39441,7 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             case BodyType::HelloReply:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 124, 0xdfcc82ea1037e488ull );
+                const uint64_t arm_ref = ids.ref_at( 126, 0xdfcc82ea1037e488ull );
                 {
                     const int64_t arm_body = HelloReplyMeasureBodyRetain( ctx, numbering, ids, value.body.hello_reply, retain, TableRetainStepInto( path, 0, (uint32_t) ( 1 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39291,7 +39453,7 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             case BodyType::Ready:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 75, 0x8935baf305f374b4ull );
+                const uint64_t arm_ref = ids.ref_at( 76, 0x8935baf305f374b4ull );
                 {
                     const int64_t arm_body = ReadyMeasureBodyRetain( ctx, numbering, ids, value.body.ready, retain, TableRetainStepInto( path, 0, (uint32_t) ( 2 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39303,7 +39465,7 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             case BodyType::Heartbeat:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 133, 0xff29a08298a13117ull );
+                const uint64_t arm_ref = ids.ref_at( 135, 0xff29a08298a13117ull );
                 {
                     const int64_t arm_body = HeartbeatMeasureBodyRetain( ctx, numbering, ids, value.body.heartbeat, retain, TableRetainStepInto( path, 0, (uint32_t) ( 3 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39315,7 +39477,7 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             case BodyType::Handover:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 120, 0xd97e65c7c952bd0aull );
+                const uint64_t arm_ref = ids.ref_at( 122, 0xd97e65c7c952bd0aull );
                 {
                     const int64_t arm_body = HandoverMeasureBodyRetain( ctx, numbering, ids, value.body.handover, retain, TableRetainStepInto( path, 0, (uint32_t) ( 4 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39327,7 +39489,7 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             case BodyType::Channel:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 87, 0xa5013e9ad5caeda4ull );
+                const uint64_t arm_ref = ids.ref_at( 88, 0xa5013e9ad5caeda4ull );
                 {
                     const int64_t arm_body = ChannelMeasureBodyRetain( ctx, numbering, ids, value.body.channel, retain, TableRetainStepInto( path, 0, (uint32_t) ( 5 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39351,7 +39513,7 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             case BodyType::ProcessNotice:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 112, 0xc951e31459719977ull );
+                const uint64_t arm_ref = ids.ref_at( 114, 0xc951e31459719977ull );
                 {
                     const int64_t arm_body = ProcessNoticeMeasureBodyRetain( ctx, numbering, ids, value.body.process_notice, retain, TableRetainStepInto( path, 0, (uint32_t) ( 7 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39363,7 +39525,7 @@ inline int64_t PacketMeasureBodyRetain( const Ctx & ctx, const TableNumbering & 
             case BodyType::FrameTick:
             {
                 int64_t arm_payload = 0;
-                const uint64_t arm_ref = ids.ref_at( 67, 0x7bbc035f7b6d0112ull );
+                const uint64_t arm_ref = ids.ref_at( 68, 0x7bbc035f7b6d0112ull );
                 {
                     const int64_t arm_body = FrameTickMeasureBodyRetain( ctx, numbering, ids, value.body.frame_tick, retain, TableRetainStepInto( path, 0, (uint32_t) ( 8 ) ) );
                     if ( arm_body < 0 ) { return -1; }
@@ -39410,12 +39572,12 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
     (void) numbering;
     if ( value.body.type != BodyType::None )
     {
-        w.header( ids.ref_at( 114, 0xcd4de79bc6c93295ull ), 15 ); // body
+        w.header( ids.ref_at( 116, 0xcd4de79bc6c93295ull ), 15 ); // body
         switch ( value.body.type )
         {
             case BodyType::Hello:
             {
-                const uint64_t arm_ref = ids.ref_at( 86, 0xa430d84680aabd0bull );
+                const uint64_t arm_ref = ids.ref_at( 87, 0xa430d84680aabd0bull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HelloMeasureBodyRetain( ctx, numbering, ids, value.body.hello, retain, TableRetainStepInto( path, 0, (uint32_t) ( 0 ) ) );
@@ -39429,7 +39591,7 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
             }
             case BodyType::HelloReply:
             {
-                const uint64_t arm_ref = ids.ref_at( 124, 0xdfcc82ea1037e488ull );
+                const uint64_t arm_ref = ids.ref_at( 126, 0xdfcc82ea1037e488ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HelloReplyMeasureBodyRetain( ctx, numbering, ids, value.body.hello_reply, retain, TableRetainStepInto( path, 0, (uint32_t) ( 1 ) ) );
@@ -39443,7 +39605,7 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
             }
             case BodyType::Ready:
             {
-                const uint64_t arm_ref = ids.ref_at( 75, 0x8935baf305f374b4ull );
+                const uint64_t arm_ref = ids.ref_at( 76, 0x8935baf305f374b4ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = ReadyMeasureBodyRetain( ctx, numbering, ids, value.body.ready, retain, TableRetainStepInto( path, 0, (uint32_t) ( 2 ) ) );
@@ -39457,7 +39619,7 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
             }
             case BodyType::Heartbeat:
             {
-                const uint64_t arm_ref = ids.ref_at( 133, 0xff29a08298a13117ull );
+                const uint64_t arm_ref = ids.ref_at( 135, 0xff29a08298a13117ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HeartbeatMeasureBodyRetain( ctx, numbering, ids, value.body.heartbeat, retain, TableRetainStepInto( path, 0, (uint32_t) ( 3 ) ) );
@@ -39471,7 +39633,7 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
             }
             case BodyType::Handover:
             {
-                const uint64_t arm_ref = ids.ref_at( 120, 0xd97e65c7c952bd0aull );
+                const uint64_t arm_ref = ids.ref_at( 122, 0xd97e65c7c952bd0aull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = HandoverMeasureBodyRetain( ctx, numbering, ids, value.body.handover, retain, TableRetainStepInto( path, 0, (uint32_t) ( 4 ) ) );
@@ -39485,7 +39647,7 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
             }
             case BodyType::Channel:
             {
-                const uint64_t arm_ref = ids.ref_at( 87, 0xa5013e9ad5caeda4ull );
+                const uint64_t arm_ref = ids.ref_at( 88, 0xa5013e9ad5caeda4ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = ChannelMeasureBodyRetain( ctx, numbering, ids, value.body.channel, retain, TableRetainStepInto( path, 0, (uint32_t) ( 5 ) ) );
@@ -39513,7 +39675,7 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
             }
             case BodyType::ProcessNotice:
             {
-                const uint64_t arm_ref = ids.ref_at( 112, 0xc951e31459719977ull );
+                const uint64_t arm_ref = ids.ref_at( 114, 0xc951e31459719977ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = ProcessNoticeMeasureBodyRetain( ctx, numbering, ids, value.body.process_notice, retain, TableRetainStepInto( path, 0, (uint32_t) ( 7 ) ) );
@@ -39527,7 +39689,7 @@ inline bool PacketSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering & 
             }
             case BodyType::FrameTick:
             {
-                const uint64_t arm_ref = ids.ref_at( 67, 0x7bbc035f7b6d0112ull );
+                const uint64_t arm_ref = ids.ref_at( 68, 0x7bbc035f7b6d0112ull );
                 int64_t arm_payload = 0;
                 {
                     const int64_t arm_body = FrameTickMeasureBodyRetain( ctx, numbering, ids, value.body.frame_tick, retain, TableRetainStepInto( path, 0, (uint32_t) ( 8 ) ) );
@@ -46758,6 +46920,8 @@ inline bool SurfaceCookBody( const Ctx & ctx, const TableCookRegion & region, ui
     table_cook_put( at + 48, (uint64_t) value.caret_width, 4, order );
     table_cook_put( at + 52, (uint64_t) value.caret_height, 4, order );
     table_cook_put( at + 56, (uint64_t) value.cursor, 4, order );
+    table_cook_put( at + 60, (uint64_t) ( value.secret_input ? 1 : 0 ), 1, order );
+    table_cook_put( at + 64, (uint64_t) value.text_epoch, 4, order );
     return true;
 }
 
@@ -47365,7 +47529,7 @@ inline bool SurfaceCookNode( const Ctx & ctx, const TableCookRegion & region, ui
 {
     if ( !SurfaceCookBody( ctx, region, at, value, order ) ) { return false; }
     int64_t extent_at = 0;
-    return SurfaceCookExtent( ctx, region, at + 64, extent_at, at, value, order );
+    return SurfaceCookExtent( ctx, region, at + 72, extent_at, at, value, order );
 }
 
 // InputFilesTextCookNode: one node, the record, then the extent its lists and maps take (§2.8, §2.9).
@@ -49156,7 +49320,7 @@ inline bool SurfaceCookLayout( const Ctx & ctx, const Surface & root, const Tabl
     region.count = numbering.count + 1;
     (void) root;
     (void) ctx;
-    int64_t offset = 64; // the root, at zero
+    int64_t offset = 72; // the root, at zero
     int64_t align = 8;
     if ( region.offsets != NULL ) { region.offsets[0] = 0; }
     for ( int64_t k = 0; k < numbering.count; k++ )
@@ -49813,7 +49977,7 @@ static_assert( offsetof( FrameTick, notch_top ) == 52, "FrameTick's field notch_
 static_assert( offsetof( FrameTick, notch_right ) == 56, "FrameTick's field notch_right moved: the build version was taken over offset 56 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( FrameTick, notch_bottom ) == 60, "FrameTick's field notch_bottom moved: the build version was taken over offset 60 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( FrameTick, must_draw ) == 64, "FrameTick's field must_draw moved: the build version was taken over offset 64 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( sizeof( Surface ) == 64, "Surface's sizeof moved: the build version was taken over 64, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
+static_assert( sizeof( Surface ) == 72, "Surface's sizeof moved: the build version was taken over 72, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( Surface ) == 8, "Surface's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( Surface, frame_number ) == 0, "Surface's field frame_number moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( Surface, width_px ) == 8, "Surface's field width_px moved: the build version was taken over offset 8 (docs/SPEC-TABLES.md §20.3)" );
@@ -49829,6 +49993,8 @@ static_assert( offsetof( Surface, caret_y ) == 44, "Surface's field caret_y move
 static_assert( offsetof( Surface, caret_width ) == 48, "Surface's field caret_width moved: the build version was taken over offset 48 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( Surface, caret_height ) == 52, "Surface's field caret_height moved: the build version was taken over offset 52 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( Surface, cursor ) == 56, "Surface's field cursor moved: the build version was taken over offset 56 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( Surface, secret_input ) == 60, "Surface's field secret_input moved: the build version was taken over offset 60 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( Surface, text_epoch ) == 64, "Surface's field text_epoch moved: the build version was taken over offset 64 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( sizeof( InputFilesText ) == 8, "InputFilesText's sizeof moved: the build version was taken over 8, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( InputFilesText ) == 8, "InputFilesText's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( InputFilesText, value ) == 0, "InputFilesText's field value moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
@@ -50042,8 +50208,10 @@ inline const TableFieldInfo SurfaceTableFields[] = {
     { "caret_width", "caret_width", "uint32", 0x36b96bac48f9238full, 8, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Surface, caret_width ), (uint32_t) sizeof( Surface::caret_width ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "caret_height", "caret_height", "uint32", 0x4a1ad9eee4f2c972ull, 8, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Surface, caret_height ), (uint32_t) sizeof( Surface::caret_height ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "cursor", "cursor", "uint32", 0xf927453fbe6252efull, 8, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Surface, cursor ), (uint32_t) sizeof( Surface::cursor ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "secret_input", "secret_input", "bool", 0x747a6ad4d0a8d71eull, 1, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Surface, secret_input ), (uint32_t) sizeof( Surface::secret_input ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "text_epoch", "text_epoch", "uint32", 0xc0b6f76ce72a93a0ull, 8, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Surface, text_epoch ), (uint32_t) sizeof( Surface::text_epoch ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
 };
-inline const TableTypeInfo SurfaceTableInfo = { "Surface", (uint32_t) sizeof( Surface ), 14, SurfaceTableFields, +[]( void * p ) { SurfaceReset( *(Surface *) p ); }, true, TableDocNone, 0, NULL, false };
+inline const TableTypeInfo SurfaceTableInfo = { "Surface", (uint32_t) sizeof( Surface ), 16, SurfaceTableFields, +[]( void * p ) { SurfaceReset( *(Surface *) p ); }, true, TableDocNone, 0, NULL, false };
 inline const TableTypeInfo * SurfaceTableType() { return &SurfaceTableInfo; }
 
 inline const TableFieldInfo InputFilesTextTableFields[] = {
@@ -50082,7 +50250,7 @@ inline const TableTypeInfo InputTableInfo = { "Input", (uint32_t) sizeof( Input 
 inline const TableTypeInfo * InputTableType() { return &InputTableInfo; }
 
 inline const TableFieldInfo PacketTableFields[] = {
-    { "body", "body", "Body", 0xcd4de79bc6c93295ull, 15, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Packet, body ), (uint32_t) sizeof( Packet::body ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, 11, +[]( uint64_t v ) -> const char * { switch ( v ) { case 0: return "None"; case 1: return "hello"; case 2: return "hello_reply"; case 3: return "ready"; case 4: return "heartbeat"; case 5: return "handover"; case 6: return "channel"; case 7: return "process_request"; case 8: return "process_notice"; case 9: return "frame_tick"; case 10: return "surface"; case 11: return "input"; default: return "???"; } }, +[]( uint64_t v ) -> uint64_t { switch ( v ) { case 0: return 0; case 1: return 0xa430d84680aabd0bull; case 2: return 0xdfcc82ea1037e488ull; case 3: return 0x8935baf305f374b4ull; case 4: return 0xff29a08298a13117ull; case 5: return 0xd97e65c7c952bd0aull; case 6: return 0xa5013e9ad5caeda4ull; case 7: return 0x67fefe3f9d023ea0ull; case 8: return 0xc951e31459719977ull; case 9: return 0x7bbc035f7b6d0112ull; case 10: return 0x18260d59cf7e151cull; case 11: return 0x1ebbae8f5810b65bull; default: return 0; } }, NULL, NULL, NULL, +[]() -> const TableUnionInfo * { static const TableUnionArmInfo arms[] = { { 0, NULL, NULL, 0 }, { (uint32_t) offsetof( Body, hello ), &HelloTableInfo, NULL, 40 }, { (uint32_t) offsetof( Body, hello_reply ), &HelloReplyTableInfo, NULL, 24 }, { (uint32_t) offsetof( Body, ready ), &ReadyTableInfo, NULL, 16 }, { (uint32_t) offsetof( Body, heartbeat ), &HeartbeatTableInfo, NULL, 16 }, { (uint32_t) offsetof( Body, handover ), &HandoverTableInfo, NULL, 24 }, { (uint32_t) offsetof( Body, channel ), &ChannelTableInfo, NULL, 40 }, { (uint32_t) offsetof( Body, process_request ), &ProcessRequestTableInfo, NULL, 72 }, { (uint32_t) offsetof( Body, process_notice ), &ProcessNoticeTableInfo, NULL, 48 }, { (uint32_t) offsetof( Body, frame_tick ), &FrameTickTableInfo, NULL, 72 }, { (uint32_t) offsetof( Body, surface ), &SurfaceTableInfo, NULL, 64 }, { (uint32_t) offsetof( Body, input ), &InputTableInfo, NULL, 120 }, }; static const TableUnionInfo info = { (uint32_t) offsetof( Body, type ), (uint32_t) sizeof( Body::type ), arms }; return &info; }, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "body", "body", "Body", 0xcd4de79bc6c93295ull, 15, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( Packet, body ), (uint32_t) sizeof( Packet::body ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, 11, +[]( uint64_t v ) -> const char * { switch ( v ) { case 0: return "None"; case 1: return "hello"; case 2: return "hello_reply"; case 3: return "ready"; case 4: return "heartbeat"; case 5: return "handover"; case 6: return "channel"; case 7: return "process_request"; case 8: return "process_notice"; case 9: return "frame_tick"; case 10: return "surface"; case 11: return "input"; default: return "???"; } }, +[]( uint64_t v ) -> uint64_t { switch ( v ) { case 0: return 0; case 1: return 0xa430d84680aabd0bull; case 2: return 0xdfcc82ea1037e488ull; case 3: return 0x8935baf305f374b4ull; case 4: return 0xff29a08298a13117ull; case 5: return 0xd97e65c7c952bd0aull; case 6: return 0xa5013e9ad5caeda4ull; case 7: return 0x67fefe3f9d023ea0ull; case 8: return 0xc951e31459719977ull; case 9: return 0x7bbc035f7b6d0112ull; case 10: return 0x18260d59cf7e151cull; case 11: return 0x1ebbae8f5810b65bull; default: return 0; } }, NULL, NULL, NULL, +[]() -> const TableUnionInfo * { static const TableUnionArmInfo arms[] = { { 0, NULL, NULL, 0 }, { (uint32_t) offsetof( Body, hello ), &HelloTableInfo, NULL, 40 }, { (uint32_t) offsetof( Body, hello_reply ), &HelloReplyTableInfo, NULL, 24 }, { (uint32_t) offsetof( Body, ready ), &ReadyTableInfo, NULL, 16 }, { (uint32_t) offsetof( Body, heartbeat ), &HeartbeatTableInfo, NULL, 16 }, { (uint32_t) offsetof( Body, handover ), &HandoverTableInfo, NULL, 24 }, { (uint32_t) offsetof( Body, channel ), &ChannelTableInfo, NULL, 40 }, { (uint32_t) offsetof( Body, process_request ), &ProcessRequestTableInfo, NULL, 72 }, { (uint32_t) offsetof( Body, process_notice ), &ProcessNoticeTableInfo, NULL, 48 }, { (uint32_t) offsetof( Body, frame_tick ), &FrameTickTableInfo, NULL, 72 }, { (uint32_t) offsetof( Body, surface ), &SurfaceTableInfo, NULL, 72 }, { (uint32_t) offsetof( Body, input ), &InputTableInfo, NULL, 120 }, }; static const TableUnionInfo info = { (uint32_t) offsetof( Body, type ), (uint32_t) sizeof( Body::type ), arms }; return &info; }, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
 };
 inline const TableTypeInfo PacketTableInfo = { "Packet", (uint32_t) sizeof( Packet ), 1, PacketTableFields, +[]( void * p ) { PacketReset( *(Packet *) p ); }, true, TableDocNone, 0, NULL, false };
 inline const TableTypeInfo * PacketTableType() { return &PacketTableInfo; }

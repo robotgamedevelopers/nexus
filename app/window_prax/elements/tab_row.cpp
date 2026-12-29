@@ -118,6 +118,7 @@ public:
                     span.measured = false;   // what stands before the selected tab has a width only its layout knows
                 }
             }
+            say_received(f);
         }
 
         PrLayoutNode end = row;
@@ -159,6 +160,22 @@ public:
     }
 
 private:
+    void say_received(Frame& f) const {
+        for (const Element* child : spec_.children) {
+            const auto* on = dynamic_cast<const TabRun*>(child);
+            std::uint64_t tab = 0;
+            std::size_t to = 0;
+            if (on == nullptr || !on->received(tab, to)) continue;
+            for (const Element* other : spec_.children) {
+                const auto* from = dynamic_cast<const TabRun*>(other);
+                const std::string* id = from != nullptr && from != on ? from->id_of(tab) : nullptr;
+                if (id == nullptr) continue;
+                f.emit("{\"kind\":\"tab_received\",\"strip\":" + jl::json_escape(child->given_key()) + ",\"id\":" +
+                       jl::json_escape(*id) + ",\"to\":" + std::to_string(to) + "}");
+            }
+        }
+    }
+
     PrLayoutNode declare_lane(Frame& f, PrLayoutNode row) const {
         PrKitBoxStyle style{};
         style.direction = PrKitDirection_Row;

@@ -5,6 +5,20 @@ policy/rules/client/accounts.star.
 """
 
 load("scripts/views/window_config.star", "ACCOUNT_PICKER_KEYS")
+load("scripts/views/window_sounds.star", sound_event = "event")
+
+def open_picker(kind):
+    """The actions that open the picker `kind`, "model", "effort", "load" or "account" (window_pickers.star), with none open."""
+    return [{"do": "picker_open", "kind": kind}] + sound_event("dialog_shown")
+
+def usable(account):
+    """Whether it is an account a person can pick: not the automatic mode, not a command (src/account_menu.h pickable)."""
+    name = account["name"]
+    return name != "" and name != "auto" and not name.startswith("+")
+
+def shown_as(account):
+    """The name a person knows an account by: its email, else its label, else its name."""
+    return account.get("email") or account.get("label") or account["name"]
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 

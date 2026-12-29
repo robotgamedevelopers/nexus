@@ -64,6 +64,11 @@ public:
     signin::Kept keepVault(const std::string& ai, const std::string& account, const std::string& name,
                            const signin::SecretValue& value, std::string* why) override;
 
+    // The entries of an AI's own vault, as the person's pages show them: never an account's login or a minted key, which
+    // live in the same seat (takes). False when the vault could not be read.
+    bool entries(const std::string& ai, const std::string& account, std::vector<std::string>& names) const;
+    bool entry(const std::string& ai, const std::string& account, const std::string& name, signin::SecretValue& value);
+
 private:
     const Account* find(const std::string& name) const;
     signin::Kept put(const std::string& seat, const std::string& name, const signin::SecretValue& value,
@@ -104,8 +109,9 @@ public:
     SecretService(const SecretService&) = delete;
     SecretService& operator=(const SecretService&) = delete;
 
-    void attach(sync::ChannelTransport& transport);
-    void detach();
+    // Each window has a channel of its own, by the engine's name for the window.
+    void attach(std::uint64_t window, sync::ChannelTransport& transport);
+    void detach(std::uint64_t window);
     void tick();
     // The person sent this session a prompt: one held for its sign-in asks for it again, as v1's next start did.
     void prompted(const std::string& session_id);
@@ -124,12 +130,19 @@ public:
     // The session's asker went (its connection closed): its answer is told to nobody.
     void forget_asker(std::uint64_t session);
 
+    // The person's page of an AI's vault (asks_vault): what the window's sealed channel is answered.
+    std::string vault_page(const signin::PrivateAction& action, signin::SecretValue& reply);
     signin::SignInHub& hub() { return *hub_; }
     void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
     std::vector<signin::HubAccount> accounts() const;
     // The AIs the account is given to, in the order of ais.json.
     std::vector<std::string> given_to(const std::string& account) const;
-    bool window_linked() const { return link_ && link_->linked(); }
+    bool window_linked() const {
+        for (const auto& [name, link] : links_) {
+            if (link->linked()) return true;
+        }
+        return false;
+    }
 
 private:
     struct Seen {
@@ -147,7 +160,8 @@ private:
     std::vector<std::string> ais_;
     std::unique_ptr<VaultSecretKeeper> keeper_;
     std::unique_ptr<signin::SignInHub> hub_;
-    std::unique_ptr<signin::PrivateServer> link_;
+    std::map<std::uint64_t, std::unique_ptr<signin::PrivateServer>> links_;
+    std::uint64_t beaten_ = 0;      // the window whose vault request may run last, in turn (tick)
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
     bool stored_ = false;                   // a login was stored since the last tick: its home is that account's now
     std::map<std::string, std::uint64_t> asked_for_;    // the flow /signin asked for, by account, until it ends

@@ -21,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -80,7 +81,7 @@ struct Rig {
     // `accounts`: accounts.json's rows; alpha is on the first, and beta too when `both`.
     Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root,
         const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false,
-        std::function<signin::LoginEnd(const signin::LoginJob&)> made_up_run = {})
+        std::function<signin::LoginEnd(const signin::LoginJob&)> made_up_run = {}, bool shared = false)
         : provider(std::move(provider_name)) {
         base = fs::canonical(fs::current_path()) / name;
         fs::remove_all(base);
@@ -98,7 +99,7 @@ struct Rig {
                             std::string(R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-one","acct-two")") +
                                 (runs_elsewhere ? R"(,"acct-main"],"default":"acct-main","admin":true},)"
                                                 : R"(],"default":"acct-one","admin":true},)") +
-                            R"({"name":"beta","accounts":["acct-one"]}]})");
+                            (shared ? R"({"name":"beta","accounts":["acct-one","acct-two"]}]})" : R"({"name":"beta","accounts":["acct-one"]}]})"));
         const fs::path program = base / "bin" / provider;
         // What the wall must refuse, tried first: another AI's home, the login that is there, the server's own files, the
         // person's, the network's other ports. A program that reaches any of them never signs in.
@@ -114,6 +115,8 @@ struct Rig {
             "(echo x > \"$state/tmp/alpha/planted\") 2>/dev/null && no tmp\n"
             "(echo x > /tmp/nexus-sign-in-planted) 2>/dev/null && no shared-tmp\n"
             "(ls \"$state/harness\") >/dev/null 2>&1 && no homes\n"
+            // The server's PATH is the program's too, but for what its wall does not let it read.
+            "case \":$PATH:\" in *:/not/for/it:*) no a-place-of-the-persons;; *:/usr/local/lib/of-the-server:*) ;; *) no none-of-the-servers-path;; esac\n"
             "fi\n" + signs_in + "\n");
         fs::permissions(program, fs::perms::owner_all);
         test::write_fixture(state / "nexus-config/driver-launch.json",
@@ -340,7 +343,8 @@ void typed(const std::string& root) {
     r.nothing_left(file);
 }
 
-// An AI's home for a provider holds one account's login: a sign-in to its second account never takes the first one's place.
+// A sign-in to an AI's second account goes to that account's own home: the first one's login stays, and neither home holds
+// the other's.
 void second_account(const std::string& root) {
     Rig r("engine-sign-in-second", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root);
     drivers::SessionConfig on_one = r.session("alpha").config;
@@ -348,15 +352,27 @@ void second_account(const std::string& root) {
     on_one.binary = "/bin/true";
     on_one.session_id = "900";
     require(r.server->drivers().create_or_update_session(on_one).is_ok(), "a tab on the first account");
-    const fs::path file = r.state / "harness/codex/alpha/.codex/auth.json";
-    fs::create_directories(file.parent_path());
-    test::write_fixture(file, "the first account's");
+    const fs::path first = r.state / "harness/codex/alpha/.codex/auth.json";
+    const fs::path second = r.state / "harness-accounts/codex/alpha/acct-two/.codex/auth.json";
+    fs::create_directories(first.parent_path());
+    test::write_fixture(first, "the first account's");
     auto& hub = r.server->secrets()->hub();
     hub.report_signed_in("acct-two", false);
-    require(!hub.sign_ins().live("acct-two") && hub.request_sign_in("acct-two") == signin::refusal::kNoSignIn, "no sign-in there");
-    hub.report_signed_in("acct-one", false);
-    require(hub.sign_ins().live("acct-one"), "the first account's own is offered as ever");
-    require(read(file) == "the first account's", "and nothing ran");
+    r.until([&] { return hub.sign_ins().live("acct-two") && r.offered(); }, "the offer");
+    const auto tab = r.desktop->tab("alpha");
+    r.desktop->select(tab);
+    r.desktop->window().secrets()->sign_in(tab.session_id, "acct-two", "codex");
+    r.until([&] { return !r.pages.empty(); }, "the page");
+    (void)fetch(r.pages.back());
+    r.until([&] { return read(second) == kCodex && !hub.sign_ins().live("acct-two"); }, "the second account's login, in its own home");
+    r.until([&] {   // the run itself has ended too
+        if (const auto jobs = r.server->shared_async_jobs()) (void)jobs->drain_completions();
+        return r.server->async_drain_refusal().empty();
+    }, "the end of its run");
+    require(read(first) == "the first account's", "the first account's login stays");
+    require((fs::status(second.parent_path().parent_path()).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
+            "its home is private");
+    r.nothing_left(second);
 }
 
 void muse(const std::string& root) {
@@ -415,7 +431,7 @@ void claude_verified(const std::string& root, const std::string& who) {
               "' || no opener\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"" + kSecret +
               "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"",
           root, "pat@example.com");
-    // A second tab of alpha's on the same account, which may move where its primary chat may not.
+    // A second tab of alpha's on the same account, which moves as its main one does.
     drivers::SessionConfig second = r.session("alpha").config;
     second.session_id = "900";
     second.harness = drivers::Harness::Claude;
@@ -438,13 +454,11 @@ void claude_verified(const std::string& root, const std::string& who) {
     } else if (who == "ada@example.com") {
         r.until([&] { return record("acct-two") != "(none)"; }, "the login of the account it belongs to");
         // The login is on the disk before the server's loop hears of it, and the tab moves then.
-        r.until([&] { return r.server->drivers().session("900")->config.account == "acct-two"; }, "the tab that may move goes to it");
+        r.until([&] { return r.server->drivers().session("900")->config.account == "acct-two"; }, "the second tab goes to it");
         for (int i = 0; i < 20; ++i) r.desktop->pump(1);
         require(record("acct-one") == "(none)", "never under the other");
         require(r.server->drivers().session(std::to_string(gone))->config.account == "acct-one", "the closed one does not");
-        require(r.session("alpha").config.account == "acct-one" && r.session("alpha").sign_in_held, "the primary chat stays, held");
-        const auto flow = r.server->secrets()->hub().sign_ins().flowOf("acct-one");
-        require(flow && flow->second == signin::SignInState::Needed, "its sign-in is over, and a new one is offered");
+        require(r.session("alpha").config.account == "acct-two" && !r.session("alpha").sign_in_held, "and so does the main one");
     } else {
         const auto flow = [&] { return r.server->secrets()->hub().sign_ins().flowOf("acct-one"); };
         const std::uint64_t first = flow()->first;
@@ -547,14 +561,37 @@ void restart_keeps_the_offer(const std::string& root) {
 
 // One home, two accounts: the login that is there is never replaced by another account's unsaid, not when no session of
 // its account is open, and not after a restart. A sign-in that left none keeps the home for nobody.
+// Two AIs have the second account. Signed in from beta's tab, which is on the first, the login is beta's: alpha, first in
+// ais.json and signed in to it already, keeps hers.
+void the_pressed_tabs_ai(const std::string& root) {
+    Rig r("engine-sign-in-pressed", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root, {}, false, false, {}, true);
+    const fs::path alphas = r.state / "harness-accounts/codex/alpha/acct-two/.codex/auth.json";
+    const fs::path betas = r.state / "harness-accounts/codex/beta/acct-two/.codex/auth.json";
+    fs::create_directories(alphas.parent_path());
+    test::write_fixture(alphas, "alpha's own");
+    auto& hub = r.server->secrets()->hub();
+    hub.report_signed_in("acct-two", false);
+    r.until([&] { return hub.sign_ins().live("acct-two") && r.offered(); }, "the offer");
+    const auto tab = r.desktop->tab("beta");
+    r.desktop->select(tab);
+    r.desktop->window().secrets()->sign_in(tab.session_id, "acct-two", "codex");
+    r.until([&] { return !r.pages.empty(); }, "the page");
+    (void)fetch(r.pages.back());
+    r.until([&] { return fs::exists(betas) || read(alphas) != "alpha's own"; }, "the login");
+    require(read(alphas) == "alpha's own", "alpha's login is not replaced");
+    require(read(betas) == kCodex, "the login is in the home of the AI whose tab it was asked in");
+}
+
+// The AI's default is another provider's. Each of its two Codex accounts signs in to a home of its own, before and after a
+// restart, and the other's login is never touched.
 void never_replaced(const std::string& root) {
-    Rig r("engine-sign-in-kept", "codex", "if [ -e \"${0%/*}/ready\" ]; then printf '%s' '" + kCodex +
-          "' > \"$CODEX_HOME/auth.json\"; exit 0; fi\nexit 1", root, {}, false, true);
-    const fs::path file = r.state / "harness/codex/alpha/.codex/auth.json";
+    Rig r("engine-sign-in-kept", "codex", "if [ -e \"${0%/*}/ready\" ]; then printf '%s' \"$(cat \"${0%/*}/ready\")\" > "
+          "\"$CODEX_HOME/auth.json\"; exit 0; fi\nexit 1", root, {}, false, true);
+    const auto file = [&](const char* account) { return r.state / "harness-accounts/codex/alpha" / account / ".codex/auth.json"; };
     const auto hub = [&]() -> signin::SignInHub& { return r.server->secrets()->hub(); };
     const auto sign_in = [&](const std::string& account) {
         hub().report_signed_in(account, false);
-        r.until([&] { return r.offered(); }, "the offer");
+        r.until([&] { return hub().sign_ins().live(account) && r.offered(); }, "the offer");
         const auto tab = r.desktop->tab("alpha");
         r.desktop->select(tab);
         const auto flow = hub().sign_ins().flowOf(account)->first;
@@ -573,56 +610,30 @@ void never_replaced(const std::string& root) {
             return r.server->async_drain_refusal().empty();
         }, "and for nothing after it");
     };
-    sign_in("acct-two");        // no login comes of it
-    require(!fs::exists(file), "nothing is there");
-    test::write_fixture(r.base / "bin/ready", "x");
-    sign_in("acct-one");
-    require(read(file) == kCodex, "the first account's login");
-    r.until([&] { return !hub().sign_ins().live("acct-two"); }, "the second account's offer goes with it");
-    const auto refused = [&](const char* when) {
-        hub().report_signed_in("acct-two", false);
-        require(!hub().sign_ins().live("acct-two") && hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, when);
-        drivers::SessionConfig tab = r.session("alpha").config;
-        tab.session_id = "901";
-        tab.harness = drivers::Harness::Codex;
-        tab.binary = (r.base / "bin/codex").string();
-        tab.account = "acct-two";
-        tab.account_home.clear();
-        require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab on the second account");
-        require(!hub().sign_ins().live("acct-two") && hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, when);
-        const std::size_t before = r.server->drivers().session("901")->transcript.size();
-        r.server->secrets()->sign_in_asked("901");
-        const auto& said = r.server->drivers().session("901")->transcript;
-        require(said.size() == before + 1 && said.back().text.find("alpha's Codex login is the account acct-one's") != std::string::npos, "and says whose it is");
-        require(read(file) == kCodex, "the first account's login stays");
+    const auto login = [](const std::string& refresh) {
+        return R"({"auth_mode":"chatgpt","tokens":{"id_token":"a.b.c","access_token":"x","refresh_token":")" + refresh + "\"}}";
     };
-    refused("no session of the first account is open");
+    sign_in("acct-two");        // no login comes of it
+    require(!fs::exists(file("acct-two")) && !fs::exists(file("acct-one")), "nothing is there");
+    test::write_fixture(r.base / "bin/ready", login("of-one"));
+    sign_in("acct-one");
+    require(read(file("acct-one")) == login("of-one") && !fs::exists(file("acct-two")), "the first account's login, in its home");
+    test::write_fixture(r.base / "bin/ready", login("of-two"));
+    sign_in("acct-two");
+    require(read(file("acct-two")) == login("of-two") && read(file("acct-one")) == login("of-one"), "each in its own");
+    require(!fs::exists(r.state / "harness/codex/alpha/.codex/auth.json"), "and none in a home that is nobody's");
     r.desktop.reset();
     r.server->close();
     r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
     require(r.server->open().ok(), "the next server");
-    refused("after a restart");
-    // The same home, spelled another way, is the same home; and a tab of another AI, whose own is free, is not held up.
-    drivers::SessionConfig tab = r.server->drivers().session("901")->config;
-    tab.account_home = (r.state / "harness/codex/../codex/alpha").string();
-    require(r.server->drivers().create_or_update_session(tab).is_ok(), "the home by another name");
-    require(hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, "it is the first account's still");
-    tab.session_id = "902";
-    tab.ai_name = "beta";
-    tab.account_home.clear();
-    require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab of beta's on the second account");
-    require(hub().request_sign_in("acct-two").empty() && hub().sign_ins().live("acct-two"), "beta's home is free");
-    signin::PrivateAction press;
-    press.kind = signin::PrivateActionKind::SignInClaim;
-    press.session = 901;
-    press.account = "acct-two";
-    require(hub().act("window", press) == "home-taken:acct-one", "a press in alpha's tab hears whose login is there");
-    hub().report_signed_in("acct-one", false);
-    require(hub().sign_ins().live("acct-one"), "its own account may sign in again");
+    r.desktop = std::make_unique<Desktop>(*r.server, r.config);
+    test::write_fixture(r.base / "bin/ready", login("of-one-again"));
+    sign_in("acct-one");
+    require(read(file("acct-one")) == login("of-one-again") && read(file("acct-two")) == login("of-two"), "the same homes after a restart");
 }
 
-// The server ends in the middle of an account's first sign-in. The home it was kept for has no login, so it is nobody's: the
-// AI's own account signs in there next, and then the other cannot.
+// The server ends in the middle of a second account's first sign-in. Nothing of it lands, the first account signs in to its
+// own home as ever, and the second one's next try goes to the second's.
 void cut_short(const std::string& root) {
     Rig r("engine-sign-in-cut", "codex", "if [ -e \"${0%/*}/ready\" ]; then printf '%s' '" + kCodex +
           "' > \"$CODEX_HOME/auth.json\"; exit 0; fi\nsleep 60", root);
@@ -637,27 +648,20 @@ void cut_short(const std::string& root) {
         (void)fetch(r.pages.back());
         r.pages.clear();
     };
-    press("acct-two");      // the AI's default, acct-one, has no login there: nothing is replaced
+    const fs::path second = r.state / "harness-accounts/codex/alpha/acct-two/.codex/auth.json";
+    press("acct-two");
     r.desktop.reset();
     r.server->close();
-    require(!fs::exists(file), "it was cut short");
+    require(!fs::exists(file) && !fs::exists(second), "it was cut short");
     test::write_fixture(r.base / "bin/ready", "x");
     r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
     require(r.server->open().ok(), "the next server");
-    // The home is the first account's again: its tab is not told that the login there is another's.
-    drivers::SessionConfig tab = r.session("alpha").config;
-    tab.session_id = "901";
-    tab.harness = drivers::Harness::Codex;
-    tab.binary = (r.base / "bin/codex").string();
-    tab.account = "acct-one";
-    tab.account_home.clear();
-    require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab on the first account");
-    const auto started = r.server->drivers().start_driver("901");
-    require(started.message().find("acct-two") == std::string::npos, "the home was given back");
     r.desktop = std::make_unique<Desktop>(*r.server, r.config);
     press("acct-one");
     r.until([&] { return read(file) == kCodex; }, "the login");
-    r.until([&] { return r.server->secrets()->hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn; }, "the other is kept out");
+    require(!fs::exists(second), "in the first account's home alone");
+    press("acct-two");
+    r.until([&] { return read(second) == kCodex; }, "the second account's, in its own");
 }
 
 // Every way a sign-in ends without a login for the account lets a start that waits for one ask again. The wait has no
@@ -809,8 +813,8 @@ void finished_during_the_stop(const std::string& root) {
     require(over.server->claude_renewals_left_ms() == 0, "nothing left to save");
 }
 
-// A tab on the account, closed since, that kept a home of its own: the login does not go there, but to the home a start of the
-// AI on that account reads. An open tab's own home is where it goes.
+// A tab on the account, open or closed since, that kept a home of its own: the login does not go there, but to the home a
+// start of the AI on that account reads.
 void a_closed_tabs_home_gets_no_login(const std::string& root) {
     for (const bool closed : {true, false}) {
         Rig r("engine-sign-in-whose", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root, {}, false, true);
@@ -832,13 +836,13 @@ void a_closed_tabs_home_gets_no_login(const std::string& root) {
         r.desktop->select(shown);
         r.desktop->window().secrets()->sign_in(shown.session_id, "acct-two", "codex");
         const auto in = [](const fs::path& home) { return fs::exists(home / ".codex/auth.json"); };
-        const fs::path shared = r.state / "harness/codex/alpha";
+        const fs::path shared = r.state / "harness-accounts/codex/alpha/acct-two";
         r.until([&] {
             if (!r.pages.empty()) (void)fetch(r.pages.back());
             r.pages.clear();
             return in(own) || in(shared);
         }, "the login");
-        require(in(own) == !closed && in(shared) == closed, closed ? "not in the closed tab's home" : "in the open tab's home");
+        require(!in(own) && in(shared), "in the home of the account and of the AI it was asked for, whatever a tab says of its own");
     }
 }
 
@@ -873,6 +877,7 @@ void a_closed_tab_asks_for_nobody(const std::string& root) {
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const std::string root = argv[1];
+    ::setenv("PATH", (std::string("/not/for/it:/usr/local/lib/of-the-server:") + (std::getenv("PATH") ? std::getenv("PATH") : "/usr/bin:/bin")).c_str(), 1);
     int failed = 0;
     const auto run = [&](const char* name, const std::function<void()>& test) {
         try {
@@ -887,6 +892,7 @@ int main(int argc, char** argv) {
     run("grok", [&] { grok(root); });
     run("antigravity", [&] { antigravity(root); });
     run("a second account", [&] { second_account(root); });
+    run("the pressed tab's AI", [&] { the_pressed_tabs_ai(root); });
     run("typed", [&] { typed(root); });
     run("muse", [&] { muse(root); });
     run("claude token", [&] { claude_token(root); });

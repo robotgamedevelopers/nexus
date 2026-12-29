@@ -173,6 +173,7 @@ private:
     void drop_last();
     void uncut_last();
     void take_back(const ItemSource& source);
+    void mirror(const ItemSource& source, const TranscriptItems& other);
     void cut(std::size_t i, std::vector<PieceSpan> spans);
 
     std::vector<Item> items_;

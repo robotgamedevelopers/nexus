@@ -17,6 +17,7 @@
 #include "core/window/internal.h"
 
 #include <csignal>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <thread>
@@ -146,9 +147,11 @@ public:
         pair_->begin();
     }
 
-    void turn() {
+    // `between`: what happens after the children were heard and before the person's input is read.
+    void turn(const std::function<void()>& between = {}) {
         pair_->display_ticked(0);
         require(pair_->receive().ok(), "the window goes on");
+        if (between) between();
         ci::FrameTick tick;
         require(presenter().tick_frame(tick).ok(), "a tick");
         require(pair_->step(tick).ok(), "the window goes on");
@@ -180,11 +183,14 @@ public:
         turn();
     }
     void type(const std::string& text) {
+        put(text);
+        turn();
+    }
+    void put(const std::string& text) {
         cw::WindowEvent e;
         e.kind = ci::InputKind::text;
         e.paste_text = text;
         require(presenter().inject_event(e).ok(), "type");
-        turn();
     }
     void move(float x, float y) {
         cw::WindowEvent e;
@@ -426,6 +432,26 @@ void run(const std::string& self, const std::string& root) {
     nexus.type("?");
     nexus.drafts("kept words!?", "after a lost window");
 
+    // One that is lost with a secret's card open: what was typed for the card, read already or not, is in nobody's prompt.
+    clear();
+    nexus.drafts("", "the prompt is empty");    // or keys the window has not read yet would be lost with it
+    window = nexus.pid(Child::window);
+    nexus.turn([&] {
+        nexus.pair().secret_input_for_test();
+        require(::kill(static_cast<pid_t>(window), SIGKILL) == 0, "end the window under its card");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        for (const char* part : {"fake", "Half", "Value"}) nexus.put(part);
+    });
+    require(nexus.life(Child::window) != Life::up, "its loss is seen as it is given the first of them");
+    nexus.type("fakeRest");
+    nexus.settled("another window comes after the card's");
+    require(nexus.pid(Child::window) != window, "another one");
+    nexus.type("z");
+    nexus.drafts("z", "nothing of the secret is in the prompt");
+    nexus.key(kBackspace);
+    nexus.type("kept words!?");
+    nexus.drafts("kept words!?", "the words are typed again");
+
     window = nexus.pid(Child::window);
     require(::kill(static_cast<pid_t>(server), SIGKILL) == 0, "end the server");
     nexus.until([&] { return nexus.pid(Child::server) != server; }, "the lost server is seen");
@@ -442,9 +468,12 @@ void run(const std::string& self, const std::string& root) {
                                        nexus.pair().last_failure().find("locked by another writer") != std::string::npos; },
                     "the person is told why there is no server");
         require(nexus.presenter().snapshot().rescue_active, "in the rescue view");
+        // Whatever windows come and go meanwhile, none has a server, and none puts its empty prompt over what is kept.
+        must(nexus.draft() == "kept words!?", "the words are kept while there is no server: '" + nexus.draft() + "'");
         require(held->close().is_ok(), "the store is let go");
     }
     nexus.settled("both come back");
+    must(nexus.draft() == "kept words!?", "and after it: '" + nexus.draft() + "'");
     require(nexus.pid(Child::server) != server && nexus.pid(Child::window) != window, "two new processes");
     const auto second = nexus.pid(Child::server);
 

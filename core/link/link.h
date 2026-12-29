@@ -89,6 +89,8 @@ public: UdpSocket() = default;
     void close() noexcept;
     bool valid() const noexcept { return fd_ != -1; }
     std::uint16_t local_port() const noexcept { return port_; }
+    // For a wait on it beside others (poll); the socket stays this object's.
+    std::intptr_t native_handle() const noexcept { return fd_; }
     Status send(const Endpoint& to, const std::uint8_t* data, std::size_t size) override;
     Status receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) override;
     bool can_send_to(const Endpoint& to) const override;
@@ -136,6 +138,9 @@ struct BootstrapOptions {
     std::vector<std::string> extra_remote_args;
     std::int64_t timeout_ms = 15000;
     bool resolve_via_ssh = true;
+    // The far side binds the session's port on the address this side found for the host, and on no other
+    // (v1.0.80 src/link/bootstrap.h udpAddress); bind_address is then not read.
+    bool bind_resolved_address = false;
 };
 struct BootstrapResult { std::string host; ConnectInfo connect; };
 
@@ -278,6 +283,8 @@ struct SessionOptions {
     std::size_t max_fragment_payload = kDefaultMaxFragmentPayload, max_diff_bytes = 4096;
     std::size_t tx_queue_limit = kDefaultTxQueueLimit, rx_window_bytes = 65536;
     std::int64_t initial_rto_ms = 200, max_rto_ms = 3000, pacing_ms = 5, heartbeat_ms = 2500, outage_threshold_ms = 8000;
+    // The channels the peer may open, each once; one more ends the session. Empty: any, for a peer of one's own.
+    std::vector<std::string> peer_channels;
     EpochStore* epochs = nullptr;  // required: a session without one refuses to run
     unsigned counter_bits = kCounterBits;  // 1..kCounterBits; the walks run small widths, as the model does
     Observer* observer = nullptr;

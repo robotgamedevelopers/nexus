@@ -2999,7 +2999,8 @@ int main(int argc, char** argv) {
                     return build_plan(s, mac).ok() && build_plan(s, lin).ok();
                 };
                 fs::create_directories(state / "harness/claude/emma");
-                for (const char* in : {"harness/claude/other", "harness/codex/other", "work/other", "tmp/other", "mcp/other",
+                for (const char* in : {"harness/claude/other", "harness/codex/other", "harness-accounts/claude/other/two",
+                                       "harness-accounts/claude/emma/not-named", "work/other", "tmp/other", "mcp/other",
                                        "ais/other/memory", "accounts/shared"}) {
                     for (const bool write : {false, true}) {
                         const bool ok = planned(in, write);
@@ -3013,6 +3014,18 @@ int main(int argc, char** argv) {
                     CHECK(!ok && planned(in, false));
                 }
                 for (const char* in : {"harness/claude/emma", "work/emma", "tmp/emma", "ais/emma/memory"}) CHECK(planned(in, true));
+                // The home of a further account of this AI's, when it is the one the start names; never another AI's.
+                for (const char* ai : {"emma", "other"}) {
+                    const fs::path account = state / "harness-accounts/claude" / ai / "two";
+                    fs::create_directories(account);
+                    WallPolicySpec s = make_base_spec();
+                    s.state_dir = (mroot / "elsewhere/state").string();
+                    s.own_harness_home = s.own_account_home = account.string();
+                    s.extra_write_dirs = {account.string()};
+                    const bool ok = build_plan(s, mac).ok() && build_plan(s, lin).ok();
+                    if (ok != (std::string(ai) == "emma")) std::fprintf(stderr, "own directories: %s: %d\n", account.c_str(), ok);
+                    CHECK(ok == (std::string(ai) == "emma"));
+                }
             }
             for (const char* wrap : {".nexus-v2-vault-wrap", "elsewhere/state-vault-wrap"}) {
                 fs::create_directories(mroot / wrap);

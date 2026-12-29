@@ -148,7 +148,10 @@ int main() {
         paste = make_clipboard_event(InputKind::paste, held);
         CHECK(paste.read_failed && !paste.image && clipboard_event_holds_anything(paste));
         held = {};
-        held.text = [@"" stringByPaddingToLength:(1u << 20) + 1 withString:@"x" startingAtIndex:0];
+        held.text = [@"" stringByPaddingToLength:nexus::core::interface::kMaxPasteBytes withString:@"x" startingAtIndex:0];
+        paste = make_clipboard_event(InputKind::paste, held);
+        CHECK(!paste.read_failed && paste.paste_text.size() == nexus::core::interface::kMaxPasteBytes);
+        held.text = [held.text stringByAppendingString:@"x"];
         paste = make_clipboard_event(InputKind::paste, held);
         CHECK(paste.read_failed && paste.paste_text.empty());
     }
