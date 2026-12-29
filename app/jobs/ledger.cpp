@@ -138,7 +138,8 @@ Status OwnedLedger::check_declare(const std::string& owner, const std::string& w
 }
 
 Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
-                            const std::string& how_to_stop, OwnedEntry& out, const std::string& origin) {
+                            const std::string& how_to_stop, OwnedEntry& out, const std::string& origin,
+                            std::uint64_t session) {
     if (Status cs = check_declare(owner, what, how_to_stop); !cs.ok()) return cs;
     const std::int64_t now = clock_.now_seconds();
     std::int64_t until_unix = 0;
@@ -158,6 +159,7 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.how_to_stop = how_to_stop;
     entry.past_until = (until_unix > 0 && now >= until_unix);
     entry.origin = origin;
+    entry.session = session;
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     entries_.push_back(entry);
     out = entry;

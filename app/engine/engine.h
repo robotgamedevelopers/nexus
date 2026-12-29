@@ -681,6 +681,11 @@ private:
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
     drivers::Status load_session(const std::string& sid);
     drivers::Status close_session(const std::string& sid);
+    // v1 Drivers::waitingInSession: the session waits on a one-shot wake its AI set for itself, or on a declaration of
+    // its AI's that is not released, made in it or in one that is closed now.
+    bool waits_on_own_work(const drivers::SessionSnapshot& snap, std::uint64_t sid) const;
+    // The person's stop releases every declaration the AI made (v1 Hub::blankSlate).
+    void release_declarations(const std::string& ai);
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
     // limit_moves.cpp: what each session that a limit stopped goes on on. False: there is nothing for it.

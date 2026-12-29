@@ -48,8 +48,10 @@ bool read_github_secret_name(const std::string& path, const std::string& ai, std
 class OwnedWorkHost {
 public:
     virtual ~OwnedWorkHost() = default;
+    // `session`: the conversation that declares it, 0 when the call names none.
     virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                         const std::string& how_to_stop, std::string& out_id, std::string& why) = 0;
+                         const std::string& how_to_stop, std::string& out_id, std::string& why,
+                         std::uint64_t session) = 0;
     virtual bool release(const std::string& ai_name, const std::string& id, std::string& why) = 0;
     virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) = 0;
 };
@@ -59,7 +61,7 @@ class OwnedWorkLedger {
 public:
     void set_host(OwnedWorkHost* host) { host_ = host; }
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                 const std::string& how_to_stop, std::string& out_id, std::string& why);
+                 const std::string& how_to_stop, std::string& out_id, std::string& why, std::uint64_t session = 0);
     bool release(const std::string& ai_name, const std::string& id, std::string& why);
     std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
 

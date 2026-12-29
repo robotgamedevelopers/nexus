@@ -60,12 +60,14 @@
 #include "../drivers/sessions.h"
 #include "../engine/import_hold.h"
 #include "../engine/server_guid.h"
+#include "../jobs/jobs.h"
 #include "../store/schema.h"
 #include "../store/store.h"
 
 #include "v1_parsers.h"
 
 #include <algorithm>
+#include <charconv>
 #include <map>
 #include <set>
 #include <utility>
@@ -133,6 +135,26 @@ std::string cut_entry(const std::string& text) {
     std::size_t at = std::size_t{1} << 20;
     while (at != 0 && (static_cast<unsigned char>(text[at]) & 0xc0u) == 0x80u) --at;
     return text.substr(0, at) + "\n[nexus: the rest of this entry is in v1's store only: it was " + std::to_string(text.size()) + " bytes]";
+}
+
+// v1 Hub::conversationStart (v1.0.80 src/sync/hub.cpp): when the person last cleared session `id`, kept as the marks
+// nexus:fresh:<id>:<ms>. In v2's terms (SessionSnapshot::declared_before): past the last number its AI's declarations had then.
+std::uint64_t v1_declared_before(const V1StoreState& store, std::uint64_t id, const std::string& ai) {
+    const std::string mark = "nexus:fresh:" + std::to_string(id) + ":";
+    std::uint64_t start = 0;
+    for (auto it = store.raw_applied.lower_bound(mark); it != store.raw_applied.end() && it->first.compare(0, mark.size(), mark) == 0; ++it) {
+        std::uint64_t ms = 0;
+        const char* const end = it->first.data() + it->first.size();
+        const auto read = std::from_chars(it->first.data() + mark.size(), end, ms);
+        if (it->second != 0 && read.ec == std::errc{} && read.ptr == end) start = std::max(start, ms);
+    }
+    std::uint64_t before = 0;
+    for (const V1Ownership& own : store.ownerships) {
+        jobs::OwnedEntry e;
+        e.id = own.id;
+        if (own.ai_name == ai && own.since_ms < start) before = std::max(before, e.number() + 1);
+    }
+    return before;
 }
 
 class SessionsKind final : public ImportKind {
@@ -358,6 +380,7 @@ private:
                 if (dropped) afresh[own.resume].push_back(id);
             }
             snap.stopped_by_person = stopped(s.info.ai_name);
+            snap.declared_before = v1_declared_before(store_, id, s.info.ai_name);
             if (!s.info.goal.empty() && !s.info.closed && !s.info.archived) {
                 if (own.resume == HomeResume::Resume || s.info.goal_next_ms != 0 || !drivers::harness_holds_goals(snap.config.harness)) {
                     snap.goal = s.info.goal;

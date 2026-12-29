@@ -157,12 +157,14 @@ void whole() {
         bool kiln = false, let_go = false;
         for (const auto& o : owned) {
             kiln = kiln || (o.owner == "alder" && o.id == "own-1" && o.what == "The kiln is firing" &&
-                            o.how_to_stop == "turn the red valve" &&
+                            o.how_to_stop == "turn the red valve" && o.session == 1 &&
                             o.declared_unix == static_cast<std::int64_t>((kT0 + 1500) / 1000) &&
                             o.until_unix == static_cast<std::int64_t>((kT0 + kHourMs) / 1000));
             let_go = let_go || o.id == "own-3";
         }
         check(kiln && !let_go, "each with its words and times; the released one is not held");
+        check(v2.session("1").declared_before == 4 && v2.session("2").declared_before == 0,
+              "alder's session was cleared after they were made, so they hold its cursor blue no more");
 
         check(drivers::CreditsBook::until(*v2.st, "acct-north", 1) == kFixtureCreditsBackS &&
                   drivers::CreditsBook::until(*v2.st, "acct-north", kFixtureCreditsBackS) == 0,

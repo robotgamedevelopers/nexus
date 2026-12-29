@@ -1960,6 +1960,19 @@ bool BusEngine::stopped(std::string_view ai_name) const {
     return st.stopped.count(ascii_lower(ai_name)) != 0;
 }
 
+bool BusEngine::waits_on_own_wake(std::string_view ai_name, const std::function<bool(std::uint64_t)>& in) const {
+    const std::string ai = ascii_lower(ai_name);
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState read;
+    const bool held = store_.supports_keyed() && cache_current_unlocked();
+    if (!held && !load_checked_unlocked(read).ok) return false;
+    for (const auto& w : (held ? cache_.st : read).wakes) {
+        if (w.every_ms == 0 && ascii_lower(w.author_ai) == ai && ascii_lower(w.target_ai) == ai && in(w.author_session))
+            return true;
+    }
+    return false;
+}
+
 void BusEngine::set_said(std::string ai_name, SaidStatus said) {
     std::lock_guard<std::mutex> lock(mu_);
     said_[ascii_lower(ai_name)] = std::move(said);

@@ -118,6 +118,7 @@ drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
         // Closing an AI's last session is its blank slate: the AI is stopped, as by /stop, and has a fresh session.
         const auto stopped = bus_->stop_by_person(bus::ascii_lower(ai));
         if (!stopped.ok) return drivers::Status::failed(stopped.message);
+        release_declarations(ai);
         if (const auto made = make_session_like(ai, sid); !made.is_ok()) return drivers::Status::failed(made.message());
     }
     const std::uint64_t next = heir();
@@ -135,6 +136,32 @@ drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
     if (const auto gone = finish_close(sid, id); !gone.is_ok()) return gone;
     const auto listed = publish_roster_sessions();
     return listed.is_ok() ? drivers::Status::ok() : drivers::Status::failed(listed.message());
+}
+
+bool UnifiedServerEngine::waits_on_own_work(const drivers::SessionSnapshot& snap, std::uint64_t sid) const {
+    if (snap.closed || !cursor_->is_open(sid)) return false;
+    const std::string ai = bus::ascii_lower(snap.config.ai_name);
+    const auto here = [&](std::uint64_t set_in) {
+        return set_in == sid || ((set_in == 0 || !cursor_->is_open(set_in)) && cursor_->primary_of(snap.config.ai_name) == sid);
+    };
+    for (const jobs::OwnedEntry& own : owned_ledger_->entries()) {
+        // A claim nexus made for the AI (origin) is no declaration of its own. Numbers are own-<n>, given in order.
+        if (!own.origin.empty() || bus::ascii_lower(own.owner) != ai || !here(own.session)) continue;
+        if (snap.declared_before == 0 || own.number() >= snap.declared_before) return true;
+    }
+    return bus_->waits_on_own_wake(ai, here);
+}
+
+void UnifiedServerEngine::release_declarations(const std::string& ai) {
+    const std::string low = bus::ascii_lower(ai);
+    std::vector<std::pair<std::string, std::string>> held;
+    for (const jobs::OwnedEntry& own : owned_ledger_->entries()) {
+        if (own.origin.empty() && bus::ascii_lower(own.owner) == low) held.emplace_back(own.owner, own.id);
+    }
+    for (const auto& [owner, id] : held) {
+        if (const auto gone = owned_ledger_->release(owner, id); !gone.ok())
+            std::fprintf(stderr, "nexus engine: the stop of %s did not release %s: %s\n", owner.c_str(), id.c_str(), gone.what.c_str());
+    }
 }
 
 drivers::Status UnifiedServerEngine::finish_close(const std::string& sid, std::uint64_t id) {

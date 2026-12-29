@@ -8,6 +8,7 @@
 #include "app/broker/ssh_job.h"
 
 #include <algorithm>
+#include <charconv>
 #include <climits>
 #include <atomic>
 #include <optional>
@@ -610,8 +611,17 @@ const std::set<std::string>& cached_host_ssh_key_algorithms() {
 
 }  // namespace
 
+// The caller's conversation as a number; 0 for none.
+static std::uint64_t session_number(const CallerContext& caller) {
+    std::uint64_t id = 0;
+    const char* const end = caller.session_id.data() + caller.session_id.size();
+    const auto read = std::from_chars(caller.session_id.data(), end, id);
+    return read.ec == std::errc{} && read.ptr == end ? id : 0;
+}
+
 bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                              const std::string& how_to_stop, std::string& out_id, std::string& why) {
+                              const std::string& how_to_stop, std::string& out_id, std::string& why,
+                              std::uint64_t session) {
     out_id.clear();
     why.clear();
     if (ai_name.empty()) { why = "empty caller ai"; return false; }
@@ -643,7 +653,7 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         return false;
     }
     if (host_ != nullptr) {
-        if (!host_->declare(ai_name, what, until, how_to_stop, out_id, why)) return false;
+        if (!host_->declare(ai_name, what, until, how_to_stop, out_id, why, session)) return false;
     } else {
         std::lock_guard<std::mutex> lock(mu_);
         out_id = "own-" + std::to_string(++next_id_);
@@ -706,7 +716,7 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
         args.get_string("what", what);
         args.get_string("until", until);
         args.get_string("how_to_stop", how);
-        if (!ledger.declare(caller.ai_name, what, until, how, id, why)) {
+        if (!ledger.declare(caller.ai_name, what, until, how, id, why, session_number(caller))) {
             return make_refusal(action, "", "own.declare", caller.access_domain(), {}, "REFUSED: " + why);
         }
         return make_ok(action, id, "own.declare", caller.access_domain(), {}, "Declared " + id + ": " + what);
@@ -1228,7 +1238,8 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
         if (action == "run" && r.said == "running") {
             std::string own_id, own_err;
             if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err)) {
+                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err,
+                               session_number(caller))) {
                 ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
             }
         } else if (action == "wait" && r.completed) {

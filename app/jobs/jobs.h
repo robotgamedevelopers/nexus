@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <array>
+#include <charconv>
 #include <functional>
 #include <memory>
 #include <set>
@@ -523,6 +524,14 @@ struct OwnedEntry {
     // it for the AI (a sprint reservation claim). Only that part takes its entries back; what and how_to_stop are
     // the AI's words and never identify an entry.
     std::string origin;
+    std::uint64_t session = 0;  // the conversation that declared it; 0: not known, the AI's first
+    std::uint64_t number() const noexcept {  // the <n> of own-<n>, 0 for another form
+        std::uint64_t n = 0;
+        if (id.rfind("own-", 0) != 0) return 0;
+        const char* const end = id.data() + id.size();
+        const auto read = std::from_chars(id.data() + 4, end, n);
+        return read.ec == std::errc{} && read.ptr == end ? n : 0;
+    }
 };
 
 class OwnedStore {
@@ -554,7 +563,8 @@ public:
     OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store = nullptr);
     Status load();
     [[nodiscard]] Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
-                   const std::string& how_to_stop, OwnedEntry& out, const std::string& origin = {});
+                   const std::string& how_to_stop, OwnedEntry& out, const std::string& origin = {},
+                   std::uint64_t session = 0);
     [[nodiscard]] Status release(const std::string& owner, const std::string& id);
     // Whether declare (without an until) or a release would be refused now. Nothing is written: for a caller that must
     // commit work of its own first.
@@ -562,6 +572,9 @@ public:
                                        const std::string& how_to_stop) const;
     [[nodiscard]] Status check_release() const;
     std::vector<OwnedEntry> list(const std::string& owner) const;
+    const std::vector<OwnedEntry>& entries() const noexcept { return entries_; }
+    // The number the next declaration takes: every one made so far has a lower one (own-<n>).
+    std::uint64_t next_id() const noexcept { return next_id_; }
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
                                 const std::string& command_preview, OwnedEntry& out);

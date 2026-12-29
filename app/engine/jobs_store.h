@@ -61,7 +61,7 @@ class StoredOwnedWork final : public broker::OwnedWorkHost {
 public:
     StoredOwnedWork(jobs::OwnedLedger& ledger, jobs::Clock& clock) noexcept : ledger_(ledger), clock_(clock) {}
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until, const std::string& how_to_stop,
-                 std::string& out_id, std::string& why) override;
+                 std::string& out_id, std::string& why, std::uint64_t session) override;
     bool release(const std::string& ai_name, const std::string& id, std::string& why) override;
     std::vector<broker::OwnedWorkItem> list(const std::string& ai_name) override;
 

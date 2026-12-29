@@ -4380,7 +4380,7 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
 
 drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
                                    const std::string& sid, const std::optional<SlashRoute>& route,
-                                   std::uint64_t now_ms) {
+                                   std::uint64_t now_ms, std::uint64_t next_declaration) {
     if (route) {
         const auto& [op, args] = *route;
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
@@ -4404,7 +4404,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
             }
             return result;
         }
-        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid);
+        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid, next_declaration);
         if (op == "model") {
             return drivers.apply_model_effort_command(sid, true,
                 args.empty() ? "" : args[0], args.size() == 2 ? args[1] : "");
@@ -4910,6 +4910,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                                         cursor_->blank_slate(seat_name).is_ok();
             if (!cursor_cleared)
                 std::fprintf(stderr, "nexus engine: could not clear the cursor of %s\n", seat_name.c_str());
+            if (stop_or_restart) release_declarations(seat_name);
             if (!is_action) drivers_->person_gives(row.session_id, row.request_id);
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
@@ -4929,7 +4930,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : route && answers_command(route->op)
                 ? answer_command(row.session_id, route->op, now_ms)
-                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms, owned_ledger_->next_id());
             drivers_->person_gives({}, {});
             if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
@@ -5175,13 +5176,14 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         ai_facts_ && ai_facts_->not_ready(snap.config.ai_name)) {
         activity.crashed = true;
     }
+    activity.waiting = waits_on_own_work(snap, sid);
     activity.turn_errored = input.last_turn_errored;
     activity.credits_out = input.credits_out;
     activity.account = snap.config.account;
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
         return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
-                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
+                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped, a.waiting);
     };
     const auto prev = published_activity_.find(sid);
     if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();

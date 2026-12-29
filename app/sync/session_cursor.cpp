@@ -40,6 +40,7 @@ store::Bytes encode_session_inputs(const SessionActivityInputs& in) {
     if (in.model_limit_pending) flags |= 1u << 11;
     if (in.credits_out) flags |= 1u << 12;
     if (in.stopped) flags |= 1u << 13;
+    if (in.waiting) flags |= 1u << 14;
     w.u16(flags);
     w.u32(std::min(in.child_agents, kMaxChildAgents));
     w.str(in.goal);
@@ -68,6 +69,7 @@ bool decode_session_inputs(store::ByteSpan data, SessionActivityInputs& out) {
     out.model_limit_pending = (flags & (1u << 11)) != 0;
     out.credits_out = (flags & (1u << 12)) != 0;
     out.stopped = (flags & (1u << 13)) != 0;
+    out.waiting = (flags & (1u << 14)) != 0;
     out.child_agents = std::min(r.u32(), kMaxChildAgents);
     out.goal = r.str();
     out.account = (ver >= 2u) ? r.str() : std::string{};
@@ -154,6 +156,7 @@ std::uint64_t primary_for(const std::string& ai, std::uint64_t fallback_sid, con
 }
 
 bool has_external_wait(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept {
+    if (in.waiting) return true;
     const std::uint64_t primary = primary_for(in.ai, in.session_id, ledger);
     // 3. Scheduled self-wake (author == to == ai, every == 0) or active wakeRetry targeting this session.
     for (const auto& w : ledger.wakes) {

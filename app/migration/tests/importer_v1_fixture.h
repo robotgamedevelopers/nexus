@@ -343,6 +343,7 @@ inline V1StoreState fixture_store_whole() {
     own("alder", "own-2", "A long soak of the beans", "", 1);
     own("alder", "own-3", "Something let go", "", 2);
     own("birch", "own-1", "A paint test on the shed", "wipe it off", 1);
+    st.raw_applied["nexus:fresh:1:" + std::to_string(kT0 + 1600)] = 1;  // its session was cleared after they were made
     V1DriverState& a = st.sessions[1].driver;
     a.ended_work = {"sh (pid 41): nexus asked it to stop at 2026-09-21T13:00:00Z (SIGTERM); outcome unknown",
                     "sleep (pid 42): finished on its own before 2026-09-21T13:00:00Z"};
