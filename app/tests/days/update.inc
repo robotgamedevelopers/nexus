@@ -11,14 +11,17 @@ auto note = [&](const S &seat) {
     auto s = snap(seat);
     if (!s) throw std::runtime_error("missing seat " + seat);
     return std::to_string(id(seat)) + "|" + s->config.ai_name + "|" + s->config.model + "|" +
-           s->config.account + "|" + s->config.effort;
+           s->config.account + "|" + s->config.effort + "|" + s->config.account_home;
 };
 auto pulse = [&] {
     for (int i = 0; i < 32; ++i) { advance(50); usleep(3000); }
 };
 auto draft = [&](const S &seat, unsigned p) { return tag("WRITING_" + seat, p); };
+const bool receipt = scenario == "receipt";
+const bool large_text = scenario == "text";
+const bool screenshot = scenario == "screenshot";
 const bool upload = scenario == "upload";
-const bool attachment = scenario == "files" || scenario == "ready" || upload;
+const bool attachment = scenario == "files" || scenario == "ready" || upload || large_text || screenshot;
 const bool waiting = scenario == "waiting";
 auto record = [&](unsigned n) {
     for (const auto &seat : order) {
@@ -33,11 +36,27 @@ auto record = [&](unsigned n) {
             verify(seat, "draft", dft.text == text && !writes(seat, text));
     }
 };
+auto bytes_for = [&](unsigned n) -> S {
+    if (large_text) return tag("TEXT", n) + S(5000, 't');
+    if (screenshot) return S(kRed.begin(), kRed.end());
+    return tag("FILE", n);
+};
 const S path = (state / "minutes.txt").string();
 const S account = a + "-fixture";
 if (phase_no == 0) {
     for (const auto &seat : order) {
         require(prompt(seat, start_key(seat)), "first prompt failed");
+    }
+    if (receipt) {
+        send("claude", "/model sonnet high");
+        send("codex", "/account altcodex");
+        advance(1000);
+        require(check("codex", "explicit_choices", [&] {
+            return snap("claude")->config.model.find("sonnet") != S::npos &&
+                   snap("codex")->config.account == "altcodex";
+        }), "settings accepted before shutdown");
+    }
+    for (const auto &seat : order) {
         write_fixture(flag(seat, "identity"), note(seat));
     }
 } else {
@@ -55,6 +74,9 @@ if (phase_no == 0) {
         for (unsigned n = 0; n < phase_no; ++n)
             verify(a, "still_once", writes(a, tag("ACTIVE", n)) == 1 && writes(a, tag("QUEUED", n)) == 1 &&
                    writes(b, tag("TIMER", n)) == 1);
+    } else if (receipt) {
+        for (unsigned n = 0; n < phase_no; ++n)
+            verify(a, "ack_replayed_once", writes(a, tag("ACK", n)) == 1 && copies(view(a), tag("ACK", n)) == 1);
     } else if (scenario == "child") {
         auto *children = win->shell().agents_for_session(id(a));
         verify(a, "no_lingering_child", !snap(a)->child_count && (!children || !children->child_count));
@@ -77,7 +99,7 @@ if (phase_no == 0) {
         bool kept = chips.size() == 1;
         if (kept) {
             const auto &bytes = window::quoted_bytes(chips.front());
-            kept = S(bytes.begin(), bytes.end()) == tag("FILE", last);
+            kept = S(bytes.begin(), bytes.end()) == bytes_for(last);
         }
         std::cerr << "CHIPS " << chips.size() << " issue="
                   << !win->shell().problem_lines().of(id(a)).empty() << std::endl;
@@ -99,7 +121,7 @@ if (phase_no == 0) {
         send_with_enter(win->window(), enter);
         check(seat, "release_draft", [&] { return idle(seat) && writes(seat, draft(seat, last)) == 1; });
     }
-    if (missing_file) {
+    if (missing_file && phase_no < 2) {
         win->select(win->tab("ai-" + a));
         auto &dft = win->shell().draft_for_session(id(a));
         dft = {};
@@ -145,12 +167,36 @@ if (phase_no < 2) {
         }), "refused request must actually wait");
     }
     for (const auto &seat : order) {
+        if (receipt && seat == a) continue;
         win->select(win->tab("ai-" + seat));
         ci::Input text;
         text.kind = ci::InputKind::text;
         text.text = draft(seat, phase_no);
         win->window().route_input(text);
         require(win->shell().draft_for_session(id(seat)).text == text.text, "draft in correct tab");
+    }
+    if (receipt) {
+        const auto word = tag("ACK", phase_no);
+        const auto before = win->window_sync()->acked_command_watermark();
+        touch(a, "hold");
+        day_submit(*win, a, word, false);
+        win->render_once();
+        // The server has committed this prompt but the window still needs the ACK.
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!writes(a, word) && std::chrono::steady_clock::now() < until) {
+            server.pump_sync();
+            (void)server.tick_bus();
+            (void)server.drain_async_completions();
+            usleep(1000);
+        }
+        require(snap(a)->open_turn && writes(a, word) == 1 &&
+                win->window_sync()->pending_command_count() == 1 &&
+                win->window_sync()->acked_command_watermark() == before, "one unacknowledged prompt");
+        ci::Input text;
+        text.kind = ci::InputKind::text;
+        text.text = draft(a, phase_no);
+        win->window().route_input(text);
+        require(win->shell().draft_for_session(id(a)).text == text.text, "typing behind unacknowledged prompt");
     }
     if (scenario == "login") {
         server.secrets()->hub().report_signed_in(account, false);
@@ -161,14 +207,22 @@ if (phase_no < 2) {
     }
     if (attachment) {
         win->select(win->tab("ai-" + a));
-        write_fixture(path, tag("FILE", phase_no));
+        write_fixture(path, bytes_for(phase_no));
         ci::Input paste;
         paste.kind = ci::InputKind::paste;
-        paste.files = {path};
-        paste.text = path;
-        win->window().route_input(paste);
-        require(win->window().holds_an_update(), "file in progress");
-        if (scenario == "ready" || upload) {
+        if (screenshot) {
+            int fd = ::open(path.c_str(), O_RDONLY);
+            require(fd >= 0, "synthetic clipboard");
+            paste.image_bytes = kRed.size();
+            namespace cp = nexus::core::platform;
+            win->window().take_clipboard(paste, cp::Handle(static_cast<cp::native_handle>(fd)));
+        } else {
+            if (!large_text) paste.files = {path};
+            paste.text = large_text ? bytes_for(phase_no) : path;
+            win->window().route_input(paste);
+        }
+        if (!large_text) require(win->window().holds_an_update(), "file in progress");
+        if (scenario != "files") {
             win->window().finish_prompt_files({});
             require(!win->window().holds_an_update(), "file has finished");
             const auto &chips = win->shell().draft_for_session(id(a)).quoted_images;
@@ -183,7 +237,9 @@ if (phase_no < 2) {
         }
     }
     if (scenario == "work") day_timer(server, id(b), tag("TIMER", phase_no));
-    require(win->window().flush_composer_checkpoint_for_test().ok(), "persist the five composers");
+    // A normal quit uses the window's own writer and destructor. For a hard cut,
+    // pin the last completed disk checkpoint so the loss boundary is explicit.
+    if (kill) require(win->window().flush_composer_checkpoint_for_test().ok(), "persist the five composers");
     write_fixture(state / ("report" + std::to_string(phase_no)), std::to_string(errors));
     if (kill) {
         std::cerr << "KILL " << cfg.build_id << std::endl;

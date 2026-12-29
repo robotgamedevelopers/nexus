@@ -973,7 +973,7 @@ int main(int argc, char **argv) {
         const S phase = argv[4];
 #ifdef UPDATE_VERSION
         update_case = phase;
-        if (phase.back() == '0') day_config(state, false, false);
+        if (phase.back() == '0') day_config(state, false, phase.find("receipt-") == 0);
         return simulate(argv[1], seed, phase.back() != '0', false);
 #else
         const bool trial = phase == "limit" || phase == "limit-after";
