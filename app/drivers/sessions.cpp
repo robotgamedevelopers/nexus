@@ -2977,8 +2977,7 @@ bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
                                                 std::uint64_t now_ms, std::uint64_t* turn_out,
                                                 bool is_peer, const SessionSnapshot::QueuedPrompt* queued,
-                                                bool adopt, bool* queue_restored, bool* delivery_uncertain,
-                                                bool* adoption_refused) {
+                                                bool adopt, bool* queue_restored, bool* delivery_uncertain) {
     (void)now_ms;
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
         return Status::conflict("OneTurn invariant: session already has open turn " +
@@ -3264,8 +3263,6 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     Status ps = persist_session_given(rt.snap, ownership);
     if (!ps.is_ok()) {
         restore_in_memory();
-        if (adoption_refused && adopt && ps.code() == Status::Code::Refused && !store_.failed())
-            *adoption_refused = true;
         return ps;
     }
 
@@ -4589,8 +4586,8 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         rt.snap.held_wake = kept;
         rt.snap.wake_pending = true;
         Status saved = persist_session(rt.snap);
-        // The restored adapter can hold the rest of this read for the same own turn.
-        if (adoption_refused) return store_.failed() ? saved : Status::ok();
+        // Muse can buffer the rest of this read behind the restored start.
+        if (adoption_refused) return saved;
     }
     return os;
 }
@@ -4602,8 +4599,7 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
     const bool running = rt.adapter->own_turn_running();
     const HarnessAdapter::TurnContextSnapshot before = rt.adapter->snapshot_turn_context();
     std::vector<std::string> held = rt.adapter->take_own_turn_lines();
-    Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr, false, nullptr, /*adopt=*/true,
-                                   nullptr, nullptr, adoption_refused);
+    Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr, false, nullptr, /*adopt=*/true);
     if (!os.is_ok()) {
         if (store_.failed() || os.message() == kSessionRecordTooLarge) {
             // It never opens: the lines go, and the wake with them.
@@ -4613,6 +4609,8 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
             if (!store_.failed()) (void)persist_session(rt.snap);
         } else if (rt.snap.open_turn == 0) {
             rt.adapter->restore_turn_context(before);  // as it was: a later poll adopts it
+            if (adoption_refused && rt.snap.config.harness == Harness::Muse && os.code() == Status::Code::Refused)
+                *adoption_refused = true;
         }
         return os;
     }

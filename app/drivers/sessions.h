@@ -1063,8 +1063,7 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false,
                               const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
-                              bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr,
-                              bool* adoption_refused = nullptr);
+                              bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
     Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
