@@ -8453,10 +8453,12 @@ void UnifiedWindowEngine::step_notices(bool connected) {
 
 // A click on a notification: the tab that shows that session, else its AI's, made to show it (v1 FrameHost::showSession).
 void UnifiedWindowEngine::show_wanted_session() {
+    const auto& tabs = shell_.tab_strip().tabs();
+    if (std::none_of(tabs.begin(), tabs.end(), [](const auto& tab) { return tab.group == window::TabGroup::Ai; })) return;  // not here yet
     const auto session = std::exchange(wanted_session_, 0);
     const auto info = win_sync_ ? sync::read_replicated_session_info(*win_sync_, session) : std::nullopt;
     const window::TabState* its = nullptr;
-    for (const auto& tab : shell_.tab_strip().tabs()) {
+    for (const auto& tab : tabs) {
         if (tab.group != window::TabGroup::Ai) continue;
         if (tab.session_id == session) {
             its = &tab;
