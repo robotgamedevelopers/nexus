@@ -3099,6 +3099,21 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     } catch (...) {
         uncertain_write = "The driver threw while submitting this turn.";
     }
+    if (!uncertain_write.empty() && model_waits) {
+        // Only the settings request could have reached Muse. The timer or person opener
+        // is already in the snapshot. Give crash recovery the peer opener too.
+        if (!timer_only && (is_peer || attempt != 0)) {
+            rt.unsent_peer_text = scrub_text(prompt);
+            rt.unsent_peer_give = attempt;
+            rt.unsent_peer_replay_order = replay_order;
+        }
+        if (turn_out) *turn_out = 0;
+        Status saved = recover_muse_model_write(rt);
+        // The open already owns the bus attempt. Let the bus reconcile that receipt
+        // instead of submitting a second copy if the recovery checkpoint fails.
+        if (!saved.is_ok() && delivery_uncertain) *delivery_uncertain = true;
+        return saved;
+    }
     if (!uncertain_write.empty()) {
         // The frame may have reached the process. Consume the turn and stop that process so
         // it cannot answer this prompt after a new one has opened.
@@ -3554,6 +3569,17 @@ Status DriverSessionManager::record_peer_write(Runtime& rt, std::uint64_t give) 
     return ps;
 }
 
+Status DriverSessionManager::recover_muse_model_write(Runtime& rt) {
+    take_back_ended_notice(rt);
+    Status saved = handle_driver_crash(rt.snap.config.session_id, "Muse stopped before the prompt was sent");
+    if (!saved.is_ok()) {
+        // The old process is gone. Checkpoint its queued opener before draining.
+        rt.output_checkpoint_before = rt.snap.transcript.stored_as();
+        start_what_waits(rt);
+    }
+    return saved;
+}
+
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms, std::uint64_t* uncertain_steer) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
@@ -3562,8 +3588,12 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         if (rt.adapter->prompt_waits()) return Status::ok();
         if (muse_model_changed(rt)) {
             // A model request does not send the prompt. Its answer will try this block again.
-            if (!send_muse_model(rt, std::exchange(rt.unsent_prompt, {})).is_ok()) kill_and_reap(rt);
-            return Status::ok();
+            try {
+                if (send_muse_model(rt, std::exchange(rt.unsent_prompt, {})).is_ok()) return Status::ok();
+            } catch (...) {
+                // Even a partial settings write leaves the prompt unwritten.
+            }
+            return recover_muse_model_write(rt);
         }
         if (Status ps = record_peer_write(rt, rt.unsent_peer_give); !ps.is_ok()) return ps;
 

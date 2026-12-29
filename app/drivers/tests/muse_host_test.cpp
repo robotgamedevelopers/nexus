@@ -14,6 +14,7 @@
 #include <memory>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -100,6 +101,7 @@ struct Rig {
     std::vector<JsonValue> written;
     std::string refuse;  // a method Muse refuses
     bool answers = true;
+    bool throw_on_model_write = false;
     std::string open_answer;  // instead of muse_answers' session
     std::string roster;       // instead of an empty one
     WriteEvidenceHost host;
@@ -113,6 +115,9 @@ struct Rig {
             CHECK(parse_json(line, v).is_ok());
             written.push_back(v);
             const std::string method = v.get_str("method").value_or("");
+            if (method == "session/setModel" && std::exchange(throw_on_model_write, false)) {
+                throw std::runtime_error("model control write failed");
+            }
             if (!answers || !v.get("id")) return std::vector<std::string>{};
             const std::string id = v.get("id")->dump();
             if (method == refuse)
@@ -626,6 +631,36 @@ void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     }
 }
 
+void a_throw_during_model_selection_keeps_the_timer() {
+    const std::string timer = "self timer waiting for settings";
+    const BusGive give{19, 74, false};
+    for (bool second : {false, true}) {
+        Rig r("model-a");
+        idle_with_a_new_model(r);
+        const auto pid = r.mgr->driver_pid("s");
+        r.throw_on_model_write = !second;
+        CHECK(r.mgr->submit_bus_prompt("s", timer, give).is_ok());
+        if (second) {
+            const auto first_reply = muse_answers::result(r.last("session/setModel").get("id")->dump(), "{}");
+            CHECK(r.mgr->set_model_or_effort("s", true, "model-c").is_ok());
+            r.throw_on_model_write = true;
+            r.say(first_reply);
+        }
+        CHECK(!r.throw_on_model_write && r.count("turn/start") == 1);
+        const auto record = r.store->get(DriverSessionManager::kSessionKind, "s");
+        SessionSnapshot saved;
+        CHECK(record && decode_session_record(st::ByteSpan(record->value), saved).is_ok());
+        CHECK(saved.open_turn == 0 && !saved.go_on_owed && saved.queue.size() == 1);
+        const auto& pending = saved.queue.front();
+        CHECK(pending.text == timer && pending.timer_only && pending.shown && pending.give == 0);
+        const auto receipt = r.mgr->bus_given(give.bus_session);
+        CHECK(receipt.attempt == give.attempt && receipt.as == BusGivenAs::Queued);
+        complete_resumed_turns(r);
+        CHECK(r.mgr->driver_pid("s") != pid && r.count("turn/start") == 2);
+        CHECK(r.last("turn/start").get("params")->get_str("displayText").value_or("").find(timer) != std::string::npos);
+    }
+}
+
 void a_rejected_first_write_keeps_only_a_proven_unwritten_timer() {
     const std::string timer = "timer waiting for its first write";
     const BusGive give{19, 71, false};
@@ -900,6 +935,7 @@ int main() {
     RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
+    RUN(a_throw_during_model_selection_keeps_the_timer());
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
     RUN(a_second_model_write_failure_returns_mail_without_a_go_on());

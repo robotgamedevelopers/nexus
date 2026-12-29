@@ -1037,6 +1037,7 @@ private:
     // The turn the harness's lines can be about: none while the open one has not begun in Muse, which waits for the answer
     // to session/setModel. A turn Muse runs meanwhile is its own, and its end is not the open one's.
     static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
+    Status recover_muse_model_write(Runtime& rt);
     Status send_muse_model(Runtime& rt, std::string prompt_line);
     Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
     Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms, bool model_refused = false);
