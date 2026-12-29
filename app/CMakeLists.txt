@@ -1944,7 +1944,8 @@ if(NEXUS_UNIFIED_ENGINE)
         foreach(name
                 parity_item05b_account_switch_notice
                 parity_item14a_reserve_config_tools
-                parity_item14b_bus_start_restart)
+                parity_item14b_bus_start_restart
+                parity_item21_secrets_daily)
             add_executable(app_${name}_test tests/${name}_test.cpp)
             target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
             target_include_directories(app_${name}_test PRIVATE
