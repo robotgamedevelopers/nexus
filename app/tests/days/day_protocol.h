@@ -492,11 +492,18 @@ struct DayMock {
         ++turns;
         grok_prompt_id = id;
         const auto first = grok_delta(reply_marker());
-        if (hold)
+#ifdef TOOL_DAY
+        // A stop clears a native goal before the next prompt. Only the
+        // person's parent turn is held open for the planned server restart.
+        const auto request = json.dump();
+        const bool pause = hold && request.find("/goal clear") == std::string::npos;
+#else
+        const bool pause = hold;
+#endif
+        if (pause)
             return {first};
         auto lines = grok_finish();
 #ifdef TOOL_DAY
-        const auto request = json.dump();
         if (request.find("/goal DAY_GOAL") != std::string::npos || request.find("/goal clear") != std::string::npos) {
             using Object = nexus::app::drivers::JsonValue::Object;
             const bool clear = request.find("/goal clear") != std::string::npos;
