@@ -232,6 +232,78 @@ void test_crash_before_and_after_external_call() {
 
     // Outbox is now completely drained (only __meta/seq remains, 0 p/ entries).
     CHECK(st->list(kKindPromptOutbox, "p/").empty());
+
+    // With the driver's word for it: one it has is done, one it never had goes again, in its place; nothing is in doubt.
+    std::string first, second;
+    CHECK(st->transact([&](store_ns::Transaction& tx) -> store_ns::Status {
+                 SyncCommand cmd;
+                 cmd.client_id = "fate";
+                 cmd.client_epoch = 1;
+                 cmd.name = kCmdSessionSubmitPrompt;
+                 cmd.cmd_seq = 1;
+                 if (auto s = enqueue_prompt_in_tx(tx, cmd, {"1", "f1"}, first); !s.is_ok()) return s;
+                 cmd.cmd_seq = 2;
+                 return enqueue_prompt_in_tx(tx, cmd, {"1", "f2"}, second);
+             }).is_ok());
+    for (const PromptFate fate : {PromptFate::Again, PromptFate::Taken}) {
+        std::optional<PromptOutboxRecord> claimed;
+        CHECK(claim_next_queued_prompt(*st, claimed).is_ok() && claimed && claimed->request_id == first);
+        CHECK(recover_prompt_outbox(*st, [](const PromptOutboxRecord&) { return store_ns::Status::failed("in doubt"); }, nullptr,
+                                    [&](const PromptOutboxRecord& rec) {
+                                        CHECK(rec.request_id == first);
+                                        return fate;
+                                    }).is_ok());
+    }
+    std::vector<std::string> went;
+    CHECK(drain_prompt_outbox(*st, [&](const PromptOutboxRecord& rec) -> PromptDispatchOutcome {
+              went.push_back(rec.prompt);
+              return PromptDispatchOutcome{true, 1u, "", ""};
+          }).is_ok());
+    CHECK((went == std::vector<std::string>{"f2"}));
+
+    // One that ends the server each time it is handed over is tried twice, over any number of restarts, and then in doubt.
+    std::string bad;
+    CHECK(st->transact([&](store_ns::Transaction& tx) -> store_ns::Status {
+                 SyncCommand cmd;
+                 cmd.client_id = "fate";
+                 cmd.client_epoch = 1;
+                 cmd.name = kCmdSessionSubmitPrompt;
+                 cmd.cmd_seq = 3;
+                 return enqueue_prompt_in_tx(tx, cmd, {"1", "bad"}, bad);
+             }).is_ok());
+    int tries = 0;
+    std::vector<std::string> doubted;
+    for (; tries < 5; ++tries) {
+        std::optional<PromptOutboxRecord> claimed;
+        CHECK(claim_next_queued_prompt(*st, claimed).is_ok());
+        if (!claimed) break;
+        CHECK(claimed->request_id == bad);
+        st.reset();
+        CHECK(store_ns::Store::open(fs, "outbox_crash", store_ns::OpenOptions{}, st).is_ok());
+        CHECK(recover_prompt_outbox(*st, [&](const PromptOutboxRecord& rec) {
+                                        doubted.push_back(rec.request_id);
+                                        return store_ns::Status::ok();
+                                    }, nullptr, [](const PromptOutboxRecord&) { return PromptFate::Again; }).is_ok());
+    }
+    CHECK(tries == 2 && doubted == std::vector<std::string>{bad});
+    CHECK(st->list(kKindPromptOutbox, "p/").empty());
+
+    // A stop is done, however often the server went as it was handed over.
+    std::string stop;
+    CHECK(st->transact([&](store_ns::Transaction& tx) -> store_ns::Status {
+                 SyncCommand cmd;
+                 cmd.client_id = "fate";
+                 cmd.client_epoch = 1;
+                 cmd.name = kCmdSessionSubmitPrompt;
+                 cmd.cmd_seq = 4;
+                 return enqueue_prompt_in_tx(tx, cmd, {"1", "/stop"}, stop);
+             }).is_ok());
+    for (tries = 0; tries < 5; ++tries) {
+        std::optional<PromptOutboxRecord> claimed;
+        CHECK(claim_next_queued_prompt(*st, claimed).is_ok() && claimed && claimed->request_id == stop);
+        CHECK(recover_prompt_outbox(*st, [](const PromptOutboxRecord&) { return store_ns::Status::failed("in doubt"); }, nullptr,
+                                    [](const PromptOutboxRecord&) { return PromptFate::Always; }).is_ok());
+    }
 }
 
 void test_link_drop_dedup_and_validation_and_v1_transcript() {
@@ -463,13 +535,16 @@ void test_session_name_is_durable_silent_and_scoped() {
     CHECK(read_replicated_session_name(win, 1) == "My Title");
     CHECK(!send("2", "/name Wrong title").accepted);
     CHECK(read_replicated_session_name(win, 2).empty());
-    CHECK(decode_session_name_answer(send("1", "\n/name\t").payload) == "My Title");
+    CHECK(read_session_name(*st, "1") == "My Title");
     CHECK(send("1", "/name clear").payload.empty());
     CHECK(send("1", "/name clear").accepted);
     CHECK(read_replicated_session_name(win, 1) == "First prompt");
-    CHECK(decode_session_name_answer(send("1", "/name").payload) == "First prompt");
-    CHECK(decode_session_name_answer(send("3", "/name").payload) == "");
+    CHECK(read_session_name(*st, "1") == "First prompt");
+    CHECK(read_session_name(*st, "3").empty() && read_session_name(*st, "no id").empty());
     CHECK(st->list(kKindPromptOutbox).empty());
+    // /name alone is answered in the conversation, so it is queued as any command is.
+    CHECK(send("1", "\n/name\t").accepted);
+    CHECK(!st->list(kKindPromptOutbox).empty());
     std::uint64_t open = 0;
     std::vector<SyncedTranscriptEntry> entries;
     CHECK(read_replicated_session_transcript(win, 1u, open, entries));
@@ -480,8 +555,7 @@ void test_session_name_is_durable_silent_and_scoped() {
     CHECK(send("1", "/name " + unicode_title).accepted);
     const auto expected = unicode_title.substr(0, 48u * 3u) + "\u2026";
     CHECK(read_replicated_session_name(win, 1) == expected);
-    CHECK(decode_session_name_answer(send("1", "/name").payload) == expected);
-    CHECK(!decode_session_name_answer(send("1", "/named is ordinary").payload));
+    CHECK(read_session_name(*st, "1") == expected);
     srv.stop();
 
     CHECK(st->close().is_ok());

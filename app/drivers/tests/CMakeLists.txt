@@ -76,13 +76,24 @@ target_compile_options(app_drivers_driver_ending_walk PRIVATE ${app_drivers_test
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
 target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_take_queue_walk PRIVATE ${app_drivers_test_warnings})
+add_executable(app_drivers_session_account_walk session_account_walk.cpp)
+target_link_libraries(app_drivers_session_account_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_session_account_walk PRIVATE ${app_drivers_test_warnings})
 
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
+# The question for Codex's models: its trace walk (models/AppCatalogAskTrace.tla).
+add_executable(app_drivers_catalog_ask_walk catalog_ask_walk.cpp)
+target_link_libraries(app_drivers_catalog_ask_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_catalog_ask_walk PRIVATE ${app_drivers_test_warnings})
+
 # The goal a session shows: its trace walk (models/AppSessionGoalTrace.tla).
+add_executable(app_drivers_goal_command_walk goal_command_walk.cpp)
+target_link_libraries(app_drivers_goal_command_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_goal_command_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_session_goal_walk session_goal_walk.cpp)
 target_link_libraries(app_drivers_session_goal_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_session_goal_walk PRIVATE ${app_drivers_test_warnings})
@@ -214,7 +225,9 @@ if(APP_DRIVERS_TESTS)
     )
 
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
-    set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
+    # 120 s: on an idle bench it takes 30 s, on hulk 54 to 56 s with nothing else of ours running, and beside the rest of
+    # the set 60 s cut it off there twice (2026-12-28). It is the time of a slow machine, not a wait.
+    set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 120)
 
     # Swap row 3.10: an upgrade's drain over the real session manager (upgrade_drain.h).
     add_executable(app_drivers_upgrade_drain_test upgrade_drain_test.cpp)
@@ -529,7 +542,8 @@ if(APP_DRIVERS_TESTS)
         a_refusal_of_no_turn_strands_no_prompt
         child_agents_of_a_refused_driver_are_told_of
         a_stop_while_codex_reads_its_account
-        a_restart_while_codex_reads_its_account)
+        a_restart_while_codex_reads_its_account
+        a_late_answer_is_not_the_new_accounts)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
@@ -558,11 +572,37 @@ if(APP_DRIVERS_TESTS)
     endforeach()
 
     # The person's empty Enter with prompts queued, and a model or effort set without a word.
+    # A session put on another account, and one set aside when it is closed or loaded (session_account.cpp).
+    add_executable(app_drivers_session_account_test session_account_test.cpp)
+    target_link_libraries(app_drivers_session_account_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_account_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_account COMMAND app_drivers_session_account_test)
+    set_tests_properties(app_drivers_session_account PROPERTIES LABELS unit TIMEOUT 60)
+    # The person's /compact (session_account.cpp compact_session).
+    add_executable(app_drivers_session_compact_test session_compact_test.cpp)
+    target_link_libraries(app_drivers_session_compact_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_compact_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_compact COMMAND app_drivers_session_compact_test)
+    set_tests_properties(app_drivers_session_compact PROPERTIES LABELS unit TIMEOUT 60)
     add_executable(app_drivers_take_queue_test take_queue_test.cpp)
     target_link_libraries(app_drivers_take_queue_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_take_queue COMMAND app_drivers_take_queue_test)
     set_tests_properties(app_drivers_take_queue PROPERTIES LABELS unit TIMEOUT 60)
+    # The models a harness offers, by its account (model_catalog.cpp).
+    add_executable(app_drivers_model_catalog_test model_catalog_test.cpp)
+    target_link_libraries(app_drivers_model_catalog_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_model_catalog_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_model_catalog COMMAND app_drivers_model_catalog_test)
+    set_tests_properties(app_drivers_model_catalog PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The person's /goal: what each harness is written, and a kept goal sent again (goal_command.cpp).
+    add_executable(app_drivers_goal_command_test goal_command_test.cpp)
+    target_link_libraries(app_drivers_goal_command_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_goal_command_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_goal_command COMMAND app_drivers_goal_command_test)
+    set_tests_properties(app_drivers_goal_command PROPERTIES LABELS unit TIMEOUT 60)
+
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
 endif()

@@ -5,6 +5,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/macos_travel.h"
 #include "app/engine/server_path.h"
+#include "app/engine/shell_setup.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
@@ -12,10 +13,12 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -115,6 +118,25 @@ void tell(const std::string& what) {
         (void)CFUserNotificationDisplayNotice(0, kCFUserNotificationStopAlertLevel, nullptr, nullptr, nullptr,
                                               CFSTR("nexus was not opened"), (__bridge CFStringRef)(text ? text : @""), nullptr);
     }
+}
+
+// Opened by Finder or launchd, no shell came before nexus: the person's login shell is asked for its PATH, once, before the
+// window and the server are started, which have it from this process. v1's server had it from the shell that set it up. A
+// shell that hangs is left after three seconds, and what it prints is not heard: nexus then goes on with server_path's.
+void take_shell_path() {
+    constexpr int kAskMs = 3000;
+    const auto of = [](const char* name, const char* known) {
+        const char* value = std::getenv(name);
+        return std::string(value != nullptr && *value != '\0' ? value : known != nullptr ? known : "");
+    };
+    const passwd* me = ::getpwuid(::getuid());
+    const auto home = of("HOME", me ? me->pw_dir : nullptr);
+    const std::atomic<bool> never{false};
+    const auto said = ae::login_shell_path(of("SHELL", me ? me->pw_shell : nullptr), home, of("USER", me ? me->pw_name : nullptr),
+                                           never, kAskMs, /*login=*/true);
+    if (said.empty()) std::fprintf(stderr, "Nexus.app: the login shell gave no PATH, or took over %d seconds: until nexus is started again "
+                                           "programs are looked for in %s\n", kAskMs / 1000, std::getenv("PATH"));
+    else (void)::setenv("PATH", ae::server_path(said, home).c_str(), 1);
 }
 
 // The default state directory is the installed nexus's alone. A copy to try, or a build, opened by a double-click would
@@ -339,6 +361,7 @@ int main(int argc, char** argv) {
         namespace ci = nexus::core::interface;
         namespace cp = nexus::core::platform;
 
+        const bool no_shell_path = bare_path(std::getenv("PATH") ? std::getenv("PATH") : "");
         {
             const char* given = std::getenv("PATH");
             const char* home = std::getenv("HOME");
@@ -455,6 +478,7 @@ int main(int argc, char** argv) {
                 tell(status.what);
                 return 1;
             }
+            if (no_shell_path) take_shell_path();
             return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once, claim.opened);
         }
 

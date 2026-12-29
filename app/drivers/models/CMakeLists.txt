@@ -466,7 +466,7 @@ foreach(harness Codex Muse)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn HarnessOwnTurn${harness}.cfg pass NODEADLOCK)
 endforeach()
 foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:PromptHasItsTurn StoppedResult:StoppedResult
-          MuseStoppedResult:StoppedResult)
+          MuseStoppedResult:StoppedResult MuseRetask:RetaskClears)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -485,11 +485,11 @@ foreach(fault unread noend)
 endforeach()
 
 # Both sides of parent completion and stop, then mixed stopped/live batches.
-foreach(seed RANGE 1 9)
+foreach(seed RANGE 1 11)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_muse_result_${seed} MuseResultTrace MuseResultTrace.cfg pass
                     WALK app_drivers_muse_result_walk DATA MuseResultTraceData SEED ${seed} STEPS 1)
 endforeach()
-foreach(pair lostready:1 nointerrupt:3 wrongfirst:8)
+foreach(pair lostready:1 nointerrupt:3 wrongfirst:8 sticky:10)
     string(REPLACE ":" ";" parts "${pair}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
@@ -530,6 +530,59 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueueTrace AppTakeQueueTrace.cfg invariant
                 PROPERTY TraceKeepsAgents
                 WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
+
+# A session put on another account (app/drivers/session_account.cpp).
+app_drivers_tlc(app_drivers_tlc_session_account AppSessionAccount AppSessionAccount.cfg pass)
+app_drivers_tlc(app_drivers_tlc_session_account_cut AppSessionAccount witnesses/WAppSessionAccountCut.cfg invariant PROPERTY NothingCut)
+app_drivers_tlc(app_drivers_tlc_session_account_compact AppSessionAccount witnesses/WAppSessionAccountCompact.cfg invariant PROPERTY NothingCut)
+app_drivers_tlc(app_drivers_tlc_session_account_relabel AppSessionAccount witnesses/WAppSessionAccountRelabel.cfg invariant PROPERTY LimitIsItsAccounts)
+app_drivers_tlc(app_drivers_tlc_session_account_forget AppSessionAccount witnesses/WAppSessionAccountForget.cfg invariant PROPERTY ChoiceKept)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck AppSessionAccount witnesses/WAppSessionAccountStuck.cfg invariant PROPERTY TakenWhenIdle)
+app_drivers_tlc(app_drivers_tlc_session_account_stuck_turn AppSessionAccount witnesses/WAppSessionAccountStuckTurn.cfg invariant PROPERTY NextTurnOnChoice)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_session_account_trace_${seed} AppSessionAccountTrace AppSessionAccountTrace.cfg pass
+                    WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED ${seed} STEPS 120)
+endforeach()
+# A faulty walk: the session's record changes account under its running driver.
+app_drivers_tlc(app_drivers_tlc_session_account_trace_faulty_relabel AppSessionAccountTrace AppSessionAccountTrace.cfg deadlock
+                WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED 1 STEPS 120 FAULTY relabel)
+
+# The models Codex offers, asked for page by page (app/drivers/model_catalog.cpp): one driver's whole list or none.
+app_drivers_tlc(app_drivers_tlc_catalog_ask AppCatalogAsk AppCatalogAsk.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_catalog_ask_any_id AppCatalogAsk witnesses/WAppCatalogAskAnyId.cfg
+                invariant PROPERTY Learned NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_catalog_ask_keep AppCatalogAsk witnesses/WAppCatalogAskKeep.cfg
+                invariant PROPERTY Learned NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_catalog_ask_round AppCatalogAsk witnesses/WAppCatalogAskRound.cfg
+                invariant PROPERTY AsksEnd NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_catalog_ask_trace_${seed} AppCatalogAskTrace AppCatalogAskTrace.cfg pass
+                    WALK app_drivers_catalog_ask_walk DATA AppCatalogAskTraceData SEED ${seed} STEPS 400)
+endforeach()
+# The walk gives an answer said again the open question's id, so that the code takes it: the model refuses the trace.
+app_drivers_tlc(app_drivers_tlc_catalog_ask_trace_faulty_late AppCatalogAskTrace AppCatalogAskTrace.cfg
+                invariant PROPERTY Matches
+                WALK app_drivers_catalog_ask_walk DATA AppCatalogAskTraceData SEED 1 STEPS 400 FAULTY late)
+
+# The person's /goal, and the stop that ends it (app/drivers/goal_command.cpp).
+app_drivers_tlc(app_drivers_tlc_goal_command AppGoalCommand AppGoalCommand.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_forget AppGoalCommand witnesses/WAppGoalCommandForget.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_behind AppGoalCommand witnesses/WAppGoalCommandBehind.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_given AppGoalCommand witnesses/WAppGoalCommandGiven.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_unasked AppGoalCommand witnesses/WAppGoalCommandUnasked.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_goal_command_believe AppGoalCommand witnesses/WAppGoalCommandBelieve.cfg
+                invariant PROPERTY StopEndsIt NODEADLOCK)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_goal_command_trace_${seed} AppGoalCommandTrace AppGoalCommandTrace.cfg pass
+                    WALK app_drivers_goal_command_walk DATA AppGoalCommandTraceData SEED ${seed} STEPS 150)
+endforeach()
+# A faulty walk: the person's prompt goes in a way that passes over the clear the stop left owed.
+app_drivers_tlc(app_drivers_tlc_goal_command_trace_faulty AppGoalCommandTrace AppGoalCommandTrace.cfg deadlock
+                WALK app_drivers_goal_command_walk DATA AppGoalCommandTraceData SEED 1 STEPS 150 FAULTY pass-over)
 # How a session's transcript is kept (app/drivers/session_record.h): a server cut between any two writes finds the last
 # transcript committed. Five reversed witnesses; the walk over the real records and store, cut at every write; and a walk
 # whose list forgot a change.

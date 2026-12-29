@@ -67,9 +67,11 @@ std::string shell_path_from(const std::string& said) {
 }
 
 std::string login_shell_path(const std::string& shell, const std::string& home, const std::string& user,
-                             const std::atomic<bool>& cancel) {
+                             const std::atomic<bool>& cancel, int timeout_ms, bool login) {
 #if defined(_WIN32)
     (void)cancel;
+    (void)timeout_ms;
+    (void)login;
     (void)shell;
     (void)home;
     (void)user;
@@ -81,6 +83,8 @@ std::string login_shell_path(const std::string& shell, const std::string& home, 
     WalledPreparedSpawn run;
     run.unwalled = true;
     run.argv = {shell, "-c", std::string("printf \"\\n%s%s\" ") + kMark + " \"$PATH\""};
+    const auto name = fs::path(shell).filename();
+    if (login && name != "csh" && name != "tcsh") run.argv.insert(run.argv.begin() + 1, "-l");
     run.base_environment = {"HOME=" + home, std::string("PATH=") + kShellSystemPath, "LANG=en_US.UTF-8",
                             "USER=" + user, "LOGNAME=" + user, "SHELL=" + shell};
     run.working_directory = "/";
@@ -95,7 +99,7 @@ std::string login_shell_path(const std::string& shell, const std::string& home, 
         if (stream == WalledStreamKind::Stdout && said.size() < 1u << 20) said.append(chunk);
     };
     WalledBackendOutcome out;
-    const auto st = make_os_walled_process_backend()->execute(run, {}, 10000, cancel, with, out);
+    const auto st = make_os_walled_process_backend()->execute(run, {}, timeout_ms, cancel, with, out);
     if (!st.ok() || !out.launched || out.timed_out || out.cancelled) return {};
     return shell_path_from(said);
 #endif

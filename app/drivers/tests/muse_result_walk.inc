@@ -5,23 +5,29 @@ bool play_muse_results(rpc_rig::Rig& r, int scenario, const std::function<void(c
         if (ok) record(op);
         return ok;
     };
-    const auto spawn = [&](int n) {
+    const auto begin = [&](int n) {
         const std::string child = std::to_string(n);
         const std::string turn = "mine-" + child;
         if (!step("submit", r.submit("PROMPT " + child, false)) || r.starts.size() < static_cast<std::size_t>(n))
             return false;
-        if (!step("minebegins", r.say(r.start_answer(r.starts[n - 1].id, turn)) && r.say(r.started(turn))))
-            return false;
+        return step("minebegins", r.say(r.start_answer(r.starts[n - 1].id, turn)) && r.say(r.started(turn)));
+    };
+    const auto spawn = [&](int n) {
+        if (!begin(n)) return false;
+        const std::string child = std::to_string(n);
+        const std::string turn = "mine-" + child;
         return step("agentstarts", r.say(
             R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c)" + child +
-            R"(","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/)" + child +
+            R"(","kind":"subagent","subagentId":"subagent-)" + child +
+            R"(","revision":2,"status":"inProgress","controlStatus":"running","agentPath":"main/spark/)" + child +
             R"(","turnId":")" + turn + R"("}}})"));
     };
     const auto ready = [&](int n) {
         const std::string child = std::to_string(n);
         return step(n == 1 ? "agentends1" : "agentends2", r.say(
             R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c)" + child +
-            R"(","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark",)" +
+            R"(","kind":"subagent","subagentId":"subagent-)" + child +
+            R"(","revision":4,"status":"inProgress","controlStatus":"resultReady","role":"spark",)" +
             R"("result":{"summary":"RESULT-)" + child + R"("},"turnId":"mine-)" + child + R"("}}})"));
     };
     const auto finish = [&](int n) {
@@ -68,6 +74,25 @@ bool play_muse_results(rpc_rig::Rig& r, int scenario, const std::function<void(c
             if (!finish(1) || !stop_and_lift() || !spawn(2)) return false;
             if (!ready(scenario == 8 ? 2 : 1) || !finish(2) || !ready(scenario == 8 ? 1 : 2)) return false;
             break;
+        case 10:
+        case 11: {
+            // The same child still names mine-1. A running update on its own
+            // must not release the stop, even during a fresh prompt.
+            if (!step("stop", r.mgr->blank_slate("s").is_ok() && r.poll()) || !finish(1) ||
+                !step("lift", r.mgr->end_stop_by_person("s", r.now += 10).is_ok() && r.poll()) || !begin(2))
+                return false;
+            if (scenario == 10 && !step("retask", r.say(
+                R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"root","item":{"itemId":"send",)"
+                R"("turnId":"mine-2","revision":2,"kind":"toolCall","status":"completed","tool":"subagent_send_message",)"
+                R"("callId":"call-send","args":"{\"command_id\":\"send-new\",\"subagent_id\":\"subagent-1\",)"
+                R"(\"message\":\"Do the new work\"}"}}})"))) return false;
+            if (!step("running", r.say(
+                R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1",)"
+                R"("turnId":"mine-1","revision":3,"kind":"subagent","status":"inProgress","controlStatus":"running",)"
+                R"("subagentId":"subagent-1","childSessionId":"child"}}})")) || !finish(2) || !ready(1))
+                return false;
+            break;
+        }
         default:
             return false;
     }

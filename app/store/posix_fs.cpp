@@ -23,6 +23,7 @@
 #include <sys/param.h>
 #else
 #include <sys/statfs.h>
+#include <sys/statvfs.h>
 #endif
 
 namespace nexus::app::store {
@@ -217,6 +218,20 @@ public:
         }
         bytes = static_cast<std::uint64_t>(held.st_size);
         return Status::ok();
+    }
+    Status check_disk_headroom(std::uint64_t data_bytes, std::uint64_t scratch_bytes) const override {
+#if defined(__APPLE__)
+        // Keep Darwin's 64-bit block count. At 4 KiB per block, 16 TiB already needs 33 bits.
+        struct statfs volume{};
+        static_assert(sizeof(volume.f_bavail) >= sizeof(std::uint64_t));
+        if (::fstatfs(parent_.get(), &volume) != 0) return Status::ok();
+        const auto block_bytes = volume.f_bsize;
+#else
+        struct statvfs volume{};
+        if (::fstatvfs(parent_.get(), &volume) != 0) return Status::ok();
+        const auto block_bytes = volume.f_frsize != 0 ? volume.f_frsize : volume.f_bsize;
+#endif
+        return check_disk_blocks(path_, volume.f_bavail, block_bytes, data_bytes, scratch_bytes);
     }
     Status append(ByteSpan data) override { return write_all(fd_.get(), data, path_); }
     Status sync() override { return full_sync(fd_.get(), path_); }

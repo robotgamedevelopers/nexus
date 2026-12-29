@@ -66,6 +66,9 @@ public:
         }
     }
 
+    engine::KeyHolder key_part() const override { return engine::KeyHolder::FindBar; }
+    bool keys_open(const Frame& f) const override { return f.has_keyboard(edit_); }
+
     // Text, and the keys that edit a line: the keys that move and delete, with whatever is held; the letters of the edits
     // with Command or Control, a copy and a cut with nothing beside it, as event() takes them (the kit's cut deletes with
     // anything held, and here copies nothing); a character with nothing but Shift. Every other key is the window's.

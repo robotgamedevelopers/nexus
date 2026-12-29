@@ -22,7 +22,7 @@
 # or key on the pin): each pin's URL is the line `set(nexus_prax_url_<pin> <url>)`, and the default is the value of the
 # `set(NEXUS_PRAX_PIN <pin> CACHE ...)` line.
 #
-# The fork pin, 77764d7c (branch nexus-pin-modifier-repeat, a descendant of nexus-android fd5c91c6; v1.0.73's pin):
+# The fork pin, 6235d93c (branch nexus-laid-out-fragment, a descendant of nexus-android fd5c91c6; v1's pin, #2378):
 # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
 # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
 # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
@@ -56,13 +56,15 @@
 # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
 # output. And one for macOS on top (the fork's nexus-pin-modifier-repeat, 77764d7c: c99549fe with pdoane/prax#137
 # cherry-picked): a modifier's flagsChanged no longer asks AppKit whether it repeats, which raised
-# NSInternalInconsistencyException, so a modifier's key-down reaches the program. Prax is not patched here: the pin
-# is a commit.
-set(NEXUS_PRAX_PIN fork CACHE STRING "The Prax pin: fork (the default, 77764d7c) or main (the fork's main)")
+# NSInternalInconsistencyException, so a modifier's key-down reaches the program. And one for the prompt on
+# top (the fork's nexus-laid-out-fragment, 6235d93c): a text moved, since the last layout, into a box made in the slot of
+# the box it left is not in the last layout; a line or a caret asked of it read a fragment that was not there and ended
+# the window (app_window_prax_prompt_test's run of random deletes).
+set(NEXUS_PRAX_PIN fork CACHE STRING "The Prax pin: fork (the default, 6235d93c) or main (the fork's main)")
 set_property(CACHE NEXUS_PRAX_PIN PROPERTY STRINGS fork main)
 
-set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar.gz/77764d7c5a0518fb8be3ba05082c0a6d7497cb56)
-set(nexus_prax_sha256_fork ddf02cddf6bec9cb64556058084572d863060b9581d9ad3599a06d4e0ed0bfce)
+set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar.gz/6235d93ce679fcc0a5d077c598563570aff4fca9)
+set(nexus_prax_sha256_fork 698a856c1abf6eea2948d2c619a5a40479c7cd60beaf43d5d1a089957ba36d05)
 # The main pin: a commit of the fork's main, 522c41e8. Each Prax change the port needs is merged into the fork's main
 # (FORK.md) and bumped here, as a pull request of its own, to that newer commit.
 set(nexus_prax_url_main https://codeload.github.com/robotgamedevelopers/prax/tar.gz/522c41e83fabefdcc78be37ec9c68e6a8d24c467)
@@ -89,6 +91,9 @@ endif()
 FetchContent_Declare(prax
     URL ${nexus_prax_url_${NEXUS_PRAX_PIN}}
     URL_HASH SHA256=${nexus_prax_sha256_${NEXUS_PRAX_PIN}}
+    # Its files are as new as the unpacking, not as the archive says: a build directory kept over a change of pin would
+    # find nothing newer than its objects and go on linking the old Prax.
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)

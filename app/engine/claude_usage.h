@@ -1,11 +1,15 @@
-// What a Claude account has used, looked up when a person asks (/usage, or their own switch to the account), as v1.0.81
+// What a Claude account has used (Codex's and Antigravity's: vendor_usage.h), looked up when a person asks (/usage, or their own switch to the account), as v1.0.81
 // does it (src/server/nexus-claude-auth `usage`, src/server/server.cpp refreshSubscriptionUsage, src/sync/hub.cpp
 // usageState and answerPendingUsage, src/sync/credit_checks.h).
 //
 // The rules (AGENTS.md, "nexus puts no load on a provider's paid account that no person asked for"): one lookup at a time
 // for an account, at most one in kEveryMs, and one more once its reset time has come; never on a timer, at a start or at the
-// server's own switch. A /usage with a reading is answered at once; one with none when the lookup ends, or after
-// kAnswerMs with nothing drawn. Its end is one line in the log, and never shown.
+// server's own switch. A /usage is answered at once with what is known, and the same card is written again, where it
+// stands, when the lookup it started or found on its way has read the provider (Glenn, 2026-12-28: "Make sure usage pops up
+// right away with the current values, and then updates as the result comes back in (newer values)"). A card is of the
+// account it was asked on, wherever its conversation is by then. With no figures known there is no card yet (AGENTS.md "The
+// usage card"): the lookup's end draws it, if the conversation is still on that account. A lookup that failed changes no
+// card. Its end is one line in the log, and never shown.
 //
 // Unlike v1, an access token that has ended is renewed first, by the one renewer (claude_renewals.h look): an account that
 // nobody used for a day has one, and v1 then showed nothing until an AI started on the account. The lookup itself renews
@@ -17,6 +21,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -67,11 +72,11 @@ private:
 // Over this build's TLS library. With none linked every lookup fails, and says why.
 std::shared_ptr<UsageEndpoint> make_system_usage_endpoint();
 
-// Who asked, and what each account's lookup is at. Pure, on the engine's loop; time is an argument.
+// Who asked, and what each account's lookup is at. Pure, on the engine's loop; time is an argument. models/UsageAsks.tla
+// is the model, bound by app/tests/usage_asks_walk.cpp.
 class ClaudeUsageAsks {
 public:
     static constexpr std::uint64_t kEveryMs = 5ULL * 60 * 1000;  // v1 kLookupEveryMs
-    static constexpr std::uint64_t kAnswerMs = 20ULL * 1000;     // v1: the lookup's 15 s and a margin
 
     // A person asks about `account`. True: a lookup is wanted now, and the caller begins it (renewing, sent or over).
     // False: one is on its way, or the rule allows none.
@@ -81,12 +86,19 @@ public:
     bool waits_for_renewal(const std::string& account) const;
     bool in_flight(const std::string& account) const;             // the provider is being asked
     bool on_its_way(const std::string& account) const;
-    // `session`'s /usage has nothing to show until the lookup ends.
-    void waits(const std::string& account, const std::string& session, std::uint64_t now_ms);
-    // The lookup ended, however: the sessions to answer. `reset_s` is the reading's, nothing when there is none.
-    std::vector<std::string> over(const std::string& account, std::optional<std::uint64_t> reset_s);
-    // The sessions that have waited kAnswerMs: they wait no more.
-    std::vector<std::string> waited_out(std::uint64_t now_ms);
+    // A /usage of `session` on `account`, whose lookup is on its way: `card` is what it was answered with, 0 for no card yet.
+    void shows(const std::string& account, const std::string& session, std::uint64_t card);
+    struct Card {
+        std::string session;
+        std::uint64_t card = 0;  // 0: none was drawn, and it is drawn now
+    };
+    // The account a session is on now.
+    using On = std::function<std::string(const std::string& session)>;
+    // `account`'s lookup ended, however: the cards that were asked on it, which nothing changes any more after this.
+    // `reset_s` is the reading's, nothing when there is none: then no card changes. A session with no card yet gets one, and
+    // none when it has left the account: the card would stand under another account's name.
+    std::vector<Card> over(const std::string& account, std::optional<std::uint64_t> reset_s, const On& on);
+    bool open(const std::string& account, const std::string& session) const;  // for the walk
 
 private:
     enum class At : std::uint8_t { rest, renewing, sent };
@@ -94,7 +106,7 @@ private:
         At at = At::rest;
         std::optional<std::uint64_t> last_ms;  // when the provider was last asked
         std::uint64_t reset_ms = 0;
-        std::vector<std::pair<std::string, std::uint64_t>> waiting;
+        std::vector<Card> cards;               // the /usage its lookup answers
     };
     std::map<std::string, Account> accounts_;
 };

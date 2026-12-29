@@ -126,6 +126,27 @@ signin::Kept VaultSecretKeeper::keepVault(const std::string& ai, const std::stri
     return put(ai, name, value, why);
 }
 
+bool VaultSecretKeeper::entries(const std::string& ai, const std::string& account, std::vector<std::string>& names) const {
+    vault::PqIdentity identity;
+    vault::VaultPayload payload;    // wiped as it goes
+    if (!vault_.load_local_identity(ai, identity).ok() || !vault_.load_seat_payload(ai, ai, identity, payload, true).ok()) return false;
+    names.clear();
+    for (const auto& held : payload.secrets) {
+        if (signin::isVaultSecretName(held.first) && takes(account, held.first, true)) names.push_back(held.first);
+    }
+    return true;
+}
+
+bool VaultSecretKeeper::entry(const std::string& ai, const std::string& account, const std::string& name,
+                              signin::SecretValue& value) {
+    if (!signin::isVaultSecretName(name) || !takes(account, name, true)) return false;
+    vault::PqIdentity identity;
+    vault::SecretBytes held;
+    if (!vault_.load_local_identity(ai, identity).ok() || !vault_.unwrap_secret(ai, ai, name, identity, held).ok()) return false;
+    value = signin::SecretValue(held.view_utf8());
+    return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // SecretService
 
@@ -167,7 +188,7 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     h.session = [this](signin::SessionId id) -> std::optional<signin::HubSession> {
         const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
         if (s == nullptr) return std::nullopt;
-        return signin::HubSession{s->config.ai_name, s->config.account, false};
+        return signin::HubSession{s->config.ai_name, s->shown_account(), false};    // the one its tab shows
     };
     h.home_taken_by = [this](signin::SessionId id, const signin::HubAccount& account) {
         const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
@@ -220,14 +241,16 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         if (done) done(reply);
     };
     h.log = [](const std::string& line) { std::fprintf(stderr, "nexus engine: %s\n", line.c_str()); };
-    h.changed = [this] { if (link_) link_->changed(); };
+    h.changed = [this] {
+        for (const auto& [name, link] : links_) link->changed();
+    };
     h.takers = [this] { return window_linked(); };
     h.now_ms = [this] { return env_.now_ms ? env_.now_ms() : std::uint64_t{0}; };
     hub_ = std::make_unique<signin::SignInHub>(std::move(h), keeper_.get());
 }
 
 SecretService::~SecretService() {
-    detach();
+    while (!links_.empty()) detach(links_.begin()->first);
     waiting_.clear();   // the engine is closing: its AIs' calls end with it
     hub_->drop();
 }
@@ -254,23 +277,55 @@ std::vector<std::string> SecretService::given_to(const std::string& account) con
 
 std::string SecretService::session_name(signin::SessionId id) const { return std::to_string(id); }
 
-void SecretService::attach(sync::ChannelTransport& transport) {
-    detach();
+void SecretService::attach(std::uint64_t window, sync::ChannelTransport& transport) {
+    detach(window);
     signin::PrivateServer::Hooks hooks;
     hooks.state = [this](const std::string& window) { return hub_->state_for(window); };
     hooks.act = [this](const std::string& window, const signin::PrivateAction& action) { return hub_->act(window, action); };
+    hooks.vault = [this](const std::string&, const signin::PrivateAction& action, signin::SecretValue& reply) {
+        return vault_page(action, reply);
+    };
     hooks.gone = [this](const std::string& window) { hub_->window_gone(window); };
     hooks.come = [this] {
         hub_->windows_changed();
         // What was refused while no window could show it, or was put away unanswered with the last one.
         for (const std::string& a : held_) ask_again(a);
     };
-    link_ = std::make_unique<signin::PrivateServer>(transport, std::move(hooks));
+    links_[window] = std::make_unique<signin::PrivateServer>(transport, std::move(hooks));
 }
 
-void SecretService::detach() {
+void SecretService::detach(std::uint64_t window) {
     // Moved out first: the link's end lets its window's sign-ins go, which would tell the link that is going.
-    const std::unique_ptr<signin::PrivateServer> going = std::move(link_);
+    const auto it = links_.find(window);
+    if (it == links_.end()) return;
+    const std::unique_ptr<signin::PrivateServer> going = std::move(it->second);
+    links_.erase(it);
+}
+
+// v1.0.80's `vault-window` and `vault-scope` (src/server/server.cpp:1511, :3885): only for a session that is, now, that
+// AI's on that account. The seat is the session's AI's, whatever the window names.
+std::string SecretService::vault_page(const signin::PrivateAction& action, signin::SecretValue& reply) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_name(action.session)) : nullptr;
+    if (!keeper_) return signin::kNoVault;
+    // By the account the tab shows: one chosen waits for the turn's end, and the window says that one.
+    if (s == nullptr || s->config.ai_name.empty() || s->shown_account().empty() || s->config.ai_name != action.ai ||
+        s->shown_account() != action.account) {
+        return signin::act_refusal::kSessionChanged;
+    }
+    const std::string ai = s->config.ai_name, account = s->shown_account();
+    constexpr const char* kFailed = "vault-failed";
+    if (action.kind == signin::PrivateActionKind::VaultNames) {
+        std::vector<std::string> names;
+        if (!keeper_->entries(ai, account, names)) return kFailed;
+        std::string lines;
+        for (const auto& name : names) lines += name + "\n";
+        reply = signin::SecretValue(lines);
+        return {};
+    }
+    if (action.kind == signin::PrivateActionKind::VaultShow) return keeper_->entry(ai, account, action.name, reply) ? "" : kFailed;
+    if (!signin::isVaultSecretName(action.name) || !keeper_->takes(account, action.name, true)) return signin::refusal::kNameTaken;
+    if (const std::string shape = signin::secretShapeCode(action.secret, true); !shape.empty()) return shape;
+    return keeper_->keepVault(ai, account, action.name, action.secret, nullptr) == signin::Kept::Durable ? "" : kFailed;
 }
 
 void SecretService::ask_again(const std::string& account) { hub_->report_signed_in(account, false); }
@@ -287,7 +342,7 @@ void SecretService::sign_in_asked(const std::string& session_id) {
     const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
     const auto id = number_of(session_id);
     if (s == nullptr || !id) return;
-    const std::string account = s->config.account;
+    const std::string account = s->shown_account();
     if (!account.empty()) {
         ask_again(account);
         if (const auto flow = hub_->sign_ins().flowOf(account)) asked_for_[account] = flow->first;
@@ -360,10 +415,17 @@ void SecretService::follow_holds() {
 void SecretService::tick() {
     if (std::exchange(stored_, false)) hub_->withdraw_stale_offers();
     follow_holds();
-    if (link_) link_->tick();
+    // One window's vault request a pass, in turn: each opens the vault's file on this loop (private_link.h beat).
+    if (!links_.empty()) {
+        auto next = links_.upper_bound(beaten_);
+        if (next == links_.end()) next = links_.begin();
+        beaten_ = next->first;
+        next->second->beat();
+    }
+    for (const auto& [name, link] : links_) link->tick();
     const auto at = hub_->wake_at();
     if (at && env_.now_ms && *at <= env_.now_ms()) hub_->tick();
-    if (link_) link_->tick();   // what that changed goes now, not a beat later
+    for (const auto& [name, link] : links_) link->tick();   // what that changed goes now, not a beat later
 }
 
 std::string SecretService::ask(std::uint64_t session, const std::string& account, const std::string& what,

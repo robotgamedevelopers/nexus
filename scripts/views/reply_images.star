@@ -42,7 +42,8 @@ REFUSALS = {
     "not-found": "{path} is not on the server",
     "unsupported-here": "this server cannot show images from its disk",
     "refused": "{path} was not shown",
-    "unreachable": "{path} could not be fetched: the server did not answer",
+    "unreachable": "the server could not be reached for it",
+    "unreachable ": "the server could not be reached for it ({detail} tries)",
     "": "{path} was not shown",
 }
 
@@ -68,6 +69,8 @@ def test_reply_image_refusal_text():
         fail("denied wording names the folder")
     if reply_image_refusal_text("damaged-header png", "/a/b.png") != "/a/b.png: its PNG header is damaged: no size could be read":
         fail("damaged-header wording names the kind")
+    if reply_image_refusal_text("unreachable 3", "/a/b.png") != "the server could not be reached for it (3 tries)":
+        fail("an unreachable server's wording counts the tries")
     if reply_image_refusal_text("a-code-not-known", "/a/b.png") != "/a/b.png was not shown":
         fail("an unknown code still says something")
     for code in REFUSALS:

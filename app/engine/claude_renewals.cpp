@@ -37,9 +37,11 @@ void ClaudeRenewals::signed_in(const std::string& account) {
     Account& a = accounts_[account];
     const bool running = a.running;
     const bool forced = a.forced;
+    const bool looked = a.looked;
     a = Account{};
     a.running = running;
     a.forced = forced;
+    a.looked = looked;
     a.replaced = running;
 }
 
@@ -96,6 +98,7 @@ std::vector<ClaudeRenewals::Run> ClaudeRenewals::due(const std::vector<Use>& use
         a.next_ms = now_ms + (a.deferred >= kDeferredSlow ? kSlowMs : kLookMs);
         a.running = true;
         a.forced = a.asked || a.owed;
+        a.looked = !in_use && !a.forced && !a.start;
         a.asked = a.owed = a.start_now = a.replaced = false;
         runs.push_back({name, in_use && busy[name], a.forced});
     }
@@ -109,12 +112,13 @@ ClaudeRenewals::Ended ClaudeRenewals::ended(const std::string& account, RenewalO
     const bool caught = a.caught;
     const bool refusal = forced || caught;
     const bool waited = refusal || a.start;
+    out.look_alone = a.looked && !waited;
     // The login the run read is not the stored one any more: its answer is about none.
     const bool replaced = a.replaced && outcome != RenewalOutcome::renewed;
     if (replaced) outcome = RenewalOutcome::not_due;
-    a.running = a.forced = a.caught = a.replaced = false;
-    const bool first = a.told != outcome;
-    a.told = outcome;
+    a.running = a.forced = a.caught = a.replaced = a.looked = false;
+    const bool first = out.look_alone || a.told != outcome;
+    if (!out.look_alone) a.told = outcome;  // said again to those it matters to
     if (outcome != RenewalOutcome::deferred) a.deferred = 0;
     switch (outcome) {
         case RenewalOutcome::not_due:
@@ -142,7 +146,7 @@ ClaudeRenewals::Ended ClaudeRenewals::ended(const std::string& account, RenewalO
         case RenewalOutcome::revoked:
             a.start = a.start_now = false;
             out.tell = first;
-            out.then = Then::sign_in;
+            out.then = out.look_alone ? Then::go_on : Then::sign_in;
             return out;
         case RenewalOutcome::none:
             a.none = true;
@@ -150,7 +154,7 @@ ClaudeRenewals::Ended ClaudeRenewals::ended(const std::string& account, RenewalO
             out.then = waited ? Then::sign_in : Then::go_on;
             return out;
         case RenewalOutcome::deferred:
-            out.tell = ++a.deferred == kDeferredTell;
+            if (!out.look_alone) out.tell = ++a.deferred == kDeferredTell;   // a look's own is the look's line
             break;
         case RenewalOutcome::unusable:
         case RenewalOutcome::other_email:
@@ -168,7 +172,7 @@ ClaudeRenewals::View ClaudeRenewals::view(const std::string& account, std::uint6
     const auto it = accounts_.find(account);
     if (it == accounts_.end()) return {};
     const Account& a = it->second;
-    return {a.running, a.forced, a.asked, a.owed, a.caught, a.start, a.replaced, a.start_now,
+    return {a.running, a.forced, a.asked, a.owed, a.caught, a.start, a.replaced, a.start_now, a.looked,
             now_ms - a.last_answer_ms >= kWindowMs ? 0 : a.answers};
 }
 

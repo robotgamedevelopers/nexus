@@ -21,6 +21,7 @@
 (*   stale        a run's bad answer about a login since replaced believed *)
 (*   no-wait      a start goes while a run is out                          *)
 (*   hold-all     an answer owed holds every session of the account        *)
+(*   look-out     a run a person's look alone wanted asks for a sign-in    *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -31,6 +32,7 @@ VARIABLES
     asked, owed,        \* a refusal wants a run: now, or at the minute's pace
     caught,             \* a refusal came while the run was out
     start, startNow,    \* a start waits; no run was tried for it yet, or a person's look wants one
+    looked,             \* the run that is out was started for a person's look alone
     replaced,           \* a sign-in was stored while the run was out
     answers,            \* the answers to refusals within the window
     due,                \* the minute has passed: a run may start at its pace
@@ -38,16 +40,17 @@ VARIABLES
     refusals,           \* ghost: refusals owed an answer
     starts,             \* ghost: starts owed an answer
     early,              \* ghost: a sign-in was asked of a login no run found lost
-    onEnding            \* ghost: a start went while a run was out
+    onEnding,           \* ghost: a start went while a run was out
+    lookedOut           \* ghost: a sign-in was asked for by a look alone
 
-vars == <<running, forced, asked, owed, caught, start, startNow, replaced, answers, due, then, refusals, starts,
-          early, onEnding>>
-book == <<running, forced, asked, owed, caught, start, startNow, replaced, answers, due>>
+vars == <<running, forced, asked, owed, caught, start, startNow, looked, replaced, answers, due, then, refusals, starts,
+          early, onEnding, lookedOut>>
+book == <<running, forced, asked, owed, caught, start, startNow, looked, replaced, answers, due>>
 
 Init ==
     /\ running = FALSE /\ forced = FALSE /\ asked = FALSE /\ owed = FALSE /\ caught = FALSE /\ start = FALSE
     /\ startNow = FALSE /\ replaced = FALSE /\ answers = 0 /\ due = TRUE /\ then = "none"
-    /\ refusals = FALSE /\ starts = FALSE /\ early = FALSE /\ onEnding = FALSE
+    /\ refusals = FALSE /\ starts = FALSE /\ early = FALSE /\ onEnding = FALSE /\ looked = FALSE /\ lookedOut = FALSE
 
 Waits == running \/ asked \/ startNow \/ (Fault = "hold-all" /\ owed)
 
@@ -64,44 +67,47 @@ Refused ==
             /\ IF running
                THEN caught' = (Fault # "lost-catch") /\ UNCHANGED <<asked, owed>>
                ELSE asked' = TRUE /\ owed' = FALSE /\ caught' = caught
-    /\ UNCHANGED <<running, forced, start, startNow, replaced, answers, due, starts, onEnding>>
+    /\ UNCHANGED <<running, forced, start, startNow, looked, replaced, answers, due, starts, onEnding, lookedOut>>
 
 \* A start finds the stored token ended (ended_token).
 EndedToken ==
     /\ start' = TRUE /\ startNow' = (startNow \/ ~start) /\ starts' = TRUE /\ then' = "none"
-    /\ UNCHANGED <<running, forced, asked, owed, caught, replaced, answers, due, refusals, early, onEnding>>
+    /\ UNCHANGED <<running, forced, asked, owed, caught, looked, replaced, answers, due, refusals, early, onEnding, lookedOut>>
 
 \* A person looks at the account's usage and the stored token has ended (look): one run is wanted, and nothing is owed.
 Look ==
     /\ startNow' = (startNow \/ ~running) /\ then' = "none"
-    /\ UNCHANGED <<running, forced, asked, owed, caught, start, replaced, answers, due, refusals, starts, early, onEnding>>
+    /\ UNCHANGED <<running, forced, asked, owed, caught, start, looked, replaced, answers, due, refusals, starts, early, onEnding,
+                   lookedOut>>
 
 \* Nobody waits on the account any more (nobody_waits): what was owed is owed no longer.
 NobodyWaits ==
     /\ ~running /\ ~asked /\ ~startNow /\ (start \/ owed)
     /\ start' = FALSE /\ owed' = FALSE /\ refusals' = FALSE /\ starts' = FALSE /\ then' = "none"
-    /\ UNCHANGED <<running, forced, asked, caught, startNow, replaced, answers, due, early, onEnding>>
+    /\ UNCHANGED <<running, forced, asked, caught, startNow, looked, replaced, answers, due, early, onEnding, lookedOut>>
 
 \* A start on a token with life left: only while nothing waits.
 Start ==
     /\ ~Waits \/ (Fault = "no-wait" /\ running)
     /\ onEnding' = (onEnding \/ running) /\ then' = "none"
-    /\ UNCHANGED <<book, refusals, starts, early>>
+    /\ UNCHANGED <<book, refusals, starts, early, lookedOut>>
 
-\* The run starts: at once for a refusal or a start not yet tried, else at the minute's pace (due()).
+\* The run starts: at once for a refusal or a start not yet tried, else at the minute's pace (due()). A look's, with no
+\* driver on the account and nothing else owed, is the look's alone.
 Run ==
     /\ ~running /\ (asked \/ startNow \/ due)
     /\ running' = TRUE /\ forced' = (asked \/ owed) /\ due' = FALSE
     /\ asked' = FALSE /\ owed' = FALSE /\ startNow' = FALSE /\ replaced' = FALSE /\ then' = "none"
-    /\ UNCHANGED <<caught, start, answers, refusals, starts, early, onEnding>>
+    /\ looked' \in IF startNow /\ ~asked /\ ~owed /\ ~start THEN BOOLEAN ELSE {FALSE}
+    /\ UNCHANGED <<caught, start, answers, refusals, starts, early, onEnding, lookedOut>>
 
 Minute == ~due /\ due' = TRUE /\ then' = "none"
-          /\ UNCHANGED <<running, forced, asked, owed, caught, start, startNow, replaced, answers, refusals, starts, early,
-                         onEnding>>
+          /\ UNCHANGED <<running, forced, asked, owed, caught, start, startNow, looked, replaced, answers, refusals, starts,
+                         early, onEnding, lookedOut>>
 \* The window passes with no answer in it.
 Window == answers > 0 /\ answers' = 0 /\ then' = "none"
-          /\ UNCHANGED <<running, forced, asked, owed, caught, start, startNow, replaced, due, refusals, starts, early,
-                         onEnding>>
+          /\ UNCHANGED <<running, forced, asked, owed, caught, start, startNow, looked, replaced, due, refusals, starts, early,
+                         onEnding, lookedOut>>
 
 \* The run ends: renewed; not due, the stored token live (live); lost (revoked, interrupted, no sign-in stored: bad);
 \* or without an answer (deferred, unusable, another email, no settings: none).
@@ -113,16 +119,18 @@ End(how) ==
            again == o = "live" /\ caught /\ ~forced       \* a look that found nothing due: a run of its own
            keeps == (o = "live" /\ ~again /\ (caught \/ (forced /\ ~over))) \/ (o = "none" /\ refusal)
            waited == refusal \/ start
-       IN /\ running' = FALSE /\ forced' = FALSE /\ caught' = FALSE /\ replaced' = FALSE
+           quiet == looked /\ ~waited /\ Fault # "look-out"     \* the log's alone
+       IN /\ running' = FALSE /\ forced' = FALSE /\ caught' = FALSE /\ replaced' = FALSE /\ looked' = FALSE
           /\ answers' = IF o = "renewed" /\ refusal /\ answers < MaxAnswers THEN answers + 1 ELSE answers
           /\ asked' = again
           /\ owed' = (keeps /\ Fault # "drop-owed")
           /\ start' = (o = "none" /\ start) /\ startNow' = (o = "none" /\ startNow)
           /\ then' = CASE o = "renewed" -> "release"
-                       [] o = "bad"     -> "sign-in"
+                       [] o = "bad" /\ ~quiet -> "sign-in"
                        [] o = "live" /\ waited /\ ~again /\ ~keeps -> "release"
                        [] OTHER         -> "go-on"
           /\ early' = (early \/ (o = "bad" /\ replaced))
+          /\ lookedOut' = (lookedOut \/ (looked /\ ~waited /\ then' = "sign-in"))
           /\ refusals' = ((again \/ keeps) /\ refusals) /\ starts' = (o = "none" /\ starts)
     /\ UNCHANGED <<due, onEnding>>
 
@@ -130,7 +138,7 @@ End(how) ==
 SignedIn ==
     /\ replaced' = running /\ asked' = FALSE /\ owed' = FALSE /\ caught' = FALSE /\ start' = FALSE /\ startNow' = FALSE
     /\ answers' = 0 /\ due' = TRUE /\ then' = "release" /\ refusals' = FALSE /\ starts' = FALSE
-    /\ UNCHANGED <<running, forced, early, onEnding>>
+    /\ UNCHANGED <<running, forced, looked, early, onEnding, lookedOut>>
 
 Ends == \E how \in {"renewed", "live", "bad", "none"} : End(how)
 Next == Refused \/ EndedToken \/ Look \/ NobodyWaits \/ Start \/ Run \/ Minute \/ Window \/ SignedIn \/ Ends
@@ -141,13 +149,16 @@ Spec == Init /\ [][Next]_vars /\ Turns
 AnswerSpec == Spec /\ SF_vars(End("renewed") \/ End("bad"))
 
 TypeOK ==
-    /\ {running, forced, asked, owed, caught, start, startNow, replaced, due, refusals, starts, early, onEnding}
+    /\ {running, forced, asked, owed, caught, start, startNow, replaced, due, refusals, starts, early, onEnding,
+      looked, lookedOut}
          \subseteq BOOLEAN
     /\ answers \in 0 .. MaxAnswers /\ then \in {"none", "go-on", "release", "sign-in"}
 \* What is owed an answer is in the book, and the account's sessions wait for it.
 OwedIsKept == (refusals => asked \/ owed \/ caught \/ (running /\ forced)) /\ (starts => start)
 NeverAskedEarly == ~early
 NeverOnAnEndingToken == ~onEnding
+\* A person's look at the usage signs nobody out.
+NeverByALook == ~lookedOut
 \* The account's other sessions are never held for good, whatever the runs answer.
 WaitsEnd == Waits ~> ~Waits
 EveryRefusalAnswered == refusals ~> ~refusals

@@ -204,6 +204,20 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 put("compact", nullptr, "compacted");
+                if (rng.below(4) == 0) {
+                    // The log can be neither replaced nor cut: nothing more is saved, and the store is opened again.
+                    mem.set_fail([](const char* what, const std::string& path) {
+                        return std::string(what) == "truncate" || (std::string(what) == "write" && path == kDir + "/log.new");
+                    });
+                    if (store->compact().is_ok()) stop("a snapshot whose log stayed was no failure");
+                    mem.set_fail({});
+                    if (store->transact([](Transaction& tx) { return tx.put("made", "none", Bytes(1, 1)); }).is_ok())
+                        stop("a save behind what the snapshot has");
+                    store.reset();
+                    const Disk d = look(mem);
+                    put("emptyfails", &d, "down");
+                    continue;
+                }
                 if (!store->compact().is_ok()) stop("a snapshot");
                 const Disk d = look(mem);
                 put("compacted", &d, "open");

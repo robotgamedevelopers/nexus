@@ -6,6 +6,22 @@
 
 namespace nexus::app::store {
 
+Status AppendFile::check_disk_blocks(const std::string& path, std::uint64_t available_blocks,
+                                     std::uint64_t block_bytes, std::uint64_t data_bytes,
+                                     std::uint64_t scratch_bytes) {
+    if (block_bytes == 0) return Status::ok();
+    const auto blocks_for = [block_bytes](std::uint64_t bytes) {
+        return bytes / block_bytes + (bytes % block_bytes != 0);
+    };
+    const auto data_blocks = blocks_for(data_bytes);
+    // Data and scratch are allocated separately. Leave one block for file metadata.
+    if (available_blocks > data_blocks && available_blocks - data_blocks > blocks_for(scratch_bytes)) {
+        return Status::ok();
+    }
+    return Status::refused("Not enough free disk space for the store at " + path +
+                           ". Nothing was written for this operation. Free space and retry.");
+}
+
 namespace {
 
 class WholeReadFile final : public ReadFile {

@@ -167,6 +167,28 @@ void test_session_menu(const char* repo_root) {
     shell.client_lock() = window::ClientLock(600.0, false);
     for (int i = 0; i < 4; ++i) desktop.render_once();
     require(!open() && !shell.is_prompt_suppressed(), "unlocked, no menu is left behind");
+
+    // The same, with no frame between the unlock and the first letter: it is the prompt's.
+    key(kUp, kCommand);
+    require(open(), "open again");
+    shell.client_lock() = window::ClientLock(60.0, true);
+    desktop.render_once();
+    shell.client_lock() = window::ClientLock(600.0, false);
+    const auto had = shell.draft_for_session(shown()).text;
+    key('z');
+    type("z");
+    require(!open() && shell.draft_for_session(shown()).text == had + "z", "a letter typed before any frame reaches the prompt");
+
+    // A window locked since its first frame: its first input after the unlock meets the painter's menu, and so does the next.
+    shell.client_lock() = window::ClientLock(60.0, true);
+    for (int i = 0; i < 2; ++i) desktop.render_once();
+    shell.set_menus_painted(false);
+    shell.client_lock() = window::ClientLock(600.0, false);
+    const auto from = shown();
+    key(kUp, kCommand);
+    require(open(), "the key opens the menu");
+    key(kEnter);
+    require(!open() && shown() != from, "and Enter picks in that same menu, no frame between them");
 }
 
 }  // namespace

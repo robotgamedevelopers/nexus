@@ -1,6 +1,7 @@
 #include "app/engine/sign_in_runner.h"
 
 #include "app/signin/vendor_login.h"
+#include "app/wall/wall.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -39,8 +40,28 @@ std::optional<VendorLogin> vendor_login(drivers::Harness harness, LoginJob::How 
     VendorLogin out;
     out.env = drivers::build_process_env(harness, stage, user, false, std::nullopt, {});
     // The stand-ins for a browser first; then what lies beside the vendor's program, as in v1 (signin_runner.cpp:427: a
-    // program that is a script finds its interpreter there), and the system's own.
-    out.env["PATH"] = stage + "/bin:" + std::filesystem::path(binary).parent_path().string() + ":/usr/bin:/bin:/usr/sbin:/sbin";
+    // program that is a script finds its interpreter there), the server's own places that its wall lets it read, and the
+    // system's.
+    std::string path = stage + "/bin:" + std::filesystem::path(binary).parent_path().string();
+    const auto servers = [&user](std::string_view name) -> std::optional<std::string> {
+        const auto it = user.find(std::string(name));
+        return it == user.end() ? std::nullopt : std::optional<std::string>(it->second);
+    };
+#if defined(__APPLE__)
+    const auto& reach = wall::darwin_system_roots();
+#else
+    const auto& reach = wall::linux_system_roots();
+#endif
+    for (const std::string& part : {drivers::driver_base_env(drivers::Harness::Claude, servers, false, reach)["PATH"],
+                                    std::string("/usr/bin:/bin:/usr/sbin:/sbin")}) {
+        for (std::size_t at = 0; at < part.size();) {
+            const std::size_t end = std::min(part.find(':', at), part.size());
+            const std::string dir = part.substr(at, end - at);
+            if ((path + ":").find(":" + dir + ":") == std::string::npos) path += ":" + dir;
+            at = end + 1;
+        }
+    }
+    out.env["PATH"] = path;
     out.env["TERM"] = "xterm-256color";
     const bool confirm = step == LoginJob::Step::Confirm;
     switch (harness) {
@@ -312,7 +333,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     spec.started_at_ms = env_.now_ms ? env_.now_ms() : 0;
     spec.on_cancel = [inbox = run.inbox] { inbox->stop(); };
     spec.on_reply = [](std::string) {};
-    spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>& cancel) {
+    spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>& cancel) mutable {
 #if !defined(_WIN32)
         // The harness's own directory, when no driver of its has started here yet.
         (void)::mkdir(root.c_str(), 0700);
@@ -327,6 +348,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         } catch (...) {     // out of memory, most likely: an end all the same, or the account would wait for it for ever
             end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "it could not be run"};
         }
+        takers.clear();     // nothing is left to keep: a stop no longer waits for this run
         const std::lock_guard<std::mutex> lock(heard->mu);
         heard->end = std::move(end);
         return std::string();

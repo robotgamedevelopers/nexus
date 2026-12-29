@@ -228,7 +228,7 @@ public:
                                              });
                     if (!fs.is_ok()) return fs;
                 }
-                if (timeout_ms == 0 && ++chunks == kReadChunksPerTick) {
+                if (++chunks == kReadChunksPerTick) {
                     read_slice_full_ = true;
                     break;
                 }

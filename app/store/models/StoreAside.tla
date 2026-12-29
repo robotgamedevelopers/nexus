@@ -31,9 +31,14 @@
 (* Bug = "noaside"    the damaged part is not copied.                      *)
 (* Bug = "empties"    with nothing before the damage it opens empty.       *)
 (* Bug = "refuse"     a log shorter than its floor is refused.             *)
+(* Bug = "goeson"     a snapshot whose log cannot be emptied leaves the    *)
+(*                    store open.                                          *)
 (*                                                                         *)
 (* Not in it: a damaged snapshot and a newer build's format, which are     *)
-(* refused before anything is looked at (store_aside_test.cpp). A copy or  *)
+(* refused before anything is looked at. Nor a floor that is gone          *)
+(* altogether, which with no header readable is told of, and beside a log  *)
+(* that reads whole cannot be told from a store that has just begun; nor a *)
+(* log put back by hand. store_aside_test.cpp has all of these. A copy or  *)
 (* a note takes its name only when it is whole, so there is no half one.   *)
 (* StoreAsideTrace.tla checks the real store's steps against this.         *)
 (***************************************************************************)
@@ -99,6 +104,13 @@ Compact ==
 Compacted ==
     /\ pc = "compacted" /\ pc' = "open" /\ log' = <<>>
     /\ UNCHANGED <<snap, tail, floor, acked, notes, nnotes, held, told, aside, gone, next, crashes, hurts>>
+\* The disk can neither make an empty log nor cut the old one, after a snapshot or in the open that takes one: nothing more is
+\* saved, and the store is down until it is opened again. (At an open that finds such a log and cannot empty it the store stays
+\* down as it was.)
+EmptyFails ==
+    /\ pc \in {"compacted", "snapped"} /\ crashes < MaxCrash /\ crashes' = crashes + 1
+    /\ IF Bug = "goeson" THEN pc' = "open" /\ UNCHANGED <<held, next>> ELSE pc' = "down" /\ held' = {} /\ next' = 0
+    /\ UNCHANGED <<log, snap, tail, floor, acked, notes, nnotes, told, aside, gone, hurts>>
 \* The line is in a conversation, and stored; then the note is put away. A crash between says it twice.
 Tell ==
     /\ pc = "open" /\ tail = 0 /\ Bug # "toldfirst" /\ held # {} /\ ~(held \subseteq told)
@@ -141,6 +153,8 @@ Damaged == Later \/ Apart \/ (Bug # "nofloor" /\ (floor = -1 \/ Named > Kept))
 \* Of the batches past the break the whole ones count, and the broken one itself, whose header is read: a torn one further on
 \* was never acknowledged, or the floor names it.
 Highest == Max({Named, Cur} \cup {log[i].seq : i \in {j \in 1..Len(log) : log[j].ok \/ j = P + 1}})
+\* Even a whole covered prefix can be missing a later batch. A cut during
+\* repair may therefore leave two notices for the same unreadable floor.
 Unsure == floor = -1
 \* What a note names. One that says that changes saved last may be missing names all past what is left.
 Lost == {n \in acked : n > Cur /\ (Unsure \/ n <= Highest)}
@@ -154,14 +168,15 @@ Find ==
     /\ pc = "down"
     /\ (Bug = "refuse" => Named <= Max(Seqs(log)))
     /\ IF ~Damaged
-       THEN \* A torn end that was never acknowledged is cut in place.
-            /\ pc' = "open" /\ log' = SubSeq(log, 1, P) /\ held' = notes /\ Recovered /\ UNCHANGED <<next, aside>>
+       THEN \* A torn end that was never acknowledged is cut in place. A log that the snapshot has all of is emptied.
+            /\ pc' = "open" /\ log' = (IF Kept <= snap.seq THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes /\ Recovered /\ UNCHANGED <<next, aside>>
        ELSE IF Cur = 0 /\ Bug # "empties"
        THEN pc' = "refused" /\ UNCHANGED <<log, floor, acked, held, next, aside>>
        ELSE IF Highest <= Cur /\ ~Unsure
        THEN \* All of it is in the snapshot: copied, and nobody is told.
-            /\ pc' = "open" /\ log' = (IF Apart THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes
-            /\ aside' = aside \cup CutOff /\ Recovered /\ UNCHANGED next
+            /\ pc' = "open" /\ log' = (IF Apart \/ Kept <= snap.seq THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes
+            /\ aside' = aside \cup CutOff /\ acked' = acked \cup Has /\ UNCHANGED next
+            /\ floor' = IF floor = -1 THEN snap.seq ELSE IF Kept > snap.seq /\ Kept > Named THEN Kept ELSE floor
        ELSE /\ pc' = IF Bug = "notelast" THEN "noted" ELSE "found"
             /\ next' = IF Bug = "sameseq" THEN Cur ELSE Highest + (IF Unsure THEN UnsureGap ELSE 1)
             /\ UNCHANGED <<log, floor, acked, held, aside>>
@@ -192,7 +207,7 @@ Empty ==
     /\ UNCHANGED <<snap, tail, acked, told, aside, gone, next, crashes, hurts>>
 
 Open == Find \/ Note \/ Past \/ Empty
-Next == Write \/ Ack \/ Compact \/ Compacted \/ Tell \/ PutAway \/ PowerCut \/ Hurt \/ Open
+Next == Write \/ Ack \/ Compact \/ Compacted \/ EmptyFails \/ Tell \/ PutAway \/ PowerCut \/ Hurt \/ Open
 Spec == Init /\ [][Next]_vars /\ WF_vars(Open) /\ WF_vars(Compacted) /\ WF_vars(Ack) /\ WF_vars(Tell) /\ WF_vars(PutAway)
 
 (* ---- What holds ---- *)
@@ -208,11 +223,8 @@ NoNumberTwice == pc = "open" => /\ \A n \in Missing : n < snap.seq
                                 /\ \A n \in acked : n <= Cur
 KeptWhole == pc = "open" => \A n \in Missing : n \in aside \/ n \in gone
 NotEmptied == pc = "open" /\ acked # {} => Has # {}
-\* The open store is what the snapshot has and what follows it, without a gap. The log may begin before the snapshot: the
-\* power went before it was emptied.
-NoGap == pc = "open" /\ tail = 0 /\ log # <<>> =>
-    /\ log[1].seq <= snap.seq + 1
-    /\ \A i \in 1..Len(log) : log[i].ok /\ log[i].seq = log[1].seq + i - 1
+\* The open store is what the snapshot has and what follows it, without a gap, and nothing of what the snapshot has.
+NoGap == pc = "open" /\ tail = 0 => \A i \in 1..Len(log) : log[i].ok /\ log[i].seq = snap.seq + i
 RefusedIsWhole == pc = "refused" => snap.seq = 0 /\ Has = {}
 Settles == <>[](pc \in {"open", "refused"})
 AllTold == <>[](pc = "refused" \/ \A n \in Missing : n \in told)

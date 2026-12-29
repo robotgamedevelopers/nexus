@@ -8,7 +8,7 @@ namespace nexus::app::signin {
 namespace {
 
 constexpr std::uint8_t kStateFormat = 1;
-constexpr std::uint8_t kActionFormat = 1;
+constexpr std::uint8_t kActionFormat = 2;
 
 void wipe_bytes(std::vector<std::uint8_t>& b) {
     b.resize(b.capacity());
@@ -128,6 +128,9 @@ std::string describe(const PrivateAction& action) {
         case PrivateActionKind::SignInCallback: kind = "a sign-in's callback"; break;
         case PrivateActionKind::SignInCancel: kind = "a sign-in's cancel"; break;
         case PrivateActionKind::SignInCode: kind = "a sign-in's code"; break;
+        case PrivateActionKind::VaultNames: kind = "a vault's names"; break;
+        case PrivateActionKind::VaultShow: kind = "a vault's entry shown"; break;
+        case PrivateActionKind::VaultSet: kind = "a vault's entry set"; break;
     }
     return std::string(kind) + " (" + std::to_string(action.num) + ") for request " + std::to_string(action.request);
 }
@@ -201,7 +204,7 @@ bool decode_state(const std::uint8_t* data, std::size_t size, PrivateState& out)
 }
 
 PrivateBytes encode_action(const PrivateAction& a) {
-    PrivateBytes out(1 + 8 + 1 + 8 + 8 + 4 + a.account.size() + 4 + a.ai.size() + 2 + 4 + a.secret.size());
+    PrivateBytes out(1 + 8 + 1 + 8 + 8 + 4 + a.account.size() + 4 + a.ai.size() + 4 + a.name.size() + 2 + 4 + a.secret.size());
     out.u8(kActionFormat);
     out.u64(a.num);
     out.u8(static_cast<std::uint8_t>(a.kind));
@@ -209,6 +212,7 @@ PrivateBytes encode_action(const PrivateAction& a) {
     out.u64(a.session);
     out.text(a.account);
     out.text(a.ai);
+    out.text(a.name);
     out.u8(a.pastes_code ? 1 : 0);
     out.u8(a.off_machine ? 1 : 0);
     out.text(a.secret.bytes());
@@ -231,6 +235,7 @@ bool decode_action(const std::uint8_t* data, std::size_t size, PrivateAction& ou
     a.session = in.u64();
     a.account = std::string(in.text(kPrivateNameBytes));
     a.ai = std::string(in.text(kPrivateNameBytes));
+    a.name = std::string(in.text(kPrivateNameBytes));
     a.pastes_code = in.flag();
     a.off_machine = in.flag();
     a.secret = SecretValue(in.text(kVaultValueBytes));

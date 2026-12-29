@@ -18,6 +18,12 @@ set_tests_properties(app_store_unit PROPERTIES LABELS unit TIMEOUT 60)
 add_test(NAME app_store_functional COMMAND app_store_test --functional WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_store_functional PROPERTIES LABELS functional TIMEOUT 60)
 
+# Manual benchmark with synthetic store data.
+add_executable(app_store_compaction_bench EXCLUDE_FROM_ALL compaction_bench.cpp)
+target_compile_definitions(app_store_compaction_bench PRIVATE ${test_defs})
+target_link_libraries(app_store_compaction_bench PRIVATE nexus_app_store Threads::Threads)
+target_compile_options(app_store_compaction_bench PRIVATE ${app_store_warnings})
+
 add_executable(app_store_walk store_walk.cpp)
 target_compile_definitions(app_store_walk PRIVATE ${test_defs})
 target_link_libraries(app_store_walk PRIVATE nexus_app_store)

@@ -73,6 +73,7 @@ int main(int argc, char** argv) {
         const std::string method = v.get_str("method").value_or("");
         if (method == "initialized" && faulty != "unasked") told = true;
         if (!v.get("id")) return std::vector<std::string>{};
+        if (method == "model/list") return std::vector<std::string>{};  // the start waits for no answer to it (model_catalog.cpp)
         if (method == "initialize") told = false, ask.clear();  // a new host: what the last one was asked is gone
         two_asked = two_asked || !ask.empty();
         ask = method == "session/resume" ? "session/start" : method;

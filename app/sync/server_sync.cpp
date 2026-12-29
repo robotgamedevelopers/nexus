@@ -13,6 +13,10 @@ namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
 
+Status stopped_store(const std::string& reason = {}) {
+    return Status::make(Code::Failed, reason.empty() ? "sync stopped because the store failed" : reason);
+}
+
 bool is_internal_sync_kind(std::string_view kind) noexcept {
     return kind == kSyncDedupKind || kind == kKindPromptOutbox;
 }
@@ -195,6 +199,14 @@ Status ServerSync::handle_upload_chunk(store::ByteSpan body) {
     UploadArriving& up = it->second;
     if (data.size() > up.total - up.bytes.size()) return refuse("malformed-upload");
     up.bytes.insert(up.bytes.end(), data.begin(), data.end());
+    std::size_t arriving = 0;
+    for (const auto& [other, file] : uploads_arriving_) arriving += file.bytes.size() + 1024u;
+    if (opts_.max_arriving_bytes != 0 && arriving > opts_.max_arriving_bytes) {
+        uploads_arriving_.clear();
+        const std::string why = "the window began more files than it sends";
+        transport_.drop_link(why);
+        return Status::make(Code::Closed, why);
+    }
     if (up.bytes.size() < up.total) {
         return send_upload_answer_unlocked(id, wire::kUploadMore, up.bytes.size(), std::string());
     }
@@ -271,6 +283,15 @@ Status ServerSync::check_and_bind_connection_unlocked(const std::string& client_
             emit_sync_error(Code::Refused, "client_id already bound to another live connection");
             return Status::make(Code::Refused, "client_id already bound to another live connection");
         }
+    } else if (opts_.claim) {
+        if (!opts_.claim(client_id)) {
+            emit_sync_error(Code::Refused, "client_id belongs to another window");
+            return Status::make(Code::Refused, "client_id belongs to another window");
+        }
+        // Another ServerSync may have run this window's commands since this one read their record.
+        clients_.erase(client_id);
+        if (stream_client_ == client_id) stream_client_.clear();
+        load_durable_dedup_unlocked();
     }
     conn_to_client_[conn_id] = client_id;
     live_client_to_conn_[client_id] = conn_id;
@@ -341,8 +362,8 @@ void ServerSync::load_durable_dedup_unlocked() {
             } else {
                 corrupt_dedup_unparseable_ = true;
             }
-            std::fprintf(stderr, "ServerSync: corrupt durable dedup record for key '%s'; failing closed\n",
-                         rec.key.c_str());
+            // Its key is a window's id, which no log is told.
+            std::fprintf(stderr, "ServerSync: a corrupt durable dedup record; failing closed\n");
         }
     }
 }
@@ -976,6 +997,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     const bool has_watermark = client_epoch != 0;
     const bool already_known = !enter_epoch_unlocked(
         client, client_id, client_epoch, has_watermark ? std::optional<std::uint64_t>(last_cmd_seq) : std::nullopt);
+    if (store_.failed()) return stopped_store();
 
     std::uint64_t head = store_.seq();
     std::uint64_t floor = store_.history_floor_seq();
@@ -1049,6 +1071,7 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
 // channel goes ahead of it. So no reply is ever lost to a full queue. Past max_outbox_bytes the
 // window is not reading, and the link is dropped (drop_link_unlocked).
 Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
+    if (store_.failed()) return stopped_store();
     bytes_sent_ += frame.size();
     auto& q = outbox_[ch];
     if (q.empty()) {
@@ -1063,14 +1086,17 @@ Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame
     return Status::ok();
 }
 
-void ServerSync::flush_outbox_unlocked() {
+Status ServerSync::flush_outbox_unlocked() {
+    if (store_.failed()) return stopped_store();
     for (auto& [ch, q] : outbox_) {
         while (!q.empty()) {
+            if (store_.failed()) return stopped_store();
             if (!transport_.send(ch, q.front().data(), q.front().size()).is_ok()) break;
             outbox_bytes_ -= std::min(outbox_bytes_, q.front().size());
             q.pop_front();
         }
     }
+    return Status::ok();
 }
 
 // The window has stopped reading: drop the link with the reason, and forget what was held for
@@ -1117,6 +1143,7 @@ std::uint64_t ServerSync::unreported_ack_drops() const {
 }
 
 Status ServerSync::drop_link_why_unlocked(const char* cause, const std::string& detail) {
+    if (store_.failed()) return stopped_store();
     const std::string why = std::string("sync link dropped (") + cause + "): " + detail;
     clear_link_buffers_unlocked();
     // The connection is gone with the link: the next one may bind whichever client_id it carries.
@@ -1152,6 +1179,7 @@ Status ServerSync::handle_watermark(store::ByteSpan body) {
         return Status::ok();
     }
     apply_watermark_unlocked(it->second, watermark);
+    if (store_.failed()) return stopped_store();
     return Status::ok();
 }
 
@@ -1274,7 +1302,9 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             res = CommandResult{};
             res.cmd_seq = cmd.cmd_seq;
             if (cmd_handler_) {
-                store::Status hst = cmd_handler_(cmd, tx, res);
+                SyncCommand named = cmd;
+                if (opts_.public_name) named.public_name = opts_.public_name(cmd.client_id, client.client_epoch);
+                store::Status hst = cmd_handler_(named, tx, res);
                 res.cmd_seq = cmd.cmd_seq;
                 if (!hst.is_ok()) return hst;
             } else {
@@ -1286,16 +1316,17 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             staged_success = res.accepted;
             return write_dedup_unlocked(tx, next_cs, dropped);
         });
+        if (store_.failed()) {
+            // Fail stop (row 3.8, ENG-4, SYNC-1): the store failed with this commit, and when its outcome is
+            // uncertain the command may be durable. No ack: the engine exits, and after the restart the window's
+            // resend gets the durable answer from the dedup record, or runs the command if it never landed.
+            return stopped_store(tx_st.message());
+        }
         if (tx_st.is_ok()) {
             client = std::move(next_cs);
             commit_dedup_unlocked(client, dropped);
             ++executed_cmds_;
             observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
-        } else if (store_.failed()) {
-            // Fail stop (row 3.8, ENG-4, SYNC-1): the store failed with this commit, and when its outcome is
-            // uncertain the command may be durable. No ack: the engine exits, and after the restart the window's
-            // resend gets the durable answer from the dedup record, or runs the command if it never landed.
-            return Status::make(Code::Failed, tx_st.message());
         } else {
             // The handler's writes are rolled back, but the seq is consumed with a definite Failed
             // outcome. The window drops a command once it has an ack, so keeping the seq open
@@ -1324,6 +1355,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
                                    : store_.transact([&](store::Transaction& tx) -> store::Status {
                 return write_dedup_unlocked(tx, next_cs, dropped);
             });
+            if (store_.failed()) return stopped_store(rec_st.message());
             client = std::move(next_cs);
             // If even the record cannot be written, the seq is consumed in memory only. After a
             // restart the durable record lags by this seq, and the window's hello watermark
@@ -1379,6 +1411,9 @@ Status ServerSync::handle_blob_request(store::ByteSpan body, const SyncVersion& 
     if (blobs_awaited_.count(blob_id) != 0) return Status::ok();
     const bool reads_refusal =
         asker.wire_major > kWireMajor || (asker.wire_major == kWireMajor && asker.wire_minor >= kWireMinorBlobRefused);
+    // Longer than any path with its session. An AI's reply can name one, and the person's window then asks for it: it is
+    // answered as any image that cannot be shown, never an error of the link. Nothing of it is kept.
+    if (blob_id.size() > kMaxBlobIdBytes) return send_blob_refusal_unlocked(blob_id, "path-too-long", reads_refusal);
     BlobResolution resolution;
     if (blob_resolver_) resolution = blob_resolver_(blob_id);
     if (resolution.later) {
@@ -1529,7 +1564,7 @@ Status ServerSync::tick() {
     const auto current_link = current_link_unlocked();
     if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
     buffered_conn_id_ = current_link;
-    flush_outbox_unlocked();
+    if (const auto flushed = flush_outbox_unlocked(); !flushed.is_ok()) return flushed;
     more_ = false;
     snapshot_this_tick_ = false;
     if (opts_.now_ms) tick_began_ = opts_.now_ms();
@@ -1554,8 +1589,7 @@ Status ServerSync::tick() {
             if (!ds.is_ok()) return ds;
         }
     }
-    flush_outbox_unlocked();
-    return Status::ok();
+    return flush_outbox_unlocked();
 }
 
 Status ServerSync::save_handover(store::Bytes& out) const {

@@ -453,7 +453,7 @@ void ReplyImageCache::deliver_unreachable(const std::string& key, std::string re
     ++it->second.tries;
     if (it->second.tries >= kMaxTries) {
         it->second.state = ReplyImageState::Refused;
-        it->second.refusal_reason = reason.empty() ? std::string("unreachable") : std::move(reason);
+        it->second.refusal_reason = reason.empty() ? "unreachable " + std::to_string(kMaxTries) : std::move(reason);
     } else {
         it->second.state = ReplyImageState::Wanted;
         order_.push_back(key);
@@ -1840,7 +1840,9 @@ ClipboardBundle SessionTranscript::copy_viewport_selection() const {
     return bundle;
 }
 
-void SessionTranscript::adopt_synced_content(SessionTranscript&& next) {
+void SessionTranscript::adopt_synced_content(SessionTranscript&& next, std::size_t base, std::size_t older) {
+    const std::size_t next_size = base + next.entries_.size();
+    const auto next_entry = [&](std::size_t i) -> const TranscriptEntry& { return next.entries_[i - base]; };
     // Replayed snapshots share their closed prefix with the current transcript.
     // Existing line ranges remain usable as long as each indexed entry still matches.
     const auto same_entry = [](const TranscriptEntry& a, const TranscriptEntry& b) {
@@ -1849,8 +1851,10 @@ void SessionTranscript::adopt_synced_content(SessionTranscript&& next) {
                a.peer == b.peer && a.compaction == b.compaction && a.text == b.text;
     };
     if (viewport_columns_ != 0 &&
-        (indexed_entries_ > next.entries_.size() ||
-         !std::equal(entries_.begin(), entries_.begin() + indexed_entries_, next.entries_.begin(), same_entry))) {
+        (indexed_entries_ > next_size ||
+         (indexed_entries_ > base && !std::equal(entries_.begin() + static_cast<std::ptrdiff_t>(base),
+                                                 entries_.begin() + static_cast<std::ptrdiff_t>(indexed_entries_),
+                                                 next.entries_.begin(), same_entry)))) {
         clear_viewport_selection();
         viewport_columns_ = 0;
         viewport_lines_.clear();
@@ -1860,8 +1864,8 @@ void SessionTranscript::adopt_synced_content(SessionTranscript&& next) {
     if (next.streaming_text_.compare(0, streaming_text_.size(), streaming_text_) != 0) {
         // A snapshot may seal the old streaming row. Keep its endpoint if
         // the new committed entry still contains the selected bytes.
-        const std::string_view replacement = entries_.size() < next.entries_.size()
-                                                ? next.entries_[entries_.size()].text
+        const std::string_view replacement = entries_.size() < next_size
+                                                ? next_entry(entries_.size()).text
                                                 : next.streaming_text_;
         if (viewport_selection_ &&
             std::max(viewport_selection_->first, viewport_selection_->second).first == entries_.size() &&
@@ -1872,17 +1876,16 @@ void SessionTranscript::adopt_synced_content(SessionTranscript&& next) {
     }
     // Sealing the already visible stream does not introduce unread content.
     // A replacement that grows the stream or adds another row does.
-    const std::size_t added = next.entries_.size() > entries_.size()
-                                  ? next.entries_.size() - entries_.size()
-                                  : 0;
-    if (!following_latest_) {
+    const std::size_t had = entries_.size() + older;
+    const std::size_t added = next_size > had ? next_size - had : 0;
+    const bool came_back = std::exchange(left_out_, false);     // the conversation, not something new in it
+    if (!following_latest_ && !came_back) {
         const bool stream_sealed = added > 0 && !streaming_text_.empty() &&
-                                   next.entries_[entries_.size()].entry_id == streaming_entry_id_ &&
-                                   next.entries_[entries_.size()].kind == TranscriptEntryKind::Ai &&
-                                   next.entries_[entries_.size()].text == streaming_text_;
+                                   (older != 0 || next_entry(had).entry_id == streaming_entry_id_) &&
+                                   next_entry(had).kind == TranscriptEntryKind::Ai && next_entry(had).text == streaming_text_;
         if (added > (stream_sealed ? 1u : 0u) ||
             (!next.streaming_text_.empty() &&
-             (next.streaming_entry_id_ != streaming_entry_id_ || next.streaming_text_ != streaming_text_))) {
+             ((older == 0 && next.streaming_entry_id_ != streaming_entry_id_) || next.streaming_text_ != streaming_text_))) {
             note_new_content();
         }
     }
@@ -1891,7 +1894,12 @@ void SessionTranscript::adopt_synced_content(SessionTranscript&& next) {
     streaming_entry_id_ = next.streaming_entry_id_;
     next_chunk_continues_ = next.next_chunk_continues_;
     streaming_text_ = std::move(next.streaming_text_);
-    entries_ = std::move(next.entries_);
+    if (base == 0) {
+        entries_ = std::move(next.entries_);
+        return;
+    }
+    entries_.resize(base);
+    entries_.insert(entries_.end(), std::make_move_iterator(next.entries_.begin()), std::make_move_iterator(next.entries_.end()));
 }
 
 std::vector<TranscriptEntry> SessionTranscript::rendered_entries() const {
@@ -2051,17 +2059,18 @@ float SessionTranscript::anchor_scroll_for_hide_toggle(const TranscriptModeLayou
     return std::clamp(y, 0.0f, next_max);
 }
 
-TranscriptHandoverState SessionTranscript::export_handover() const {
+TranscriptHandoverState SessionTranscript::export_handover(bool with_entries) const {
     TranscriptHandoverState st;
+    st.scroll_y = scroll_y_;
+    st.following_latest = following_latest_;
+    st.unread_tail = unread_tail_;
+    if (!with_entries) return st;
     st.next_id = next_id_;
     st.open_turn_id = open_turn_id_;
     st.streaming_entry_id = streaming_entry_id_;
     st.next_chunk_continues = next_chunk_continues_;
     st.streaming_text = streaming_text_;
-    st.scroll_y = scroll_y_;
     st.entries = entries_;
-    st.following_latest = following_latest_;
-    st.unread_tail = unread_tail_;
     return st;
 }
 
@@ -2084,6 +2093,7 @@ void SessionTranscript::restore_handover(const TranscriptHandoverState& st) {
     following_latest_ = st.following_latest;
     unread_tail_ = st.unread_tail && !following_latest_;
     entries_ = st.entries;
+    left_out_ = entries_.empty();
 }
 
 std::vector<TranscriptBlock> SessionTranscript::rendered_blocks() const {

@@ -22,13 +22,13 @@ Step(r) ==
 TraceInit == Init /\ cursor = 1
 TraceNext ==
     IF cursor < Len(Trace)
-    THEN cursor' = cursor + 1 /\ Step(Trace[cursor'])
+    THEN cursor' = cursor + 1 /\ Step(Trace[cursor']) /\ looked' = Trace[cursor'].looked
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches ==
     LET r == Trace[cursor] IN
     /\ running = r.running /\ forced = r.forced /\ asked = r.asked /\ owed = r.owed /\ caught = r.caught /\ start = r.start
-    /\ startNow = r.startNow
+    /\ startNow = r.startNow /\ looked = r.looked
     /\ replaced = r.replaced /\ answers = r.answers /\ then = r.then /\ Waits = r.waits
 =============================================================================

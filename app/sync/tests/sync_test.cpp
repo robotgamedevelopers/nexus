@@ -1554,6 +1554,8 @@ void test_session_meter_replication() {
             const auto goal = tx.put(sync_ns::kKindSessionGoal, "77",
                                      sync_ns::encode_session_goal_record({77, "ship it"}));
             if (!goal.is_ok()) return goal;
+            const auto compacting = tx.put(sync_ns::kKindSessionCompacting, "77", sync_ns::encode_session_compacting_record(77));
+            if (!compacting.is_ok()) return compacting;
             return tx.put(sync_ns::kKindSessionCredits, "77",
                           sync_ns::encode_session_credits_record({77, true, 1800000000u, "main"}));
         }).is_ok());
@@ -1574,6 +1576,7 @@ void test_session_meter_replication() {
         CHECK(!sync_ns::decode_session_goal_record(sync_ns::encode_session_goal_record({77, ""}), goal));
         CHECK(!sync_ns::decode_session_goal_record(sync_ns::encode_session_goal_record({0, "ship it"}), goal));
     }
+    CHECK(!store->get(sync_ns::kKindSessionCompacting, "77").has_value());
     CHECK(!engine.meter_for(77).has_value());
     CHECK(!store->get(sync_ns::kKindSessionMeter, "77").has_value());
     pump(srv, win);
@@ -2844,6 +2847,78 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
     srv->stop();
 }
 
+void test_failed_refusal_dedup_sends_no_ack() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "failed-refusal", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync server(*store, channels.server_side());
+    server.set_command_handler([&](const auto&, store_ns::Transaction& tx, auto&) {
+        CHECK(tx.put("cmds", "would-be-written", bytes_of("effect")).is_ok());
+        // The handler refuses before committing. Only the fallback write can hit the fault.
+        fs.fail_next_write();
+        return store_ns::Status::refused("fixture refused the command");
+    });
+    CHECK(server.start().is_ok());
+    sync_ns::WindowOptions options;
+    options.client_id = "failed-refusal-window";
+    options.client_epoch = 21;
+    sync_ns::WindowSync window(channels.window_side(), options);
+    pump(server, window);
+
+    const auto seq_before = store->seq();
+    CHECK(window.send_command("op", bytes_of("try"), nullptr).is_ok());
+    const auto result = server.tick();
+    CHECK(store->failed() && !store->outcome_uncertain());
+    CHECK(store->seq() == seq_before && !store->get("cmds", "would-be-written"));
+    CHECK(server.client_last_cmd_seq(options.client_id) == 0);
+    std::uint8_t frame[4096];
+    std::size_t got = 0;
+    CHECK(channels.window_side().receive(sync_ns::kChannelCmd, frame, sizeof(frame), got).is_ok());
+    CHECK(got == 0 && window.pending_command_count() == 1);
+    CHECK(result.code == sync_ns::Code::Failed);
+}
+
+void test_failed_hello_watermark_sends_no_state() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "failed-watermark", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync server(*store, channels.server_side());
+    server.set_command_handler([](const auto&, store_ns::Transaction&, auto&) { return store_ns::Status::ok(); });
+    CHECK(server.start().is_ok());
+    sync_ns::WindowOptions options;
+    options.client_id = "failed-watermark-window";
+    options.client_epoch = 22;
+    sync_ns::WindowSync window(channels.window_side(), options);
+    pump(server, window);
+    CHECK(window.send_command("op", bytes_of("try"), nullptr).is_ok());
+    CHECK(server.tick().is_ok() && window.tick().is_ok());
+    const auto acks = window.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].accepted && acks[0].cmd_seq == 1);
+    CHECK(server.held_ack_bytes(options.client_id) > 0);
+    channels.drop_channel_queues(sync_ns::kChannelCmd);
+    channels.drop_channel_queues(sync_ns::kChannelState);
+
+    store_ns::Writer hello;
+    hello.str(options.client_id);
+    hello.u64(0);  // applied sequence
+    hello.u64(1);  // acknowledgment watermark
+    hello.u8(1);   // fetch a fresh snapshot
+    hello.u64(options.client_epoch);
+    const auto frame = sync_ns::wire::encode_frame(options.version, sync_ns::wire::MsgType::WindowHello, hello.out());
+    const auto seq_before = store->seq();
+    fs.fail_next_write();
+    channels.inject_window_to_server(sync_ns::kChannelState, frame);
+    const auto result = server.tick();
+    CHECK(store->failed() && !store->outcome_uncertain() && store->seq() == seq_before);
+    std::uint8_t response[4096];
+    std::size_t got = 0;
+    CHECK(channels.window_side().receive(sync_ns::kChannelState, response, sizeof(response), got).is_ok());
+    CHECK(got == 0);
+    CHECK(result.code == sync_ns::Code::Failed);
+}
+
 // Finding 4 (PR #1303 review): durable dedup records are bounded. A new epoch of a client_id
 // supersedes its older epochs, so window launches with one client_id keep one record.
 void test_dedup_records_superseded_by_new_epoch() {
@@ -4068,6 +4143,8 @@ int main(int argc, char** argv) {
         test_h1_command_lost_in_outage_runs_once_after_restart();
         test_h1_epochless_session_then_hello_runs_pending_command();
         test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
+        test_failed_refusal_dedup_sends_no_ack();
+        test_failed_hello_watermark_sends_no_state();
         test_dedup_records_superseded_by_new_epoch();
         test_dedup_records_have_no_count();
         test_lost_answers_over_the_ack_bound_are_recovered();

@@ -26,7 +26,7 @@ namespace nexus::app::drivers {
 
 namespace {
 
-bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake; }
+bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake && !p.command; }
 
 // Whether a steer the harness did not take in comes back at the turn's end (HarnessAdapter::take_untaken_steers). Only
 // Claude's does today; to another harness the queue goes as the next turn, so that no prompt of the person's can be
@@ -133,6 +133,19 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
         }
     }
     return stopped.status;
+}
+
+void DriverSessionManager::show_in_turn(Runtime& rt, const std::string& text, bool was_peer) {
+    if (!was_peer) {
+        const auto before = rt.snap.transcript.size();
+        seal_growing_internal(rt, true);
+        if (rt.turn_redactor && rt.turn_redactor->mark_cut()) {
+            rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != before, {}, false});
+        }
+    }
+    if (text.empty()) return;       // all of it is shown already
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
+                                                                 rt.snap.open_turn, scrub_text(text), false});
 }
 
 Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join,

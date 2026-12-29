@@ -48,6 +48,8 @@ inline constexpr std::size_t kMaxStatusMessageBytes = 4096u;
 // Returns true iff `sid` is a canonical positive decimal uint64 string ("1", "42", ...; no leading '0', sign, or whitespace).
 [[nodiscard]] bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) noexcept;
 
+// A command's request id, which goes where every window reads: by the window's public name when the server gives one.
+std::string command_request_id(const SyncCommand& cmd);
 [[nodiscard]] std::string make_prompt_request_id(std::string_view client_id,
                                                  std::uint64_t client_epoch,
                                                  std::uint64_t cmd_seq);
@@ -75,9 +77,14 @@ struct PromptValidationLimits {
 [[nodiscard]] store::Bytes encode_submit_prompt_ack(const SubmitPromptAck& ack);
 [[nodiscard]] bool decode_submit_prompt_ack(store::ByteSpan data, SubmitPromptAck& out);
 
-// A bare /name returns a distinct acknowledgement. An empty name selects the
-// same configured unnamed label as the session menu. Set and clear are silent.
-[[nodiscard]] std::optional<std::string> decode_session_name_answer(store::ByteSpan data);
+// The name the session menu shows, on the server and in a window: its own, else its first prompt's words; empty for
+// neither, which shows as the configured label. /name alone is answered with it, in the conversation; a name set or
+// cleared is silent.
+[[nodiscard]] std::string read_session_name(const store::Store& store, const std::string& session_id);
+// The name a session with none of its own takes from the person's prompt; empty for one that gives none (a command).
+[[nodiscard]] std::string session_name_of_prompt(std::string_view prompt);
+// The text /name would keep; empty for text that is no name.
+[[nodiscard]] std::string session_name_as_kept(std::string_view text);
 [[nodiscard]] std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id);
 
 // Replicated per-session live/error status (separate kind "session_status" so v1 readers of
@@ -159,6 +166,7 @@ struct PromptOutboxRecord {
     std::string prompt;
     // Empty for a prompt; else the command name of an act on the session (session_action.h), `prompt` its text.
     std::string action;
+    bool again = false;     // the server that was handing it over died, and it was put back: that is done once
 };
 
 [[nodiscard]] store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec);
@@ -203,15 +211,23 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
     PromptValidationLimits limits = {},
     ServerSync::CommandHandler fallback = {});
 
-// Startup recovery: scans kKindPromptOutbox. Any row in Dispatching state is erased and reported
-// as visibly uncertain (never auto-replayed); Queued rows are left for drain_prompt_outbox().
+// What became of a prompt that was being handed over: Taken, the driver's stored record holds it, and it is done; Again, it
+// never came that far, and goes in its place as if it had not been tried (v1 stores a prompt in the step that counts it,
+// hub.cpp applyMessage, so none is lost and none goes twice), but once only: one that is caught there a second time may be
+// what ends the server, and is Uncertain; Always, the same however often: a stop is never lost; Uncertain, nobody can say.
+enum class PromptFate { Uncertain, Taken, Again, Always };
+using PromptFateFn = std::function<PromptFate(const PromptOutboxRecord&)>;
+
+// Startup recovery: scans kKindPromptOutbox. A prompt in Dispatching state goes as `fate` says; without one, or Uncertain,
+// it is erased and reported as visibly uncertain (never auto-replayed). `fate` settles what Taken leaves to do. Queued rows are left for drain_prompt_outbox().
 // An act on a session (PromptOutboxRecord::action) in Dispatching state goes back to Queued, in its place, and is done
 // again, before anything sent after it: a stop is never lost, and a setting or a stop set twice is as set once (v1
 // counts an action in the step that does it, so one cut short by a crash is applied again).
 // Returns count of recovered uncertain rows.
 [[nodiscard]] store::Status recover_prompt_outbox(store::Store& store,
                                                   const PromptUncertainFn& on_uncertain,
-                                                  std::size_t* out_uncertain_count = nullptr);
+                                                  std::size_t* out_uncertain_count = nullptr,
+                                                  const PromptFateFn& fate = {});
 
 // Low-level atomic two-phase steps (also useful for deterministic crash-injection tests):
 //   claim_next_queued_prompt: finds oldest Queued row and commits Queued -> Dispatching.

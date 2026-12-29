@@ -242,7 +242,7 @@ private: friend struct WalkFaultAccess;
     void refuse_last_good(const std::string& why, std::int64_t now);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
-    void begin_restart_last_good(const std::string& reason, std::int64_t now);
+    void begin_restart_last_good(const std::string& reason);
     Status validate_options() const;
     void perform_frame_switch(std::int64_t now);
     void perform_frame_rollback(std::int64_t now);
@@ -283,6 +283,7 @@ private: friend struct WalkFaultAccess;
     bool terminal_drain_ = false;
     std::vector<std::uint8_t> rollback_window_handover_;
     std::vector<std::uint8_t> unsaved_server_handover_;
+    std::int64_t waited_ms_ = 0;    // for stopped servers that saved a login (stop_and_revoke): not in monotonic_now_ms
     std::int64_t lg_srv_hb_ms_ = 0, lg_win_hb_ms_ = 0, cand_srv_hb_ms_ = 0, cand_win_hb_ms_ = 0;
     std::int64_t probation_started_ms_ = 0, frame_wait_since_ms_ = 0, last_clock_ms_ = 0, promote_retry_at_ms_ = 0;
     CheckState check_{};

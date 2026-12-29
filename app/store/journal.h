@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -106,11 +107,13 @@ public:
 
     Status open(std::uint16_t reader_major, bool read_only, Recovery& out);
     // Called after Store has validated and replayed all recovered records.
-    bool has_snapshot() const { return has_snapshot_; }
+    bool has_snapshot() const { return snapshot_bytes_ != 0; }
     // After a loss: numbers go on past `seq`, and the caller compacts at it before anything else is written.
     void restart_at(std::uint64_t seq);
     // The notice has reached the person, and that is stored: later opens say it no more.
     Status notice_told();
+    // The snapshot is on the disk under its name, and was read: what the open found is cut off the log, and what is left of it
+    // has its floor.
     Status protect_recovered_log();
     Status commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
                         ByteSpan payload);
@@ -119,7 +122,8 @@ public:
     // CRC-32C is payload_crc to the sink (a first pass measured both), else nothing is published. SNA3 when `wide`
     // (the caller chose 64-bit counts) or past max_payload(); SNA2 otherwise.
     Status compact_streamed(std::uint64_t seq, std::uint16_t min_reader_major, std::uint64_t payload_bytes,
-                            std::uint32_t payload_crc, bool wide, const PieceProducer& produce);
+                            std::uint32_t payload_crc, bool wide, bool automatic,
+                            const PieceProducer& produce);
     std::uint64_t max_payload() const { return max_payload_; }
     void close() { log_.reset(); open_ = false; }
 
@@ -127,6 +131,7 @@ public:
     std::uint64_t last_seq() const { return last_seq_; }
     std::uint64_t durable_seq() const { return durable_seq_; }
     std::uint64_t log_bytes() const { return log_bytes_; }
+    std::uint64_t snapshot_bytes() const { return snapshot_bytes_; }
     bool failed() const { return failed_; }
 
 private:
@@ -134,15 +139,22 @@ private:
     Status fail_unsynced(Status cause);
     Status check_writable() const;
     Status check_log_size() const;
+    Status renew_floor(std::uint64_t seq);
+    Status empty_log();
+    Status cut_log(std::uint64_t bytes);
+    Status reopen_log(std::uint64_t bytes);
+    Status end_saving(Status why);
     Status write_whole(const std::string& name, ByteSpan bytes);
     Status newer_build(const char* file) const;
     Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
     Status keep_aside(const std::vector<std::string>& names, std::uint64_t offset, ByteSpan bytes, const std::string& what);
     Status read_notes(Recovery& out);
-    bool has_snapshot_ = false;
     bool floor_bad_ = false;            // log.floor is there and cannot be read
     std::vector<std::string> notes_;    // the note files behind Recovery::notice
     bool needs_floor_ = false;
+    // What the open found to be cut off the log: all past so many bytes, and with 0 all of it, for the snapshot has every change
+    // in it. Done by protect_recovered_log, and nothing is saved before it is.
+    std::optional<std::uint64_t> cut_to_;
     bool has_floor_ = false;
 
     Fs& fs_;
@@ -158,6 +170,7 @@ private:
     std::uint64_t last_seq_ = 0;
     std::uint64_t durable_seq_ = 0;
     std::uint64_t log_bytes_ = 0;
+    std::uint64_t snapshot_bytes_ = 0;
     std::uint64_t durable_bytes_ = 0;
     std::uint64_t max_payload_ = kMaxPayloadBytes;
     Bytes batch_scratch_;

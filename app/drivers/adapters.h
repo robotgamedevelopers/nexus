@@ -35,12 +35,23 @@ struct CatalogModelEntry {
     std::vector<std::string> efforts;
     std::string default_effort;
     bool is_default = false;
+    std::string resolved;   // the id the harness says this name stands for ("fable" -> "claude-fable-5-2"); may be empty
+    // One model offered with two contexts: its family ("fable") and this row's context ("1m", empty for the standard
+    // one), by which a script tells the rows apart (scripts/views/model_names.star). No family: the name is enough.
+    std::string family;
+    std::string context;
+    std::string value;      // Claude: the SDK value its key stands for when that is no clean name; never shown
+    bool operator==(const CatalogModelEntry& o) const {
+        return id == o.id && efforts == o.efforts && default_effort == o.default_effort && is_default == o.is_default &&
+               resolved == o.resolved && family == o.family && context == o.context && value == o.value;
+    }
 };
 
 struct HarnessCatalog {
     Harness harness = Harness::Mock;
     std::uint64_t refreshed_at_ms = 0;
     std::vector<CatalogModelEntry> models;
+    std::string account = {};    // the account it was offered on; empty: the harness's own login
 };
 
 // Persists and sweeps 24h vendor CLI model catalogs inside Layer A2 `app/store`.
@@ -52,7 +63,12 @@ public:
                               std::uint64_t interval_ms = kCatalogSweepIntervalMs);
 
     static Status save(store::Store& st, const HarnessCatalog& cat);
-    static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out);
+    // The stored form of a catalog (its size is what v1 bounds).
+    static std::string encode(const HarnessCatalog& cat);
+    static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out,
+                       const std::string& account = {});
+    // Every catalog kept; one that does not read is left out, as if it were not there.
+    static std::vector<HarnessCatalog> load_all(const store::Store& st);
 };
 
 // Parses catalog lists from native harness initialization / model/list JSON responses.
@@ -134,10 +150,17 @@ public:
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
-    std::string encode_catalog_query(std::uint64_t req_id) const;
+    // The open turn is being stopped: Claude's next result ends it, whatever was written into it.
+    void note_stop(std::uint64_t turn) { claude_stopping_turn_ = turn; }
+    // Codex and Muse: asks the models they offer, from `cursor` on (empty: the first page); empty for the others, which
+    // name them in another answer.
+    std::string encode_model_list(std::uint64_t req_id, const std::string& cursor) const;
     // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
     // has overtaken is known for old.
     std::string encode_goal_query() const;
+    // Codex: "/goal <objective>" or "/goal clear" as its thread's request, whose answer is read as the query's is. Empty
+    // for anything else.
+    std::string encode_goal_command(std::string_view command) const;
     // Codex's account/read with refreshToken false (v1 backends.py:1736), the step of its boot between initialize and
     // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
     std::string encode_account_read(std::uint64_t req_id) const;
@@ -373,6 +396,7 @@ private:
     bool take_codex_agent_line(std::string_view method, const JsonValue& params, std::uint64_t active_turn,
                                std::vector<proto::DriverMessage>& events_out);
     const std::string& muse_interrupt_turn_id() const;
+    void retask_muse_child(const JsonValue& item);
     void note_muse_result(std::uint64_t active_turn, const JsonValue& item);
     void close_harness_turn(const std::string& id);
     std::size_t steers_unanswered() const { return steer_texts_.size() + (codex_joining_ ? 1u : 0u); }
@@ -521,6 +545,10 @@ private:
     std::string parent_model_;
     std::string parent_effort_;
     std::string session_model_;
+    std::string claude_model_;    // the model of Claude's own last message, whose window its result tells
+    std::map<std::string, std::uint64_t> claude_windows_;  // each model's context size, as the results so far told it
+    // `model` answers now: its context's size, when a result has told it before (v1 driver.ts applyPrimaryModel).
+    std::optional<std::uint64_t> claude_answers_as(const std::optional<std::string>& model);
     std::string session_effort_;
     // The configIds the live ACP session last listed for model and effort (v1 selects with the listed id).
     std::string acp_model_id_;
@@ -596,6 +624,9 @@ private:
     // Muse: the results of sub-agents that ended with no turn open, by item, for the wake's words.
     std::vector<std::pair<std::string, std::string>> muse_results_;
     std::set<std::string> muse_seen_result_ids_;
+    std::map<std::string, std::string> muse_child_items_; // provider subagent ID -> child item ID
+    std::map<std::string, std::string> muse_retask_parents_; // child item ID -> new parent turn
+    std::set<std::string> muse_retask_calls_;
     void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
@@ -614,6 +645,7 @@ private:
     };
     std::vector<ClaudeSteer> claude_steers_;
     bool claude_awaiting_steer_ack_ = false;
+    std::uint64_t claude_stopping_turn_ = 0;
     std::uint64_t claude_boundary_result_ms_ = 0;
     std::vector<ClaudeSteer> claude_untaken_steers_;
     std::set<std::uint64_t> in_flight_steers_;

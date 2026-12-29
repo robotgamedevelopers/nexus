@@ -170,6 +170,38 @@ void TranscriptItems::cut(std::size_t i, std::vector<PieceSpan> spans) {
     }
 }
 
+// A long reply that is cut in the other mode has the same pieces here, with the heights that mode laid out: a view inside
+// it stands in the same text, and nothing of it is guessed that was laid out there. So has a joined reply its height.
+void TranscriptItems::mirror(const ItemSource& source, const TranscriptItems& other) {
+    const auto& theirs = other.items_;
+    for (std::size_t i = items_.size(); i-- > 0;) {
+        const Item& item = items_[i];
+        if (item.piece.count == 1 && (item.count == 1 || item.height > 0)) continue;   // group() has a whole entry's
+        if (source.entries[item.first].kind != EntryKind::Ai || (item.piece.count > 1 && item.piece.index != 0)) continue;
+        const auto at = std::lower_bound(theirs.begin(), theirs.end(), item.first,
+                                         [](const Item& x, std::uint32_t entry) { return x.first < entry; });
+        if (at == theirs.end() || at->first != item.first || at->count != item.count) continue;
+        const std::size_t from = static_cast<std::size_t>(at - theirs.begin()), pieces = at->piece.count;
+        if (item.count > 1 ? pieces != 1 || at->chars != item.chars : pieces < 2) continue;
+        if (from + pieces > theirs.size() || (item.piece.count > 1 && item.piece.count != pieces)) continue;
+        if (item.piece.count == 0) {
+            std::vector<PieceSpan> spans;
+            for (std::size_t p = 0; p < pieces; ++p) {
+                const Item& piece = theirs[from + p];
+                spans.push_back({piece.piece, piece.lines, piece.chars, piece.gap});
+            }
+            cut(i, std::move(spans));
+        }
+        for (std::size_t p = 0; p < pieces; ++p) {
+            const float height = theirs[from + p].height;
+            if (height > 0 && !(items_[i + p].height > 0)) {
+                items_[i + p].height =
+                    std::max(height - other.gap_below(from + p, source.sizes) + gap_below(i + p, source.sizes), 0.0f);
+            }
+        }
+    }
+}
+
 void TranscriptItems::group(const ItemSource& source, const TranscriptItems* other) {
     const auto& entries = source.entries;
     const std::size_t count = std::min(source.count, entries.size());
@@ -263,6 +295,7 @@ void TranscriptItems::group(const ItemSource& source, const TranscriptItems* oth
             const bool shortened = m + 1 < items_.size() && items_[m + 1].gap == ItemGap::Reply;
             item.height = std::max(other_height(*known) - (shortened ? shorter : 0), 0.0f);
         }
+        mirror(source, *other);
     }
 }
 

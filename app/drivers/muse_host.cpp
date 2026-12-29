@@ -83,6 +83,7 @@ Status DriverSessionManager::advance_muse_boot(Runtime& rt, const JsonValue& doc
             if (!rt.proc->write_line(rt.adapter->encode_initialized()).is_ok())
                 return fail_codex_boot(rt, "The harness took no initialized: its input is closed.");
             rt.codex_boot = Runtime::CodexBoot::ReadAccount;
+            ask_catalog(rt);  // here, as v1; the start waits for no answer to it (model_catalog.cpp)
             rt.muse_check = "account/read";
             return write_muse_boot_call(rt, rt.muse_check, now_ms);
         case Runtime::CodexBoot::ReadAccount: {

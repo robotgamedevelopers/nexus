@@ -6,7 +6,8 @@
 //
 // Each step is one of: an entry of some kind arrives and is grouped; a frame looks, at the end or at some offset, one
 // frame on from the last or several, after the last frame's items were given heights; an entry comes between the others or
-// before them all, and they are grouped again; /clear. Odd seeds walk with hide mode
+// before them all, and they are grouped again; the same entries looked at in the other mode, and what was cut there cut here;
+// /clear. Odd seeds walk with hide mode
 // on. The walk is a pure function of its arguments (splitmix64), with no clock.
 //
 // --faulty-switch does not mark the switches it adds as switches, so the code stacks them, and TLC must reject the trace.
@@ -109,7 +110,7 @@ int main(int argc, char** argv) {
                  places(items.declared()) + "]";
     };
     for (int step = 0; step < steps; ++step) {
-        const int what = rng.below(12);
+        const int what = rng.below(14);
         if (!entries.empty() && (entries.size() >= 10 || rng.below(40) == 0)) {
             entries.clear();
             items = TranscriptItems{};
@@ -124,6 +125,25 @@ int main(int argc, char** argv) {
             std::vector<std::pair<std::size_t, float>> heights;
             for (const auto at : items.declared()) heights.emplace_back(at, static_cast<float>(20 + 10 * rng.below(12)));
             items.laid_out(400, heights, sizes);
+            if (what >= 12) {
+                const ItemSource there{entries, entries.size(), rules, sizes, !hide, false, false, true};
+                TranscriptItems other;
+                other.assume_width(400);
+                other.group(there, nullptr);
+                (void)other.in_sight(there, false, static_cast<float>(rng.below(1500)), 200, 0, 0, [](std::size_t) {
+                    std::vector<PieceSpan> spans(2);
+                    spans[1].gap = ItemGap::Paragraph;
+                    for (auto& span : spans) span.chars = 1000;
+                    return spans;
+                });
+                items.group(ItemSource{entries, entries.size(), rules, sizes, hide, false, false, true}, &other);
+                std::vector<std::uint32_t> cut_there;
+                for (const auto& item : other.all()) {
+                    if (item.piece.count > 1) cut_there.push_back(item.first);
+                }
+                record("op |-> \"mirror\", measured |-> " + places(cut_there));
+                continue;
+            }
             if (what >= 10) {
                 std::vector<std::uint64_t> seqs;
                 for (const auto& e : entries) seqs.push_back(e.entry_seq);

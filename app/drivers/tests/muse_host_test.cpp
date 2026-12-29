@@ -265,7 +265,7 @@ void the_start_and_the_first_turn_are_v1s() {
     Rig r;
     r.prompt("hello");
     r.polls();
-    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "model/list", "account/read", "usage/refresh",
                                                    "session/start", "view/subscribe", "subagent/list", "turn/start"}));
     r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"status":"accepted","turnId":"t1"})"));
     CHECK(r.mgr->steer_open_turn("s", "and this", true, nullptr, r.now += 10).is_ok());
@@ -313,7 +313,8 @@ void nothing_is_asked_ahead() {
             for (const auto& w : r.written) n += w.get("id") ? 1 : 0;
             return n;
         }();
-        CHECK(ids == asked);
+        // The models are asked for beside the account, as v1 does, and nothing waits for them.
+        CHECK(ids == asked + (asked > 1 ? 1 : 0));
         CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 0);
         r.polls(2);
         for (const auto& l : muse_answers::at_start(r.written.back().dump(), "root")) r.host.enqueue_stdout_all(l);
@@ -340,7 +341,7 @@ void a_resumed_conversation_is_settled() {
                R"({"subagentId":"c3","controlStatus":"recoveryPending"},{"subagentId":"c4","controlStatus":"closed"}]})";
     r.prompt("again");
     r.polls(12);
-    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "model/list", "account/read", "usage/refresh",
                                                    "session/resume", "session/setApprovalMode", "session/setModel",
                                                    "view/subscribe", "subagent/list", "subagent/close", "subagent/close",
                                                    "turn/start"}));
@@ -381,6 +382,27 @@ void a_model_and_an_effort_chosen_since_reach_muse() {
     r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t2","terminal":"completed"}})");
     r.prompt("four");
     CHECK(r.count("session/setModel") == 1);
+}
+
+// Stopped while it waits for the model's answer, the prompt never went, and the summary it carried is owed still.
+void a_turn_not_begun_settles_no_summary() {
+    Rig r("model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    DriverSessionManager::Compacted done{};
+    CHECK(r.mgr->compact_session("s", r.now += 10, done).is_ok() && done == DriverSessionManager::Compacted::Done);
+    CHECK(r.mgr->start_driver("s").is_ok());
+    r.polls();
+    CHECK(r.snap().summary_owed);
+    r.choose("model-b");
+    r.answers = false;
+    r.prompt("two");
+    CHECK(r.written.back().get_str("method") == "session/setModel" && r.snap().open_turn != 0);
+    CHECK(r.mgr->stop_open_turn("s").is_ok());
+    r.say(muse_answers::result(r.written.back().get("id")->dump(), "{}"));
+    CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 1 && r.snap().summary_owed);
 }
 
 // A matched setModel error did not deliver the prompt. Keep it without retrying the rejected model on every poll.
@@ -425,6 +447,27 @@ void a_refused_model_keeps_the_prompt() {
         }
         CHECK(shown == 1);
     }
+}
+
+// Another account of Muse's may have the model the one before refused: what was kept goes there, with nobody typing.
+void a_kept_prompt_goes_on_the_new_account() {
+    Rig r("model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.choose("model-b");
+    r.refuse = "session/setModel";
+    r.prompt("two");
+    r.polls(2);
+    CHECK(r.snap().queue.size() == 1 && r.count("turn/start") == 1);
+    r.refuse.clear();
+    const auto was = r.snap().config;
+    DriverSessionManager::AccountChange change;
+    change.next = {"another", was.harness, was.binary, was.account_home, {}, {}, was.limited, was.api_billed};
+    CHECK(r.mgr->set_account("s", std::move(change), r.now += 10).is_ok());
+    r.polls(16);
+    CHECK(r.snap().config.account == "another" && r.snap().queue.empty() && r.count("turn/start") == 2);
 }
 
 // The person stops the turn while it waits for the model: its prompt never goes, and the turn ends at the answer.
@@ -892,6 +935,40 @@ void a_refused_answer_checkpoint_keeps_the_buffered_completion() {
     r.mem.refuse_next_commit = true;
     CHECK(r.mgr->poll_session("s", 0, r.now += 10).is_ok());
     CHECK(!r.mem.refuse_next_commit && r.snap().open_turn == 0);
+}
+
+void a_refused_own_turn_open_keeps_the_reply_and_completion() {
+    constexpr std::string_view reply = "Muse finished in the same read.";
+    for (const bool refuse_adoption : {false, true}) {
+        Rig r("model-a");
+        CHECK(r.mgr->start_driver("s").is_ok());
+        r.polls();
+        CHECK(r.snap().durable_live && r.snap().open_turn == 0);
+        const auto turn = r.snap().next_turn;
+        const auto pid = r.mgr->driver_pid("s");
+
+        r.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"root","turnId":"own"}})");
+        r.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"root","item":{"turnId":"own","itemId":"reply1","kind":"agentMessage","status":"completed","text":"Muse finished in the same read."}}})");
+        r.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own","terminal":"completed"}})");
+        r.mem.refuse_next_commit = refuse_adoption;
+        r.polls(1);
+        CHECK(!r.mem.refuse_next_commit && !r.store->failed());
+
+        // No more stdout arrives. The original read must supply the reply and terminal event.
+        r.polls(3);
+        unsigned copies = 0;
+        for (const auto& entry : r.snap().transcript) {
+            if (entry.kind != SessionSnapshot::TranscriptItem::Kind::AiText || entry.text != reply) continue;
+            CHECK(entry.turn == turn);
+            ++copies;
+        }
+        CHECK(copies == 1);
+        CHECK(r.snap().open_turn == 0 && r.snap().next_turn == turn + 1 && !r.snap().wake_pending);
+        CHECK(r.mgr->driver_pid("s") == pid && r.count("turn/start") == 0);
+    }
 }
 
 void a_refused_ended_work_confirmation_keeps_the_reply() {
@@ -1437,7 +1514,9 @@ int main() {
     RUN(nothing_is_asked_ahead());
     RUN(a_resumed_conversation_is_settled());
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
+    RUN(a_turn_not_begun_settles_no_summary());
     RUN(a_refused_model_keeps_the_prompt());
+    RUN(a_kept_prompt_goes_on_the_new_account());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
     RUN(a_stopped_child_cannot_resume_an_unwritten_replacement());
     RUN(refused_restart_checkpoint_drops_the_deferred_person_prompt());
@@ -1452,6 +1531,7 @@ int main() {
     RUN(a_tool_confirms_only_the_turn_that_started_it(true));
     RUN(a_tool_confirms_only_the_turn_that_started_it(false));
     RUN(a_refused_answer_checkpoint_keeps_the_buffered_completion());
+    RUN(a_refused_own_turn_open_keeps_the_reply_and_completion());
     RUN(a_refused_ended_work_confirmation_keeps_the_reply());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_retiring_host_gets_no_approval_reply());

@@ -55,6 +55,13 @@ const migration::V1Account* AiFacts::account(const std::string& name) const {
     return nullptr;
 }
 
+AiFacts::Login AiFacts::login(const std::string& name) const {
+    const auto* a = account(name);
+    if (a == nullptr) return Login::Unknown;
+    if (!refused(name)) return Login::SignedIn;
+    return has_sign_in(a->provider) ? Login::SignedOut : Login::Unconfirmed;
+}
+
 bool AiFacts::out_of_credits(const std::string& name) const {
     return !name.empty() && std::any_of(sessions_.begin(), sessions_.end(), [&](const auto& s) {
         return s.second.credits_out && s.second.account == name;

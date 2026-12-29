@@ -11,9 +11,7 @@ namespace {
 constexpr const char* kOutboxSeqKey = "__meta/seq";
 constexpr const char* kOutboxEntryPrefix = "p/";
 
-constexpr std::uint16_t kSessionNameAnswerFormat = 2;
 constexpr std::size_t kSessionNameChars = 48;
-constexpr std::size_t kMaxSessionNameBytes = kSessionNameChars * 4 + 3;
 constexpr std::string_view kNameSpaces = " \t\n\r\f\v";
 
 std::string_view trim_name_text(std::string_view text) {
@@ -65,16 +63,7 @@ store::Status apply_session_name(const SubmitPromptRequest& req, store::Transact
                                  CommandResult& res) {
     const auto text = trim_name_text(trim_name_text(req.prompt).substr(5));
     const auto own = tx.get(kKindSessionName, req.session_id);
-    if (text.empty()) {
-        std::uint64_t sid = 0;
-        if (!parse_canonical_session_id(req.session_id, sid)) {
-            return store::Status::failed("invalid session id in /name");
-        }
-        store::Writer answer;
-        answer.u16(kSessionNameAnswerFormat);
-        answer.str(effective_session_name(own, tx, sid));
-        res.payload = answer.take();
-    } else if (text == "clear") {
+    if (text == "clear") {
         if (own) return tx.erase(kKindSessionName, req.session_id);
     } else {
         const auto short_name = short_session_name(text);
@@ -127,6 +116,13 @@ bool decode_u64_be(store::ByteSpan data, std::uint64_t& out) {
 
 }  // namespace
 
+std::string session_name_as_kept(std::string_view text) { return short_session_name(text); }
+
+std::string session_name_of_prompt(std::string_view prompt) {
+    prompt = trim_name_text(prompt);
+    return prompt.empty() || prompt.front() == '/' ? std::string() : short_session_name(prompt);
+}
+
 bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) noexcept {
     if (sid.empty() || sid.size() > 20u) return false;
     if (sid[0] < '1' || sid[0] > '9') return false;
@@ -140,6 +136,11 @@ bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) no
     if (ec != std::errc{} || ptr != end || val == 0) return false;
     out_sid = val;
     return true;
+}
+
+std::string command_request_id(const SyncCommand& cmd) {
+    return cmd.public_name.empty() ? make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq)
+                                   : make_prompt_request_id(cmd.public_name, 0, cmd.cmd_seq);
 }
 
 std::string make_prompt_request_id(std::string_view client_id,
@@ -160,12 +161,10 @@ std::string make_prompt_request_id(std::string_view client_id,
     return out;
 }
 
-std::optional<std::string> decode_session_name_answer(store::ByteSpan data) {
-    store::Reader reader(data);
-    if (reader.u16() != kSessionNameAnswerFormat) return std::nullopt;
-    auto name = reader.str();
-    if (!reader.ok() || !reader.done() || name.size() > kMaxSessionNameBytes) return std::nullopt;
-    return name;
+std::string read_session_name(const store::Store& store, const std::string& session_id) {
+    std::uint64_t sid = 0;
+    if (!parse_canonical_session_id(session_id, sid)) return {};
+    return effective_session_name(store.get(kKindSessionName, session_id), store, sid);
 }
 
 std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id) {
@@ -306,11 +305,13 @@ bool read_replicated_session_transcript(const WindowSync& win,
     return read_session_transcript(win, session_id, out_open_turn_id, out_entries);
 }
 
+constexpr std::uint8_t kPutBack = 2;    // beside the state, in its byte
+
 store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec) {
     store::Writer w;
     w.u8(rec.action.empty() ? kPromptOutboxFormatVersion : kActionOutboxFormatVersion);
     w.u64(rec.enqueue_seq);
-    w.u8(static_cast<std::uint8_t>(rec.state));
+    w.u8(static_cast<std::uint8_t>(static_cast<std::uint8_t>(rec.state) | (rec.again ? kPutBack : 0u)));
     w.str(rec.request_id);
     w.str(rec.client_id);
     w.u64(rec.client_epoch);
@@ -328,8 +329,9 @@ bool decode_prompt_outbox_record(store::ByteSpan data, PromptOutboxRecord& out) 
     PromptOutboxRecord tmp;
     tmp.enqueue_seq = r.u64();
     const std::uint8_t st = r.u8();
-    if (st > static_cast<std::uint8_t>(PromptOutboxState::Dispatching)) return false;
-    tmp.state = static_cast<PromptOutboxState>(st);
+    if (st > (static_cast<std::uint8_t>(PromptOutboxState::Dispatching) | kPutBack)) return false;
+    tmp.state = static_cast<PromptOutboxState>(st & ~kPutBack);
+    tmp.again = (st & kPutBack) != 0;
     tmp.request_id = r.str();
     tmp.client_id = r.str();
     tmp.client_epoch = r.u64();
@@ -371,7 +373,7 @@ static store::Status enqueue_row_in_tx(store::Transaction& tx,
     store::Status ss = tx.put(kKindPromptOutbox, kOutboxSeqKey, encode_u64_be(next_seq));
     if (!ss.is_ok()) return ss;
 
-    out_request_id = make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq);
+    out_request_id = command_request_id(cmd);
     PromptOutboxRecord rec;
     rec.enqueue_seq = next_seq;
     if (out_enqueue_seq) *out_enqueue_seq = next_seq;
@@ -439,7 +441,10 @@ ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValid
             res.payload.assign(vst.message.begin(), vst.message.end());
             return store::Status::ok();
         }
-        if (is_session_name_command(req.prompt)) return apply_session_name(req, tx, res);
+        // /name with a name, or clear; /name alone is answered in the conversation, as any command is.
+        if (is_session_name_command(req.prompt) && !trim_name_text(trim_name_text(req.prompt).substr(5)).empty()) {
+            return apply_session_name(req, tx, res);
+        }
 
         std::string request_id;
         std::uint64_t enqueue_seq = 0;
@@ -455,7 +460,8 @@ ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValid
 
 store::Status recover_prompt_outbox(store::Store& store,
                                     const PromptUncertainFn& on_uncertain,
-                                    std::size_t* out_uncertain_count) {
+                                    std::size_t* out_uncertain_count,
+                                    const PromptFateFn& fate) {
     if (out_uncertain_count) *out_uncertain_count = 0;
     const auto rows = store.list(kKindPromptOutbox, kOutboxEntryPrefix);
     std::vector<PromptOutboxRecord> uncertain;
@@ -466,7 +472,13 @@ store::Status recover_prompt_outbox(store::Store& store,
         }
         rec.store_key = row.key;
         if (rec.state != PromptOutboxState::Dispatching) continue;
-        if (rec.action.empty()) {
+        PromptFate went = !rec.action.empty() ? PromptFate::Again : fate ? fate(rec) : PromptFate::Uncertain;
+        if (rec.action.empty() && went == PromptFate::Again && std::exchange(rec.again, true)) went = PromptFate::Uncertain;
+        if (went == PromptFate::Taken) {
+            if (const auto done = complete_dispatching_prompt(store, rec.store_key); !done.is_ok()) return done;
+            continue;
+        }
+        if (went == PromptFate::Uncertain) {
             uncertain.push_back(std::move(rec));
             continue;
         }

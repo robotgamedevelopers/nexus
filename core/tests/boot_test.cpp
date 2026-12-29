@@ -224,6 +224,13 @@ void login_save_stop() {
     CHECK(!late.due(start + 9000, false, true).server);
     CHECK(!late.due(start + 19499, false, true, 17500).server);
     CHECK(late.due(start + 19500, false, true, 17500).server);
+    // After a side failed: nothing to save is cut at once, silence after five, a save when its time is up.
+    const boot::OrderedStop failed(start);
+    CHECK(failed.cut_after_failure(start, true, 0, false));
+    CHECK(!failed.cut_after_failure(start + 4999, false, 0, false) && failed.cut_after_failure(start + 5000, false, 0, false));
+    // Quiet for five seconds already: it hangs, and has one second more.
+    CHECK(!failed.cut_after_failure(start + 999, false, 0, true) && failed.cut_after_failure(start + 1000, false, 0, true));
+    CHECK(!failed.cut_after_failure(start + 19499, true, 17500, false) && failed.cut_after_failure(start + 19500, true, 17500, false));
 }
 
 }  // namespace

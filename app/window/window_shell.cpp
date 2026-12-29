@@ -16,7 +16,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 7u;
+inline constexpr std::uint16_t kHandoverVersion = 8u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -81,13 +81,16 @@ bool read_term_rows(store::Reader& r,
 
 store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
+    // Version 8 has the text scale and the tabs' places, 7 the held text, 6 the quoted: each with all before it, and only
+    // where there is some.
+    const bool has_chosen = st.text_steps.has_value() || !st.tab_places.empty();
     const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
-    const bool has_held = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
+    const bool has_held = has_chosen || std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
     w.u32(kHandoverMagic);
     // The oldest version that holds it all, so that an older window takes it over.
-    w.u16(has_held ? kHandoverVersion : has_text_quotes ? 6u : 5u);
+    w.u16(has_chosen ? kHandoverVersion : has_held ? 7u : has_text_quotes ? 6u : 5u);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -210,6 +213,16 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u8(kv.second.out ? 1u : 0u);
         w.u64(kv.second.reset_at);
         w.str(kv.second.account);
+    }
+
+    if (has_chosen) {
+        w.u8(st.text_steps ? 1u : 0u);
+        w.u32(static_cast<std::uint32_t>(st.text_steps.value_or(0)));
+        w.u32(static_cast<std::uint32_t>(st.tab_places.size()));
+        for (const TabPlace& place : st.tab_places) {
+            w.str(place.key);
+            w.str(place.group);
+        }
     }
 
     const std::uint32_t crc = store::crc32c(store::ByteSpan(w.out()));
@@ -433,6 +446,17 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
                 st.session_credits[sid] = std::move(cr);
             }
         }
+        if (version >= 8u) {
+            const bool chosen = r.u8() != 0;
+            const auto steps = static_cast<std::int32_t>(r.u32());
+            if (chosen) st.text_steps = steps;
+            const std::uint32_t places = r.u32();
+            if (!r.ok() || places > 4096) return Status::refused("window handover invalid place count");
+            for (std::uint32_t i = 0; i < places && r.ok(); ++i) {
+                std::string key = r.str();
+                st.tab_places.push_back({std::move(key), r.str()});
+            }
+        }
     }
 
     if (!r.ok() || !r.done()) return Status::refused("window handover trailing or truncated bytes");
@@ -527,6 +551,42 @@ void WindowShell::set_painter_cards(bool drawn) {
     if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
 }
 
+Status WindowShell::open_picker(std::string kind, std::string rows) {
+    const auto* tab = tabs_.active_tab();
+    if (kind.empty() || !painter_cards_ || !lock_.draws_content() || disconnected_holds() || tab == nullptr || tab->group != TabGroup::Ai ||
+        tab->session_id == 0) {
+        return Status::refused("no picker opens here");
+    }
+    cancel_prompt_selection();
+    picker_ = WindowPicker{std::move(kind), {}, std::move(rows), tab->tab_id};
+    renderer_.set_active_menu_open(true);
+    return Status::ok();
+}
+
+bool WindowShell::point_picker(std::string value) {
+    if (picker() == nullptr) return false;
+    picker_.value = std::move(value);
+    return true;
+}
+
+void WindowShell::close_picker() noexcept {
+    if (picker_.kind.empty()) return;
+    picker_ = {};
+    // The prompt has the keyboard again from this input on, not from the next frame.
+    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None);
+    if (!secrets_.is_open()) restore_composer_focus();
+}
+
+void WindowShell::settle_picker() noexcept {
+    if (!picker_.kind.empty() && (picker_.tab_id != tabs_.active_tab_id() || secret_dialog_covers() || disconnected_holds())) close_picker();
+}
+
+const WindowPicker* WindowShell::picker() const noexcept {
+    const bool shows = !picker_.kind.empty() && picker_.tab_id == tabs_.active_tab_id() && painter_cards_ &&
+                       lock_.draws_content();
+    return shows ? &picker_ : nullptr;
+}
+
 bool WindowShell::disconnected_holds() const noexcept {
     const auto* tab = tabs_.active_tab();
     if (!painter_cards_ || !lock_.draws_content()) return false;
@@ -536,6 +596,7 @@ bool WindowShell::disconnected_holds() const noexcept {
 
 void WindowShell::end_held_tab_input() {
     if (active_tab_menu() != TabMenuKind::None) close_tab_menu();
+    close_picker();   // what it lists is the server's
     cancel_prompt_selection();
     cancel_transcript_drag();
     clear_composing_text();
@@ -617,7 +678,8 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
                                          std::string account,
                                          std::string key_name,
                                          std::string request_id,
-                                         std::string line) {
+                                         std::string line,
+                                         std::size_t most_bytes) {
     const TabState* tab = tabs_.find_tab(tab_id);
     if (tab_id != 0 && tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
     if (tab_id != 0 && tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
@@ -626,7 +688,7 @@ Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
     }
     Status s = secrets_.open_ai_vault_prompt(
         tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id),
-        std::move(line));
+        std::move(line), most_bytes);
     if (!s.is_ok()) return s;
     refresh_secret_overlay();
     return Status::ok();
@@ -748,7 +810,7 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
 
 bool WindowShell::is_prompt_suppressed() const noexcept {
     if (archive_question_open() || disconnected_holds()) return true;
-    if (active_tab_menu() != TabMenuKind::None) return true;
+    if (active_tab_menu() != TabMenuKind::None || picker() != nullptr) return true;
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         return true;
     }
@@ -801,6 +863,11 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double /*now_sec*/) {
     end_prompt_history();
     if (pending_archive_ && pending_archive_->tab_id != tab_id) pending_archive_.reset();
     if (previous != tab_id && tab_menu_for(previous) == TabMenuKind::SessionMenu) close_tab_menu(previous);
+    if (const TabState* tab = tabs_.find_tab(tab_id); previous != tab_id && tab != nullptr) {
+        // Coming back to a session puts the caret at its draft's end.
+        if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end())
+            draft->second.caret = draft->second.selection_anchor = draft->second.text.size();
+    }
     if (previous != tab_id && renderer_.prompt_widget_id() != kInvalidNode) {
         renderer_.set_focused_widget_id(kInvalidNode);
     }
@@ -923,6 +990,17 @@ Status WindowShell::commit_session_selection(std::uint64_t tab_id, double now_se
     return select_session(tab_id, pending, now_sec);
 }
 
+void WindowShell::keep_problem_lines() {
+    problem_lines_.keep([this](std::uint64_t session) {
+        const auto& tabs = tabs_.tabs();
+        return std::any_of(tabs.begin(), tabs.end(), [&](const TabState& tab) {
+            const auto* others = tab_sessions(tab.tab_id);
+            return tab.session_id == session ||
+                (others != nullptr && std::find(others->begin(), others->end(), session) != others->end());
+        });
+    });
+}
+
 Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
     // Before the close, which selects another tab: whether it is heard goes by the one selected on the press (/quiet).
     if (const TabState* tab = tabs_.find_tab(tab_id); tab != nullptr && tab->closable) {
@@ -934,6 +1012,7 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
     if (pending_archive_ && pending_archive_->tab_id == tab_id) pending_archive_.reset();
     close_tab_menu(tab_id);
     tab_sessions_.erase(tab_id);
+    keep_problem_lines();
     if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
     return Status::ok();
 }
@@ -1019,77 +1098,105 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             const bool news = shown.heard + 1 == sync_pass_ && shown.mark == mark;
             if (link_phase == sync::LinkPhase::Connected && (mark & 1u) == 0) shown.heard = sync_pass_;
             shown.mark = mark;
-            if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
-                // Older entries that came on request change no head: where the window starts is part of what it saw.
-                const std::uint64_t first = win.history_first(t.session_id);
-                for (unsigned shift = 0; shift < 64; shift += 8) {
-                    tx_rec->value.push_back(static_cast<std::uint8_t>(first >> shift));
-                }
-                auto prev = last_synced_transcript_raw_.find(t.session_id);
-                if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
-                    // The head moves whenever an entry record does (transcript_log.h), so
-                    // comparing it is enough to know the transcript changed.
-                    std::uint64_t open_turn = 0;
-                    std::vector<sync::SyncedTranscriptEntry> entries;
-                    if (sync::read_replicated_session_transcript(win, t.session_id, open_turn, entries)) {
-                        SessionTranscript dst;
-                        std::size_t prompts = 0;
-                        for (const auto& e : entries) {
-                            if (e.kind == sync::SyncedTranscriptKind::Person && !e.peer) ++prompts;
-                            switch (e.kind) {
-                                case sync::SyncedTranscriptKind::Person:
-                                    dst.append_person_message(e.text);
-                                    break;
-                                case sync::SyncedTranscriptKind::Ai:
-                                    if (e.sealed) {
-                                        const std::uint64_t tid = e.turn_id != 0 ? e.turn_id : 1u;
-                                        dst.append_sealed_ai(tid, e.text, e.continues);
-                                    } else {
-                                        const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
-                                        dst.begin_ai_turn(tid);
-                                        dst.append_streaming_ai(tid, e.text);
-                                    }
-                                    break;
-                                case sync::SyncedTranscriptKind::CommandNotice:
-                                    // The plain sentence; its technical detail is one click away, not in the line.
-                                    dst.append_command_notice(
-                                        e.detail_start > 1 ? e.text.substr(0, e.text.find_last_not_of('\n', e.detail_start - 1) + 1)
-                                                           : e.text,
-                                        e.answer);
-                                    break;
-                                case sync::SyncedTranscriptKind::Tool:
-                                    dst.append_tool_line(e.text, e.peer);
-                                    break;
-                                case sync::SyncedTranscriptKind::Bus:
-                                    dst.append_bus_message(e.text, e.peer);
-                                    break;
-                            }
-                        }
-                        for (; shown.count < prompts; ++shown.count) {
-                            if (shown.own != 0) --shown.own;
-                            else if (news) (void)sounds_.raise(sound_event::kPromptShown, lock_.draws_content());
-                        }
-                        shown.count = prompts;      // fewer: the conversation was cleared
-                        if (open_turn != 0 && !dst.has_open_turn()) {
-                            dst.begin_ai_turn(open_turn);
-                        }
-                        transcripts_[t.session_id].adopt_synced_content(std::move(dst));
-                        transcripts_[t.session_id].set_session_id(t.session_id);
-                        last_synced_transcript_raw_[t.session_id] = tx_rec->value;
-                    }
-                }
-            } else if (auto prev = last_synced_transcript_raw_.find(t.session_id);
-                       prev != last_synced_transcript_raw_.end()) {
-                last_synced_transcript_raw_.erase(prev);
-                shown.count = 0;
-                if (auto it = transcripts_.find(t.session_id); it != transcripts_.end()) {
-                    it->second.clear();
-                }
-            }
+            hear_transcript(win, t.session_id, shown, news);
         }
     }
     images_.sync_with_window(win);
     ++frame_counter_;
+}
+
+// The shell's own copy of a session's transcript, brought to what the window holds now: only what changed is read, and what
+// stood stands.
+void WindowShell::hear_transcript(const sync::WindowSync& win, std::uint64_t session_id, ShownPrompts& shown, bool news) {
+    auto& synced = synced_transcripts_[session_id];
+    sync::TranscriptFollower::Change change;
+    const auto seen = synced.follower.look(win, session_id, change);
+    if (seen == sync::TranscriptFollower::Seen::None) {
+        if (synced.held) {
+            shown.count = 0;
+            if (auto it = transcripts_.find(session_id); it != transcripts_.end()) it->second.clear();
+        }
+        synced = SyncedTranscript{};
+        return;
+    }
+    if (seen != sync::TranscriptFollower::Seen::Changed) return;
+    const auto prompts_in = [](const std::vector<sync::SyncedTranscriptEntry>& entries) {
+        return static_cast<std::size_t>(std::count_if(entries.begin(), entries.end(), [](const auto& e) {
+            return e.kind == sync::SyncedTranscriptKind::Person && !e.peer;
+        }));
+    };
+    auto& own = transcripts_[session_id];
+    // Older entries come in pages: they are put in front once they are all here, the whole read once more for it.
+    synced.older = !change.whole && (synced.older || !change.older.empty());
+    if (!change.whole) {
+        synced.older_prompts += prompts_in(change.older);
+        std::vector<std::string> texts;
+        std::vector<std::uint64_t> numbers;
+        for (const auto& e : change.older) {
+            if (e.kind != sync::SyncedTranscriptKind::Person || e.text.empty()) continue;
+            texts.push_back(e.text);
+            numbers.push_back(e.entry_seq);
+        }
+        synced.prompt_numbers.insert(synced.prompt_numbers.begin(), numbers.begin(), numbers.end());
+        synced.older_entries += change.older.size();
+        synced.older_texts.insert(synced.older_texts.begin(), std::make_move_iterator(texts.begin()), std::make_move_iterator(texts.end()));
+    }
+    if (!change.whole && (own.committed_entries().size() < synced.entries || (synced.older && win.history_first(session_id) == 1))) {
+        synced.follower.forget();
+        if (synced.follower.look(win, session_id, change) != sync::TranscriptFollower::Seen::Changed) return;
+    }
+    const std::size_t older = change.whole ? synced.older_entries : 0;
+    if (change.whole) {
+        shown.count += synced.older_prompts;        // no news: they were said before the window was there
+        synced = SyncedTranscript{std::move(synced.follower)};
+    }
+    const std::uint64_t open_turn = change.open_turn_id;
+    SessionTranscript next = SessionTranscript::continuing(synced.next_id);
+    const auto append = [&](const sync::SyncedTranscriptEntry& e) {
+        switch (e.kind) {
+            case sync::SyncedTranscriptKind::Person:
+                next.append_person_message(e.text);
+                break;
+            case sync::SyncedTranscriptKind::Ai:
+                if (e.sealed) {
+                    next.append_sealed_ai(e.turn_id != 0 ? e.turn_id : 1u, e.text, e.continues);
+                } else {
+                    const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
+                    next.begin_ai_turn(tid);
+                    next.append_streaming_ai(tid, e.text);
+                }
+                break;
+            case sync::SyncedTranscriptKind::CommandNotice:
+                // The plain sentence; its technical detail is one click away, not in the line.
+                next.append_command_notice(
+                    e.detail_start > 1 ? e.text.substr(0, e.text.find_last_not_of('\n', e.detail_start - 1) + 1) : e.text, e.answer);
+                break;
+            case sync::SyncedTranscriptKind::Tool:
+                next.append_tool_line(e.text, e.peer);
+                break;
+            case sync::SyncedTranscriptKind::Bus:
+                next.append_bus_message(e.text, e.peer);
+                break;
+        }
+    };
+    const std::size_t base = synced.entries;
+    for (const auto& e : change.newer) append(e);
+    synced.held = true;
+    synced.entries = base + next.committed_entries().size();
+    synced.next_id = next.next_id();
+    synced.prompts += prompts_in(change.newer);
+    for (const auto& e : change.newer)
+        if (e.kind == sync::SyncedTranscriptKind::Person && !e.text.empty()) synced.prompt_numbers.push_back(e.entry_seq);
+    for (const auto& e : change.tail) append(e);
+    const std::size_t prompts = synced.prompts + prompts_in(change.tail);
+    for (; shown.count < prompts; ++shown.count) {
+        if (shown.own != 0) --shown.own;
+        else if (news) (void)sounds_.raise(sound_event::kPromptShown, lock_.draws_content());
+    }
+    shown.count = prompts;      // fewer: the conversation was cleared
+    if (open_turn != 0 && !next.has_open_turn()) next.begin_ai_turn(open_turn);
+    own.adopt_synced_content(std::move(next), base, older);
+    own.set_session_id(session_id);
 }
 
 void WindowShell::press_prompt(std::uint64_t session_id, std::uint64_t id) {
@@ -1299,8 +1406,14 @@ bool WindowShell::tab_header_input_clear() const noexcept {
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     const TabMenuKind menu = active_tab_menu();
     return lock_.draws_content() && (painter_cards_ || (!secret_on_active && !archive_question_open())) &&
-           ((menus_painted_ && menu == TabMenuKind::SessionMenu) ||
+           (picker() != nullptr || (menus_painted_ && menu == TabMenuKind::SessionMenu) ||
             (menu == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_)));
+}
+
+bool WindowShell::hand_menu_open() const noexcept {
+    const TabMenuKind menu = active_tab_menu();
+    if (menus_painted_ && menu == TabMenuKind::SessionMenu) return false;
+    return menu != TabMenuKind::None || renderer_.has_open_menu_or_popup(live_tree_);
 }
 
 bool WindowShell::header_input(double now_sec, HeaderInput what) {
@@ -1387,7 +1500,8 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
         if (active_tab_menu() == TabMenuKind::SessionMenu) close_tab_menu();
     }
     // Held, the prompt has no caret, as under a menu.
-    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active || disconnected_holds());
+    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active || disconnected_holds() ||
+                                   picker() != nullptr);
     rendered_menu_tab_ = 0;
     const bool show_session_menu = lock_.draws_content() && !menus_painted_ &&
                                    active_tab_menu() == TabMenuKind::SessionMenu;
@@ -1592,16 +1706,6 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     return act;
 }
 
-std::optional<float> WindowShell::composer_top() const noexcept {
-    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
-    if (!lock_.draws_content() || active == nullptr || active->tab_id != rendered_tab_id_) return std::nullopt;
-    for (const WidgetNode& node : live_tree_.nodes()) {
-        if (node.kind != WidgetKind::Composer || !node.visible) continue;
-        if (const auto rect = renderer_.drawn_rect(node.id)) return rect->y;
-    }
-    return std::nullopt;
-}
-
 std::uint64_t WindowShell::focused_composer_session() const noexcept {
     if (!lock_.draws_content() || is_prompt_suppressed() ||
         (transcript_find_open() && transcript_find_->focused)) return 0;
@@ -1630,7 +1734,12 @@ bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     if (sid == 0) return false;
     end_prompt_history();
     auto& draft = draft_for_session(sid);
-    draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, text);
+    // What the prompt has no room for is left out (v1.0.80 src/frame_host.cpp, at promptCut), the selection it replaces counted.
+    const std::size_t selected = std::max(draft.caret, draft.selection_anchor) - std::min(draft.caret, draft.selection_anchor);
+    const std::size_t left = draft.text.size() - std::min(selected, draft.text.size());
+    const std::string_view kept = cut_to_room(text, left < kPromptBytes ? kPromptBytes - left : 0);
+    if (!kept.empty()) draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, kept);
+    if (kept.size() != text.size()) prompt_was_cut(sid, text.size(), kept.size());
     return true;
 }
 
@@ -1651,7 +1760,11 @@ void WindowShell::clear_composing_text() noexcept {
 }
 
 void WindowShell::end_prompt_history() noexcept {
-    prompt_recall_.reset();
+    prompt_recall_.end();
+}
+
+namespace {
+constexpr unsigned kAheadBits = 16;
 }
 
 std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
@@ -1661,17 +1774,36 @@ std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const
             if (entry.kind == TranscriptEntryKind::Person && !entry.text.empty()) ++count;
         }
     }
+    std::uint64_t through = 0;      // the newest prompt before the command, by the server's number: older pages do not change it
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
+        const auto& numbers = synced->second.prompt_numbers;
+        count += synced->second.older_texts.size();
+        count -= std::min(count, numbers.size());
+        if (!numbers.empty()) through = numbers.back();
+    }
     const auto queue = prompt_queues_.find(session_id);
     if (queue != prompt_queues_.end()) count += queue->second.prompts.size();
-    return count;
+    // And how many more were ahead of it, which had none yet (v1 src/prompt_history.h PromptCommands::Position).
+    return (static_cast<std::size_t>(through) << kAheadBits) | std::min<std::size_t>(count, (std::size_t{1} << kAheadBits) - 1);
 }
 
-void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text) {
-    slash_submissions_[session_id].push_back({position, std::move(text)});
+std::size_t WindowShell::prompts_before(std::uint64_t session_id, std::size_t position) const {
+    std::size_t seen = 0;
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
+        const auto& numbers = synced->second.prompt_numbers;
+        seen = static_cast<std::size_t>(std::upper_bound(numbers.begin(), numbers.end(), position >> kAheadBits) - numbers.begin());
+    }
+    return seen + (position & ((std::size_t{1} << kAheadBits) - 1));
+}
+
+void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo) {
+    slash_submissions_[session_id].push_back({position, std::move(text), std::move(echo)});
 }
 
 std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) const {
     std::vector<std::string_view> prompts;
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end())
+        prompts.assign(synced->second.older_texts.begin(), synced->second.older_texts.end());
     if (const auto* transcript = find_transcript_for_session(session_id)) {
         for (const auto& entry : transcript->committed_entries()) {
             if (entry.kind == TranscriptEntryKind::Person && !entry.text.empty()) prompts.push_back(entry.text);
@@ -1685,12 +1817,15 @@ std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) c
     const auto slash = slash_submissions_.find(session_id);
     if (slash != slash_submissions_.end()) {
         for (const auto& command : slash->second) {
-            commands.emplace(std::min(command.position, prompts.size()), command.text);
+            const auto at = std::min(prompts_before(session_id, command.position), prompts.size());
+            commands.emplace(at, command.text);
+            // A goal shows as its words alone: what is brought back is what was typed (v1 src/prompt_history.h).
+            if (!command.echo.empty() && at < prompts.size() && prompts[at] == command.echo) prompts[at] = {};
         }
     }
     std::vector<std::string> newest_first;
     const auto add = [&](std::string_view text) {
-        if (newest_first.empty() || newest_first.back() != text) newest_first.emplace_back(text);
+        if (!text.empty() && (newest_first.empty() || newest_first.back() != text)) newest_first.emplace_back(text);
     };
     auto command = commands.rbegin();
     for (std::size_t i = prompts.size();; --i) {
@@ -1699,6 +1834,12 @@ std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) c
         add(prompts[i - 1]);
     }
     return newest_first;
+}
+
+bool WindowShell::recall_prompt(bool older) {
+    KeyEvent key{};
+    key.key = older ? KeyCode::Up : KeyCode::Down;
+    return route_prompt_history(key);
 }
 
 bool WindowShell::route_prompt_history(const KeyEvent& ev) {
@@ -1719,38 +1860,36 @@ bool WindowShell::route_prompt_history(const KeyEvent& ev) {
 
     const bool older = ev.key == KeyCode::Up;
     if ((!older && ev.key != KeyCode::Down) || ev.ctrl || ev.alt || ev.shift || ev.super_or_cmd) return false;
-    const auto draft_it = drafts_.find(tab->session_id);
-    const DraftState* draft = draft_it == drafts_.end() ? nullptr : &draft_it->second;
-    const bool has_quotes = draft != nullptr &&
-        (!draft->quoted_images.empty() || !draft->quoted_text_blocks.empty());
-    if (prompt_recall_) {
-        const auto& recall = *prompt_recall_;
-        const auto& text = recall.newest_first[recall.index];
-        if (recall.tab_id != tab->tab_id || recall.session_id != tab->session_id ||
-            draft == nullptr || has_quotes || draft->text != text ||
-            (text.find('\n') != std::string::npos &&
-             (draft->caret != text.size() || draft->has_selection()))) end_prompt_history();
-    }
-    if (!prompt_recall_) {
-        if (!older || has_quotes || (draft != nullptr && !draft->text.empty())) return false;
-        PromptRecall recall{tab->tab_id, tab->session_id, prompt_history(tab->session_id), 0};
-        if (recall.newest_first.empty()) return false;
-        prompt_recall_ = std::move(recall);
-    } else if (older) {
-        if (prompt_recall_->index + 1 == prompt_recall_->newest_first.size()) return true;
-        ++prompt_recall_->index;
-    } else if (prompt_recall_->index == 0) {
+    const auto draft = drafts_.find(tab->session_id);
+    // A quote waiting is a draft too, though it has no words of its own. An image is not: it stands beside the prompt.
+    if (draft != drafts_.end() && !draft->second.quoted_text_blocks.empty()) {
         end_prompt_history();
-    } else {
-        --prompt_recall_->index;
+        return false;
     }
-
-    auto& current = draft_for_session(tab->session_id);
-    if (prompt_recall_) current.text = prompt_recall_->newest_first[prompt_recall_->index];
-    else current.text.clear();
-    current.selection_anchor = current.caret = current.text.size();
-    return true;
+    const auto step = prompt_recall_.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, prompt_place(),
+                                         prompt_history(tab->session_id));
+    if (step.changed) {
+        auto& current = draft_for_session(tab->session_id);
+        current.text = step.draft;
+        current.selection_anchor = current.caret = current.text.size();
+    }
+    return step.taken;
 }
+
+PromptHistory::Place WindowShell::prompt_place() const {
+    PromptHistory::Place at;
+    const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
+    if (tab == nullptr) return at;
+    at.tab = tab->tab_id;
+    at.session = tab->session_id;
+    if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end()) {
+        at.draft = draft->second.text;
+        at.caretAtEnd = draft->second.caret == at.draft.size() && !draft->second.has_selection();
+    }
+    return at;
+}
+
+void WindowShell::observe_prompt() { prompt_recall_.observe(prompt_place()); }
 
 void WindowShell::move_prompt_selection(float px, float py, double now_sec) {
     if (prompt_drag_widget_ == kInvalidNode) return;
@@ -2012,6 +2151,8 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (tab != nullptr && tab->group == TabGroup::Ai) {
             return request_session_archive(*tab);
         }
+        // A terminal closes by the window's own rules alone (scripts/views/window_rules.star), which may have the key unbound.
+        if (tab != nullptr && tab->group == TabGroup::Terminal) return {};
         (void)close_tab(tabs_.active_tab_id(), now_sec);
     } else if (act.kind == UiActionKind::ShortcutToggleHideMode) {
         toggle_hide_mode();
@@ -2037,9 +2178,15 @@ store::Bytes WindowShell::save_handover() const {
         st.terminals.push_back(kv.second.export_handover(kv.first));
     }
     for (const auto& kv : transcripts_) {
-        st.session_transcripts[kv.first] = kv.second.export_handover();
+        // What the server gives the next window again stays out: a handover is one message of 16 MB at the most, and a
+        // conversation can be longer. This copy's scroll and unread mark go; the Prax window's own place is not kept, as in v1.
+        const auto synced = synced_transcripts_.find(kv.first);
+        const bool given_again = synced != synced_transcripts_.end() && synced->second.held;
+        st.session_transcripts[kv.first] = kv.second.export_handover(!given_again);
     }
     st.session_credits = session_credits_;
+    st.text_steps = text_steps_;
+    st.tab_places = tab_places_;
     return encode_window_handover(st);
 }
 
@@ -2086,6 +2233,9 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         transcripts_.emplace(kv.first, std::move(tx));
     }
     session_credits_ = std::move(st.session_credits);
+    // What the window before had, over what this one read from the disk as it opened.
+    if (st.text_steps) text_steps_ = st.text_steps;
+    if (!st.tab_places.empty()) tab_places_ = std::move(st.tab_places);
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
     }
@@ -2124,20 +2274,6 @@ std::string WindowShell::session_menu_label(const sync::WindowSync& win, std::ui
                                             std::string_view unnamed) const {
     auto name = sync::read_replicated_session_name(win, session_id);
     return name.empty() ? std::string(unnamed) : name;
-}
-
-void WindowShell::show_session_name_answer(std::uint64_t session_id, const sync::CommandResult& result,
-                                          std::string_view unnamed) {
-    if (!result.accepted) return;
-    const auto name = sync::decode_session_name_answer(result.payload);
-    if (!name) return;
-    std::string answer = "**Name**\n";
-    const auto label = name->empty() ? unnamed : std::string_view(*name);
-    for (const char ch : label) {
-        if (std::string_view("\\`*_[]<>").find(ch) != std::string_view::npos) answer.push_back('\\');
-        answer.push_back(ch);
-    }
-    append_session_command_notice(session_id, std::move(answer));
 }
 
 SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) {

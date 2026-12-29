@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <limits>
 
 namespace nexus::app::store {
 
@@ -224,7 +225,7 @@ Status Journal::check_writable() const {
     if (failed_) {
         return Status::failed("journal " + dir_ + ": an earlier write or sync failed; reopen store before writing");
     }
-    if (!open_) {
+    if (!open_ || cut_to_) {
         return Status::failed("journal " + dir_ + ": not open");
     }
     if (read_only_) {
@@ -348,7 +349,9 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     read_only_ = read_only;
     failed_ = false;
     notes_.clear();
-    has_snapshot_ = floor_bad_ = false;
+    snapshot_bytes_ = 0;
+    floor_bad_ = false;
+    cut_to_.reset();
     last_seq_ = durable_seq_ = log_bytes_ = durable_bytes_ = 0;
 
     std::vector<std::string> names;
@@ -453,7 +456,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         out.snapshot_payload_crc = sh.payload_crc;
         out.snapshot_wide = sh.sna3;
         out.snapshot_file = std::move(file);
-        has_snapshot_ = true;
+        snapshot_bytes_ = file_bytes;
     }
 
     // A durable snapshot replaces all history through its sequence, even if
@@ -567,7 +570,14 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     const std::uint64_t first_kept = parsed_batches.empty() ? 0 : parsed_batches.front().seq;
     // The prefix does not reach the snapshot, or begins after what follows it: it is no continuation of the snapshot.
     const bool apart = first_kept != 0 && (kept_seq < out.snapshot_seq || first_kept > out.snapshot_seq + 1);
-    const bool damaged = !verified_floor || floor_unreadable || hole || apart;
+    // A store that has saved anything has a floor. With none, and nothing to read in the log, this is a very first write that was
+    // cut short, which its header or its size tells, or a store whose floor went too: with no header to read, what is there is
+    // kept, and it is said.
+    // A header that was read and tells of a later change is no first write: changes came before it, and they are not there.
+    const bool unread = !has_floor_ && out.snapshot_seq == 0 && kept_seq == 0 && log.size() >= kBatchHeaderBytes &&
+                        break_seq != 1 && !hole;
+    const bool no_floor = unread && break_seq == 0;
+    const bool damaged = !verified_floor || floor_unreadable || hole || apart || unread;
     if (damaged && fault_ != Fault::IgnoreMidCorrupt) {
         if (read_only_) {
             return Status::failed("journal " + dir_ + ": mid-log corruption or missing committed batch at byte offset " +
@@ -579,28 +589,34 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         const std::size_t keep = apart ? 0 : cut;
         const std::uint64_t goes_on = std::max(out.snapshot_seq, apart ? 0 : kept_seq);
         // An empty store is never made of a full one: with nothing before the damage a person decides, and nothing is written.
-        if (goes_on == 0) {
+        if (goes_on == 0 && !no_floor) {
             return Status::failed("journal " + dir_ + ": nothing in " + path("log") + " can be read from its first change on, and " +
                                   path("snapshot") + " is not there; nothing was changed (this is the data, not the build); "
-                                  "restore the store directory " + dir_ + " from a backup");
+                                  "restore the store directory " + dir_ + " from a backup, or move it away to start with an empty one");
         }
         // The highest number a saved change is known to have had. A header that was read tells of its own.
         const std::uint64_t highest = std::max({goes_on, kept_seq, later_max, break_seq, floor_seq});
-        const std::string after = ", and the store goes on from seq " + std::to_string(goes_on);
         const ByteSpan cut_off(log.data() + keep, log.size() - keep);
         // The floor counts the bytes otherwise, though its change is there: a log put back by hand, say, and what was saved
         // after it was copied is gone.
-        const bool unsure = floor_unreadable || (highest == goes_on && !verified_floor);
+        // Without a readable floor even a whole log covered by the snapshot
+        // can be missing later commits. Scanned frames can also be saved values.
+        const bool unsure = floor_unreadable || no_floor || (highest == goes_on && !verified_floor);
         if (highest > goes_on || unsure) {
+            const std::uint64_t number = highest + (unsure ? kUnsureGap : 1);
+            const std::string after = goes_on == 0 ? ", and the store begins empty, at seq " + std::to_string(number)
+                                                   : ", and the store goes on from seq " + std::to_string(goes_on) +
+                                                         ", numbered from " + std::to_string(number);
             std::string what = "saved changes " + seq_range(goes_on + 1, highest) + " could not be read and are not in use" + after +
                                (cut_off.empty() ? "; the log is shorter than what was saved, so nothing is left of them" : "");
-            if (highest <= goes_on) what = "the end of the log could not be checked, so changes saved last may be missing" + after;
+            if (no_floor) what = "nothing in the log can be read, and nothing tells whether it was saved" + after;
+            else if (highest <= goes_on) what = "the end of the log could not be checked, so changes saved last may be missing" + after;
             else if (unsure) what += "; changes saved after them may be missing too";
             // Aside and noted first. Then the store takes a snapshot past every number that was lost (Recovery::restart_seq),
             // and only that lets the log go: a stop before it finds the damage again, and one after it needs none of the log.
             Status saved = keep_aside(names, keep, cut_off, what);
             if (!saved.is_ok()) return saved;
-            out.restart_seq = highest + (unsure ? kUnsureGap : 1);
+            out.restart_seq = number;
         } else {
             // All of it is in the snapshot: kept, and nobody needs to be told.
             Status saved = keep_aside(names, keep, cut_off, {});
@@ -608,31 +624,32 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
             std::fprintf(stderr, "nexus-server: store %s: the log was damaged inside changes its snapshot already holds; nothing was lost\n",
                          dir_.c_str());
             out.recovered_from_covered_snapshot = true;
-            if (fault_ != Fault::NoTruncate && keep < log.size()) {
-                Status tr = fs_.truncate_and_sync(path("log"), keep);
-                if (!tr.is_ok()) return tr;
-            }
-            log.resize(keep);
+            // The snapshot has the good part too, unless that goes on past it.
+            if (fault_ != Fault::NoTruncate) cut_to_ = kept_seq > out.snapshot_seq && !apart ? keep : 0;
         }
         if (apart) parsed_batches.clear();
-    } else if (cut < log.size()) {
-        // Torn tail at EOF (power loss during a write nobody was told of): truncate cleanly to `cut`.
+    } else if (kept_seq != 0 && kept_seq <= out.snapshot_seq && !read_only_ && fault_ == Fault::None) {
+        // Whole, and all of it in the snapshot: the power went before a snapshot emptied it. It goes before anything is saved, or
+        // what is saved next would stand behind it, and damage to what nobody needs would take that along.
         out.truncated_tail_bytes = log.size() - cut;
-        if (!read_only_ && fault_ != Fault::NoTruncate) {
-            Status tr = fs_.truncate_and_sync(path("log"), cut);
-            if (!tr.is_ok()) return tr;
-        }
-        log.resize(cut);
+        cut_to_ = 0;
+        parsed_batches.clear();
+    } else if (cut < log.size()) {
+        // Torn tail at EOF (power loss during a write nobody was told of): it goes, cleanly at `cut`.
+        out.truncated_tail_bytes = log.size() - cut;
+        if (!read_only_ && fault_ != Fault::NoTruncate) cut_to_ = cut;
+        else log.resize(cut);
     }
 
     // Verify contiguity between snapshot and first kept batch after snapshot.
     std::uint64_t first_after_snap = 0;
-    for (const auto& b : parsed_batches) {
+    for (auto& b : parsed_batches) {
         if (b.seq > out.snapshot_seq) {
             if (first_after_snap == 0) {
                 first_after_snap = b.seq;
             }
-            out.batches.push_back(b);
+            // Transfer the verified payload. Copying here would hold a third journal's worth of bytes.
+            out.batches.push_back(std::move(b));
         }
     }
     if (first_after_snap != 0 && first_after_snap != out.snapshot_seq + 1) {
@@ -673,6 +690,19 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
 }
 
 Status Journal::protect_recovered_log() {
+    if (cut_to_) {
+        // Only here: `open` has synced the directory, and with it the snapshot's name, and Store has read what the snapshot holds.
+        const std::uint64_t keep = *cut_to_;
+        Status size = check_log_size();
+        if (!size.is_ok()) return size;
+        if (floor_bad_ && keep == 0) {
+            const Status renewed = renew_floor(durable_seq_);
+            if (!renewed.is_ok()) return renewed;
+        }
+        const Status cut = keep == 0 ? empty_log() : cut_log(keep);
+        if (!cut.is_ok()) return cut;
+        cut_to_.reset();
+    }
     if (!needs_floor_) return Status::ok();
     Status size = check_log_size();
     if (!size.is_ok()) return size;
@@ -722,7 +752,8 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     if (!size.is_ok()) return size;
     Status ready = fs_.ready_to_commit();
     if (!ready.is_ok()) return ready;
-
+    // Free-space estimates can omit usable blocks. Let the append and floor
+    // publication decide, just as for a mandatory recovery snapshot.
     encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
     if (fault_ == Fault::SplitWrite) {
         // Test-only fault: write half and sync only if undamaged (models broken non-atomic multi-write).
@@ -761,12 +792,13 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
         return Status::refused("snapshot payload (" + std::to_string(payload.size()) +
                                " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
     }
-    return compact_streamed(seq, min_reader_major, payload.size(), crc32c(payload), false,
+    return compact_streamed(seq, min_reader_major, payload.size(), crc32c(payload), false, /*automatic=*/false,
                             [payload](const PieceSink& sink) { return payload.empty() ? Status::ok() : sink(payload); });
 }
 
 Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_major, std::uint64_t payload_bytes,
-                                 std::uint32_t payload_crc, bool wide, const PieceProducer& produce) {
+                                 std::uint32_t payload_crc, bool wide, bool automatic,
+                                 const PieceProducer& produce) {
     Status cw = check_writable();
     if (!cw.is_ok()) {
         return cw;
@@ -781,6 +813,16 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
 
     const bool sna3 = wide || payload_bytes > max_payload_;
     const Bytes header = encode_snapshot_header(min_reader_major, seq, payload_bytes, payload_crc, sna3);
+    if (payload_bytes > std::numeric_limits<std::uint64_t>::max() - header.size()) {
+        return Status::refused("snapshot size exceeds the journal's byte range");
+    }
+    // Free blocks can understate usable space (for example, purgeable APFS data).
+    // Only an optional rotation may be skipped on that estimate. Recovery and
+    // explicit snapshots must try the write and report its actual result.
+    if (automatic) {
+        Status room = log_->check_disk_headroom(header.size() + payload_bytes, floor_bad_ ? kFloorBytes : 1);
+        if (!room.is_ok()) return room;
+    }
     Status wn = fs_.write_new_streamed(path("snapshot.tmp"), [&](const PieceSink& sink) {
         Status wh = sink(header);
         if (!wh.is_ok()) return wh;
@@ -810,49 +852,77 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     Status rn = fs_.rename(path("snapshot.tmp"), path("snapshot"));
     if (!rn.is_ok()) {
         (void)fs_.remove(path("snapshot.tmp"));
-        return rn;
+        // The rename may have taken effect despite the reported error.
+        return end_saving(rn);
     }
-    Status sd1 = fs_.sync_dir(dir_);
-    if (!sd1.is_ok()) {
-        return sd1;
-    }
+    // The snapshot has its name, and from here on nothing may be saved behind what it has: whatever fails ends the saving, and
+    // the next open finds which snapshot the disk has, and what to do with the log.
+    const Status named = fs_.sync_dir(dir_);
+    if (!named.is_ok()) return end_saving(named);
 
-    has_snapshot_ = true;
-    // One that could not be read says nothing, and would be found damaged again.
+    snapshot_bytes_ = header.size() + payload_bytes;
     if (floor_bad_) {
-        Status wf = fs_.write_new(floor_tmp_path_, encode_floor(seq, kBatchHeaderBytes));
-        if (wf.is_ok()) wf = fs_.rename(floor_tmp_path_, floor_path_);
-        if (!wf.is_ok()) return wf;
-        has_floor_ = true;
-        floor_bad_ = false;
+        const Status renewed = renew_floor(seq);
+        if (!renewed.is_ok()) return renewed;
     }
     // The floor stays: the snapshot supersedes it, and should the snapshot ever be gone, it is what tells this store, whose
     // log is empty now, from a new one.
-    Status ln = fs_.write_new(path("log.new"), {});
-    if (!ln.is_ok()) {
-        (void)fs_.remove(path("log.new"));
-        return ln;
-    }
-    log_.reset();
-    Status rl = fs_.rename(path("log.new"), path("log"));
-    if (!rl.is_ok()) {
-        failed_ = true;
-        return rl;
-    }
-    Status sd2 = fs_.sync_dir(dir_);
-    if (!sd2.is_ok()) {
-        failed_ = true;
-        return sd2;
-    }
-    std::uint64_t opened_size = 0;
-    Status oa = fs_.open_append(path("log"), log_, &opened_size);
-    if (!oa.is_ok()) {
-        failed_ = true;
-        return oa;
-    }
-    log_bytes_ = opened_size;
-    durable_bytes_ = opened_size;
+    return empty_log();
+}
+
+// A floor that could not be read says nothing. The new one is on the disk before the log goes: with the bad one back beside an
+// empty log the damage would be found, and told, again.
+Status Journal::renew_floor(std::uint64_t seq) {
+    Status made = fs_.write_new(floor_tmp_path_, encode_floor(seq, kBatchHeaderBytes));
+    if (made.is_ok()) made = fs_.rename(floor_tmp_path_, floor_path_);
+    if (made.is_ok()) made = fs_.sync_dir(dir_);
+    else (void)fs_.remove(floor_tmp_path_);
+    if (!made.is_ok()) return end_saving(made);
+    has_floor_ = true;
+    floor_bad_ = false;
     return Status::ok();
+}
+
+// The snapshot that has all of the log is on the disk under its name. A new, empty one takes the log's place; or, where none can
+// be made or be given the name, the log is cut in its own file, which needs no room. A log that stays all the same ends the
+// saving: nothing may stand behind what the snapshot has.
+Status Journal::empty_log() {
+    const Status made = fs_.write_new(path("log.new"), {});
+    if (made.is_ok()) {
+        log_.reset();
+        if (fs_.rename(path("log.new"), path("log")).is_ok()) {
+            const Status named = fs_.sync_dir(dir_);
+            return named.is_ok() ? reopen_log(0) : end_saving(named);
+        }
+    }
+    (void)fs_.remove(path("log.new"));
+    return cut_log(0);
+}
+
+// Cuts the log in its own file. After a failure nobody knows what the disk has of it.
+Status Journal::cut_log(std::uint64_t bytes) {
+    log_.reset();
+    const Status cut = fs_.truncate_and_sync(path("log"), bytes);
+    return cut.is_ok() ? reopen_log(bytes) : end_saving(cut);
+}
+
+Status Journal::reopen_log(std::uint64_t bytes) {
+    std::uint64_t is = 0;
+    const Status opened = fs_.open_append(path("log"), log_, &is);
+    if (!opened.is_ok()) return end_saving(opened);
+    if (is != bytes) {
+        return end_saving(Status::failed("journal " + dir_ + ": the log has " + std::to_string(is) + " bytes and not the " +
+                                         std::to_string(bytes) + " it was cut to; reopen the store"));
+    }
+    log_bytes_ = durable_bytes_ = is;
+    return Status::ok();
+}
+
+// Nothing more is saved until the store is opened again.
+Status Journal::end_saving(Status why) {
+    failed_ = true;
+    log_.reset();
+    return why;
 }
 
 } // namespace nexus::app::store

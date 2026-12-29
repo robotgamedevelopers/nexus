@@ -114,6 +114,12 @@ void test_image_bytes() {
     std::string code, detail;
     CHECK(check_reply_image_bytes(bytes_of(gif_header(40, 30)), &facts, &code, &detail) &&
           facts.kind == ReplyImageKind::Gif && facts.width == 40 && facts.height == 30);
+    std::string older = gif_header(40, 30);
+    older.replace(0, 6, "GIF87a");
+    CHECK(check_reply_image_bytes(bytes_of(older), &facts, &code, &detail) && facts.kind == ReplyImageKind::Gif &&
+          facts.width == 40 && facts.height == 30);
+    CHECK(check_reply_image_bytes(bytes_of(png_header(50, 60)), &facts, &code, &detail) &&
+          facts.kind == ReplyImageKind::Png && facts.width == 50 && facts.height == 60);
     CHECK(check_reply_image_bytes(bytes_of(jpeg_header(640, 480)), &facts, &code, &detail) &&
           facts.kind == ReplyImageKind::Jpeg && facts.width == 640 && facts.height == 480);
     CHECK(check_reply_image_bytes(bytes_of(webp_header(300, 200)), &facts, &code, &detail) &&
