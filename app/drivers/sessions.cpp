@@ -2715,7 +2715,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
     // (rooms.h). After the text is composed: Antigravity's nexus-worker definition carries it.
     if (Status rs = write_start_room(rt.snap.config.harness, rt.snap.config.account_home, rt.snap.config.project_dir,
-                                     rt.snap.config.include_project_tools, rt.standing_text, tab_room);
+                                     rt.snap.config.include_project_tools, rt.standing_text, tab_room,
+                                     grok_efforts(rt.snap.config));
         !rs.is_ok()) {
         return rs;
     }
@@ -6226,7 +6227,8 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
     const bool child_batches = c.harness == Harness::Grok && c.include_project_tools && served_tools_ &&
                                served_tools_(c).count(std::string(grok_batch::kToolName)) > 0;
-    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches);
+    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches,
+                                    grok_efforts(c).value_or(std::vector<std::string>{}));
     text += child_choice_line(c.harness);
     if (claude && c.native_bus_sender) {
         text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "

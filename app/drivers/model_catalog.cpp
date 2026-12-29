@@ -32,6 +32,15 @@ const HarnessCatalog* DriverSessionManager::catalog(Harness harness, const std::
     return it == catalogs_.end() ? nullptr : &it->second;
 }
 
+std::optional<std::vector<std::string>> DriverSessionManager::grok_efforts(const SessionConfig& cfg) const {
+    const HarnessCatalog* known = cfg.harness == Harness::Grok ? catalog(cfg.harness, cfg.account) : nullptr;
+    if (known == nullptr) return std::nullopt;
+    for (const auto& m : known->models) {
+        if (!m.efforts.empty()) return m.efforts;
+    }
+    return std::vector<std::string>{};
+}
+
 std::string DriverSessionManager::catalog_value(const SessionConfig& cfg) const {
     if (const HarnessCatalog* known = catalog(cfg.harness, cfg.account)) {
         for (const auto& m : known->models) {

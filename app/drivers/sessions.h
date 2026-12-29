@@ -931,6 +931,8 @@ public:
     const std::map<std::pair<Harness, std::string>, HarnessCatalog>& catalogs() const { return catalogs_; }
     std::uint64_t catalogs_version() const { return catalogs_version_; }
     const HarnessCatalog* catalog(Harness harness, const std::string& account) const;
+    // The levels a Grok account offers its model (v1 worker_types.model_efforts); nothing before its first answer.
+    std::optional<std::vector<std::string>> grok_efforts(const SessionConfig& cfg) const;
     SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
     SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
 
