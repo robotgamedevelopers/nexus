@@ -3722,6 +3722,7 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     next.host_name = local_host_name();
     std::error_code whole;
     next.state_dir = std::filesystem::absolute(cfg_.state_dir, whole).lexically_normal().string();
+    while (next.state_dir.size() > 1 && next.state_dir.back() == '/') next.state_dir.pop_back();
     next.incomplete = loaded.incomplete;
     next.machine = server_machine(cfg_.machine_name, next.host_name);
     const bus::BusState state = bus_->snapshot();
