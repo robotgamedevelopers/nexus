@@ -276,6 +276,12 @@ Crash ==
 Kids == s.alive /\ ~s.ending /\
         s' = [Forgot(s) EXCEPT !.kids = ~s.kids, !.stoppedKids = ~s.kids /\ (s.stopping \/ s.stopped)]
 
+\* A new turn adds a child before the previous group finishes. The count
+\* remains positive, but the group now includes work the person did not stop.
+FreshChild ==
+    /\ s.kids /\ s.stoppedKids /\ s.turn # "none" /\ ~s.stopping /\ ~s.stopped
+    /\ s' = [Forgot(s) EXCEPT !.stoppedKids = FALSE]
+
 \* The person's /stop: only other AIs' messages are kept, and a recovery owed tells nobody to go on. The turn runs on
 \* until its driver ends it, for StopWait at most.
 Stop ==
@@ -298,7 +304,7 @@ Restart ==
                                      !.err = FALSE, !.refused = FALSE,
                                      !.down = Fault = "idledown" /\ s.alive]
 
-Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ Crash \/ Kids \/ Stop \/ Restart
+Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ Crash \/ Kids \/ FreshChild \/ Stop \/ Restart
         \/ \E n \in Passes \cup {0}, starts \in BOOLEAN : Poll(n, starts)
 
 Spec == Init /\ [][Next]_vars

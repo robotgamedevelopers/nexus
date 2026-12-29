@@ -32,6 +32,7 @@ Step(r) ==
       [] r.op = "fail"     -> M!FailTurn
       [] r.op = "crash"    -> M!Crash
       [] r.op = "kids"     -> M!Kids
+      [] r.op = "freshchild" -> M!FreshChild
       [] r.op = "stop"     -> M!Stop
       [] r.op \in {"restart", "shutdown"} -> M!Restart
       [] r.op = "poll"     -> M!Poll(r.n, TRUE)

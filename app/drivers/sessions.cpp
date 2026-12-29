@@ -4808,10 +4808,15 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         else if (prev_count == 0)
             rt.snap.stopped_children = rt.snap.stopped_by_person ||
                                        (rt.snap.open_turn != 0 && rt.snap.stopped_open_turn == rt.snap.open_turn);
+        // A later turn can start fresh work before the cancelled children report zero.
+        // A rising count is evidence of new work. A flat count or a decline is not.
+        else if (ca->count > prev_count && rt.snap.open_turn != 0 && !rt.snap.stopped_by_person &&
+                 rt.snap.stopped_open_turn != rt.snap.open_turn)
+            rt.snap.stopped_children = false;
         rt.snap.child_labels = ca->labels;
         rt.snap.child_models = ca->models;
         rt.snap.child_efforts = ca->efforts;
-        if ((prev_count == 0) != (ca->count == 0)) {
+        if ((prev_count == 0) != (ca->count == 0) || cancelled != rt.snap.stopped_children) {
             if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
         }
         if (rt.snap.open_turn != 0 && ca->count > 0 && !rt.snap.turn_errored) {
