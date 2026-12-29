@@ -41,8 +41,7 @@ namespace nexus::app::drivers {
 Status DriverSessionManager::pass_start_gate(Runtime& rt, bool& ready) {
     ready = false;
     rt.login_wait = false;
-    // The driver of the account it left may still store a login it renewed, and that account may be this one again: no start
-    // while it ends, whoever asks. The poll goes on from here once it has gone (start_after_old_driver).
+    // A driver it left on this same account may still store a login it renewed: no start while that one ends, whoever asks. The poll goes on from here once it has gone (start_after_old_driver).
     rt.old_driver_wait = account_driver_ends(rt);
     if (rt.old_driver_wait) return Status::ok();
     if (needs_definition(rt) && rt.definition != DefinitionWait::Fresh) {

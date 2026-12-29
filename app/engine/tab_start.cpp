@@ -82,7 +82,10 @@ std::string tab_start_refusal(const LaunchRoster& roster, const drivers::Session
         const std::string own = home_of_account(roster.state_dir, roster, tab.harness, tab.ai_name, tab.account);
         const bool servers = tab.account_home.rfind(roster.state_dir + "/harness/", 0) == 0 ||
                              tab.account_home.rfind(roster.state_dir + "/harness-accounts/", 0) == 0;
-        if (!roster.state_dir.empty() && servers && tab.account_home != own) {
+        // The AI's first home, while no record says whose it is, is for the account that starts there (fill_launch_roster).
+        const bool unclaimed = roster.home_account.count(key) == 0 &&
+                               tab.account_home == drivers::harness_home(roster.state_dir, tab.harness, tab.ai_name);
+        if (!roster.state_dir.empty() && servers && !unclaimed && tab.account_home != own) {
             return session + " runs on the account " + tab.account + ", and its " + harness + " home is another account's, so the "
                    "prompt was not sent.";
         }

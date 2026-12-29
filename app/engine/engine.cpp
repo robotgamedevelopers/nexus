@@ -4199,9 +4199,11 @@ void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_
         stop_claude_renewals();
         static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
         const auto left = claude_renewals_left_ms();
-        if (saving_login && left > kRenewalStopMs) saving_login(left);
+        if (saving_login) saving_login(left > kRenewalStopMs ? left : 0);    // 0: nothing is lost if it is killed now
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
+    } else if (saving_login) {
+        saving_login(0);    // it has handed over, or never opened
     }
     close();
 }

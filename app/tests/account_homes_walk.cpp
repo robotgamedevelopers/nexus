@@ -309,7 +309,7 @@ int main(int argc, char** argv) {
                 break;
             }
             case 1: case 2:
-                if (turn || file_of(mine).empty() || (!live && ending(t)) || (live && !live->renewed.empty() && worn[t])) break;
+                if (turn || file_of(mine).empty() || (!live && ending(t) && account_of_home(ending(t)->home) == mine) || (live && !live->renewed.empty() && worn[t])) break;
                 if (!eng->drivers().submit_prompt(tabs[t], "words", nullptr, false, clock.now_ms()).is_ok()) fail("a prompt");
                 tick(12);
                 if (snap(t).open_turn == 0) fail("no turn: " + snap(t).last_error_message);
