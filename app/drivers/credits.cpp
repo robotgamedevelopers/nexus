@@ -114,6 +114,12 @@ void SessionCredits::exhausted() {
     out_account_ = reported_account_;
 }
 
+void SessionCredits::drop_past_reset(std::uint64_t now_ms) {
+    if (out_ && reset_at_ != 0 && reset_at_ <= kMaxResetAtSeconds && reset_at_ * 1000ULL <= now_ms) {
+        reset_at_ = 0;
+    }
+}
+
 void SessionCredits::answered() {
     out_ = false;
     reset_at_ = 0;

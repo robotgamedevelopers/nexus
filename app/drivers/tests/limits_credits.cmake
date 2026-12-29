@@ -29,6 +29,8 @@ set(app_drivers_limits_credits_cases
     no_reset_peer_is_the_check
     no_reset_wake_is_the_check
     no_reset_person_prompt_goes
+    past_reset_second_refusal
+    fresh_peer_releases_head
     answer_on_account_lifts_sibling
     quota_reading_never_lifts_out
     quota_at_100_is_not_out

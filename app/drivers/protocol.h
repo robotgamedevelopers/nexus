@@ -183,6 +183,8 @@ enum class ErrorCode {
     ModelLimit,
     RateLimit,
     Unreachable,
+    // The provider wants the account verified before it answers: the account's state, never retried by itself.
+    AccountVerification,
     Other,
 };
 

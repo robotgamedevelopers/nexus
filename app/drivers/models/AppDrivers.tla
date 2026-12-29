@@ -219,9 +219,16 @@ Init ==
     /\ steerAfterCommit = FalseMap
 
 \* Held (v1.0.80 src/server/credits.h:86-112): out of credits with a reset time ahead. Nothing but the person's own
-\* prompt goes to the account then; with no reset time (resetAt = 0) nothing is held. Fallback credits play no part:
+\* prompt goes to the account then. With no reset time nothing is timed-held; instead the queue waits for a new
+\* prompt (NoResetWait): nothing waiting is spent as its own check. Fallback credits play no part in either wait:
 \* v1 reads them only for the admin start's 0% check (src/sync/hub.cpp:5490-5506).
 IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock
+\* Out with no reset ahead (SessionCredits::out_without_reset): the queue waits for a new prompt. A predicate over
+\* existing vars only — no new state: the pass a newly accepted explicit person prompt carries lives in the engine
+\* alone, so the model holds the queue strictly (an old queued prompt never opens while it stands; a new person
+\* prompt opens at once through OpenHumanTurn). This model proves nothing about the pass; AppOwedWork models
+\* the hold and the pass, and the engine tests carry the timing.
+NoResetWait(s) == creditsOut[s] /\ resetAt[s] = 0
 QuietAll == \A s \in Sessions: openTurns[s] = 0
 
 \* The session's record as the action leaves it is committed (persist_session) before anything of it is sent or
@@ -421,16 +428,18 @@ CompleteTurnOk(s) ==
     /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 \* The open turn's usage limit, with a reset time ahead (timed) or none: out of credits, fallback credits or not. A
-\* report with no time keeps the time already known (v1 Credits::limitReported, ResetKept). With the reset ahead the
-\* start is held (driverDown, v1 held_) and the limit's own wake is owed for the reset; with none nothing is held and
-\* no wake is owed that no reset would send (v1 Supervisor::rotationExhausted, supervisor.cpp:549-552).
+\* report with no time keeps the time already known (v1 Credits::limitReported, ResetKept), unless that time has
+\* passed: then it is dropped (SessionCredits::drop_past_reset), so the wait is the no-reset one again. With the
+\* reset ahead the start is held (driverDown, v1 held_) and the limit's own wake is owed for the reset; with none
+\* nothing is held and no wake is owed that no reset would send (v1 Supervisor::rotationExhausted,
+\* supervisor.cpp:549-552).
 HitQuotaLimit(s, timed) ==
     /\ openTurns[s] = 1
     /\ clock < MaxTime
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
     /\ creditsOut' = [creditsOut EXCEPT ![s] = TRUE]
     /\ UNCHANGED quotaZero
-    /\ resetAt' = [resetAt EXCEPT ![s] = IF timed THEN clock + 1 ELSE @]
+    /\ resetAt' = [resetAt EXCEPT ![s] = IF timed THEN clock + 1 ELSE IF @ <= clock THEN 0 ELSE @]
     /\ wakePending' = [wakePending EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ driverDown' = [driverDown EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
@@ -665,11 +674,13 @@ PeerSteer(s) ==
     /\ UNCHANGED sentSeq
 
 \* Done, or an admin start, opens a turn with the queue's oldest prompt (drain_queue_internal). The queue here is the
-\* person's: credits never hold it, only a held start does (driverDown after a timed limit, v1 held_).
+\* person's: a timed hold never keeps it (only a held start does: driverDown after a timed limit, v1 held_), but
+\* out with no reset ahead does (NoResetWait): what waits goes behind the person's next prompt, never as its own check.
 TakeQueued(s) ==
     /\ openWake' = [openWake EXCEPT ![s] = FALSE]
     /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
     /\ openTurns[s] = 0
+    /\ ~NoResetWait(s)
     /\ queueLen[s] > 0
     /\ turnsTotal < MaxTurns
     /\ ~driverDown[s]
@@ -765,9 +776,11 @@ HeadGrows(s) ==
     /\ UNCHANGED storeVars
 
 \* The open of a queued prompt whose line is over the cap is refused: it can never be sent, so it leaves the
-\* queue with a notice the person sees (drain_queue_internal), and is never tried again.
+\* queue with a notice the person sees (drain_queue_internal), and is never tried again. Out with no reset ahead even
+\* this waits (NoResetWait): the drain stops before it reaches the head.
 OpenTooLarge(s) ==
     /\ openTurns[s] = 0
+    /\ ~NoResetWait(s)
     /\ queueLen[s] > 0
     /\ Head(q[s]).big
     /\ IF Fault = "retrytoolarge"

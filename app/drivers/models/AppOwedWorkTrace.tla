@@ -30,6 +30,7 @@ Step(r) ==
       [] r.op = "peer"     -> M!Peer
       [] r.op = "end"      -> M!EndTurn
       [] r.op = "fail"     -> M!FailTurn
+      [] r.op = "limit"    -> M!LimitNoReset
       [] r.op = "crash"    -> M!Crash
       [] r.op = "kids"     -> M!Kids
       [] r.op = "freshchild" -> M!FreshChild

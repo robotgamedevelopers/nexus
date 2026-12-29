@@ -147,13 +147,31 @@ void a_write_that_throws_does_not_strand_the_queue() {
 // go on in v1 too, once the account signs in: v2 leaves that to the sign-in's own work (#2415), and nothing goes before.
 void limits_and_logins_owe_nothing() {
     for (const auto code : {proto::ErrorCode::UsageLimit, proto::ErrorCode::ModelLimit, proto::ErrorCode::RateLimit,
-                            proto::ErrorCode::NoCredential}) {
+                            proto::ErrorCode::AccountVerification, proto::ErrorCode::NoCredential}) {
         ServerRig r(Harness::Mock);
         prompt(r, "work", 10'000);
         CHECK(r.say(failed(r, code), 10'100));
         for (std::uint64_t t = 11'000; t < 400'000; t += 3'000) CHECK(poll(r, t));
         CHECK(r.count(kGoOn) == 0 && r.refusing.tries == 1);
     }
+}
+
+// An account Google wants verified is shown once and never retried: no recovery is owed, so the link is not re-shown
+// and the prompt is not sent again (v1 supervisor.cpp:1387-1388).
+void verification_owes_no_recovery() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    CHECK(r.say(failed(r, proto::ErrorCode::AccountVerification), 10'100));
+    CHECK(notice(r, "made-up failure"));
+    for (std::uint64_t t = 11'000; t < 400'000; t += 3'000) CHECK(poll(r, t));
+    CHECK(r.count(kGoOn) == 0 && r.refusing.tries == 1);
+    std::size_t shown = 0;
+    for (const auto& t : r.snap().transcript) {
+        if (t.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+            t.text.find("made-up failure") != std::string::npos)
+            ++shown;
+    }
+    CHECK(shown == 1);
 }
 
 // v1 kMaxRecoveries, recoveryBackoff, recoveryWindow: after 5 s, 30 s and 2 min, then no more until ten minutes have
@@ -539,6 +557,7 @@ int main() {
     a_driver_with_background_work_is_kept();
     a_write_that_throws_does_not_strand_the_queue();
     limits_and_logins_owe_nothing();
+    verification_owes_no_recovery();
     retries_are_spaced_and_bounded();
     crash_after_crash_stops_and_says_so();
     a_stopped_ai_is_not_told();

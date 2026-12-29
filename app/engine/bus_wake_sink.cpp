@@ -165,9 +165,11 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     std::uint64_t turn_id = 0;
+    // A fresh arrival is the no-reset wait's single check (drivers peer_start.h): it releases the head, old or
+    // new, while a replayed attempt arms nothing and old mail alone keeps waiting.
     bool delivery_uncertain = false;
     const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, req.bus_shown,
-                                               &delivery_uncertain);
+                                               &delivery_uncertain, req.new_mail);
     if (delivery_uncertain) {
         // The stopped driver left durable Sending evidence. Reconciliation records the uncertainty.
         out.kind = bus::WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;

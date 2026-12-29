@@ -540,6 +540,64 @@ void no_reset_person_prompt_goes() {
     V1(r.reached_driver("check"));
 }
 
+// A reset that has passed is no reset: a limit that names it again drops it, so two waiting prompts stay queued
+// for a new prompt instead of being spent one by one.
+void past_reset_second_refusal_waits_for_a_new_prompt() {
+    Rig r;
+    r.add("ada");
+    const std::uint64_t t1 = r.first_turn("ada", kT0);
+    SETUP(r.person("ada", "first waits", kT0 + 1).has_value());
+    SETUP(r.person("ada", "second waits", kT0 + 1).has_value());
+    r.limit("ada", t1, kReset, kT0 + 1);  // timed limit: out with a reset ahead, down, wake owed
+    SETUP(r.snap("ada").queue.size() == 2);
+    // Past the reset the owed go-on is the one that goes.
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    r.poll("ada", kReset);
+    SETUP(r.snap("ada").open_turn != 0);
+    SETUP(r.snap("ada").queue.size() == 2);
+    const std::uint64_t go = r.snap("ada").open_turn;
+    // The go-on is refused too, naming the reset that has passed: it is dropped, and the queue waits.
+    r.limit("ada", go, kReset, kReset + 1);
+    V1(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == 0);
+    V1(r.snap("ada").queue.size() == 2);
+    for (int i = 0; i < 5; ++i) r.poll("ada", kReset + 2 + static_cast<std::uint64_t>(i));
+    V1(r.snap("ada").open_turn == 0);
+    V1(r.snap("ada").queue.size() == 2);
+    V1(!r.reached_driver("first waits") && !r.reached_driver("second waits"));
+    // The person's next prompt is the check: one turn opens, on the head.
+    const auto check = r.person("ada", "the person tries", kReset + 10);
+    V1(check.has_value());
+    V1(r.snap("ada").open_turn != 0);
+    V1(r.snap("ada").queue.size() == 2);
+    V1(r.reached_driver("first waits"));
+}
+
+// A fresh bus arrival is the no-reset wait's single check: it releases the head, while a replayed attempt arms
+// nothing and old mail alone keeps waiting.
+void fresh_peer_releases_the_head() {
+    Rig r;
+    r.add("ada");
+    const std::uint64_t t1 = r.first_turn("ada", kT0);
+    std::uint64_t turn = 0;
+    SETUP(r.mgr->submit_prompt("ada", "old peer", &turn, true, ms(kT0 + 1)).is_ok() && turn == 0);
+    r.limit("ada", t1, std::nullopt, kT0 + 2);  // out with no reset: the queue waits
+    V1(r.snap("ada").credits.out() && r.snap("ada").credits.reset_at() == 0);
+    V1(r.snap("ada").queue.size() == 1);
+    // A replayed attempt arms nothing: what waits stays waiting.
+    SETUP(r.mgr->submit_bus_prompt("ada", "replay", BusGive{7, 1}, &turn, true, std::nullopt, false).is_ok());
+    SETUP(turn == 0);
+    r.poll("ada", kT0 + 3);
+    V1(r.snap("ada").open_turn == 0);
+    V1(r.snap("ada").queue.size() == 2);
+    V1(!r.reached_driver("old peer"));
+    // A fresh arrival releases the head, old first; the rest waits for the next check.
+    SETUP(r.mgr->submit_bus_prompt("ada", "fresh", BusGive{7, 2}, &turn, true, std::nullopt, true).is_ok());
+    V1(r.snap("ada").open_turn != 0);
+    V1(r.snap("ada").queue.size() == 2);
+    V1(r.reached_driver("old peer") && !r.reached_driver("fresh"));
+}
+
 // ---- What lifts the out, and what never does. ----
 
 // v1: drivers.cpp:3321-3323 and 3359-3361 (answeredOn, accountCreditsAvailable), supervisor.cpp:565-593
@@ -816,6 +874,8 @@ const Case kCases[] = {
     {"no_reset_peer_is_the_check", no_reset_peer_is_the_check},
     {"no_reset_wake_is_the_check", no_reset_wake_is_the_check},
     {"no_reset_person_prompt_goes", no_reset_person_prompt_goes},
+    {"past_reset_second_refusal", past_reset_second_refusal_waits_for_a_new_prompt},
+    {"fresh_peer_releases_head", fresh_peer_releases_the_head},
     {"answer_on_account_lifts_sibling", answer_on_account_lifts_sibling},
     {"quota_reading_never_lifts_out", quota_reading_never_lifts_out},
     {"quota_at_100_is_not_out", quota_at_100_is_not_out},

@@ -602,7 +602,7 @@ public:
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
                          bool is_peer = false, std::uint64_t now_ms = 0,
                          std::optional<std::vector<std::string>> bus_shown = std::nullopt,
-                         bool* delivery_uncertain = nullptr);
+                         bool* delivery_uncertain = nullptr, bool new_mail = false);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -627,7 +627,7 @@ public:
     Status submit_bus_prompt(const std::string& session_id, std::string prompt, const BusGive& give,
                              std::uint64_t* turn_out = nullptr, bool is_peer = true,
                              std::optional<std::vector<std::string>> bus_shown = std::nullopt,
-                             bool* delivery_uncertain = nullptr);
+                             bool* delivery_uncertain = nullptr, bool new_mail = false);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
                           SteerFailure* failure = nullptr);
@@ -1013,6 +1013,15 @@ private:
         DriverJobs jobs;
         // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
         bool ended_by_nexus = false;
+        // A newly accepted explicit person prompt lifts the no-reset wait once: submit_prompt_internal sets it for
+        // the drain that submit tries, and drain_queue_internal spends it there. In memory only: after a restart the
+        // queue waits again until the person prompts.
+        bool no_reset_pass = false;
+        // nexus itself ended this driver process after a failed turn whose host was spent (take_host_spent): its exit
+        // owes nothing — no driver_down, no driver_exit, no recovery — and keeps the error's own decision and
+        // message. Set with the termination, captured before reset_dead_driver, cleared when the driver is reaped.
+        // closing_since_ms and stopped_for_oversized_line are set on the same path but serve other cases.
+        bool host_spent_ended = false;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -1093,9 +1102,11 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false,
                               const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
-                              bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr);
+                              bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr,
+                              bool fresh_arrival = false);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
-    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
+    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr,
+                          bool fresh_arrival = false);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     bool requeue_deferred_person_prompt(Runtime& rt);
@@ -1389,7 +1400,7 @@ private:
     Status submit_prompt_internal(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
                                   bool is_peer, std::uint64_t now_ms,
                                   std::optional<std::vector<std::string>> bus_shown,
-                                  bool* delivery_uncertain);
+                                  bool* delivery_uncertain, bool new_mail = false);
 
     struct ReapingDriver {
         std::string session_id;

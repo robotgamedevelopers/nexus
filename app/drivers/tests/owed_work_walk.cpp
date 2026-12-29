@@ -256,7 +256,48 @@ int main(int argc, char** argv) {
         if (!r.start_server(now) || r.snap().driver_alive || r.snap().driver_down || r.snap().last_turn_errored)
             return refused_step("shutdown");
         record("shutdown");
+
+        // The no-reset hold and its pass (models/AppOwedWork.tla LimitNoReset): a usage limit with no reset time
+        // parks the queue, and the next prompt releases its head, which answers the out away. Only in the
+        // un-faulted walk: a faulty host must refuse every step the same way with or without it.
+        {
+            if (!r.mgr->submit_prompt("s", "person", nullptr, false, now).is_ok() || r.snap().open_turn == 0)
+                return refused_step("person");
+            record("person");
+            if (!r.mgr->submit_prompt("s", "peer", nullptr, true, now).is_ok()) return refused_step("peer");
+            record("peer");
+            proto::Error lim;
+            lim.turn = r.snap().open_turn;
+            lim.code = proto::ErrorCode::UsageLimit;
+            lim.cause = "usage limit reached";
+            if (!r.say(lim, now)) return refused_step("limit");
+            record("limit");
+            if (r.snap().open_turn != 0 || r.snap().queue.size() != 1) return refused_step("limit");
+            for (int i = 0; i < 3; ++i) {
+                // Nothing waiting is spent as its own check: the queue waits, error shown, driver up.
+                if (!r.mgr->poll_session("s", 0, now).is_ok()) return refused_step("poll");
+                record("poll");
+                if (r.snap().open_turn != 0 || r.snap().queue.size() != 1) return refused_step("poll");
+            }
+            if (!r.mgr->submit_prompt("s", "person again", nullptr, false, now).is_ok()) return refused_step("person");
+            record("person");
+            if (r.snap().open_turn == 0 || r.snap().queue.size() != 1) return refused_step("person");
+            proto::Done end;
+            end.turn = r.snap().open_turn;
+            end.outcome = proto::Outcome::Ok;
+            if (!r.say(end, now)) return refused_step("end");
+            record("end");
+            // EndTurn drains at once (sessions.cpp drain_queue_internal): the head's Ok end opens
+            // "person again" itself, so the walk finds turn 3 with an empty queue, not an idle.
+            if (r.snap().open_turn == 0 || !r.snap().queue.empty() || r.snap().credits.out())
+                return refused_step("end");
+            end.turn = r.snap().open_turn;
+            if (!r.say(end, now)) return refused_step("end");
+            record("end");
+            if (r.snap().open_turn != 0 || !r.snap().queue.empty()) return refused_step("end");
+        }
     }
+
     const auto total_steps = trace.size() + steps;
     bool polled = false;  // a poll has found the starts held, so nothing more is tried
     bool poll_next = false;  // what a step made due is run by the next poll, before anything else is said

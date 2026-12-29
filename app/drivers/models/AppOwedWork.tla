@@ -36,9 +36,13 @@
 (*                                                                         *)
 (* Time comes with the polls, in units (the trace's: 5 s); StopWait is     *)
 (* 10 s for the stopped turn and its children, EndWait the grace when a    *)
-(* driver ends idle. Credits, sign-in, the wait after a /restart and the    *)
-(* boots of Codex, Grok, Antigravity and Muse are left to the tests        *)
-(* (owed_work_test.cpp, recovery_test.cpp) and to AppDrivers.tla.          *)
+(* driver ends idle. Out with no reset known holds the queue for a new    *)
+(* prompt (LimitNoReset, SessionCredits::out_without_reset): nothing waiting*)
+(* is spent as its own check until the new prompt's pass opens the head    *)
+(* (Person, Drain). Timed holds, sign-in, the wait after a /restart and the*)
+(* boots of Codex, Grok, Antigravity and Muse stay with the tests          *)
+(* (owed_work_test.cpp, recovery_test.cpp) and AppDrivers.tla, which proves*)
+(* nothing about the pass; the engine tests carry the timing.              *)
 (*                                                                         *)
 (* Fault names a reversed witness: "neverstarts" (what waits, waits for a  *)
 (* prompt), "startsstopped", "toldtwice" (a "w" at every restart one waits *)
@@ -54,7 +58,8 @@
 (* "refusalcounts" (a refused start is a failed one), "failurewaits" (a    *)
 (* failed start waits as a refused one does), "resumescancelled" (a new    *)
 (* prompt revives the cancelled turn on restart), "childafterdone" (the   *)
-(* server resumes a cancelled child after its turn has ended).             *)
+(* server resumes a cancelled child after its turn has ended), "dropspass"  *)
+(* (a start that fails drops the pass).                                    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -62,7 +67,8 @@ CONSTANTS MaxQueue, MaxFails, Backoff, Window, StopWait, Passes, Fault
 
 ASSUME Fault \in {"none", "neverstarts", "startsstopped", "toldtwice", "forgetschildren", "startsforever",
                   "norecovery", "atonce", "recoversforever", "forgetsgoon", "idledown", "hungstop", "strands",
-                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "resumescancelled", "childafterdone"}
+                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "resumescancelled", "childafterdone",
+                  "dropspass"}
 
 EndWait == 1
 MaxRuns == Len(Backoff)
@@ -86,6 +92,10 @@ SmallBackoff == <<1, 2, 2>>
 (*   fails, held   failed starts in a row; no more until a prompt           *)
 (*   owed, seen    Runtime::work_owed, polled_since_open                    *)
 (*   err, down     last_turn_errored, driver_down                           *)
+(*   out, pass     out of credits with no reset ahead, and the new prompt's *)
+(*                 one check (SessionCredits::out_without_reset,            *)
+(*                 no_reset_pass): while out stands without the pass no     *)
+(*                 queued prompt opens                                      *)
 (*   missing  something a start needs is not there (the outside world's)    *)
 (*   refused  the last start was refused (Runtime::start_refused)           *)
 (*   rec, work, left   a recovery is owed, tells the AI to go on, and when  *)
@@ -108,7 +118,8 @@ Told(q) == q # <<>> /\ Head(q) = "w"
 Init == s = [alive |-> FALSE, ending |-> FALSE, endLeft |-> 0, turn |-> "none", kids |-> FALSE, queue |-> <<>>,
              stopped |-> FALSE, stopping |-> FALSE, stoppedKids |-> FALSE, childWait |-> FALSE, stopLeft |-> 0,
              done |-> FALSE, fails |-> 0, held |-> FALSE,
-             owed |-> FALSE, seen |-> FALSE, err |-> FALSE, down |-> FALSE, rec |-> FALSE, work |-> FALSE,
+             owed |-> FALSE, seen |-> FALSE, err |-> FALSE, down |-> FALSE, out |-> FALSE, pass |-> FALSE,
+             rec |-> FALSE, work |-> FALSE,
              left |-> 0, runs |-> 0, window |-> 0,
              missed |-> FALSE, late |-> FALSE, broke |-> FALSE, lost |-> FALSE, waited |-> 0, early |-> FALSE,
              missing |-> FALSE, refused |-> FALSE, counted |-> FALSE, pushed |-> FALSE, wrongly |-> FALSE]
@@ -118,7 +129,8 @@ Settled(t) == [t EXCEPT !.rec = FALSE, !.work = FALSE, !.left = 0, !.waited = 0]
 \* A turn opens: it settles what was owed.
 Open(t, k) ==
     [Settled(t) EXCEPT !.turn = k, !.stopping = FALSE, !.childWait = FALSE, !.stopLeft = 0,
-                       !.err = FALSE, !.down = FALSE, !.owed = FALSE, !.lost = FALSE, !.broke = t.broke \/ t.stopped]
+                       !.err = FALSE, !.down = FALSE, !.owed = FALSE, !.lost = FALSE, !.broke = t.broke \/ t.stopped,
+                       !.pass = FALSE]
 
 Start(t) == IF t.alive THEN t ELSE [t EXCEPT !.alive = TRUE, !.done = FALSE, !.refused = FALSE]
 
@@ -147,11 +159,13 @@ NoStart(t) == IF t.missing THEN RefusedStart(t)
 \* drain_queue_internal: the first that waits opens, on a driver started for it where none runs.
 Drain(t, starts) ==
     IF t.queue = <<>> \/ t.turn # "none" \/ t.ending \/ t.down \/ t.held \/ (t.stopped /\ Fault # "startsstopped")
+       \/ (t.out /\ ~t.pass)
     THEN t
     ELSE IF t.alive \/ (starts /\ ~t.missing) THEN Open([Start(t) EXCEPT !.queue = Tail(t.queue)], Head(t.queue))
     ELSE NoStart(t)
 
 Runnable(t) == t.rec /\ t.turn = "none" /\ ~t.ending /\ ~t.held /\ ~t.stopped /\ ~t.refused
+                 /\ (~t.out \/ t.pass)
 Due(t) == Runnable(t) /\ t.left = 0
 
 \* v1 recover, due: what it leaves is what the same poll goes on with.
@@ -169,10 +183,17 @@ Recover(t) ==
 StartOwed(t, starts) ==
     IF ~t.owed \/ t.refused THEN t
     ELSE IF ~t.seen THEN [t EXCEPT !.seen = TRUE]
-    ELSE LET due == t.queue # <<>> /\ ~t.held /\ ~t.stopped IN
-         IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held) THEN [t EXCEPT !.owed = FALSE]
+    ELSE LET pass == IF Fault = "dropspass" THEN FALSE ELSE t.pass
+             due == t.queue # <<>> /\ ~t.held /\ ~t.stopped /\ (~t.out \/ pass) IN
+         IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held)
+         \* Held-only waits for the next prompt and out-without-pass for a new one (restart.cpp:161-178):
+         \* both stay owed; held together with out-without-pass clears, as starts_held does.
+         THEN IF (t.held /\ t.queue # <<>> /\ ~t.stopped /\ (~t.out \/ pass))
+                  \/ (~t.held /\ t.queue # <<>> /\ ~t.stopped /\ (t.out /\ ~pass))
+              THEN [t EXCEPT !.pass = pass]
+              ELSE [t EXCEPT !.owed = FALSE, !.pass = pass]
          ELSE IF Fault = "neverstarts" THEN t
-         ELSE LET d == Drain([t EXCEPT !.down = FALSE], starts) IN
+         ELSE LET d == Drain([t EXCEPT !.down = FALSE, !.pass = pass], starts) IN
               \* A start that fails leaves the session down.
               IF d.alive \/ d.refused THEN d ELSE [d EXCEPT !.down = TRUE]
 
@@ -208,7 +229,7 @@ Polled(t0, starts) ==
 Poll(n, starts) ==
     s' = LET t == Polled(Aged(s, n), starts) IN
          [t EXCEPT !.missed = s.missed \/ (starts /\ ~s.missing /\ ~s.refused /\ ~s.alive /\ s.seen /\ s.queue # <<>>
-                                          /\ ~s.stopped /\ ~s.held /\ t.turn = "none"),
+                                          /\ ~s.stopped /\ ~s.held /\ (~s.out \/ s.pass) /\ t.turn = "none"),
                    !.pushed = s.pushed \/ (s.refused /\ ~t.refused),
                    !.late = s.late \/ Due(t)]
 
@@ -219,9 +240,10 @@ Person ==
     /\ s.alive \/ ~s.missing
     /\ LET t == [s EXCEPT !.stopped = FALSE, !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails] IN
        s' = IF s.turn # "none" \/ s.ending
-            THEN [t EXCEPT !.queue = IF s.stopped THEN <<"p">> \o s.queue ELSE Append(s.queue, "p")]
+            THEN [t EXCEPT !.queue = IF s.stopped THEN <<"p">> \o s.queue ELSE Append(s.queue, "p"),
+                            !.pass = s.pass \/ s.out]
             ELSE IF s.stopped \/ s.queue = <<>> THEN Open(Start(t), "p")
-            ELSE Drain([t EXCEPT !.queue = Append(s.queue, "p"), !.down = FALSE], TRUE)
+            ELSE Drain([t EXCEPT !.queue = Append(s.queue, "p"), !.down = FALSE, !.pass = s.pass \/ s.out], TRUE)
 
 \* The same behind what waits already, when no driver runs and none can start: it is kept, and the start is tried again
 \* by the polls.
@@ -230,14 +252,14 @@ PersonFail ==
     /\ s.turn = "none" /\ ~s.alive /\ ~s.stopped /\ s.queue # <<>> /\ ~s.missing
     /\ LET t == FailedStart([s EXCEPT !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails,
                                       !.queue = Append(s.queue, "p")])
-       IN s' = [t EXCEPT !.owed = Fault # "strands", !.seen = TRUE, !.refused = FALSE]
+       IN s' = [t EXCEPT !.owed = Fault # "strands", !.seen = TRUE, !.refused = FALSE, !.pass = s.out]
 
 \* The same where the start is refused: kept, first if it ends a stop, and said.
 PersonRefused ==
     /\ Len(s.queue) < MaxQueue
     /\ s.turn = "none" /\ ~s.alive /\ s.missing
     /\ LET q == IF s.stopped THEN <<"p">> \o s.queue ELSE Append(s.queue, "p")
-       IN s' = RefusedStart([s EXCEPT !.stopped = FALSE, !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails, !.queue = q])
+       IN s' = RefusedStart([s EXCEPT !.stopped = FALSE, !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails, !.queue = q, !.pass = s.out])
 
 \* What a start needs goes, and comes back. A login that lands says so (clear_account_sign_in_hold): a start it refused,
 \* or that was held after its failures, is made again. Of anything else nobody hears, and the next prompt tries.
@@ -270,12 +292,19 @@ TurnOver(t) ==
 
 \* The driver ends its turn; the next that waits opens, but not on a stopped AI.
 \* This step and the next three come with a poll of their own, at the time of the last.
-EndTurn == s.turn # "none" /\ s' = Drain(TurnOver(Forgot(s)), TRUE)
+EndTurn == s.turn # "none" /\ s' = Drain([TurnOver(Forgot(s)) EXCEPT !.out = FALSE, !.pass = FALSE], TRUE)
 
 \* The turn ends in an error of the harness's, no limit and no login. One the person had stopped is not told to go on.
 FailTurn ==
     /\ s.turn # "none"
     /\ s' = Drain([Owe(TurnOver(Forgot(s)), ~s.stopping) EXCEPT !.err = TRUE, !.lost = ~s.stopping], TRUE)
+
+\* A usage limit with no reset time ends the turn in error and parks the queue: nothing waiting is spent as its
+\* own check until a new prompt carries the pass. No recovery is owed for what the limit cut (v1 rotationExhausted
+\* arms its wake only with a reset ahead), and the wait begins anew.
+LimitNoReset ==
+    /\ s.turn # "none"
+    /\ s' = Drain([TurnOver(Forgot(s)) EXCEPT !.err = TRUE, !.lost = FALSE, !.out = TRUE, !.pass = FALSE], TRUE)
 
 \* The driver dies. One that had been ended with nothing open goes as it would have.
 Crash ==
@@ -306,6 +335,7 @@ FreshChild ==
 \* and its children share one deadline. A repeat cannot extend it.
 Stop ==
     s' = [s EXCEPT !.stopped = TRUE, !.queue = SelectSeq(s.queue, LAMBDA k : k = "m"), !.work = FALSE, !.lost = FALSE,
+                   !.pass = IF \E i \in 1..Len(s.queue) : s.queue[i] # "m" THEN FALSE ELSE s.pass,
                    !.stopping = s.turn # "none", !.stoppedKids = s.kids,
                    !.childWait = s.turn = "none" /\ s.kids,
                    !.stopLeft = IF Stopping(s) THEN s.stopLeft
@@ -323,10 +353,10 @@ Restart ==
         q == IF ~s.stopped /\ ((marked /\ ~Told(s.queue)) \/ again) THEN <<"w">> \o s.queue ELSE s.queue
     IN s' = [Settled(Gone(s)) EXCEPT !.queue = q, !.owed = q # <<>>, !.seen = FALSE, !.fails = 0, !.held = FALSE,
                                      !.done = FALSE, !.runs = 0, !.window = 0, !.lost = cut /\ ~s.stopped,
-                                     !.err = FALSE, !.refused = FALSE,
+                                     !.err = s.err /\ s.out, !.refused = FALSE, !.pass = FALSE,
                                      !.down = Fault = "idledown" /\ s.alive]
 
-Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ Crash \/ Kids \/ FreshChild \/ Stop \/ Restart
+Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ LimitNoReset \/ Crash \/ Kids \/ FreshChild \/ Stop \/ Restart
         \/ \E n \in Passes \cup {0}, starts \in BOOLEAN : Poll(n, starts)
 
 Spec == Init /\ [][Next]_vars
@@ -353,6 +383,7 @@ TypeOK ==
     /\ s.stoppedKids => s.kids
     /\ s.childWait => (s.stoppedKids /\ s.turn = "none")
     /\ s.work => s.rec
+    /\ s.out \in BOOLEAN /\ s.pass \in BOOLEAN
 
 \* What was left owed starts at the first poll that can start it, with nobody prompting.
 OwedStarts == ~s.missed
@@ -361,7 +392,7 @@ StoppedOpensNothing == ~s.broke
 CancelledStaysCancelled ==
     [][((s.stopping \/ (s.stoppedKids /\ s.turn = "none")) /\ ~s.work /\ ~Told(s.queue)) => ~Told(s'.queue)]_vars
 \* What waits with no driver is owed a start: no prompt is accepted and then left to the next one.
-WaitingIsOwed == s.queue # <<>> /\ ~s.alive /\ ~s.stopped /\ ~s.held => s.owed \/ s.refused
+WaitingIsOwed == s.queue # <<>> /\ ~s.alive /\ ~s.stopped /\ ~s.held => s.owed \/ s.refused \/ (s.out /\ ~s.pass)
 \* The rule of the two. A start is called refused only where something was missing: a failed one is owed its next try
 \* (WaitingIsOwed) and is made (OwedStarts).
 FailedIsTried == ~s.wrongly
