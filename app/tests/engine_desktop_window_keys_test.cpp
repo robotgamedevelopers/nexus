@@ -290,6 +290,77 @@ void test_live_keys(const char* repo_root) {
 
 double held_seconds = 100;      // the time of the frames and the input in test_typed_early
 
+// Typed into a window that has drawn a frame and knows no tab, nor which was the last: the first roster names it.
+int test_typed_with_no_tab(engine::UnifiedServerEngine& server, engine::EngineConfig config) {
+    enum class Then { Roster, Late, Card, Lock };
+    int failed = 0, n = 0;
+    for (const Then then : {Then::Roster, Then::Late, Then::Card, Then::Lock}) {
+        ++n;
+        const auto file = [&](const char* name) { return config.state_dir + "/no-tab-" + std::to_string(n) + name; };
+        config.composer_checkpoint_path = file("-composers.bin");
+        config.roster_selection_path = file("-selection.bin");
+        sync::MemoryChannelPair link;
+        engine::UnifiedWindowEngine window(config);
+        sync::ServerOptions options;
+        options.expose_kind = engine::local_window_record_kind;
+        require(server.start_sync_channel(link.server_side(), std::move(options)).ok(), "a server for it");
+        require(window.open(&link.window_side(), false).ok(), "a window with nothing kept");
+        std::uint64_t frame = 0;
+        std::vector<std::uint8_t> rgba;
+        const auto draw = [&] {
+            require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", ++frame, 640, 360,
+                                               rgba, 1.0f, nullptr, true).ok(), "a frame");
+        };
+        const auto send = [&](ci::InputKind kind, const std::string& text, std::uint32_t sym = 0) {
+            ci::Input input;
+            input.kind = kind;
+            input.text = text;
+            input.key_sym = sym;
+            window.route_input(input);
+        };
+        draw();
+        send(ci::InputKind::text, "first wordz");
+        send(ci::InputKind::key_down, "", 8);
+        send(ci::InputKind::text, "s");
+        send(ci::InputKind::key_down, "", 13);
+        send(ci::InputKind::text, "and more");
+        draw();
+        require(window.flush_composer_checkpoint_for_test().ok(), "what is kept is on the disk");
+        std::ifstream kept(config.composer_checkpoint_path, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(kept)), std::istreambuf_iterator<char>());
+        bool ok = bytes.find("first word") == std::string::npos;     // in memory only, until it has a tab
+        if (then == Then::Late) held_seconds += 6;
+        if (then == Then::Card) {
+            require(window.shell().open_ai_vault_prompt(0, "beta", "fixture", "EXAMPLE_KEY", "ask-1", "a made-up reason").is_ok(),
+                    "a card over all of it");
+            draw();
+            (void)window.shell().cancel_secret_dialog();
+        }
+        if (then == Then::Lock) {
+            auto& lock = window.shell().client_lock();
+            lock = window::ClientLock(60, true);
+            draw();
+            require(lock.answer(lock.prompt(), window::LockAnswer::Granted, held_seconds), "locked, and unlocked");
+        }
+        for (int i = 0; i < 8; ++i) {
+            server.pump_sync();
+            draw();
+        }
+        std::string all;
+        for (const auto& tab : window.shell().tab_strip().tabs()) {
+            if (tab.session_id != 0) all += window.shell().draft_for_session(tab.session_id).text;
+        }
+        const auto* tab = window.shell().tab_strip().active_tab();
+        require(tab != nullptr && tab->session_id != 0, "the roster names a tab");
+        const std::string want = then == Then::Roster ? "first words\nand more" : "";
+        ok = ok && all == want && window.shell().draft_for_session(tab->session_id).text == want;
+        if (!ok) std::cerr << "FAIL typed with no tab, case " << n << ": '" << all << "'\n";
+        failed += !ok;
+        server.stop_sync_channel();
+    }
+    return failed;
+}
+
 // What is typed for a prompt that is only coming (UnifiedWindowEngine::take_early): the words are in that tab's draft at
 // once, Enter is not pressed for him, and nothing is kept anywhere else. Each case is judged by itself.
 int test_typed_early(const char* repo_root) {
@@ -544,6 +615,7 @@ int test_typed_early(const char* repo_root) {
         check(attached.size() == 1 && window::ready_image(attached[0]), "a file pasted in a window that has only just come");
         require(window.flush_composer_checkpoint_for_test().ok(), "on the disk");
     }
+    failed += test_typed_with_no_tab(server, config);
     Desktop desktop(server, config);
     const auto& both = desktop.shell().draft_for_session(beta_session).text;
     check(both == "one two", "typed in two windows that were lost: '" + both + "'");

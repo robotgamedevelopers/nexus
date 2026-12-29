@@ -1371,10 +1371,14 @@ private:
     bool prompt_is_coming() const;
     std::uint64_t early_target() const;
     bool take_early(const core::interface::Input& input, double now_sec);
+    void settle_early(double now_sec);
     double input_now() const;           // the clock input is stamped with
     std::string open_secret() const;    // the secret card over the tab, by what it asks; empty for none
     void route_now(const core::interface::Input& input, double now_sec);
     std::uint64_t early_line_ = 0;      // the session whose early Enter was not pressed: more words begin a line
+    static constexpr std::uint64_t kNoTabYet = ~std::uint64_t{0};
+    window::DraftState early_;          // what was typed before any tab is known, until early_until_ (settle_early)
+    double early_until_ = 0;
     std::string secret_drawn_;          // the secret card the last frame had over the tab
     std::optional<double> secret_went_; // when a card went by itself, not by his key
     bool roster_came_ = false;      // the tabs of the server's roster are in the strip

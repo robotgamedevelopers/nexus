@@ -7948,6 +7948,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         }
         shell_.sync_from_engine(*win_sync_, link_now_.phase, link_now_.heard_ms_ago, animation.delta_sec, anim);
         settle_sent_prompts();
+        settle_early(now_sec);
     }
 
     checkpoint_composers();
@@ -8332,8 +8333,25 @@ std::uint64_t UnifiedWindowEngine::early_target() const {
     return !roster_came_ && roster_selection_ ? roster_selection_->session() : 0;
 }
 
-// The words are in the draft at once, and so on the disk, whatever becomes of this window; with no session they are
-// dropped, and nothing is kept anywhere else. Enter is not pressed for him: it would send, or accept, what he has not seen.
+// With no tab known (a new state, or a last window that was on no AI's tab) the words wait in memory, never on the disk, for
+// the first roster, and a few seconds at most. With a card up, or the lock, they are gone.
+void UnifiedWindowEngine::settle_early(double now_sec) {
+    if (early_.text.empty() && early_line_ != kNoTabYet) return;
+    const bool over = now_sec >= early_until_ || !shell_.client_lock().draws_content() || shell_.secret_dialog_covers() ||
+                      (secrets_ && secrets_->ask());
+    if (!over && !roster_came_) return;
+    const auto session = over ? 0 : early_target();
+    if (early_line_ == kNoTabYet) early_line_ = session;
+    if (session != 0 && !early_.text.empty()) {
+        auto& draft = shell_.draft_for_session(session);
+        window::draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, early_.text);
+        checkpoint_composers();
+    }
+    early_ = {};
+}
+
+// The words are in the draft at once, and so on the disk, whatever becomes of this window, or wait for the first tab
+// (settle_early). Enter is not pressed for him: it would send, or accept, what he has not seen.
 bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double now_sec) {
     using core::interface::InputKind;
     namespace mod = core::interface::mod;
@@ -8357,25 +8375,32 @@ bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double
     }
     secret_went_.reset();
     if (!prompt_is_coming() || !shell_.record_user_input(now_sec)) return false;     // the lock may be due
-    const auto session = early_target();
-    if (session == 0 || (key && writes)) return true;
+    const auto known = early_target();
+    if (known == 0 && (roster_came_ || awaiting_window_handover_ || shell_.secret_dialog_covers())) return true;
+    if (key && writes) return true;
+    const auto session = known != 0 ? known : kNoTabYet;
+    if (known == 0) {
+        constexpr double kWaits = 5;
+        settle_early(now_sec);
+        if (early_.text.empty()) early_until_ = now_sec + kWaits;
+    }
     if (key && sym == kEnter) {
         early_line_ = session;
         return true;
     }
-    auto& draft = shell_.draft_for_session(session);
+    auto& draft = known != 0 ? shell_.draft_for_session(known) : early_;
     const auto put = [&draft](std::string_view words) {
         window::draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, words);
     };
-    if (input.kind == InputKind::paste && input.text.size() >= kPasteFileBytes) {
-        attach_pasted_text(session, input.text);
+    if (known != 0 && input.kind == InputKind::paste && input.text.size() >= kPasteFileBytes) {
+        attach_pasted_text(known, input.text);
         checkpoint_composers();
         return true;
     }
     if (std::exchange(early_line_, 0) == session && text && !draft.text.empty()) put("\n");
     if (text) put(input.text);
     else window::draft_edit::erase(draft.text, draft.caret, draft.selection_anchor, false);
-    checkpoint_composers();
+    if (known != 0) checkpoint_composers();
     return true;
 }
 
