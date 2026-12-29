@@ -1086,11 +1086,9 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
         if (from == nullptr) again.composer_checkpoint_path = config.composer_checkpoint_path;
         ae::UnifiedWindowEngine engine(again);
         CHECK(engine.open().ok());
-        if (from != nullptr) {
-            const auto status = engine.restore_handover(*from);
-            if (!status.ok()) std::fprintf(stderr, "prompt file: the next window: %s\n", status.what.c_str());
-            CHECK(status.ok());
-        }
+        // The window's own part of it: with no server there is no other (its first four bytes are read as another's by the
+        // engine).
+        if (from != nullptr) CHECK(engine.shell().restore_handover(nexus::app::store::ByteSpan(from->data(), from->size())).is_ok());
         const auto found = engine.shell().composer_drafts().find(101);
         CHECK(found != engine.shell().composer_drafts().end());
         if (found == engine.shell().composer_drafts().end()) return;
