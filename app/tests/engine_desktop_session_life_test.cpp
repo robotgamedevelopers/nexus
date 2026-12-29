@@ -510,6 +510,42 @@ void stopped_before_it_is_made(const char* root) {
     require(r.draft(made).held_text == "do not start" && r.draft(made).quoted_images.size() == 1, "the message is in its prompt");
 }
 
+// A command typed on the page while another conversation's file goes up waits for it, and is not lost behind a message with a
+// file and a line entered there after it: all go to the session, in the order pressed.
+void commands_that_wait_on_its_page(const char* root) {
+    Rig r(root);
+    r.answer = true;
+    const auto old = r.shown();
+    const auto put_file = [&] {
+        window::QuotedImageRef notes;
+        notes.path = "notes.txt";
+        notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+        r.desktop->shell().draft_for_session(r.shown()).quoted_images = {notes};
+    };
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    put_file();
+    r.send("for the old one");
+    require(r.desktop->window().draft_upload_pending(old), "its file goes up");
+    r.press('n', kCommand);
+    r.type("/goal win the match");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return !r.desktop->window().draft_upload_pending(old); }, 400), "it is up, and nothing is made yet");
+    put_file();
+    r.send("with a file");
+    r.send("and a line");
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    const auto at = [&](const char* text) {
+        const auto found = std::find_if(r.prompts.begin(), r.prompts.end(), [&](const auto& line) { return line.find(text) != std::string::npos; });
+        return found - r.prompts.begin();
+    };
+    const auto all = [&] { return static_cast<std::ptrdiff_t>(r.prompts.size()); };
+    require(r.desktop->pump_until([&] { return at("and a line") < all() && at("with a file") < all(); }, 400), "the message and the line have gone");
+    r.desktop->pump(20);
+    require(at("/goal win the match") < all(), "and so has the command");
+    require(at("/goal win the match") < at("and a line"), "in the order pressed");
+}
+
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
 void closed_before_it_is_made(const char* root) {
     Rig r(root);
@@ -887,6 +923,7 @@ int main(int argc, char** argv) {
         pressed_before_it_is_made(argv[1]);
         stopped_before_it_is_made(argv[1]);
         closed_before_it_is_made(argv[1]);
+        commands_that_wait_on_its_page(argv[1]);
         pressed_while_it_loads(argv[1]);
         restarted_while_it_loads(argv[1]);
         where_it_works(argv[1], false);

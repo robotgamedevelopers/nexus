@@ -570,7 +570,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
             next.text = std::move(one.text);
             next.position = one.slash_position;
             next.entered_for_him = one.for_him;
-            next.pressed = ++after_upload_presses_;
+            next.pressed = one.pressed;
             after_uploads_[sid].push_back(std::move(next));
         } else {
             entering_for_him_ = one.for_him;
@@ -582,6 +582,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
         auto& behind = after_uploads_[sid];
         std::move(waiting.mapped().begin(), waiting.mapped().end(), std::back_inserter(behind));
+        std::stable_sort(behind.begin(), behind.end(), [](const auto& a, const auto& b) { return a.pressed < b.pressed; });
     }
     // Then the session's own words are in its prompt again, in sight, with what was typed on the page after them.
     auto& draft = shell_.draft_for_session(sid);

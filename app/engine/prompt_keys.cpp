@@ -340,6 +340,7 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
         one.text = std::move(text);
         one.slash_position = slash_position;
         one.for_him = entering_for_him_;
+        one.pressed = ++after_upload_presses_;
         page->entered.push_back(std::move(one));
         return true;
     }
