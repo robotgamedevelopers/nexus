@@ -283,11 +283,34 @@ void run(const std::string& self, const std::string& root) {
     require(nexus.pid(Child::window) != window, "another one");
     nexus.type("z");
     nexus.drafts("z", "nothing of the secret is in the prompt");
+    nexus.key(kBackspace);
+    nexus.type("kept words!?");
+    nexus.drafts("kept words!?", "the words are typed again");
 
     window = nexus.pid(Child::window);
     require(::kill(static_cast<pid_t>(server), SIGKILL) == 0, "end the server");
     nexus.until([&] { return nexus.pid(Child::server) != server; }, "the lost server is seen");
+    {
+        // More than one server is lost: the next ones find the store taken. Whatever windows come and go meanwhile, none has
+        // a server, and none puts its empty prompt over what is kept.
+        namespace store = nexus::app::store;
+        const auto files = store::make_os_fs();
+        std::unique_ptr<store::Store> held;
+        nexus.until([&] {
+            return store::Store::open(*files, (nexus.state() / "store").string(), store::OpenOptions{}, held).is_ok();
+        }, "the store is taken before the next server has it");
+        auto last = nexus.pid(Child::server);
+        int lost = 0;
+        nexus.until([&] {
+            const auto now = nexus.pid(Child::server);
+            if (now != 0 && now != last) ++lost, last = now;
+            return lost >= 2;
+        }, "two more servers are tried");
+        require(nexus.draft() == "kept words!?", "the words are kept while there is no server: '" + nexus.draft() + "'");
+        require(held->close().is_ok(), "the store is let go");
+    }
     nexus.settled("both come back");
+    require(nexus.draft() == "kept words!?", "and after it: '" + nexus.draft() + "'");
     require(nexus.pid(Child::server) != server && nexus.pid(Child::window) != window, "two new processes");
     const auto second = nexus.pid(Child::server);
 
