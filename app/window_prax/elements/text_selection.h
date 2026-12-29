@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -30,6 +31,7 @@ public:
     // A round begins: what it draws is told again. A selection stands only in the session and entries it was made in.
     void begin(PrLayoutTree* tree, std::uint64_t session, std::uint64_t places);
     void paragraph(PrLayoutNode root, PrColor16 ink, std::optional<TextBlock> block);
+    void goes_on(PrLayoutNode node, std::string_view between);
     void quote_as(PrLayoutNode node, std::string text);
     // True when the selection holds the image.
     bool image(PrLayoutNode box, window::ClipImage image);
@@ -61,7 +63,7 @@ private:
     std::vector<PrLayoutNode> paragraphs_;
     std::vector<std::pair<TextBlock, PrLayoutNode>> blocks_;
     std::vector<Image> images_;
-    std::vector<std::pair<PrLayoutNode, std::string>> quote_as_;
+    std::vector<std::pair<PrLayoutNode, std::string>> goes_on_, quote_as_;
     std::vector<Range> ranges_;
     std::vector<PrLayoutNode> selected_images_;
     std::vector<window::ClipPiece> pieces_;

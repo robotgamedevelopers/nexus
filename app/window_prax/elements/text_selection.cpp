@@ -24,6 +24,7 @@ void TextSelection::begin(PrLayoutTree* tree, std::uint64_t session, std::uint64
     blocks_.clear();
     paragraphs_.clear();
     images_.clear();
+    goes_on_.clear();
     quote_as_.clear();
 }
 
@@ -59,6 +60,8 @@ void TextSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Te
         prLayoutTreeFrameSetHighlights(tree_, node, &h, 1);
     });
 }
+
+void TextSelection::goes_on(PrLayoutNode node, std::string_view between) { goes_on_.emplace_back(node, between); }
 
 void TextSelection::quote_as(PrLayoutNode node, std::string text) { quote_as_.emplace_back(node, std::move(text)); }
 
@@ -110,7 +113,8 @@ void TextSelection::select(PrLayoutTextPosition end) {
         if (pieces_.empty() || pieces_.back().image) {
             pieces_.push_back({});
         } else if (new_paragraph) {
-            pieces_.back().text += "\n\n";
+            const auto on = std::find_if(goes_on_.begin(), goes_on_.end(), [&](const auto& g) { return g.first == it->paragraph; });
+            pieces_.back().text += on != goes_on_.end() ? on->second : "\n\n";
         }
         previous = it->paragraph;
         ranges_.push_back({it->node, a, b, std::string(s.data, s.size)});

@@ -306,6 +306,7 @@ private:
             if (entry && part) block = TextBlock{*entry, *part};
             owner_.motion_->paragraph(node, block);
         }
+        void goes_on(PrLayoutNode node, std::string_view between) override { owner_.motion_->goes_on(node, between); }
         void link(PrLayoutNode leaf, const std::string& url) override { owner_.motion_->link(leaf, url); }
         void quote_as(PrLayoutNode node, std::string text) override { owner_.motion_->quote_as(node, std::move(text)); }
         ImageMarks image(PrLayoutNode box, const ReplyImageDrawn& image) override {

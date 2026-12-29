@@ -91,6 +91,8 @@ public:
     // `part` is its number in its entry, the same whichever piece draws it; none for a line that is not the message's
     // own words (an image's place).
     virtual void paragraph(PrLayoutNode node, std::optional<std::size_t> part) { (void)node; (void)part; }
+    // `node`, a paragraph, goes on with one cut between pieces: `between` is all that stands between the two in a copy.
+    virtual void goes_on(PrLayoutNode node, std::string_view between) { (void)node; (void)between; }
     // A text leaf that is a link, for a look that depends on it. Pressing it is the drawer's (ReplyDrawer::event).
     virtual void link(PrLayoutNode leaf, const std::string& url) { (void)leaf; (void)url; }
     // A double-click on `node` quotes `text`, not the paragraph it is in (a table's cell).

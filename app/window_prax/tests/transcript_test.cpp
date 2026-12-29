@@ -158,7 +158,14 @@ struct Facts final : engine::WindowFacts {
     std::string_view sent_message(std::uint64_t id, const std::string& text) const override { return pictures.shown(id, text); }
 };
 
+struct Edits final : engine::WindowEdits {
+    std::string copied;
+    bool copy_text(std::string_view text) override { return copied = std::string(text), true; }
+    bool copy(const engine::WindowClip& clip) override { return copied = clip.text, true; }
+};
+
 struct Rig {
+    Edits edits;
     starlark::CapabilityHost capabilities;
     starlark::StarlarkHost game{capabilities};
     PraxWindow window{1.0f};
@@ -166,6 +173,7 @@ struct Rig {
     std::string session = "7", extra, layer = "{}";
     std::string cursor;    // the state's lights; none for no such section
     std::string prompt;    // the state's prompt section; none for no such section
+    std::string asked;     // the state's transcript section; none for no such section
     std::string under;     // the nodes of what the person said that is no entry yet
     bool hide = true;
     double time = 1000.0;
@@ -179,6 +187,7 @@ struct Rig {
         const auto loaded = game.load_game_tree(NEXUS_REPO_ROOT);
         check(loaded.ok, "the scripts load: " + loaded.error);
         window.set_facts(&facts);
+        window.set_edits(&edits);
         facts.sessions[7];
         look();
     }
@@ -204,7 +213,8 @@ struct Rig {
                                   "\"link\":{\"ready\":true},\"modal\":{\"open\":\"\",\"covers\":false},\"tabs\":{\"tabs\":[],"
                                   "\"selected\":\"\"},\"session\":{\"id\":\"" + session + "\",\"hide\":" +
                                   (hide ? "true" : "false") + extra + "}" +
-                                  (cursor.empty() ? "" : ",\"cursor\":" + cursor) + (prompt.empty() ? "" : ",\"prompt\":" + prompt) + "}";
+                                  (cursor.empty() ? "" : ",\"cursor\":" + cursor) + (prompt.empty() ? "" : ",\"prompt\":" + prompt) +
+                                  (asked.empty() ? "" : ",\"transcript\":" + asked) + "}";
         const auto frame = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
         const auto view = game.call("scripts/views/window_transcript.star", "view", "[" + state + "," + layer + ",[" + under + "]]");
         check(frame.ok && view.ok, "the game answers: " + frame.error + view.error);
@@ -1256,6 +1266,48 @@ void a_selection_outlives_a_card_written_again() {
     check(dropped(), "an entry that goes takes it along");
 }
 
+// What a drag from one point to another copies.
+std::string dragged(Rig& r, PrVec2 from, PrVec2 to) {
+    PrAppEvent e{};
+    e.pointer.type = static_cast<PrAppPointerType>(PrAppPointerType_Mouse);
+    e.pointer.primary = true;
+    for (const auto& [kind, point] : {std::pair{PrAppEventKind_PointerDown, from}, {PrAppEventKind_PointerMove, to}, {PrAppEventKind_PointerUp, to}}) {
+        e.kind = kind;
+        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u;
+        e.pointer.position = point;
+        check(transcript_element->event(*drawn_frame, e), "the drag reaches the transcript");
+    }
+    r.asked = R"({"serial":1,"session":"7","what":"copy_selection"})";
+    r.look();
+    return r.edits.copied;
+}
+const Drawn& need_with(const std::string& part) {
+    static const Drawn kNone;
+    const auto at = std::find_if(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text.find(part) != std::string::npos; });
+    check(at != drawn.end(), "drawn: " + part);
+    return at != drawn.end() ? *at : kNone;
+}
+
+// A long reply is laid out in pieces: a copy across a cut is what the reply says there.
+void a_copy_across_pieces_is_the_text() {
+    const auto across = [](const std::string& text, const std::string& last, const std::string& cut) {
+        Rig r;
+        r.add(Kind::Ai, text);
+        r.look();
+        r.frames(30);
+        const auto end = need_with(last).at;
+        const std::string copied = dragged(r, {end.left + 1, end.top - 60}, {end.right - 1, end.bottom - 3});
+        check(copied.find(cut) != std::string::npos && text.find(copied) != std::string::npos,
+              "copied: [" + copied.substr(0, 600) + "]");
+    };
+    // 10 bytes a line, 205 lines a piece: the last has 10 of them.
+    std::string code, prose;
+    for (int i = 1000; i < 1625; ++i) code += "line " + std::to_string(i) + "\n";
+    across("```\n" + code + "```", "line 1624", "line 1614\nline 1615");
+    for (int i = 1000; i < 1900; ++i) prose += (i != 1000 ? " word" : "word") + std::to_string(i);
+    across(prose, "word1899", "word");
+}
+
 void short_link_drag() {
     const auto mouse = drag(false, true, false);  // the first changed position arrives with the lift
     check(mouse.selected, "the mouse release selects a character");
@@ -1279,6 +1331,7 @@ int main() {
     using namespace nexus::app::window_prax;
     run(cross_message_drag, "cross_message_drag");
     run(a_selection_outlives_a_card_written_again, "a_selection_outlives_a_card_written_again");
+    run(a_copy_across_pieces_is_the_text, "a_copy_across_pieces_is_the_text");
     run(short_link_drag, "short_link_drag");
     run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
     run(the_shipped_looks_are_v1s, "the_shipped_looks_are_v1s");
