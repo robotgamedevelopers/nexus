@@ -31,11 +31,13 @@ bool mixed_size(World& w, bool replay) {
     mixed_checkpoint(w);
     w.prompts.clear();
     w.wire_sizes.clear();
+    w.mock_writes.clear();
     w.observations.clear();
     if (replay) {
         // Crash once more after requeue, before acknowledging the original cut.
         if (!w.restart(true)) return false;
         w.offer_startup_replay();
+        w.parked = mixed_snapshot(w);
         const auto& q = w.mgr->session(w.sid)->queue;
         if (!w.prompts.empty() || q.size() != 3 || !q[0].give || !q[1].give || q[0].give == q[1].give ||
             !q[0].replay_order || q[0].replay_order != q[1].replay_order ||

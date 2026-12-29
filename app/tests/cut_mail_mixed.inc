@@ -40,7 +40,7 @@ std::string mixed_snapshot(World& w, bool reverse = false) {
         if (tokens.empty()) continue;
         if (tokens.size() != 1 || !rows.emplace(tokens[0], &m).second) return {};
     }
-    if (w.wire_sizes.size() != w.prompts.size()) return {};
+    if (w.wire_sizes.size() != w.prompts.size() || (!w.extra && w.mock_writes.size() != w.prompts.size())) return {};
     std::size_t write = 0;
     std::ostringstream out;
     out << "[rows |-> " << mixed_sequence(rows, [](const auto& row) {
@@ -54,11 +54,19 @@ std::string mixed_snapshot(World& w, bool reverse = false) {
     }) << ", writes |-> " << mixed_sequence(w.prompts, [&](const auto& prompt) {
         auto tokens = mixed_tokens(prompt);
         if (reverse) std::reverse(tokens.begin(), tokens.end());
-        return "[ids |-> " + mixed_numbers(tokens) + ", bytes |-> " + std::to_string(w.wire_sizes[write++]) +
-               ", marked |-> " + tb(prompt.find("this message is given to you again") != prompt.npos) + "]";
-    }) << ", opening |-> " << s->opening_give << ", unwritten |-> " << mixed_numbers(s->unwritten_turn_gives)
+        const auto index = write++;
+        std::string wire;
+        if (!w.extra) {
+            const auto& frame = w.mock_writes[index];
+            wire = std::string(", steer |-> ") + tb(frame.steer) + ", turn |-> " + std::to_string(frame.turn);
+        }
+        return "[ids |-> " + mixed_numbers(tokens) + ", bytes |-> " + std::to_string(w.wire_sizes[index]) +
+               wire + ", marked |-> " + tb(prompt.find("this message is given to you again") != prompt.npos) + "]";
+    }) << ", turn |-> " << s->open_turn << ", opening |-> " << s->opening_give
+       << ", unwritten |-> " << mixed_numbers(s->unwritten_turn_gives)
        << ", queue |-> " << mixed_sequence(s->queue, [](const auto& q) {
-            return "[ids |-> " + mixed_numbers(mixed_tokens(q.text)) + ", attempt |-> " + std::to_string(q.give) + "]";
+            return "[ids |-> " + mixed_numbers(mixed_tokens(q.text)) + ", attempt |-> " + std::to_string(q.give) +
+                   ", rank |-> " + std::to_string(q.replay_order) + "]";
        }) << "]";
     return out.str();
 }
@@ -85,6 +93,10 @@ int mixed_trace(std::uint64_t seed, const char* path, std::string_view fault) {
     else if (fault == "--faulty-mixedsize") w.observations.front().outcome.split = bus::WakeDeliveryOutcome::Split::None;
     else if (fault == "--faulty-mixedretry" && w.observations.size() >= 3)
         w.observations[2].request.expected_attempt = w.observations[1].request.expected_attempt;
+    else if (fault == "--faulty-mixedwire" && w.mock_writes.size() == 2)
+        w.mock_writes.front().steer = false;
+    else if (fault == "--faulty-mixedturn" && w.mock_writes.size() == 2)
+        ++w.mock_writes.back().turn;
     else if (!fault.empty() && fault != "--faulty-mixedorder") return 2;
 
     const auto final = mixed_snapshot(w, fault == "--faulty-mixedorder");
@@ -94,6 +106,7 @@ int mixed_trace(std::uint64_t seed, const char* path, std::string_view fault) {
     out << "---------------- MODULE AppCutMailMixedData ----------------\n"
         << "Scenario == " << seed << "\n"
         << "Checkpoint == " << (w.checkpoint.empty() ? "FALSE" : w.checkpoint) << "\n"
+        << "Parked == " << (w.parked.empty() ? "FALSE" : w.parked) << "\n"
         << "Observed == " << final << "\n"
         << "Attempts == " << mixed_sequence(w.observations, [&](const MixedObservation& obs) {
         const auto& req = obs.request;

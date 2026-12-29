@@ -93,6 +93,12 @@ struct World {
     std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
     bool trace_mixed = false;
     std::vector<std::size_t> wire_sizes;
+    struct MockWrite {
+        bool steer;
+        std::uint64_t turn;
+    };
+    std::vector<MockWrite> mock_writes;
+    std::string parked;
     std::vector<MixedObservation> observations;
     std::string checkpoint;
     std::function<std::vector<std::string>(std::string_view)> extra;
@@ -115,10 +121,20 @@ struct World {
         }
         proto::ServerMessage m;
         if (proto::decode_server_message(line, m).is_ok()) {
-            if (trace_mixed && (std::holds_alternative<proto::Send>(m) || std::holds_alternative<proto::Steer>(m)))
-                wire_sizes.push_back(line.size());
-            if (const auto* send = std::get_if<proto::Send>(&m)) prompts.push_back(send->prompt);
-            if (const auto* steer = std::get_if<proto::Steer>(&m)) prompts.push_back(steer->text);
+            if (const auto* send = std::get_if<proto::Send>(&m)) {
+                prompts.push_back(send->prompt);
+                if (trace_mixed) {
+                    mock_writes.push_back({false, send->turn});
+                    wire_sizes.push_back(line.size());
+                }
+            }
+            if (const auto* steer = std::get_if<proto::Steer>(&m)) {
+                prompts.push_back(steer->text);
+                if (trace_mixed) {
+                    mock_writes.push_back({true, steer->turn});
+                    wire_sizes.push_back(line.size());
+                }
+            }
         }
         return std::vector<std::string>{};
     }};
@@ -146,28 +162,7 @@ struct World {
         if (!store::Store::open(fs, kDir, store::OpenOptions{}, st).is_ok()) return false;
         startup_replay_offered = false;
         backend = std::make_unique<engine::A2StoreBusBackend>(*st);
-        // As in engine startup, an exact open-turn claim must still have
-        // real mail in the recovered bus. A later steer cannot stand in for it.
-        const auto replays_opener = [&](std::uint64_t attempt, bool unwritten) {
-            bus::NullWakeSink unused;
-            bus::BusEngine reader(*backend, clock, scanner, unused, bus::BusOptions{});
-            bus::BusState state;
-            if (!reader.snapshot_checked(state).ok) return false;
-            bool found = false;
-            // A surviving peer cannot replace a timer in the same opener.
-            for (const auto& msg : state.messages) {
-                if (!attempt || msg.attempt != attempt) continue;
-                if (msg.stage != bus::MessageStage::Delivered && msg.stage != bus::MessageStage::TakenPending)
-                    return false;
-                if (msg.from_timer && (!unwritten || bus::ascii_lower(msg.from_ai) == bus::ascii_lower(msg.to_ai)))
-                    return false;
-                const auto* origin = bus::find_session(state, msg.origin_session);
-                const auto* recipient = bus::find_ai(state, msg.to_ai);
-                if (!origin || origin->archived || !recipient || recipient->removed) return false;
-                found = true;
-            }
-            return found;
-        };
+        const auto replays_opener = engine::opening_replay_probe(*st, clock);
         if (!drivers::DriverSessionManager::open(*st, host, "srv-cut-mail", "/nx/home", mgr, faults,
                                                   clock.now_ms(), replays_opener).is_ok()) return false;
         mgr->set_wall_wrapper([](const drivers::SessionConfig&, const drivers::HarnessLaunchOptions&,

@@ -254,6 +254,9 @@ struct ConfiguredRoster {
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
+// One lazy snapshot per driver recovery pass. The store and clock must outlive that pass.
+drivers::DriverSessionManager::ReplaysOpeningGive opening_replay_probe(store::Store& records, bus::Clock& clock);
+
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:

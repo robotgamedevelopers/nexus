@@ -53,6 +53,7 @@ bool mixed_partial(World& w) {
     mixed_checkpoint(w);
     w.prompts.clear();
     w.wire_sizes.clear();
+    w.mock_writes.clear();
     w.observations.clear();
     if (!w.restart(false)) return fail("cold reopen failed");
     w.offer_startup_replay();

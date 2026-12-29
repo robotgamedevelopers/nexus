@@ -18,6 +18,7 @@ bool mixed_steer(World& w, bool repeated) {
     }
     w.prompts.clear();
     w.wire_sizes.clear();
+    w.mock_writes.clear();
     w.observations.clear();
     if (!w.bus->set_duty("wren", bus::Duty::Off).ok) return fail("cannot hold the batch");
     const std::array<std::string, 2> bodies{
@@ -52,6 +53,7 @@ bool mixed_steer(World& w, bool repeated) {
     if (!w.prompts.empty() || !w.observations.empty() ||
         !w.bus->set_duty("wren", repeated ? bus::Duty::Available : bus::Duty::On).ok)
         return fail("mail escaped before dispatch");
+    if (!repeated) mixed_checkpoint(w);
     const auto first = w.bus->dispatch_session(w.to);
     if (!first.status.ok || first.delivered_messages != 1 || first.attempted_messages != (repeated ? 6u : 3u))
         return fail("expected one accepted singleton after the rejected batches");

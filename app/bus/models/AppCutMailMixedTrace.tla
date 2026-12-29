@@ -30,6 +30,7 @@ CheckTake(j) ==
        /\ a.fresh = IF j = 1 THEN ~Replaying ELSE Plan.calls[j-1].split # "none" /\ ~Replaying
        /\ Scenario = 8101 => a.emitted = 1
        /\ Scenario = 8102 => a.emitted = IF j = 3 THEN 1 ELSE 0
+       /\ (Scenario = 8105 /\ j = 4) => a.emitted = 1
        /\ Replaying => a.emitted = 0
        /\ j > 1 => a.attempt > Attempts[j-1].attempt
        /\ (a.rank > 0) = Replaying
@@ -66,16 +67,19 @@ CheckReceipt(id) ==
 
 CheckBoundary ==
     CASE Scenario = 8102 ->
-        /\ Checkpoint.writes = <<>>
+        /\ Checkpoint.writes = <<>> /\ Checkpoint.queue = <<>>
         /\ Checkpoint.opening = Attempts[2].attempt
         /\ Checkpoint.unwritten = <<Checkpoint.opening>>
         /\ Checkpoint.rows[1].attempt = Checkpoint.opening
         /\ Checkpoint.rows[1].stage = 3
         /\ Checkpoint.rows[2].attempt = 0 /\ Checkpoint.rows[2].stage = 0
+      [] Scenario = 8104 ->
+        /\ Checkpoint.turn > 0
+        /\ Observed.turn = Checkpoint.turn
       [] Scenario = 8105 ->
         /\ Len(Checkpoint.writes) = 1 /\ Checkpoint.writes[1].ids = <<0>>
         /\ Attempts[3].emitted = 1
-        /\ Checkpoint.queue = <<[ids |-> <<1>>, attempt |-> Attempts[3].attempt]>>
+        /\ Checkpoint.queue = <<[ids |-> <<1>>, attempt |-> Attempts[3].attempt, rank |-> 0]>>
         /\ Checkpoint.rows[1].attempt = Attempts[3].attempt
         /\ Checkpoint.rows[1].stage = 3
         /\ \A k \in {2,3} : Checkpoint.rows[k].stage = 0 /\ Checkpoint.rows[k].attempt = 0
@@ -87,7 +91,11 @@ CheckBoundary ==
         /\ IF Scenario = 8106
               THEN /\ Checkpoint.rows[1].attempt = Checkpoint.rows[2].attempt
                    /\ Len(Checkpoint.writes) = 1 /\ Checkpoint.writes[1].ids = <<1,2>>
-              ELSE Checkpoint.rows[1].attempt # Checkpoint.rows[2].attempt
+              ELSE /\ Checkpoint.rows[1].attempt # Checkpoint.rows[2].attempt
+                   /\ Parked.writes = <<>>
+                   /\ Parked.queue = <<[ids |-> <<1>>, attempt |-> Attempts[2].attempt, rank |-> Attempts[1].rank],
+                                        [ids |-> <<2>>, attempt |-> Attempts[3].attempt, rank |-> Attempts[1].rank],
+                                        [ids |-> <<3>>, attempt |-> 0, rank |-> 0]>>
       [] OTHER -> TRUE
 
 MixedMatches ==
@@ -105,6 +113,10 @@ MixedMatches ==
         /\ \A k \in DOMAIN Plan.writes :
             LET w == Observed.writes[k] IN
             /\ w.ids = Plan.writes[k] /\ w.bytes <= Limit
+            /\ Scenario \notin {8101,8102} =>
+                /\ w.steer = (Scenario = 8104)
+                /\ IF Scenario = 8104 THEN w.turn = Checkpoint.turn
+                   ELSE w.turn > 0 /\ (k > 1 => w.turn > Observed.writes[k-1].turn)
             /\ w.marked = (\E id \in InBatch(w.ids) : Replayed(id))
 
 Init == cursor = 0
