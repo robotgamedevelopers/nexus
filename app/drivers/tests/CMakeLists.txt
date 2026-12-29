@@ -124,7 +124,9 @@ if(APP_DRIVERS_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/grok_refusal_walk)
     set_tests_properties(app_drivers_grok_refusal_walk PROPERTIES LABELS unit TIMEOUT 60)
     # v1's read of the verification link from Cloud Code, not in v2 yet: expected to fail at that check alone.
-    add_test(NAME app_drivers_acp_refusals_cloud_code_link COMMAND app_drivers_acp_refusals_test cloud_code_link)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/acp_refusals_cloud_code_link)
+    add_test(NAME app_drivers_acp_refusals_cloud_code_link COMMAND app_drivers_acp_refusals_test cloud_code_link
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/acp_refusals_cloud_code_link)
     set_tests_properties(app_drivers_acp_refusals_cloud_code_link PROPERTIES LABELS unit TIMEOUT 60
                          PASS_REGULAR_EXPRESSION "ACP_REFUSALS cloud_code_link V1-NOT-MET"
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
