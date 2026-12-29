@@ -5559,6 +5559,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.vendor_session_id = ses->id;
         rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
         rt.resuming = false;
+        arm_claude_title(rt);
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools) {
             write_antigravity_seat_mcp_config(rt);
         }
@@ -5934,6 +5935,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
         Status drained = drain_queue_internal(rt, now_ms);
         if (login_proved) (void)clear_account_sign_in_hold(proved, now_ms);
+        arm_claude_title(rt);
         return drained;
     }
     return Status::ok();
@@ -7109,6 +7111,64 @@ bool DriverSessionManager::all_turns_quiet(Harness harness) const {
         if (rt.snap.config.harness == harness && rt.snap.open_turn != 0) return false;
     }
     return true;
+}
+
+
+void DriverSessionManager::arm_claude_title(Runtime& rt) {
+    if (rt.snap.config.harness != Harness::Claude) return;
+    claude_title_learn(rt.claude_title, rt.snap.vendor_session_id);
+}
+
+std::optional<ClaudeTitleJob> DriverSessionManager::begin_claude_title(const std::string& session_id) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return std::nullopt;
+    Runtime& rt = it->second;
+    ClaudeTitleMemory& memory = rt.claude_title;
+    if (rt.snap.config.harness != Harness::Claude || !memory.due || memory.inflight) return std::nullopt;
+    if (rt.snap.config.account_home.empty() || !claude_session_id_ok(memory.state.session)) {
+        memory.due = false;
+        return std::nullopt;
+    }
+    ClaudeTitleJob job;
+    job.ai_name = rt.snap.config.ai_name;
+    job.vendor_id = memory.state.session;
+    job.epoch = memory.epoch;
+    job.request.account_home = rt.snap.config.account_home;
+    job.request.project_dir = rt.snap.config.project_dir;
+    job.request.state = memory.state;
+    memory.inflight = true;
+    return job;
+}
+
+void DriverSessionManager::finish_claude_title(const std::string& session_id, std::string_view vendor_id,
+                                              std::uint64_t epoch, const ClaudeTitleResult& result) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return;
+    Runtime& rt = it->second;
+    ClaudeTitleMemory& memory = rt.claude_title;
+    if (memory.state.session != vendor_id || memory.epoch != epoch) {
+        memory.inflight = false;
+        return;
+    }
+    memory.inflight = false;
+    if (result.code == ClaudeTitleResult::Code::Ready) {
+        memory.state = result.state;
+        if (!result.say.empty() &&
+            !sync::note_harness_session_name(store_, rt.snap.config.session_id, result.say).is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not keep the harness session name\n",
+                         rt.snap.config.session_id.c_str());
+        }
+    }
+    memory.due = false;
+}
+
+void DriverSessionManager::drop_claude_title_read(const std::string& session_id, std::string_view vendor_id,
+                                                 std::uint64_t epoch) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return;
+    ClaudeTitleMemory& memory = it->second.claude_title;
+    memory.inflight = false;
+    if (memory.state.session == vendor_id && memory.epoch == epoch) memory.due = false;
 }
 
 } // namespace nexus::app::drivers

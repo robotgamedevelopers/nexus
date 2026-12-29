@@ -14,6 +14,7 @@
 #include "usage_book.h"
 #include "child_process.h"
 #include "protocol.h"
+#include "claude_title.h"
 #include "session_record.h"
 #include "status.h"
 #include "stderr_tail.h"
@@ -833,6 +834,11 @@ public:
 
     // Processes stdout lines and exit status for `session_id` in one non-blocking poll step.
     Status poll_session(const std::string& session_id, int timeout_ms, std::uint64_t now_ms);
+    // Claude's transcript name, after poll. One read at a time, off this call; nothing is read here.
+    std::optional<ClaudeTitleJob> begin_claude_title(const std::string& session_id);
+    void finish_claude_title(const std::string& session_id, std::string_view vendor_id, std::uint64_t epoch,
+                             const ClaudeTitleResult& result);
+    void drop_claude_title_read(const std::string& session_id, std::string_view vendor_id, std::uint64_t epoch);
     // Projection waits for sealed output to be recorded in the driver's session.
     bool output_checkpoint_pending(const std::string& session_id) const;
 
@@ -1181,6 +1187,8 @@ private:
         DriverJobs jobs;
         // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
         bool ended_by_nexus = false;
+        // Claude's transcript title. Memory only, so a store this server writes still opens on an older server.
+        ClaudeTitleMemory claude_title;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -1191,6 +1199,7 @@ private:
     void push_notice(Runtime& rt, std::string_view text);      // said in its place, not stored yet
     Status checkpoint_output(Runtime& rt);
     Status poll_driver(Runtime& rt, const std::string& session_id, int timeout_ms, std::uint64_t now_ms);
+    void arm_claude_title(Runtime& rt);
     Status commit_sessions(const std::set<std::string>& ids);
     Status one_commit_error_;  // the first of its commits that a start made and that failed
     std::set<std::string>* one_commit_ = nullptr;  // in_one_commit: the sessions changed and not yet stored

@@ -194,6 +194,12 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_harness_name COMMAND app_drivers_harness_name_test)
     set_tests_properties(app_drivers_harness_name PROPERTIES LABELS unit TIMEOUT 60)
 
+    add_executable(app_drivers_claude_title_test claude_title_test.cpp)
+    target_link_libraries(app_drivers_claude_title_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_claude_title_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_claude_title COMMAND app_drivers_claude_title_test)
+    set_tests_properties(app_drivers_claude_title PROPERTIES LABELS unit TIMEOUT 60)
+
     # Muse's nexus tools after a call that passed Muse's own limit (tool_link.h); the AI's words are v1's cases.
     add_executable(app_drivers_tool_link_test tool_link_test.cpp)
     target_link_libraries(app_drivers_tool_link_test PRIVATE nexus_app_drivers)

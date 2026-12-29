@@ -5413,6 +5413,42 @@ std::size_t UnifiedServerEngine::tick_bus() {
             : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now().time_since_epoch()).count());
         remind_goals(now_ms);
+        auto submit_claude_title = [this](const std::string& sid_str, std::uint64_t title_now_ms) {
+            const auto jobs = shared_async_jobs();
+            if (!jobs) return;
+            auto job = drivers_->begin_claude_title(sid_str);
+            if (!job) return;
+            const std::string vendor = job->vendor_id;
+            const std::uint64_t epoch = job->epoch;
+            AsyncJobSpec spec;
+            spec.ai_name = server_job_owner(job->ai_name);
+            spec.session_id = sid_str;
+            spec.conn = default_async_conn_;
+            spec.tool_name = "claude_session_title";
+            spec.started_at_ms = title_now_ms;
+            spec.deadline_ms = title_now_ms == 0 ? 0 : title_now_ms + 30000;
+            spec.work = [req = std::move(job->request)](const std::atomic<bool>& cancel) -> std::string {
+                if (cancel.load(std::memory_order_relaxed)) {
+                    ClaudeTitleResult stopped;
+                    stopped.code = ClaudeTitleResult::Code::Failed;
+                    return encode_claude_title_result(stopped);
+                }
+                return encode_claude_title_result(read_claude_session_title(req));
+            };
+            spec.on_reply = [this, sid = sid_str, vendor, epoch](std::string reply) {
+                if (drivers_ == nullptr) return;
+                drivers_->finish_claude_title(sid, vendor, epoch, decode_claude_title_result(reply));
+            };
+            const auto failed = [] { return encode_claude_title_result(ClaudeTitleResult{}); };
+            spec.make_timeout_reply = failed;
+            spec.make_cancel_reply = failed;
+            spec.make_stop_reply = failed;
+            spec.make_error_reply = [](const std::string&) { return encode_claude_title_result(ClaudeTitleResult{}); };
+            if (!jobs->submit(std::move(spec)).ok()) {
+                std::fprintf(stderr, "nexus engine: could not read a claude session title for %s\n", sid_str.c_str());
+                drivers_->drop_claude_title_read(sid_str, vendor, epoch);
+            }
+        };
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
             [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {
@@ -5433,6 +5469,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (!poll.is_ok()) {
                     std::fprintf(stderr, "nexus engine: driver poll failed for %s\n", sid_str.c_str());
                 }
+                submit_claude_title(sid_str, now_ms);
                 (void)say_muse_stuck_line(*drivers_, starlark_.get(), sid_str, now_ms);
                 const drivers::SessionSnapshot* snap = drivers_->session(sid_str);
                 if (snap == nullptr) return;

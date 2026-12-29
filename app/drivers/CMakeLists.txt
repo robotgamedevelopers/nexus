@@ -88,6 +88,7 @@ add_library(nexus_app_drivers_base STATIC
     adapters.cpp
     harness_name.h
     harness_name.cpp
+    claude_title.cpp
     harness_own_turn.cpp
     grok_own_turn.cpp
     harness_wake.h
