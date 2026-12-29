@@ -1605,8 +1605,8 @@ void test_walled_job_and_driver_enforcement() {
                     CHECK(refused_for_link(tab));
                     // A tool's run is built on a worker while the loop goes on changing those lists: it takes the one it was
                     // given when it was asked for, and never asks.
+                    int asked = 0;      // the provider stays until the reset below
                     {
-                        int asked = 0;
                         custom_enf.set_written_dirs_provider([&](std::string_view) {
                             ++asked;
                             return std::vector<std::string>{ada_work.string(), second.string()};
