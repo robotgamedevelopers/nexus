@@ -1100,6 +1100,31 @@ void test_delayed_friend_note_uses_current_child_count() {
           "delayed credit notice reports the current count and timestamps the original count");
 }
 
+// Stella's peer case (app/tests/days/tool_day.py): what an AI reads of a message to its tab, in v1.0.80's words.
+void test_a_message_to_a_tab_has_a_reply_address() {
+    std::printf("-- a_message_to_a_tab_has_a_reply_address\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a7").ok && bus.add_ai("ai-codex").ok && bus.add_ai("ai-claude").ok, "home");
+    std::uint64_t from = 0, first = 0, to = 0;
+    check(bus.open_session("ai-codex", first).ok && bus.open_session("ai-codex", from).ok && bus.open_session("ai-claude", to).ok, "open");
+    const auto given = [&](const std::string& address) {
+        const auto sent = bus.send(SendRequest{from, {}, address, "Tool day", "DAY_PEER", {}, {}});
+        check(sent.status.ok && bus.dispatch_session(to).delivered_messages == 1, "given");
+        const std::string& text = sink.delivered.back().prompt;
+        check(text.find("Nexus message from ai-codex (id " + sent.message_id + ")\nSent: ") != std::string::npos, "the sender, once");
+        check(text.find("What ai-codex wrote is between the two lines") != std::string::npos && text.find("DAY_PEER") != std::string::npos,
+              "whose words they are");
+        return text;
+    };
+    const std::string reply = "\nReply address: nexus-ai-codex-" + std::to_string(from) + "\n";
+    check(given("nexus-ai-claude-" + std::to_string(to)).find(reply) != std::string::npos, "a tab is told the tab that wrote");
+    check(given("ai-claude").find("Reply address: ") == std::string::npos, "an AI by its name is not, as in v1");
+}
+
 void test_ack_identity_after_commit_retry() {
     for (bool legacy : {false, true}) {
         MemoryStoreBackend store;
@@ -2936,6 +2961,7 @@ int main() {
     test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();
     test_delayed_friend_note_uses_current_child_count();
+    test_a_message_to_a_tab_has_a_reply_address();
     test_ack_identity_after_commit_retry();
     test_archive_during_delivery();
     test_copied_bus_restart();
