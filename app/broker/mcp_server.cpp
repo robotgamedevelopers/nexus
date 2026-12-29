@@ -821,24 +821,24 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             result.refused = !released;
             result.text = released ? answer : why;
         }
-        if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr && !caller.is_child) {
-            const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
-            if (!decision.allowed) {
-                result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", "list",
-                                           decision.domain, {}};
-            } else {
-                const DutyAnswer native = config_.peer_bus_host->peer_ledger(caller);
-                result.ok = native.ok;
-                result.refused = !native.ok;
-                if (native.ok && !ledger_.list(caller.ai_name).empty()) result.text = native.text + "\n" + result.text;
-                else result.text = native.text;
+        // The AI's waiting mail, presence and conversations are its own to see; a sub-agent sees what was declared.
+        if (result.ok && result.action == "list" && !caller.is_child) {
+            LedgerView view;
+            if (config_.peer_bus_host != nullptr) {
+                const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
+                if (!decision.allowed) {
+                    result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", "list",
+                                               decision.domain, {}};
+                } else if (const DutyAnswer native = config_.peer_bus_host->peer_ledger(caller, view); !native.ok) {
+                    result.ok = false;
+                    result.refused = true;
+                    result.text = native.text;
+                }
             }
-        }
-        if (result.ok && result.action == "list" && !caller.is_child && config_.ended_work_list) {
-            if (const auto lines = config_.ended_work_list(caller); !lines.empty()) {
-                while (!result.text.empty() && result.text.back() == '\n') result.text.pop_back();
-                result.text += "\nWhat became of your previous drivers' background work, not yet confirmed received:";
-                for (const auto& line : lines) result.text += "\n" + line;
+            if (result.ok) {
+                view.owned = owned_lines(ledger_.list(caller.ai_name));
+                if (config_.ended_work_list) view.ended_work = config_.ended_work_list(caller);
+                result.text = render_ledger(view, kLedgerHead);
             }
         }
     } else if (tool_name == "nexus_secrets") {

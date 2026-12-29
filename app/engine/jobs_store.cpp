@@ -452,8 +452,10 @@ std::string utc_of(std::int64_t unix_seconds) {
 bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& what, const std::string& until,
                               const std::string& how_to_stop, std::string& out_id, std::string& why) {
     const std::int64_t now = clock_.now_seconds();
+    constexpr std::int64_t kMostAhead = 7 * 24 * 3600;  // for a time from now, as v1 src/sync/ledger.cpp:157-165
     std::int64_t until_unix = 0;
-    if (!until.empty() && (!jobs::parse_until_spec(until, now, until_unix).ok() || until_unix <= now)) {
+    if (!until.empty() && (!jobs::parse_until_spec(until, now, until_unix).ok() || until_unix <= now ||
+                           (until.front() == '+' && until_unix - now > kMostAhead))) {
         why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
         return false;
     }
@@ -492,9 +494,9 @@ std::vector<broker::OwnedWorkItem> StoredOwnedWork::list(const std::string& ai_n
         return a.id.size() != b.id.size() ? a.id.size() < b.id.size() : a.id < b.id;
     });
     for (const jobs::OwnedEntry& e : entries) {
-        std::string until = e.until_unix > 0 ? utc_of(e.until_unix) : std::string();
-        if (e.past_until) until += ", past";
-        out.push_back(broker::OwnedWorkItem{e.id, e.owner, e.what, std::move(until), e.how_to_stop});
+        const auto at = [](std::int64_t unix_seconds) { return unix_seconds > 0 ? utc_of(unix_seconds) : std::string(); };
+        out.push_back(broker::OwnedWorkItem{e.id, e.owner, e.what, at(e.until_unix), e.how_to_stop, at(e.declared_unix),
+                                            e.past_until});
     }
     return out;
 }

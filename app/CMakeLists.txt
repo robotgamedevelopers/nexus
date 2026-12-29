@@ -110,6 +110,7 @@ add_library(nexus_app_broker STATIC
     broker/duty_tool.cpp
     broker/bus_mcp.cpp
     broker/bus_duty_host.h
+    broker/ledger_view.h
     broker/board_tools.h
     broker/board_tools.cpp
     broker/git_routes.h

@@ -24,9 +24,8 @@
 
 namespace nexus::app::broker {
 
-// v1's return summary (src/sync/ledger.h).
+// v1's return summary (src/sync/ledger.h); its body is render_ledger's (ledger_view.h).
 inline constexpr const char* kReturnHead = "[nexus: since you were last here]";
-inline constexpr std::size_t kMaxLedgerMail = 20;
 
 // v1 oneLine (src/sync/ledger.cpp): not empty, at most `bytes`, no C0 control or DEL, not only spaces.
 inline bool v1_one_line(std::string_view text, std::size_t bytes) {
@@ -118,6 +117,11 @@ public:
     BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, TabSettingsFn tab_settings = {})
         : bus_(bus), clock_(clock), tab_settings_(std::move(tab_settings)) {}
 
+    // The parts of an AI's ledger the bus does not know: what it declared, its other conversations than `session`, and the
+    // person's prompts that wait. Unset: they are not there.
+    using LedgerFill = std::function<void(const std::string& ai, std::uint64_t session, LedgerView& view)>;
+    void set_ledger_fill(LedgerFill fill) { fill_ = std::move(fill); }
+
     DutyAnswer duty(const DutyAsk& ask) override {
         std::lock_guard<std::mutex> lock(mu_);
         const std::uint64_t now = clock_.now_ms();
@@ -150,8 +154,9 @@ public:
             return {true, set};
         }
         // Back from off duty: the answer is the return summary; what was held goes to the AI now (the bus releases it).
-        return {true, ledger_summary(bus_.snapshot(), ask.ai, kReturnHead,
-                                     set + " You were off duty since " + bus::utc_time(was.since_ms) + ".", next, now)};
+        LedgerView view = ledger_of(bus_.snapshot(), ask.ai, session_of(ask.session_id), next, now);
+        view.changed.push_back(set + " You were off duty since " + bus::utc_time(was.since_ms) + ".");
+        return {true, render_ledger(view, kReturnHead)};
     }
 
     DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
@@ -186,7 +191,7 @@ public:
     }
 
     DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) override;
-    DutyAnswer peer_ledger(const CallerContext& caller) override {
+    DutyAnswer peer_ledger(const CallerContext& caller, LedgerView& out) override {
         bus::BusState state;
         if (const auto status = bus_.snapshot_checked(state); !status.ok) return {false, status.message};
         if (!configured(caller.ai_name, state)) return {false, kDutyCallerRefusal};
@@ -194,7 +199,8 @@ public:
             return same_ai(item.first, caller.ai_name);
         });
         const auto presence = ai != state.presences.end() ? ai->second : bus::Presence{};
-        return {true, ledger_summary(state, caller.ai_name, "[nexus: your ledger]", {}, presence, clock_.now_ms())};
+        out = ledger_of(state, caller.ai_name, session_of(caller.session_id), presence, clock_.now_ms());
+        return {true, {}};
     }
 
 private:
@@ -235,9 +241,11 @@ private:
         return false;
     }
 
-    // The explicit v1 ledger and duty return views share the same pending mail and presence sections.
-    std::string ledger_summary(const bus::BusState& st, const std::string& ai, const std::string& header,
-                               const std::string& changed, const bus::Presence& presence, std::uint64_t now) const {
+    // The bus's parts of the ledger, and the session manager's (`fill_`), for nexus_own list and the way back from off duty.
+    LedgerView ledger_of(const bus::BusState& st, const std::string& ai, std::uint64_t session, const bus::Presence& presence,
+                         std::uint64_t now) const {
+        LedgerView view;
+        if (fill_) fill_(ai, session, view);
         std::vector<const bus::BusMessage*> in, out_msgs;
         for (const auto& m : st.messages) {
             if (!undelivered(m.stage)) continue;
@@ -251,45 +259,12 @@ private:
         std::stable_sort(out_msgs.begin(), out_msgs.end(), by_time);
         const std::string held_where = presence.duty == bus::Duty::Off ? "held by nexus until you are back on duty"
                                                                          : "held by nexus";
-        std::string text = header;
-        if (!changed.empty()) text += "\nWhat changed while you were away:\n- " + changed;
-        if (!in.empty()) {
-            text += "\nWaiting for you, oldest first:";
-            std::map<std::string, std::string> last_from;
-            for (std::size_t i = 0; i < in.size(); ++i) {
-                if (i == kMaxLedgerMail) {
-                    text += "\n- and " + std::to_string(in.size() - kMaxLedgerMail) + " more";
-                    break;
-                }
-                const auto& m = *in[i];
-                const std::string sent = bus::utc_time(m.sent_at_ms);
-                text += "\n- from " + m.from_ai + ", sent " + sent + ", \"" + m.subject + "\"";
-                if (const auto before = last_from.find(m.from_ai); before != last_from.end()) {
-                    text += " (follows " + m.from_ai + "'s message of " + before->second + ")";
-                }
-                text += " [" + held_where + "]";
-                last_from[m.from_ai] = sent;
-            }
+        for (const auto* m : in) view.waiting.push_back({m->from_ai, m->subject, bus::utc_time(m->sent_at_ms), held_where});
+        for (const auto* m : out_msgs) {
+            view.sent.push_back({m->to_ai, m->subject, bus::utc_time(m->sent_at_ms), bus_.delivery_status(ai, m->id), m->id});
         }
-        if (!out_msgs.empty()) {
-            const std::size_t named = std::min(kMaxLedgerMail, out_msgs.size());
-            text += "\n";
-            text += named < out_msgs.size()
-                        ? "You sent " + std::to_string(out_msgs.size()) +
-                              " messages not yet given to their recipients; the newest " + std::to_string(named) +
-                              " named here, every one in nexus_own list, each one's place by nexus_bus_status "
-                              "delivery with its id:"
-                        : std::string("You sent, not yet given to its recipient:");
-            for (std::size_t i = out_msgs.size() - named; i < out_msgs.size(); ++i) {
-                const auto& m = *out_msgs[i];
-                text += "\n- to " + m.to_ai + ", sent " + bus::utc_time(m.sent_at_ms) + ", \"" + m.subject + "\"";
-                if (!m.id.empty()) text += " (id " + m.id + ")";
-                text += ": " + bus_.delivery_status(ai, m.id);
-            }
-        }
-        if (in.empty() && out_msgs.empty()) text += "\nNothing is in flight.";
-        text += "\nYour presence: " + bus::presence_line(presence, now) + ".";
-        return text;
+        view.presence = bus::presence_line(presence, now);
+        return view;
     }
 
     // The bus session the caller's conversation is, when the broker was given it (decimal).
@@ -304,6 +279,7 @@ private:
     bus::BusEngine& bus_;
     const bus::Clock& clock_;
     TabSettingsFn tab_settings_;
+    LedgerFill fill_;
 };
 
 #include "app/broker/bus_query_impl.inl"

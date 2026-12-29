@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/ledger_view.h"
 #include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
@@ -615,9 +616,15 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
     out_id.clear();
     why.clear();
     if (ai_name.empty()) { why = "empty caller ai"; return false; }
-    if (what.empty() || what.size() > 200) { why = "what must be 1 to 200 bytes"; return false; }
-    if (!valid_until(until)) { why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ"; return false; }
-    if (how_to_stop.size() > 400 || has_ctrl_or_nul(how_to_stop)) {  // v1 src/sync/hub.cpp:6383
+    const auto one_line = [](const std::string& s, std::size_t bytes) {  // v1 src/sync/ledger.cpp oneLine
+        return s.size() <= bytes && !has_ctrl_or_nul(s) && s.find_first_not_of(' ') != std::string::npos;
+    };
+    if (!one_line(what, 200)) { why = "Say what you own in what: one line of at most 200 bytes."; return false; }  // v1 hub.cpp:6379
+    if (!valid_until(until)) {
+        why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+        return false;
+    }
+    if (!how_to_stop.empty() && !one_line(how_to_stop, 400)) {  // v1 src/sync/hub.cpp:6383
         why = "Give how_to_stop as one line of at most 400 bytes.";
         return false;
     }
@@ -694,6 +701,12 @@ bool OwnedWorkLedger::take_ssh_job_own_id(const std::string& ai_name, const std:
     return true;
 }
 
+std::vector<std::string> owned_lines(const std::vector<OwnedWorkItem>& items) {
+    std::vector<std::string> out;
+    for (const OwnedWorkItem& i : items) out.push_back(owned_line(i.id, i.what, i.declared, i.until, i.past_until, i.how_to_stop));
+    return out;
+}
+
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger) {
     static const std::set<std::string_view> allowed = {"action", "id", "what", "until", "how_to_stop"};
     static const std::set<std::string_view> spoof = {"ai", "owner", "as"};
@@ -707,22 +720,34 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
         args.get_string("until", until);
         args.get_string("how_to_stop", how);
         if (!ledger.declare(caller.ai_name, what, until, how, id, why)) {
-            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, "REFUSED: " + why);
+            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, why);
         }
-        return make_ok(action, id, "own.declare", caller.access_domain(), {}, "Declared " + id + ": " + what);
+        std::string at;  // the time it ends, as the ledger keeps it
+        for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
+            if (item.id == id) at = item.until;
+        }
+        // v1 src/sync/hub.cpp:6410-6412.
+        return make_ok(action, id, "own.declare", caller.access_domain(), {},
+                       "Declared " + id + ": " + what + ". It stays on your ledger, across restarts, until you release it "
+                       "(nexus_own release " + id + ")" +
+                           (at.empty() ? std::string() : "; at " + at + " your next turn asks you about it") + ".");
     }
     if (action == "release") {
         std::string id;
         args.get_string("id", id);
+        std::string what;
+        for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
+            if (item.id == id) what = item.what;
+        }
         if (!ledger.release(caller.ai_name, id, why)) return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
-        return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id);
+        return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id + ": " + what + ".");
     }
     if (action == "list") {
         const auto items = ledger.list(caller.ai_name);
         std::string txt = "In flight for " + caller.ai_name + (items.empty() ? ": (none)" : ":\n");
         for (const auto& it : items) {
             txt += "- " + it.id + ": " + it.what;
-            if (!it.until.empty()) txt += " (until " + it.until + ")";
+            if (!it.until.empty()) txt += " (until " + it.until + (it.past_until ? ", past)" : ")");
             if (!it.how_to_stop.empty()) txt += " [stop: " + it.how_to_stop + "]";
             txt += "\n";
         }

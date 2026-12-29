@@ -527,9 +527,14 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
         CHECK(eng.owned_ledger().declare("emma", "a run v1 knew of", "", "", before).ok());
         const std::string said = rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "bench on another machine"},
                                                                        {"until", "+2h"}, {"how_to_stop", "kill 77"}});
-        CHECK(has(said, "Declared own-2: bench on another machine"));
+        CHECK(has(said, "Declared own-2: bench on another machine. It stays on your ledger, across restarts, until you release it "
+                        "(nexus_own release own-2); at "));
+        CHECK(has(said, " your next turn asks you about it."));
+        CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "too far"}, {"until", "+169h"}}),
+                  "Give until as +<n>m or +<n>h from now"));
         first = rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}});
-        CHECK(has(first, "own-1: a run v1 knew of") && has(first, "own-2: bench") && has(first, "[stop: kill 77]"));
+        CHECK(has(first, "own-1: a run v1 knew of") && has(first, "own-2: bench") && has(first, "To stop: kill 77. Its state now: unknown to nexus") &&
+              has(first, "[nexus: your ledger]\nWhat you left running:\n- own-1") && !has(first, "Nothing is in flight"));
         CHECK(!has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "list"}}), "own-2"));
         eng.close();
     }
@@ -537,9 +542,9 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
     CHECK(eng.open().ok());
     rig.sessions(eng);
     const std::string again = rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}});
-    CHECK(has(again, "own-1: a run v1 knew of") && has(again, "own-2: bench") && has(again, "[stop: kill 77]"));
+    CHECK(has(again, "own-1: a run v1 knew of") && has(again, "own-2: bench") && has(again, "To stop: kill 77."));
     CHECK(has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "No declaration own-2 of yours"));
-    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "Released own-2"));
+    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "Released own-2: bench on another machine."));
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "next"}}), "Declared own-3"));
     nexus::app::jobs::OwnedEntry claim;  // nexus's own claim for the AI is seen, not the AI's to take back
     CHECK(eng.owned_ledger().declare("emma", "a sprint card", "", "", claim, "sprint").ok());
@@ -554,6 +559,30 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
     CHECK(jobs_noted == 32u);
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "still room"}}), "Declared own-"));
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", claim.id}}), "a claim nexus made for you"));
+    eng.close();
+}
+
+// nexus_own list names the AI's other conversations: one at work as what it left running, one idle with its state (v1
+// src/sync/hub.cpp:6120-6143, 6158-6174); an AI is never told of another's.
+void test_the_ledger_names_the_ais_other_conversations() {
+    Rig rig;
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    drivers::SessionConfig second = eng.drivers().session(std::to_string(rig.emma))->config;
+    second.session_id = "71";
+    CHECK(eng.drivers().create_or_update_session(second).is_ok());
+    const auto ledger = [&](std::uint64_t from) { return rig.call(eng, from, "nexus_own", {{"action", "list"}}); };
+    CHECK(ledger(rig.emma) == "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty.");  // it never had a turn
+    CHECK(eng.drivers().submit_prompt("71", "build it").is_ok());
+    CHECK(has(ledger(rig.emma), "\nWhat you left running:\n- your conversation 71 is working\nYour presence: on duty."));
+    CHECK(!has(ledger(rig.rowan), "conversation 71"));
+    rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"built","session_id":"v-71"})");
+    CHECK(eng.drivers().poll_session("71").is_ok());
+    CHECK(eng.drivers().session("71")->open_turn == 0);
+    const std::string idle = ledger(rig.emma);
+    CHECK(has(idle, "\nYour other conversations, not working now:\n- your conversation 71"));
+    CHECK(has(idle, ": idle, no turn open. nexus started nothing there for you\nNothing is in flight."));
     eng.close();
 }
 
@@ -628,6 +657,7 @@ int main() {
     test_a_closed_tab_is_no_choice();
     test_the_boards_files_are_the_ais_own();
     test_what_an_ai_declared_is_there_after_a_restart();
+    test_the_ledger_names_the_ais_other_conversations();
     test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();
     test_tools_from_a_session();
