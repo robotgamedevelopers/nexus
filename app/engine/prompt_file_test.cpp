@@ -786,6 +786,17 @@ void drop_on_another_tab_attaches_nothing(const char* repo_root, ae::AnimationCl
     CHECK(shell.draft_for_session(202).text.empty());
     CHECK(file_bytes(notes) == "pebble");
     CHECK(shell.problem_lines().of(101).empty() && shell.problem_lines().of(202).empty());
+
+    // Words too, and those dropped on the window itself are the shown prompt's.
+    auto words = drop;
+    words.files.clear();
+    words.text = "Blue moon";
+    engine.route_input(words);
+    CHECK(shell.draft_for_session(101).text.empty() && shell.draft_for_session(202).text.empty());
+    words.x = 320.0f;
+    words.y = 200.0f;
+    engine.route_input(words);
+    CHECK(shell.draft_for_session(101).text.find("Blue moon") != std::string::npos && shell.draft_for_session(202).text.empty());
 }
 
 

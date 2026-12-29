@@ -529,8 +529,19 @@ void UnifiedWindowEngine::dismiss_newest_prompt_file(std::uint64_t session) {
     if (load != 0 && prompt_file_pool_) prompt_file_pool_->skip(load);
 }
 
+// A drop on another tab is not the shown prompt's, nor was the strip a place to drop on in v1: nothing comes of it.
+bool UnifiedWindowEngine::dropped_on_another_tab(const core::interface::Input& input) const {
+    if (input.kind != core::interface::InputKind::drop) return false;
+    const auto active = shell_.tab_strip().active_tab_id();
+    const auto& tabs = shell_.rendered_tab_strip().tabs;
+    return std::any_of(tabs.begin(), tabs.end(), [&](const auto& rect) {
+        return rect.tab_id != active && input.x >= rect.x && input.y >= rect.y && input.x < rect.x + rect.w &&
+               input.y < rect.y + rect.h;
+    });
+}
+
 bool UnifiedWindowEngine::prompt_accepts_attachments(const core::interface::Input& input) const {
-    if (!shell_.client_lock().draws_content()) return false;
+    if (!shell_.client_lock().draws_content() || dropped_on_another_tab(input)) return false;
     // Whatever covers the window takes its input (v1.0.80 src/view.cpp pickerInput).
     if (shell_.secret_dialog_covers() || shell_.help_open() || shell_.vault_card_open() || shell_.picker() != nullptr ||
         shell_.disconnected_holds() || shell_.archive_question_open())
@@ -566,13 +577,7 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     using core::interface::InputKind;
     // v1.0.80 src/frame_host.cpp: while locked, nothing is pasted or dropped. The handle is closed unread.
     if (!shell_.client_lock().draws_content()) return;
-    // A drop on another tab is not the shown prompt's, nor was the strip a place to drop on in v1: nothing comes of it.
-    if (input.kind == InputKind::drop) {
-        for (const auto& rect : shell_.rendered_tab_strip().tabs) {
-            if (rect.tab_id != shell_.tab_strip().active_tab_id() && input.x >= rect.x && input.y >= rect.y &&
-                input.x < rect.x + rect.w && input.y < rect.y + rect.h) return;
-        }
-    }
+    if (dropped_on_another_tab(input)) return;
     apply_prompt_file_inbox();
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
