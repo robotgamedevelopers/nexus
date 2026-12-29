@@ -287,6 +287,23 @@ void test_crash_before_and_after_external_call() {
     }
     CHECK(tries == 2 && doubted == std::vector<std::string>{bad});
     CHECK(st->list(kKindPromptOutbox, "p/").empty());
+
+    // A stop is done, however often the server went as it was handed over.
+    std::string stop;
+    CHECK(st->transact([&](store_ns::Transaction& tx) -> store_ns::Status {
+                 SyncCommand cmd;
+                 cmd.client_id = "fate";
+                 cmd.client_epoch = 1;
+                 cmd.name = kCmdSessionSubmitPrompt;
+                 cmd.cmd_seq = 4;
+                 return enqueue_prompt_in_tx(tx, cmd, {"1", "/stop"}, stop);
+             }).is_ok());
+    for (tries = 0; tries < 5; ++tries) {
+        std::optional<PromptOutboxRecord> claimed;
+        CHECK(claim_next_queued_prompt(*st, claimed).is_ok() && claimed && claimed->request_id == stop);
+        CHECK(recover_prompt_outbox(*st, [](const PromptOutboxRecord&) { return store_ns::Status::failed("in doubt"); }, nullptr,
+                                    [](const PromptOutboxRecord&) { return PromptFate::Always; }).is_ok());
+    }
 }
 
 void test_link_drop_dedup_and_validation_and_v1_transcript() {
