@@ -423,6 +423,92 @@ void no_reset_empty_queue_new_prompt_opens() {
     std::printf("  PASS no_reset_empty_queue_new_prompt_opens\n");
 }
 
+// A failed start leaves the retry to the recovery: the new prompt's pass lifts recovery_can_run, so the prompt
+// opens once the recovery's wait passes, with no second prompt needed to get it through.
+void no_reset_failed_start_keeps_the_pass() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok && r.submit("work") && r.submit("and this after"));
+    CHECK(r.say(text(kSid, "\xe2\x9a\xa0 Your AI credits balance is too low to continue.")));
+    if (r.snap().open_turn != 0) CHECK(r.answer(kEnd));
+    CHECK(r.snap().last_error_code == "usage-limit" && r.snap().credits.out());
+    CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && !r.snap().driver_down);
+    CHECK(r.snap().queue.size() == 1);
+    // The fresh driver's open fails once: one failed start, owed to the recovery.
+    bool fail_open_once = true;
+    r.host.set_reply_handler([&](std::string_view line) {
+        r.written.emplace_back(line);
+        JsonValue v;
+        std::vector<std::string> out;
+        if (!parse_json(line, v).is_ok() || !v.get("id")) return out;
+        const std::string id = v.get("id")->dump();
+        const std::string method = v.get_str("method").value_or("");
+        if (method == "session/prompt") r.prompts.push_back(id);
+        else if (method == "session/new" || method == "session/load") {
+            if (fail_open_once) {
+                fail_open_once = false;
+                out.push_back(R"({"jsonrpc":"2.0","id":)" + id +
+                              R"(,"error":{"code":-32603,"message":"Agent RPC failure: open refused (try again)"}})");
+            } else if (method == "session/new") {
+                out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":")" + kSid + R"("}})");
+            } else {
+                out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
+            }
+        } else if (method == "_x.ai/billing") {
+            if (id.find("nexus-billing-") != std::string::npos) {
+                if (!r.billing.empty())
+                    out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + r.billing + "}");
+            } else if (!r.billing.empty()) {
+                out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":)" + r.billing + "}");
+            } else {
+                out.push_back(R"({"jsonrpc":"2.0","id":)" + id +
+                              R"(,"result":{"subscription_tier":"SuperGrok"}})");
+            }
+        } else if (method == "initialize") {
+            out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
+        }
+        return out;
+    });
+    CHECK(r.mgr->submit_prompt("s", "the person tries", nullptr, false, r.now += 10).is_ok());
+    (void)r.mgr->poll_session("s", 0, r.now += 10);  // the boot fails: one failed start
+    (void)r.mgr->poll_session("s", 0, r.now += 10);
+    CHECK(!fail_open_once);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 2);
+    CHECK(r.snap().failed_starts == 1 && r.snap().driver_down);
+    CHECK(r.snap().last_error_code == "harness");
+    // Past the first recovery backoff the owed retry runs for the pass: the prompt opens, no second prompt needed.
+    for (int i = 0; i < 600; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn != 0 && r.wrote("and this after") == 1 && r.snap().queue.size() == 1);
+    std::printf("  PASS no_reset_failed_start_keeps_the_pass\n");
+}
+
+// The stop discards the pass with its prompt: a person's prompt queued while the driver was closing carries the
+// pass, the stop drops it and keeps the peer's, and a sibling's later lift must not spend it on what stayed.
+void stop_discards_the_no_reset_pass() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok && r.submit("work"));
+    CHECK(r.mgr->submit_prompt("s", "old peer", nullptr, true, r.now += 10).is_ok());
+    CHECK(r.say(text(kSid, "\xe2\x9a\xa0 Your AI credits balance is too low to continue.")));
+    if (r.snap().open_turn != 0) CHECK(r.answer(kEnd));
+    CHECK(r.snap().last_error_code == "usage-limit" && r.snap().credits.out());
+    CHECK(!r.snap().credits.reset_at() && !r.snap().driver_down);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    // The person's prompt arrives while the driver is closing: queued, carrying the pass, no drain yet.
+    CHECK(r.mgr->submit_prompt("s", "the person tries", nullptr, false, r.now += 10).is_ok());
+    CHECK(r.snap().queue.size() == 2);
+    // The stop discards the person's prompt and keeps the peer's; the pass goes with what was discarded.
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.snap().stopped_by_person && r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "old peer" && r.snap().queue.front().is_peer);
+    // A sibling's lift ends the stop with no new prompt here: the old peer waits for a real check.
+    CHECK(r.mgr->end_stop_by_person("s", r.now += 10).is_ok());
+    for (int i = 0; i < 40; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    // The person's next prompt is the check: the waiting peer goes first on the fresh driver.
+    CHECK(r.submit("the person tries again"));
+    CHECK(r.snap().open_turn != 0 && r.wrote("old peer") == 1);
+    std::printf("  PASS stop_discards_the_no_reset_pass\n");
+}
+
 // An account Google wants verified is shown once and never retried, even past the exit of the process nexus
 // ended for the spent host: the exit owes no recovery, records no driver_exit, keeps the shown error, and starts
 // nothing (no go-on ever restarts the driver or shows the link again).
@@ -630,6 +716,8 @@ int main(int argc, char** argv) {
         {"waits", a_refusal_that_waits_ends_its_turn_once},
         {"no_reset_hold", no_reset_limit_holds_the_queue},
         {"no_reset_empty", no_reset_empty_queue_new_prompt_opens},
+        {"no_reset_failed_start", no_reset_failed_start_keeps_the_pass},
+        {"stop_discards_pass", stop_discards_the_no_reset_pass},
         {"verification_exit", verification_exit_owes_no_recovery},
         {"unexpected_death", unexpected_death_owes_recovery},
         {"agy_rpc_give_back", agy_rpc_refusal_gives_steers_back_and_ends_the_process},
