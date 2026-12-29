@@ -566,7 +566,7 @@ void test_pinned_helper_trust() {
         std::optional<WalledRunResult> got;
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
         CHECK_TRUE(wall_builder.calls == 1);
-        CHECK_TRUE(!wall_builder.last_req.ro_paths.empty());
+        CHECK_TRUE(!wall_builder.last_req.server_ro_paths.empty());
         CHECK_TRUE(coord.run_next_manual_work());
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(got.has_value() && got->ok);
