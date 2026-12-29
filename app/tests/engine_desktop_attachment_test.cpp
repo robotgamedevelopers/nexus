@@ -296,6 +296,8 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
     // Command-Backspace stops a goal at once. A message whose files are already going up stays on its way,
     // and so does a command waiting behind those files. What is still above the prompt leaves.
     {
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
+        require(desktop.pump_until([&] { return snap()->open_turn == 0; }), "the turn ends");
         host.enqueue_stdout(
             "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal set: ship the window"})");
         require(desktop.pump_until([&] {
@@ -320,6 +322,8 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 "the goal is stopped without waiting for the files");
         require(given("keep this message") < 0 && snap()->config.model != "haiku",
                 "the message and the setting are still waiting");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
+        require(desktop.pump_until([&] { return snap()->open_turn == 0; }), "the clear's turn ends");
         run_placement(desktop, server);
         require(desktop.pump_until([&] {
                     return !desktop.window().draft_upload_pending(alpha) && given("keep this message") >= 0 &&
