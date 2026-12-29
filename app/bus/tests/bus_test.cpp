@@ -1570,7 +1570,20 @@ void test_reconcile_and_wake_failures() {
     check(bus.delivery_status("emma", m1.message_id).rfind("UNKNOWN:", 0) == 0,
           "non-authoritative driver exit marks TakenPending as Unknown (never retried)");
 
-    // Next dispatch on unauth_s includes one-time Unknown explanation
+    // A self-wake can wait for a model change. Attaching a peer's body to it would
+    // turn it into peer mail, so that a stop kept it and cold recovery lost it.
+    const auto own = bus.schedule(ScheduleRequest{unauth_s, {}, "rowan", "own", "wake alone", "", "1m", "", ""});
+    check(own.status.ok, "schedule a self-wake with an unknown peer notice pending");
+    clock.advance(60'000);
+    check(bus.tick() == 1, "self-wake becomes due");
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    check(bus.dispatch_session(unauth_s).delivered_messages == 1 &&
+          sink.delivered.back().includes_self_wake && !sink.delivered.back().peer_mail &&
+          !sink.delivered.back().includes_unknown_peer &&
+          sink.delivered.back().prompt.find(m1.message_id) == std::string::npos,
+          "a self-wake cannot take the outstanding peer notice");
+
+    // The next ordinary dispatch on unauth_s still includes the one-time Unknown explanation.
     const SendReceipt m2 = bus.send(SendRequest{e1, {}, "rowan", "next", "after unknown", {}, {}});
     bus.on_driver_state(unauth_s, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
     sink.next_kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
