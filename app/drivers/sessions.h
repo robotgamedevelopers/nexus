@@ -963,6 +963,7 @@ private:
     struct Unspent {
         std::optional<BusGive> bus;
         std::string person;
+        bool empty() const { return !bus && person.empty(); }
     };
     Unspent unspent_give(const std::string& session_id) const;
     Status take_back_given(const SessionSnapshot& snap, const Unspent& give);

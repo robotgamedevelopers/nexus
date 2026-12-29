@@ -1163,7 +1163,7 @@ Status DriverSessionManager::in_one_commit(const std::function<Status()>& work) 
 
 Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
     const Unspent give = unspent_give(snap.config.session_id);
-    if (!give.bus && give.person.empty()) return persist_session(snap);
+    if (give.empty()) return persist_session(snap);
     Status st = records_.commit(snap, [&](store::Transaction& tx) -> Status {
         if (give.bus) {
             if (Status bs = put_bus_given(tx, *give.bus, as); !bs.is_ok()) return bs;
@@ -1185,7 +1185,7 @@ DriverSessionManager::Unspent DriverSessionManager::unspent_give(const std::stri
 }
 
 Status DriverSessionManager::take_back_given(const SessionSnapshot& snap, const Unspent& give) {
-    if (!give.bus && give.person.empty()) return persist_session(snap);
+    if (give.empty()) return persist_session(snap);
     Status st = records_.commit(snap, [&](store::Transaction& tx) -> Status {
         if (give.bus) {
             if (Status bs = erase_bus_given(tx, *give.bus); !bs.is_ok()) return bs;
@@ -3334,7 +3334,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
             if (!bs.is_ok()) {
                 // Nothing reached the driver: the yield it stored is taken back, in memory and in the store.
                 unstage();
-                if (Status rs = persist_session(rt.snap); !rs.is_ok()) {
+                if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
                     return Status::failed(bs.message() + "; the yield it stored could not be taken back: " +
                                           rs.message());
                 }
@@ -3366,8 +3366,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (!ds.is_ok()) {
         // The caller is told this steer failed, so it must not stay pending for a later push to deliver.
         const bool never_sent = drop_this_steer();
-        if (give && never_sent) {
-            // The bus gives it again, so the store must not go on saying the driver has it (bus_given.h).
+        if (!give.empty() && never_sent) {
+            // It is given again, so the store must not go on saying the driver has it (bus_given.h).
             if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
                 return Status::failed(ds.message() + "; the steer it stored could not be taken back: " + rs.message());
             }
