@@ -1825,6 +1825,19 @@ void test_a_handover_after_many_closed_tabs() {
     CHECK(kept.size() == 1024 && kept.back().tab_id == all.back().tab_id && kept.front().tab_id == all[6].tab_id);
 }
 
+// Every prompt with words in it is handed over, however many there are, and none of the empty ones.
+void test_a_handover_of_many_prompts() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    for (std::uint64_t session = 1; session <= 5000; ++session) (void)shell.draft_for_session(session);
+    shell.draft_for_session(7).text = "not sent";
+    WindowHandoverState state;
+    CHECK(decode_window_handover(shell.save_handover(), state).is_ok());
+    CHECK(state.session_drafts.size() == 1 && state.session_drafts[7].text == "not sent");
+    for (std::uint64_t session = 1; session <= 5000; ++session) shell.draft_for_session(session).text = "words";
+    CHECK(decode_window_handover(shell.save_handover(), state).is_ok());
+    CHECK(state.session_drafts.size() == 5000);
+}
+
 void test_transcript_follows_and_jumps_per_session() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
@@ -4145,6 +4158,7 @@ int main() {
     test_a_picker_goes_with_its_session();
     test_a_recalled_prompt_is_kept_over_a_session_switch();
     test_a_handover_after_many_closed_tabs();
+    test_a_handover_of_many_prompts();
     test_transcript_follows_and_jumps_per_session();
     test_transcript_sync_tail_distinguishes_sealing_from_growth();
     test_transcript_slot_virtualizes_a_long_reply();

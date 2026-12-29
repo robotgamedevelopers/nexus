@@ -296,8 +296,9 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         st.closed_tabs.push_back(std::move(t));
     }
 
+    // Each is 32 bytes at the least. No fewer are taken for being many: they are the person's words.
     const std::uint32_t draft_cnt = r.u32();
-    if (!r.ok() || draft_cnt > 4096) return Status::refused("window handover invalid draft count");
+    if (!r.ok() || draft_cnt > r.remaining() / 32u) return Status::refused("window handover invalid draft count");
     for (std::uint32_t i = 0; i < draft_cnt; ++i) {
         const std::uint64_t sid = r.u64();
         DraftState d;
@@ -2222,7 +2223,11 @@ store::Bytes WindowShell::save_handover() const {
         for (const auto& image : draft.quoted_images) image_bytes += quoted_bytes(image).size();
     }
     fits = fits && image_bytes <= kHandoverImageBytes;
-    for (auto& [session, draft] : st.session_drafts) leave_out_files(draft, fits);
+    for (auto at = st.session_drafts.begin(); at != st.session_drafts.end();) {
+        leave_out_files(at->second, fits);
+        // A prompt with nothing in it is left out: every session that showed has one.
+        at = composer::unsent(at->second) ? std::next(at) : st.session_drafts.erase(at);
+    }
     st.session_selections = selections_;
     st.find_query = find_query_;
     st.phone_in_tab = phone_in_tab_;
