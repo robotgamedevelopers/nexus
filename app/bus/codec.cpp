@@ -375,8 +375,14 @@ bool bus_subject_one_line(std::string_view subject) {
 
 std::string format_bus_prompt(std::string_view head, std::string_view sender, std::string_view reply_to,
                               std::string_view subject, std::string_view text, std::string_view note,
-                              std::uint64_t seed) {
-    std::mt19937_64 rng(seed != 0 ? seed : std::random_device{}());
+                              const std::function<std::uint64_t()>& draw) {
+    if (!draw) {
+        std::random_device random;
+        return format_bus_prompt(head, sender, reply_to, subject, text, note, [&random] {
+            const std::uint64_t high = random(), low = random();
+            return (high << 32) ^ low;
+        });
+    }
     const auto contains_mark = [&](const std::string& m) {
         return head.find(m) != std::string_view::npos || sender.find(m) != std::string_view::npos ||
                reply_to.find(m) != std::string_view::npos || subject.find(m) != std::string_view::npos ||
@@ -384,7 +390,7 @@ std::string format_bus_prompt(std::string_view head, std::string_view sender, st
     };
     std::string mark;
     do {
-        const std::uint64_t hi = rng(), lo = rng();
+        const std::uint64_t hi = draw(), lo = draw();
         mark = hex64(hi) + hex64(lo);
     } while (contains_mark(mark));
 

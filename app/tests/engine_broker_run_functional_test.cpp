@@ -3,7 +3,7 @@
 // scratch directory (its HOME and working directory), reads a granted broker directory, and cannot read the
 // seat's own work directory or another seat's tmp, nor write the granted directory. The scratch directory is gone
 // once the run has ended. Then nexus_secrets exec through the engine's own rpc (v1 tools/secrets/store_exec.go): the admin's
-// command gets the named values and no other, the server's store before its own vault, off the loop, and prints them as their
+// command gets the named values and no other, its own vault before the server's store, off the loop, and prints them as their
 // names; an AI that is not the admin, a name nobody holds, an account's sign-in and another AI's secret are refused with
 // nothing run. Every wait is bounded. POSIX only (registered so in CMake). Names and paths are made up.
 #include "app/engine/engine.h"
@@ -92,6 +92,7 @@ void secrets_exec(engine::UnifiedServerEngine& eng, engine::AsyncConnectionTag c
     keep("server", "BEAN_TOKEN", "made-up-bean-of-the-server");
     keep("server", "ACCT_FIXTURE_OAUTH_TOKEN", "made-up-sign-in-of-fixture");
     keep("ada", "BEAN_TOKEN", "made-up-bean-of-ada-herself");
+    keep("server", "LEEK_TOKEN", "made-up-leek-of-the-server");
     keep("ada", "ACCT_OTHER_OAUTH_TOKEN", "made-up-sign-in-left-with-ada");
     keep("ada", "SHORT_PIN", "7Q");
     keep("ada", "acct_other_oauth_token", "made-up-sign-in-in-small-letters");
@@ -116,14 +117,15 @@ void secrets_exec(engine::UnifiedServerEngine& eng, engine::AsyncConnectionTag c
 
     bool at_once = false;
     const fs::path mark = state_dir / "ran";
-    std::string out = exec("ada", R"("BEAN_TOKEN","PEA_TOKEN")",
-                           "case $BEAN_TOKEN in *of-the-server) echo SERVER_FIRST;; esac; "
+    std::string out = exec("ada", R"("BEAN_TOKEN","PEA_TOKEN","LEEK_TOKEN")",
+                           "case $BEAN_TOKEN in *of-ada-herself) echo OWN_FIRST;; esac; "
+                           "case $LEEK_TOKEN in *of-the-server) echo THEN_SERVER;; esac; "
                            "case $PEA_TOKEN in *of-ada-herself) echo OWN_VAULT;; esac; "
                            "echo said $PEA_TOKEN; env | grep -c -e BO_TOKEN -e ACCT_; exit 3",
                            at_once);
     if (!has(out, "SECRETS EXEC EXIT 3")) std::fprintf(stderr, "exec: %s\n", out.c_str());
     CHECK_F(!at_once);  // the program ran off the loop
-    CHECK_F(has(out, "SERVER_FIRST") && has(out, "OWN_VAULT") && has(out, "SECRETS EXEC EXIT 3"));
+    CHECK_F(has(out, "OWN_FIRST") && has(out, "THEN_SERVER") && has(out, "OWN_VAULT") && has(out, "SECRETS EXEC EXIT 3"));
     CHECK_F(has(out, "said ") && has(out, "PEA_TOKEN") && !has(out, "made-up"));
     CHECK_F(has(out, "\\n0\\n"));  // neither another seat's nor a sign-in is in its environment
 

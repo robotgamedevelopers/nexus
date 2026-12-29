@@ -2762,18 +2762,24 @@ Status UnifiedServerEngine::open_components(
         }
         return out;
     };
-    // A secret a call names for a play (nexus_fleet secrets): where nexus_secrets exec finds it, the server's seat and then
-    // the calling AI's own, and never an account's sign-in.
-    bcfg.directory.handed_secret = [this](const broker::CallerContext& caller, std::string_view name, std::string& out) {
+    // Where nexus_secrets exec and a play find a secret: the calling AI's own seat, then the server's. For the admin that is
+    // v1's order (tools/secrets/store_exec.go): its store's values are in the admin's seat, where the import puts them
+    // (app/migration/importer_secrets.cpp). An own seat that cannot be read is an error, not a seat without the name.
+    const auto own_then_server = [this](const std::string& ai, std::string_view name, vault::SecretBytes& out) {
+        vault::PqIdentity own;
+        auto st = vault_->load_local_identity(ai, own);
+        if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
+        if (st.code == vault::ErrorCode::secret_not_found || st.code == vault::ErrorCode::unknown_seat) {
+            st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+        }
+        return st;
+    };
+    // A secret a call names for a play (nexus_fleet secrets), and never an account's sign-in.
+    bcfg.directory.handed_secret = [this, own_then_server](const broker::CallerContext& caller, std::string_view name,
+                                                           std::string& out) {
         if (!vault_ || vault::reserved_secret_name(name)) return false;
         vault::SecretBytes value;
-        auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, value);
-        if (st.code == vault::ErrorCode::secret_not_found) {
-            vault::PqIdentity own;
-            st = vault_->load_local_identity(caller.ai_name, own);
-            if (st.ok()) st = vault_->unwrap_secret(caller.ai_name, caller.ai_name, name, own, value);
-        }
-        if (!st.ok()) return false;
+        if (!own_then_server(caller.ai_name, name, value).ok()) return false;
         out = std::string(value.view_utf8());
         return true;
     };
@@ -3275,29 +3281,23 @@ Status UnifiedServerEngine::open_components(
 
     // Row 1.12: nexus_ssh and nexus_github run through the walled runner, as the caller's seat, off the loop. The
     // GitHub token comes from the server seat's vault and reaches gh only through the runner (broker_walled_run.h).
-    bcfg.broker_run = [this](const broker::CallerContext& caller, const broker::BrokerRunPlan& plan,
-                             broker::BrokerRunDone done, std::string& why) -> bool {
+    bcfg.broker_run = [this, own_then_server](const broker::CallerContext& caller, const broker::BrokerRunPlan& plan,
+                                              broker::BrokerRunDone done, std::string& why) -> bool {
         if (!walled_runner_) {
             why = "walled runner not open";
             return false;
         }
-        // nexus_secrets exec, as v1's (tools/secrets/store_exec.go): the login's store, which is the server's seat here, then
-        // the calling AI's own vault, never another's.
+        // nexus_secrets exec: the calling AI's own seat, then the server's, never another AI's.
         const bool exec = plan.tool == "nexus_secrets";
-        const BrokerSecretLookup lookup = [this, exec, ai = caller.ai_name](std::string_view name, vault::SecretBytes& out,
-                                                                            std::string& lwhy) {
+        const BrokerSecretLookup lookup = [this, exec, own_then_server, ai = caller.ai_name](
+                                              std::string_view name, vault::SecretBytes& out, std::string& lwhy) {
             if (!vault_) return false;
             // Whichever seat holds one: v1's cutover left them with the AI that has the account (handover.cpp).
             if (exec && vault::reserved_secret_name(name)) {
                 lwhy = "a name beginning ACCT_ is an account's sign-in and one beginning ID_ an AI's own key, which no command is given";
                 return false;
             }
-            auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
-            if (exec && st.code == vault::ErrorCode::secret_not_found) {
-                vault::PqIdentity own;
-                st = vault_->load_local_identity(ai, own);
-                if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
-            }
+            const auto st = exec ? own_then_server(ai, name, out) : vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
             if (!st.ok()) lwhy = st.message;
             return st.ok();
         };
