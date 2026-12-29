@@ -575,18 +575,25 @@ void commands_that_wait_on_its_page(const char* root) {
     r.desktop->pump(20);
     const auto open = r.open_sessions().size();
 
-    // A message with a file there, while another conversation's file is still going up when the session comes: it waits, and
-    // the line behind it.
-    require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, old, 0).is_ok(), "the first again");
-    r.desktop->link().hold_window_to_server(sync::kChannelBlob, true);
-    put_file();
-    r.send("slow for the old one");
+    // A message with a file there, and before the session comes one with a file to another AI, whose file is still going up
+    // when it does: it waits, and the line behind it.
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
     r.press('n', kCommand);
     put_file();
     r.send("second with a file");
     r.send("second line");
-    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(open + 1); }), "it is made while the file goes up");
-    require(r.desktop->window().draft_upload_pending(old), "the first's file is still going up");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, true);
+    r.desktop->select(r.desktop->tab("beta"));
+    const auto beta = r.desktop->tab("beta").session_id;
+    window::QuotedImageRef other;
+    other.path = "other.txt";
+    other.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'o'});
+    r.desktop->shell().draft_for_session(beta).quoted_images = {other};
+    r.send("for the other one");
+    r.desktop->select(r.desktop->tab("alpha"));
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(open + 1); }), "it is made while that file goes up");
+    require(r.desktop->window().draft_upload_pending(beta), "it is still going up");
     require(at("second with a file") == all() && at("second line") == all(), "both wait for it");
     require(r.draft(r.shown()).held_text.empty(), "on their way, not held");
     r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
