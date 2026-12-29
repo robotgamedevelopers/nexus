@@ -3415,7 +3415,7 @@ done
                             CHECK(ueng.open().ok());
 
                             auto start_seat = [&](const std::string& sid, const std::string& ai,
-                                                  const std::string& acct, drv::Harness h) {
+                                                  const std::string& acct, drv::Harness h, bool further = false) {
                                 const std::string hstr(drv::harness_name(h));
                                 const fs::path wdir = eng_st / "work" / ai;
                                 fs::create_directories(wdir, ec);
@@ -3426,7 +3426,8 @@ done
                                 sc.account = acct;
                                 sc.harness = h;
                                 sc.binary = "/bin/sh";
-                                sc.account_home = (eng_st / "harness" / hstr / ai).string();
+                                sc.account_home = further ? (eng_st / "harness-accounts" / hstr / ai / acct).string()
+                                                          : (eng_st / "harness" / hstr / ai).string();
                                 sc.project_dir = wdir.string();
                                 CHECK(ueng.drivers().create_or_update_session(sc).is_ok());
                                 return ueng.drivers().start_driver(sid);
@@ -3462,8 +3463,9 @@ done
                                       {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"},
                                       {"claude-adm", "aurora", "aurora", "primary-p", "shared-s", "preheld-cx", "broken-cx"})
                                       .empty());
-                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex).is_ok());
-                            CHECK(fs::exists(eng_st / "harness/codex/alice/.codex/auth.json"));
+                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex, /*further=*/true).is_ok());
+                            CHECK(fs::exists(eng_st / "harness-accounts/codex/alice/orphan-acct/.codex/auth.json"));
+                            CHECK(!fs::exists(eng_st / "harness/codex/alice"));
                             CHECK(fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
 
                             // Item 3: AI ("preheld") that ALREADY holds its own login preserves it intact, creates NO
