@@ -6,9 +6,11 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/import_hold.h"
+#include "app/engine/claude_renewer.h"
 #include "app/engine/secret_service.h"
 #include "app/engine/window_secrets.h"
 #include "app/migration/handover.h"
+#include "app/signin/login_run.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -17,11 +19,13 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <thread>
@@ -76,7 +80,8 @@ struct Rig {
 
     // `accounts`: accounts.json's rows; alpha is on the first, and beta too when `both`.
     Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root,
-        const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false)
+        const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false,
+        std::function<signin::LoginEnd(const signin::LoginJob&)> made_up_run = {})
         : provider(std::move(provider_name)) {
         base = fs::canonical(fs::current_path()) / name;
         fs::remove_all(base);
@@ -115,6 +120,7 @@ struct Rig {
         test::write_fixture(state / "nexus-config/driver-launch.json",
                             R"({"version":1,"binaries":{")" + provider + "\":\"" + program.string() + "\"" +
                                 (runs_elsewhere ? R"(,"claude":"/bin/true")" : "") + "}}");
+        config.sign_in_run_override = std::move(made_up_run);
         config.state_dir = state.string();
         config.game_dir = repo_root;
         config.day1_bridge_nova_clis = false;
@@ -796,6 +802,42 @@ void held_import(const std::string& root) {
     require(read(r.state / "harness/codex/alpha/.codex/auth.json") == kCodex, "the login");
 }
 
+// A Claude sign-in whose program ends well only once the server's stop has told it to end: the stop had said by then that a
+// login may still be saved, and it is. A run that is over is waited for no longer.
+void finished_during_the_stop(const std::string& root) {
+    const std::string login = "{\"version\":1,\"email\":\"pat@example.com\",\"credential\":{\"accessToken\":\"" + kSecret +
+                              "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]},\"obtainedAt\":1700000000000}";
+    std::atomic<bool> runs{false};
+    Rig r("engine-sign-in-at-stop", "claude", ":", root, "pat@example.com", false, false, [&](const signin::LoginJob& job) {
+        runs = true;
+        while (!job.inbox->stopped()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return signin::LoginEnd{signin::LoginEnd::Kind::ClaudeLogin, signin::SecretValue(login), "pat@example.com", {}};
+    });
+    require(r.server->claude_renewals_left_ms() == 0, "nothing to save");
+    r.refuse();
+    r.press();
+    r.until([&] { return runs.load(); }, "the program");
+    r.desktop.reset();
+    std::vector<std::uint64_t> told;
+    r.server->stop([&](std::uint64_t left) { told.push_back(left); });
+    require(told == std::vector<std::uint64_t>{engine::kRenewalWorstMs}, "the stop says that a login may be saved");
+    r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
+    require(r.server->open().ok(), "the next server");
+    require(r.vault("server", "acct-one", "verified-claude.json").find(kSecret) != std::string::npos, "it has the login");
+
+    // One that is over, before the loop has heard of it, is not counted.
+    std::atomic<bool> ran{false};
+    Rig over("engine-sign-in-over", "claude", ":", root, "pat@example.com", false, false, [&](const signin::LoginJob&) {
+        ran = true;
+        return signin::LoginEnd{signin::LoginEnd::Kind::Ended, {}, {}, "it exited 1"};
+    });
+    over.refuse();
+    over.press();
+    over.until([&] { return ran.load(); }, "its program");
+    for (int i = 0; i < 2000 && over.server->claude_renewals_left_ms() != 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(over.server->claude_renewals_left_ms() == 0, "nothing left to save");
+}
+
 // A tab on the account, closed since, that kept a home of its own: the login does not go there, but to the home a start of the
 // AI on that account reads. An open tab's own home is where it goes.
 void a_closed_tabs_home_gets_no_login(const std::string& root) {
@@ -889,6 +931,7 @@ int main(int argc, char** argv) {
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("an import that is held", [&] { held_import(root); });
     run("restart", [&] { restart(root); });
+    run("finished during the stop", [&] { finished_during_the_stop(root); });
     run("a closed tab's home", [&] { a_closed_tabs_home_gets_no_login(root); });
     run("a closed tab", [&] { a_closed_tab_asks_for_nobody(root); });
     return failed == 0 ? 0 : 1;
