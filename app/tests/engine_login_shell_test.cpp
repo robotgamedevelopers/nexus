@@ -52,7 +52,6 @@ int main() {
 #if !defined(_WIN32)
     test_the_login_shell();
     test_the_sign_in_program();
-#endif
 #else
     CHECK(true);
 #endif
