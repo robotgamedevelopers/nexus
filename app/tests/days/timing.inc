@@ -1,10 +1,10 @@
 // Trace the refusal and the retry on either side of a typed command. Keep the
 // second reply open so a slow poll cannot turn an interrupt into an idle stop.
 const bool model_limit = seed == 119 || seed == 121 || seed == 123;
-const bool before_error = seed == 122 || seed == 123;
+const bool before_error = seed == 122 || seed == 123 || seed == 126 || seed == 127;
 const bool after_write = seed == 120 || seed == 121;
-const bool account = seed == 124 || seed == 125;
-const bool same = seed == 124;
+const bool account = seed >= 124;
+const bool same = seed == 124 || seed == 126;
 const S command = account ? (same ? "/account claude-fixture" : "/account altclaude") : "/stop";
 
 auto type_here = [&] {
@@ -41,8 +41,9 @@ const auto line = packet.find('\n') + 1;
 require(line > 0, "quota notice then result");
 if (before_error) {
     event(packet.substr(0, line));
-    for (int i = 0; i < 50; ++i) {
-        (void)server.drivers().poll_session(sid, 0, clock.now_ms());
+    check(who, "notice_collected", [&] { return !fs::exists(flag(who, "limit-" + std::to_string(pid))); });
+    for (int i = 0; i < 5; ++i) {
+        win->pump(1);
         usleep(1000);
     }
     require(current()->open_turn, "refused result has not arrived");
@@ -60,13 +61,23 @@ if (after_write) {
     check(who, "retry_on_wire", [&] { return current()->open_turn && writes(who, retry) == 1; });
 }
 const auto sent = type_here();
-if (before_error) event(packet.substr(line));
+if (before_error && !account) event(packet.substr(line));
 // Service the window first, as pump_sync does before polling drivers.
 win->pump(1);
 check(who, "command_acked", [&] { return win->window_sync()->acked_command_watermark() >= sent; });
 trace("ack");
+if (before_error && account) {
+    require(current()->open_turn && current()->account_pinned, "choice recorded in open turn");
+    event(packet.substr(line));
+}
 pulse(8);
 if (account) {
+    check(who, "account_and_retry", [&] {
+        return current()->account_pinned && (same
+            ? current()->config.account == "claude-fixture" && current()->limit.waits == Wait::Left &&
+              current()->queue.size() == 1 && !current()->open_turn && writes(who, retry) == 0
+            : current()->config.account == "altclaude" && current()->open_turn && writes(who, retry) == 1);
+    });
     if (current()->open_turn) finish(who);
     server.store().unwatch(watch);
     check(who, "pinned_choice", [&] {
