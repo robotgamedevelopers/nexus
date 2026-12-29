@@ -36,7 +36,7 @@ std::string call(Desktop& desktop, const char* fn) {
 void test_attention(const char* repo_root) {
     Scratch state("nexus-attention");
     write_roster_fixtures(state.path,
-                          R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+                          R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"]}]})");
     const fs::path game = state.path / "game-copy";
     fs::create_directories(game);
     fs::copy(fs::path(repo_root) / "scripts", game / "scripts", fs::copy_options::recursive);
@@ -93,14 +93,43 @@ void test_attention(const char* repo_root) {
                 }),
                 "the question marks the session, with its text");
 
-        require(server.attention().view(client, id).is_ok(), "the window views the session");
+        // Nobody looks: one notification, in v1's words.
+        namespace nc = engine::notice_channel;
+        std::vector<nc::Notice> said;
+        const auto heard = [&](std::size_t many) {
+            for (const auto& channel : desktop.window().notices().take()) {
+                nc::Notice notice;
+                require(nc::decode(channel, notice), "what the window asks of the app is read");
+                said.push_back(notice);
+            }
+            return said.size() == many;
+        };
+        require(desktop.pump_until([&] { return heard(1); }), "a notification is asked for");
+        require(said[0].session == id && !said[0].withdraw && said[0].title == "Alpha has a question" && said[0].body == kQuestion &&
+                    said[0].sound && said[0].when_active,
+                "with the AI's name and its own last line: " + said[0].title + " / " + said[0].body);
+        desktop.pump(16);
+        require(heard(1), "once");
+
+        // The window gets the keyboard, on that tab.
+        const auto keyboard = [&](bool has) {
+            core::interface::Input input;
+            input.kind = core::interface::InputKind::focus;
+            input.focused = has;
+            desktop.window().route_input(input);
+        };
+        keyboard(true);
         require(desktop.pump_until([&] {
                     return call(desktop, "marks") == "[]" && call(desktop, "views") == "[" + std::to_string(id) + "]";
                 }),
                 "the mark is cleared, and the window reads what it is held to view");
+        require(desktop.pump_until([&] { return heard(2); }) && said[1].withdraw && said[1].session == id, "and its notification taken away");
+        for (const auto& record : server.store().list(sync::kKindWindowView))
+            require(record.key != client, "a window's own id is in no record that others read");
 
         // A turn that breaks marks nothing, whatever it said last: the real driver manager shows the session idle again.
-        require(server.attention().view(client, 0).is_ok(), "the window looks away");
+        keyboard(false);
+        require(desktop.pump_until([&] { return call(desktop, "views") == "[]"; }), "the window looks away");
         desktop.type_and_submit(alpha, kBreak);
         require(desktop.pump_until([&] {
                     const auto* snap = server.drivers().session(std::to_string(id));
@@ -108,12 +137,20 @@ void test_attention(const char* repo_root) {
                 }),
                 "the turn broke");
         desktop.pump(16);
-        require(call(desktop, "marks") == "[]", "a broken turn is no question to the person");
-        require(server.attention().view(client, id).is_ok(), "the window views it again");
+        require(call(desktop, "marks") == "[]" && heard(2), "a broken turn is no question to the person");
+
+        // A click shows the session's tab, from any other.
+        const auto beta = desktop.tab("beta");
+        require(desktop.window().shell().select_tab(beta.tab_id, 1.0).ok(), "another tab is in front");
+        desktop.window().show_session(id);
+        require(desktop.pump_until([&] { return desktop.window().shell().tab_strip().active_tab()->session_id == id; }),
+                "a click on the notification shows its session");
+        keyboard(true);
+        require(desktop.pump_until([&] { return server.attention().desk().viewers() == 1; }), "the window views it again");
     }
     server.stop_sync_channel();
     require(server.attention().desk().viewers() == 0, "a window whose link ended views nothing");
-    require(!server.store().get(sync::kKindWindowView, client).has_value(), "and its record is gone");
+    require(server.store().list(sync::kKindWindowView).empty(), "and its record is gone");
 }
 
 }  // namespace

@@ -2,6 +2,7 @@
 #include "core/boot/login_save_notice.h"
 
 #include "app/engine/client_channel.h"
+#include "app/engine/notice_channel.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/overlay_channel.h"
 
@@ -362,6 +363,7 @@ cp::Status ApplicationPair::receive() {
     poll_exits();
     send_to_server();
     if (keeper_.life(Child::server) == Life::up) beat_server();
+    pass_click();
     carry_out();
     return display_status_;
 }
@@ -519,6 +521,12 @@ cp::Status ApplicationPair::from_window(ci::Message& m) {
         if (!cc::decode(m.channel, request)) return {cp::Code::invalid, 0, "it sent a request that cannot be read"};
         if (request == cc::Request::restart) restart_window();
         else quit_window();
+        return {};
+    }
+    if (m.kind == ci::MessageKind::channel && m.channel.name == notice_channel::kToCore) {
+        notice_channel::Notice said;
+        if (!notice_channel::decode(m.channel, said)) return {cp::Code::invalid, 0, "it sent a notification that cannot be read"};
+        if (notice) notice(said);
         return {};
     }
     if (m.kind == ci::MessageKind::channel && m.channel.name == composer_caret::kChannelName) {
@@ -725,6 +733,18 @@ void ApplicationPair::open_window() {
     show_when_configured_ = options_.overlay;
     keeper_.open_window(AwakeClock::seconds());
     carry_out();
+}
+
+void ApplicationPair::notice_clicked(std::uint64_t session) {
+    open_window();
+    clicked_ = session;
+    pass_click();
+}
+
+// For the window that is up: one that starts, or is being replaced, is given it once it can show it.
+void ApplicationPair::pass_click() {
+    if (clicked_ == 0 || keeper_.life(Child::window) != Life::up || keeper_.asked()) return;
+    to_window(channel(notice_channel::clicked(std::exchange(clicked_, 0))));
 }
 
 void ApplicationPair::quit_and_wait() {

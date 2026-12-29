@@ -2,6 +2,7 @@
 
 #include "app/sync/attention_record.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -45,6 +46,13 @@ void AttentionFacts::session_polled(const drivers::SessionSnapshot& snap, std::u
     Seen& now = it->second;
     now.activity = activity;
     now.next_turn = snap.next_turn;
+    now.entries = snap.transcript.size();
+    // An error told in plain words, with its technical text under it (v1 Hub::commit).
+    for (std::size_t i = made ? now.entries : std::min(was.entries, now.entries); i < now.entries; ++i) {
+        const auto& entry = snap.transcript[i];
+        if (entry.kind == drivers::SessionSnapshot::TranscriptItem::Kind::Notice && entry.detail_start != 0)
+            told(sid, entry.text.substr(0, entry.detail_start));
+    }
     const bool running = is_running(activity);
     if (made) {
         // What the session came with is from before: it tells the person nothing new.
@@ -68,6 +76,10 @@ void AttentionFacts::session_polled(const drivers::SessionSnapshot& snap, std::u
 
 void AttentionFacts::failed(std::uint64_t sid, const std::string& code) {
     mark(sid, AttentionReason::Failed, {}, code);
+}
+
+void AttentionFacts::told(std::uint64_t sid, const std::string& sentence) {
+    mark(sid, AttentionReason::Failed, sentence, {});
 }
 
 void AttentionFacts::mark(std::uint64_t sid, AttentionReason reason, const std::string& text, const std::string& code) {

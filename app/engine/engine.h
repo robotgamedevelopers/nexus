@@ -39,6 +39,7 @@
 #include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_overlay.h"
+#include "app/engine/window_notices.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -492,7 +493,7 @@ public:
     // The window at the other end of the channel is gone and another follows on the same one: what was half said to or
     // by it is dropped, and the next one's hello begins anew.
     void sync_link_ended(sync::ChannelTransport& transport);
-    void clear_window_views();
+    void clear_window_views(std::uint64_t window);
     void pump_sync();
     // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
     std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
@@ -842,6 +843,8 @@ private:
     std::function<store::Status()> harness_update_;
     std::map<std::string, std::string> pronouns_;      // by AI, from its startup definition; for /info
     std::unique_ptr<AttentionFacts> attention_;
+    std::map<std::uint64_t, std::set<std::string>> window_views_;   // by link, the names that said what they view
+    store::Status take_window_view(std::uint64_t window, const sync::SyncCommand& cmd, sync::CommandResult& result);
     std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     // What every window's sync is given: the kinds it may see, and who answers its commands, blobs and files.
@@ -1037,6 +1040,9 @@ public:
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
     WindowOverlay& overlay() noexcept { return overlay_; }
+    WindowNotices& notices() noexcept { return notices_; }
+    // A click on a notification: that session's tab is chosen, once the server's tabs are here.
+    void show_session(std::uint64_t session) { wanted_session_ = session; }
     // What opens a web address for this window; the overlay gives the browser the screen.
     const OpenUrl& open_url() const noexcept { return cfg_.open_url; }
     // Core's word of the overlay: its sound plays. False for a channel that is something else.
@@ -1237,6 +1243,11 @@ private:
     std::unique_ptr<WindowSounds> sounds_;
     std::vector<client_channel::Request> client_requests_;
     WindowOverlay overlay_;
+    WindowNotices notices_;
+    bool has_keyboard_ = false;     // the window's own word, with each focus and size
+    std::uint64_t wanted_session_ = 0;
+    void step_notices(bool connected);
+    void show_wanted_session();
     AnimationClock::Clock::time_point next_script_look_{};
     std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame
     AnimationClock animation_clock_;

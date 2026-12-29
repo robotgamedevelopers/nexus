@@ -20,6 +20,10 @@ inline constexpr const char* kKindWindowView = "window_view";
 inline constexpr const char* kKindServerRun = "server_run";
 inline constexpr const char* kServerRunKey = "run";
 
+// The window's word of what it views (v1 ActionKind::View), a sync command: encode_attention_number of a session id, 0 for
+// none. Its answer is the name under which the server keeps it, the key of its window_view record.
+inline constexpr const char* kCmdWindowView = "window.view";
+
 struct AttentionRecord {
     std::uint64_t session_id = 0;
     AttentionMark mark;

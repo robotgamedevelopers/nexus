@@ -258,6 +258,22 @@ constexpr std::uint32_t kEnter = 13, kBackspace = 8;
 void hurt(const std::string& self, const std::string& root) {
     Program nexus(self, root);
     nexus.settled("the two come up");
+    {
+        // A notification goes to the program that posts it, which here is a stand-in: nothing is posted anywhere.
+        namespace nc = ae::notice_channel;
+        std::vector<nc::Notice> asked;
+        nexus.pair().notice = [&](const nc::Notice& n) { asked.push_back(n); };
+        ci::Message m;
+        m.kind = ci::MessageKind::channel;
+        m.channel = nc::encode({7, false, "Ada finished", "All done.", true, false});
+        nexus.pair().from_window_for_test(std::move(m));
+        must(asked.size() == 1 && asked[0].session == 7 && asked[0].title == "Ada finished" && asked[0].body == "All done." &&
+                 asked[0].sound && !asked[0].when_active && !asked[0].withdraw, "the window's notification reaches the app");
+        const auto window = nexus.pid(Child::window);
+        nexus.pair().notice_clicked(7);     // a session it does not have: nothing to show, and nothing lost
+        for (int i = 0; i < 20; ++i) nexus.turn();
+        must(nexus.pid(Child::window) == window, "a click leaves the window well");
+    }
     const auto server = nexus.pid(Child::server);
     const auto words = [&] {
         int n = 0;

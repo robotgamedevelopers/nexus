@@ -6,7 +6,9 @@
 #include "app/engine/macos_travel.h"
 #include "app/engine/server_path.h"
 #include "app/engine/shell_setup.h"
+#include "app/engine/system_notices.h"
 #include "app/runtime/loader.h"
+#include "app/window_audio/ui_audio_output.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
 
@@ -271,6 +273,11 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     ae::ApplicationPair pair(std::move(options), display);
     pair.before_close = [&presenter] { presenter.unwatch(); };
     pair.native_window = [&presenter](bool there) { presenter.set_there(there); };
+    // None on the machine a test or a silent run is on, as v1's (src/main.cpp).
+    if (!headless && !once && !nexus::app::window_audio::uiAudioSilenced(std::getenv(nexus::app::window_audio::kUiAudioSilentVariable))) {
+        ae::system_notices_start();
+        pair.notice = [](const ae::notice_channel::Notice& notice) { ae::show_system_notice(notice); };
+    }
     presenter.on_terminate([&pair] { pair.quit_and_wait(); });
     std::signal(SIGTERM, [](int) { asked_to_end = 1; });
     pair.begin();
@@ -298,6 +305,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             // The window's close button ends the window, as /quit does: the server and every AI go on.
             if (presenter.native_close_requested()) pair.quit_window();
             if (presenter.take_reopened()) pair.open_window();
+            for (const auto session : ae::take_notice_clicks()) pair.notice_clicked(session);
             for (;;) {
                 cp::Handle second;
                 bool came = false;

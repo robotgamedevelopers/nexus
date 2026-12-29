@@ -39,6 +39,8 @@ public:
                         std::uint64_t now_ms);
     // A failure told to the person in the session: `code` is what the window's script words.
     void failed(std::uint64_t sid, const std::string& code);
+    // The same, with its plain sentence (v1 Hub::attentionEvent, Failed), which the notification then says.
+    void told(std::uint64_t sid, const std::string& sentence);
     // Window `client` views `sid` now (0: none): that session's mark is cleared, for every window. A session the
     // server does not hold is refused, and the window then views nothing (v1 Hub::viewAction).
     [[nodiscard]] store::Status view(const std::string& client, std::uint64_t sid);
@@ -59,6 +61,7 @@ private:
         drivers::SessionActivity activity = drivers::SessionActivity::Idle;
         std::uint64_t next_turn = 0;
         std::uint64_t began_ms = 0;
+        std::size_t entries = 0;        // of its transcript, looked at for a failure that was told
     };
 
     void mark(std::uint64_t sid, sync::AttentionReason reason, const std::string& text, const std::string& code);

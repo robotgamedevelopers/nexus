@@ -26,6 +26,10 @@ def switched_to_account(context):
 def switched_to_model(context):
     return "Switched to " + _named(context["model"]) + ". Out of " + _named(context["was"] or "fable") + " credits"
 
+def switched_model_notice(context):
+    """What the system notification says of it, where no window shows the session (src/sync/hub.cpp switchModelAfterLimit)."""
+    return _named(context["ai"]) + " switched to " + _named(context["model"]) + ". Out of " + _named(context["was"] or "fable") + " credits"
+
 def _named(word):
     return word[:1].upper() + word[1:]
 
@@ -51,3 +55,5 @@ def test_words():
     for was in ["fable", ""]:
         if switched_to_model({"model": "opus", "was": was}) != "Switched to Opus. Out of Fable credits":
             fail("a model")
+    if switched_model_notice({"ai": "ada", "model": "opus", "was": ""}) != "Ada switched to Opus. Out of Fable credits":
+        fail("the notification of it")
