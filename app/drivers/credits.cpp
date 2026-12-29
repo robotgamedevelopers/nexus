@@ -115,16 +115,12 @@ void SessionCredits::exhausted() {
 }
 
 void SessionCredits::answered() {
-    available();
-    wait_until_ = 0;
-}
-
-void SessionCredits::available() {
     out_ = false;
     reset_at_ = 0;
     out_account_.clear();
     reported_ = 0;
     reported_account_.clear();
+    wait_until_ = 0;
     last_woke_reset_at_ = 0;   // v1 markTurnAnswered and creditsAvailable: a later limit may wake at its reset again
 }
 

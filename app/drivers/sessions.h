@@ -934,10 +934,9 @@ public:
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
     // The account's book is released and each held session's release committed before any is woken; a failed commit
-    // (store_failed) ends it there, with no wake, and is reported in status_out. answered: the session whose turn
-    // answered, if one did; a wait the provider stated to any other stays (v1 Supervisor::creditsAvailable).
+    // (store_failed) ends it there, with no wake, and is reported in status_out.
     std::vector<std::string> clear_account_credits(std::string_view account, std::uint64_t now_ms = 0,
-                                                   Status* status_out = nullptr, std::string_view answered = {});
+                                                   Status* status_out = nullptr);
     // Clears sign_in_held after the person signs in (and resumes queued prompts / pending wakes if not credit-held).
     Status resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms = 0);
     // The account's login landed (sign_in.cpp; v1 Drivers::signedIn, drivers.cpp:1678-1688): it is signed in again,
@@ -1464,8 +1463,6 @@ private:
     Status apply_next_account(Runtime& rt, std::uint64_t now_ms);   // session_account.cpp
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
-    // The same for Grok and Antigravity while a turn of the harness's own runs, or what it said is not shown: no prompt opens.
-    bool own_turn_before_new_driver(const Runtime& rt) const;
     // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
     void replace_host_without_tools(Runtime& rt);
     // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then

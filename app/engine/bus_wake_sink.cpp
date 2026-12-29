@@ -87,9 +87,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const bool retry_queue = held_start && snap->open_turn == 0 &&
         (replay_waits || (person_waits && std::any_of(snap->queue.begin(), snap->queue.end(),
             [](const auto& prompt) { return prompt.is_peer && prompt.give != 0 && !prompt.timer_only; })));
-    // Left at a limit, the replay waits for what new mail alone may change: it joins the queue, behind the replay, and what
-    // the limit cut goes first. Once: from then on the driver has it. The account's holds are asked below.
-    if (((replay_waits && !left) || person_waits) && !retry_queue) {
+    if ((replay_waits || person_waits) && !retry_queue) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = (person_waits ? "waiting for the person's prompt: " : "waiting for cut mail to be sent: ") + sid;
         return out;

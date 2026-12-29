@@ -42,8 +42,6 @@ public:
     void limit_reported(std::optional<std::uint64_t> reset_at_s, const std::string& account);
     void exhausted();
     void answered();
-    // The account has credits again, by another session's answer: a wait stated to this one stays (v1 credits.h available).
-    void available();
     void throttled(std::optional<std::uint64_t> reset_at_s);
     void account_changed();
 
