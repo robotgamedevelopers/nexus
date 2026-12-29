@@ -725,7 +725,8 @@ void test_a_damaged_log_is_cut_after_the_snapshot_is_read() {
 }
 
 // A floor that cannot be read is written anew behind the snapshot. The power goes at each step of that open, with every choice
-// of the names that had reached the disk: the four changes are there, and one damage makes one note.
+// of the names that had reached the disk: the four changes are there, and never is the log empty beside the floor that cannot be
+// read, which would be a damage found again with nothing left to look at.
 void test_a_floor_written_anew_is_on_the_disk_before_the_log_goes() {
     std::vector<std::uint64_t> ends;
     MemFs hurt = four_changes(1, ends);
@@ -746,13 +747,13 @@ void test_a_floor_written_anew_is_on_the_disk_before_the_log_goes() {
             MemFs::CrashPlan plan;
             for (std::size_t i = 0; i < mem.pending_dir_op_count(); ++i) plan.keep_dir_ops.push_back((names >> i & 1u) != 0);
             mem.crash(plan);
+            Bytes log, floor;
+            CHECK(mem.read_whole(kDir + "/log", log).is_ok() && mem.read_whole(kDir + "/log.floor", floor).is_ok());
+            const bool reads = floor.size() == 24 && crc32c(ByteSpan(floor.data(), 20)) == get_u32(floor.data() + 20);
+            if (log.empty() && !reads) std::fprintf(stderr, "step %d, names %u: an empty log beside the bad floor\n", step, names);
+            CHECK(!log.empty() || reads);
             CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
             for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
-            std::vector<std::string> files;
-            CHECK(mem.list(kDir, files).is_ok());
-            const auto notes = std::count_if(files.begin(), files.end(), [](const std::string& n) { return n.rfind("aside-note-", 0) == 0; });
-            if (notes > 1) std::fprintf(stderr, "step %d, names %u: %d notes of one damage\n", step, names, static_cast<int>(notes));
-            CHECK(notes <= 1);
         }
     }
     CHECK(whole);
