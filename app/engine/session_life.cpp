@@ -89,6 +89,12 @@ drivers::Status UnifiedServerEngine::load_session(const std::string& sid) {
         if (config.project_dir.empty()) config.project_dir = state_path("work/" + ai);
         if (const auto filled = drivers_->create_or_update_session(config); !filled.is_ok()) return filled;
     }
+    // An archived one has not had what every open session takes at the server's open. Before anything is put in its directory.
+    if (launch_settings_) {
+        auto config = drivers_->session(sid)->config;
+        launch_settings_(config);
+        if (const auto taken = drivers_->create_or_update_session(config); !taken.is_ok()) return taken;
+    }
     const auto restored = bus_->restore_session(std::stoull(sid), ai);
     if (!restored.ok) return drivers::Status::failed(restored.message);
     if (const auto back = drivers_->take_back_session(sid); !back.is_ok()) return back;

@@ -918,6 +918,50 @@ void settle_account(const ConfiguredRoster& roster, std::size_t i, drivers::Sess
     config.effort.clear();
 }
 
+// What a session of the roster's AI `i` is started with, as the drivers file and ais.json said it when the server opened.
+struct LaunchSettings {
+    ConfiguredRoster roster;
+    std::vector<RosterAiSettings> settings;     // the roster's, an imported memory filled in
+    DriverBinaries binaries;
+    std::filesystem::path root;
+    RosterContext context;
+};
+
+void take_launch_settings(const LaunchSettings& from, const LaunchRoster& launch, std::size_t i, bool settle,
+                          drivers::SessionConfig& config, std::vector<std::string>* notes) {
+    const auto& [roster, settings, binaries, root, roster_ctx] = from;
+    const std::string& ai = roster.ais[i];
+    // The retired shared home of the account it had, whatever it moves to below.
+    const bool legacy_home = config.account_home == (root / "accounts" / config.account).string();
+    if (settle) settle_account(roster, i, config);
+    config.api_billed = !config.account.empty() &&
+                        std::find(roster.account_names.begin(), roster.account_names.end(), config.account) !=
+                            roster.account_names.end() &&
+                        std::find(roster.subscriptions.begin(), roster.subscriptions.end(), config.account) ==
+                            roster.subscriptions.end();
+    // No program named: the settings still apply, and the start is refused. No drivers file: the one it has.
+    const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
+    if (!binaries.empty()) config.binary = binary == binaries.end() ? std::string() : binary->second;
+    // Its account's own home, at every open: never the one it was stored with, but for a place outside the server's.
+    const bool servers_own = PlatformWallEnforcer::directory_holds((root / "harness").string(), config.account_home) ||
+                             PlatformWallEnforcer::directory_holds((root / "harness-accounts").string(), config.account_home);
+    if (config.account_home.empty() || legacy_home || servers_own) {
+        config.account_home = home_of_account(launch.state_dir, launch, config.harness, ai, config.account);
+    }
+    if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
+    // Row 1.16: the roster's settings for the AI (v1 reads them at each start).
+    if (i >= roster.settings.size()) return;
+    apply_roster_settings(settings[i], ai, roster_ctx, config, notes);
+    config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
+    const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
+    if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
+    if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
+        std::error_code ec;  // by its real path, as ready_home names the default one
+        config.project_dir = std::filesystem::weakly_canonical(in->dir, ec).string();
+        if (ec) config.project_dir = in->dir;
+    }
+}
+
 // Each AI's main session is made when there is none, and every open session of every AI takes what the drivers file and
 // ais.json say now (v1 resolves each session from them, src/server/drivers.cpp:687-812): the program, the home, the
 // directory of its instance, the limit of the account it is on, sub-agents, memory, keep-outs and old homes. A session
@@ -927,7 +971,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
                                  const LaunchRoster& launch, bool cold_start, bool import_held,
-                                 drivers::DriverSessionManager& manager) {
+                                 drivers::DriverSessionManager& manager,
+                                 std::function<void(drivers::SessionConfig&)>& later) {
     if (roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
 
@@ -1016,6 +1061,15 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     }
     roster_ctx.writers.push_back((root / "tmp").string());
     for (std::string& t : login_temp_dirs(std::getenv("TMPDIR"))) roster_ctx.writers.push_back(std::move(t));
+    const auto kept = std::make_shared<const LaunchSettings>(LaunchSettings{roster, settings, binaries, root, roster_ctx});
+    // A session loaded or made while the server runs takes them too, its account settled by whoever asks: it works from its
+    // first turn on where it will after the next open.
+    later = [kept, &launch](drivers::SessionConfig& config) {
+        const auto& ais = kept->roster.ais;
+        const auto at = std::find(ais.begin(), ais.end(), config.ai_name);
+        if (at == ais.end() || kept->roster.incomplete || config.harness == drivers::Harness::Mock) return;
+        take_launch_settings(*kept, launch, static_cast<std::size_t>(at - ais.begin()), false, config, nullptr);
+    };
     std::map<std::string, std::uint64_t> primary;
     std::map<std::string, std::vector<std::string>> open_sessions;  // by AI: its stored sessions that are not archived
     for (const auto& endpoint : bus_state.sessions) {
@@ -1062,37 +1116,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                 (instance == nullptr || instance->name != config.instance);
             // Keep the complete launch settings until the old account or instance is confirmed gone.
             if (roster.incomplete && (account_unlinked || instance_unlisted)) continue;
-            // The retired shared home of the account it had, whatever it moves to below.
-            const bool legacy_home = config.account_home == (root / "accounts" / config.account).string();
-            settle_account(roster, i, config);
-            config.api_billed = !config.account.empty() &&
-                                std::find(roster.account_names.begin(), roster.account_names.end(), config.account) !=
-                                    roster.account_names.end() &&
-                                std::find(roster.subscriptions.begin(), roster.subscriptions.end(), config.account) ==
-                                    roster.subscriptions.end();
-            // No program named: the settings still apply, and the start is refused. No drivers file: the one it has.
-            const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
-            if (!binaries.empty()) config.binary = binary == binaries.end() ? std::string() : binary->second;
-            // Its account's own home, at every open: never the one it was stored with, but for a place outside the server's.
-            const bool servers_own = PlatformWallEnforcer::directory_holds((root / "harness").string(), config.account_home) ||
-                                     PlatformWallEnforcer::directory_holds((root / "harness-accounts").string(), config.account_home);
-            if (config.account_home.empty() || legacy_home || servers_own) {
-                config.account_home = home_of_account(launch.state_dir, launch, config.harness, ai, config.account);
-            }
-            if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
-            // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
             std::vector<std::string> notes;
-            if (i < roster.settings.size()) {
-                apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
-                config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
-                const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
-                if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
-                if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
-                    std::error_code ec;  // by its real path, as ready_home names the default one
-                    config.project_dir = std::filesystem::weakly_canonical(in->dir, ec).string();
-                    if (ec) config.project_dir = in->dir;
-                }
-            }
+            take_launch_settings(*kept, launch, i, true, config, &notes);
             for (const std::string& line : notes) {
                 if (said.insert(line).second) std::fprintf(stderr, "%s\n", line.c_str());
             }
@@ -2572,7 +2597,7 @@ Status UnifiedServerEngine::open_components(
             settle_accounts();
             provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                     bus_->snapshot(), launch_roster_,
-                                                    live_drivers == nullptr && !import_held_ && !loaded.incomplete, import_held_, *drivers_);
+                                                    live_drivers == nullptr && !import_held_ && !loaded.incomplete, import_held_, *drivers_, launch_settings_);
             return drivers::Status::ok();
         });
         if (!provisioned.ok()) return provisioned;
@@ -4786,6 +4811,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             row.allocated_id = sid;
         }
         config.session_id = std::to_string(row.allocated_id);
+        if (launch_settings_) launch_settings_(config);
         if (const auto* existing = drivers_->session(config.session_id)) {
             if (existing->config.ai_name != row.ai)
                 return store::Status::failed("session ID already belongs to a different AI");

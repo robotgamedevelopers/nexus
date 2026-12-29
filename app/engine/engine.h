@@ -977,6 +977,8 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    // Sets what a session is started with, its directory among it, as at the open (provision_primary_drivers).
+    std::function<void(drivers::SessionConfig&)> launch_settings_;
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);

@@ -555,6 +555,46 @@ void restarted_while_it_loads(const char* root) {
     require(given() == 1 && r.draft(second).quoted_images.empty(), "once");
 }
 
+// An archived session that an import brought has no directory yet, and a new one is made while the server runs: each works
+// where ais.json says from its first turn, and so do its files; a cold open changes nothing.
+void where_it_works(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    const auto second = r.another();
+    r.act(sync::kCmdSessionClose, second);
+    const auto here = fs::canonical(r.state.path) / "beans";
+    fs::create_directories(here);
+    r.config.machine_name = "here";
+    edit(r.state.path / "nexus-config" / "ais.json", R"("accounts":["fixture","home","code"],)",
+         R"("accounts":["fixture","home","code"],"instances":[{"name":"main","machine":"here","dir":")" + here.string() + R"("}],)");
+    r.reopen();
+    require(r.snap(first).config.project_dir == here, "the open one works there");
+    auto brought = r.snap(second).config;
+    brought.project_dir.clear();
+    brought.binary.clear();
+    require(r.server->drivers().create_or_update_session(brought).is_ok(), "as an import leaves it");
+    require(r.desktop->window().load_session(second).is_ok(), "picked");
+    window::QuotedImageRef notes;
+    notes.path = "notes.txt";
+    notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+    r.desktop->shell().draft_for_session(r.shown()).quoted_images = {notes};
+    r.answer = true;
+    const auto spawned = r.host.spawned_specs().size();
+    const auto prompts = r.prompts.size();
+    r.send("look at this");
+    require(r.desktop->pump_until([&] { return r.prompts.size() == prompts + 1; }, 400), "it goes");
+    require(r.shown() == second && r.snap(second).config.project_dir == here && !r.snap(second).config.binary.empty(), "loaded, it works there too");
+    require(r.host.spawned_specs().size() == spawned + 1 && r.host.spawned_specs().back().cwd == here, "and so does its driver");
+    const auto files = [&] {
+        return std::count_if(fs::recursive_directory_iterator(here), fs::recursive_directory_iterator(), [](const auto& e) { return e.path().filename() == "notes.txt"; });
+    };
+    require(files() == 1, "its file is there");
+    const auto third = r.another();
+    require(r.snap(third).config.project_dir == here, "a new one like it is there as well");
+    r.reopen();
+    require(r.snap(second).config.project_dir == here && r.snap(third).config.project_dir == here && files() == 1, "and after a cold open");
+}
+
 // On that page too a message takes the files that are ready; one that still loads stays, and goes with the prompt to the
 // session once it is made.
 void a_file_on_its_page(const char* root) {
@@ -757,6 +797,7 @@ int main(int argc, char** argv) {
         pressed_before_it_is_made(argv[1]);
         pressed_while_it_loads(argv[1]);
         restarted_while_it_loads(argv[1]);
+        where_it_works(argv[1]);
         a_file_on_its_page(argv[1]);
         files_of_a_closed_session(argv[1]);
         typed_new_and_close(argv[1]);
