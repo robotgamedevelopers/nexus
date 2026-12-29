@@ -485,9 +485,10 @@ class Run:
             return "%s is of another build than this: %s" % (found["nexus-engine"], r.stdout.strip()[-200:])
         os.makedirs(self.path("bin"), mode=0o700, exist_ok=True)
         for n, at in found.items():
-            if os.path.realpath(at) != os.path.realpath(self.path("bin", n)):
-                shutil.copy2(at, self.path("bin", n) + ".new")
-                os.rename(self.path("bin", n) + ".new", self.path("bin", n))
+            kept = self.path("bin", n)
+            if os.path.realpath(at) != os.path.realpath(kept) and not (os.path.isfile(kept) and digest(at) == digest(kept)):
+                shutil.copy2(at, kept + ".new")
+                os.rename(kept + ".new", kept)
         return None
 
     def ask(self, cmd, seconds, **how):

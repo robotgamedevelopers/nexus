@@ -273,10 +273,7 @@ def main(engine, accept, source, scratch, *names):
             stops(switch("back", room=0), "the disk is full", "NO NEXUS RUNS NOW")
             right(switch("back"), "BACK on v1")
             back_on_v1()
-            for program in (root / "work/bin").iterdir():   # there is nothing to copy of them, which would stop it with v1 up
-                (root / "bin" / program.name).unlink()
-                (root / "bin" / program.name).symlink_to(program)
-            # Room for what is noted of the steps, and too little for v2's store.
+            # Room for what is noted of the steps, and too little for v2's store. The programs are kept already.
             stops(switch("go", room=4 * (root / "work/state.json").stat().st_size), "v1's server: stop", "nexus-engine import exited",
                   "NO NEXUS RUNS NOW")
             right(switch("back"), "BACK on v1")
