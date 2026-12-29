@@ -4,7 +4,10 @@
 #include "nexus/vault/vault.h"
 #include <future>
 
+inline bool control_words = false;
 inline std::string day_words() {
+    if (control_words)
+        return R"day(We ran routine checks today. Source: "if (ready) report(42);" Done.)day";
     return R"day(We ran basic checks today. Source: "if (ready) report(42);" Done.)day";
 }
 struct ToolRegistry final : nexus::app::broker::ProcessRunner {

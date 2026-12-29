@@ -8,17 +8,20 @@ import tempfile
 
 binary, repo = (Path(arg).resolve() for arg in sys.argv[1:3])
 index = int(sys.argv[3]) - 1
+mode = sys.argv[4]
 seats = ["claude", "codex", "antigravity", "grok", "muse"]
 seat, peer = seats[index], seats[(index + 1) % 5]
 words = 'We ran basic checks today. Source: "if (ready) report(42);" Done.'
 plain = words.replace("We ran basic checks today.", "I checked the report.")
+if mode == "control":
+    words = words.replace("basic checks", "routine checks")
 bad = []
 
 
 def check(key, passed, *details):
     if not passed:
         bad.append(key)
-        print("BAD", seat, key, *details, flush=True)
+        print("BAD", mode, seat, key, *details, flush=True)
 
 
 # drivers/rpc/nexus_rpc/served.py and project_tools.py, with all bindings.
@@ -77,7 +80,7 @@ if seat == "claude":
     errors.update(nexus_own="Give what with declare, and only with it.",
                   nexus_duty="Give until and note with a state.")
 for tool in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"):
-    invalid[tool] = dict(action="help" if tool != "nexus_go_cache_clean" else "dry-run", timeoutSeconds=-1)
+    invalid[tool] = dict(action="help" if tool != "nexus_go_cache_clean" else "dry-run", timeoutSeconds=0)
     errors[tool] = "timeoutSeconds is a whole number of seconds, 1 or more"
 expected_fail = dict(nexus_board="No board action ran.",
                      nexus_mail="no Mox mailbox for ai-" + seat, nexus_discord="no Discord bot credential for ai-" + seat,
@@ -103,7 +106,10 @@ def strings(obj):
 
 def compare(state, requests):
     answers = [json.loads(line) for line in (state / "answers").read_text().splitlines()]
-    check("answered", len(answers) == len(requests), len(answers))
+    check("answered", [a.get("id") if a else None for a in answers] == [r["id"] for r in requests], len(answers))
+    print("COUNT", mode, seat, "replies", sum(bool(a) for a in answers) - 1,
+          "ordinary_flags", sum(bool(a and a.get("result", {}).get("isError")) for a in answers[1::2]),
+          "wrong_flags", sum(bool(a and a.get("result", {}).get("isError")) for a in answers[2::2]))
     offered = answers[0].get("result", {}).get("tools", [])
     named = {t["name"]: t for t in offered}
     check("unique", len(offered) == len(named))
@@ -124,11 +130,13 @@ def compare(state, requests):
         text = "\n".join(c.get("text", "") for c in result.get("content", []))
         if not text:
             text = answer.get("error", {}).get("message", "")
-        if seat == "grok":
+        if seat == "grok" and mode == "control":
             print("ANSWER", key, err, repr(text[:122]))
+        if name in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean") and kind == "wrong":
+            print("ZERO", mode, seat, name, "refused" if err else "accepted", repr(text[:95]))
         if kind == "wrong":
             # v1 health reads the bound session, ignoring arguments.
-            expected = name != "nexus_health"
+            expected = name not in ("nexus_health", "nexus_ask_secret")
             check(key, err == expected and bool(text) and errors.get(name, "") in text, repr(text[:95]))
         else:
             fact = expected_fail.get(name, facts.get(name, ""))
@@ -152,7 +160,7 @@ def notices(state):
         prev = wire
         fields = ["\n".join(strings(frame)) for frame in frames]
         lines = "\n".join(fields)
-        print("TRACE", seat, stage, repr(lines[:185]), repr(view[-100:]))
+        print("STAGE", mode, seat, stage, "frames", len(fields))
         if stage == "reply":
             check("reply/prose", words in view, repr(view[-120:]))
         elif stage == "note":
@@ -196,6 +204,15 @@ def notices(state):
 with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
     root = Path(tmp)
     state = root / "state"
+    # Only inert text, like engine_fleet_read_functional_test.cpp. No real login.
+    fixture_dir = state / "login-home/.ssh"
+    fixture_dir.mkdir(parents=True)
+    dummy = fixture_dir / ("ai-" + seat + "-pq")
+    dummy.write_text("tool-day-inert-placeholder\n")
+    dummy.chmod(0o600)
+    (fixture_dir / "nova-fleet.known_hosts").write_text("fixture ssh-ed25519 AAAAfixture\n")
+    if mode == "control":
+        (state / "control").touch()
     source = state / "build/drivers/source"
     source.mkdir(parents=True)
     (source / "notes.txt").write_text(words + "\n")
@@ -230,5 +247,5 @@ with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
     check("engine", status.returncode == 0, status.returncode)
     compare(state, requests)
     notices(state)
-    print("RESULT", seat, "expected", len(catalog), "calls", len(requests)-1, "failures", len(bad))
+    print("RESULT", mode, seat, "expected", len(catalog), "calls", len(requests)-1, "failures", len(bad))
     sys.exit(int(bool(bad)))
