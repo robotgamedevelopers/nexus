@@ -268,6 +268,15 @@ struct DayMock {
             return {codex_reply({{"goal", nullptr}})};
         if (param("threadId") != thread)
             return refuse("unexpected fixture thread");
+#ifdef TOOL_DAY
+        if (method == "thread/goal/set") {
+            using Object = nexus::app::drivers::JsonValue::Object;
+            return {codex_reply({{"goal", Object{{"threadId", thread}, {"objective", param("objective")},
+                                                 {"status", "active"}}}})};
+        }
+        if (method == "thread/goal/clear")
+            return {codex_reply({{"goal", nullptr}})};
+#endif
 
         if (method == "turn/start") {
             if (!codex_turn_id_.empty())
@@ -483,9 +492,26 @@ struct DayMock {
         ++turns;
         grok_prompt_id = id;
         const auto first = grok_delta(reply_marker());
-        if (hold)
+#ifdef TOOL_DAY
+        // A stop clears a native goal before the next prompt. Only the
+        // person's parent turn is held open for the planned server restart.
+        const auto request = json.dump();
+        const bool pause = hold && request.find("/goal clear") == std::string::npos;
+#else
+        const bool pause = hold;
+#endif
+        if (pause)
             return {first};
         auto lines = grok_finish();
+#ifdef TOOL_DAY
+        if (request.find("/goal DAY_GOAL") != std::string::npos || request.find("/goal clear") != std::string::npos) {
+            using Object = nexus::app::drivers::JsonValue::Object;
+            const bool clear = request.find("/goal clear") != std::string::npos;
+            lines.insert(lines.begin(), codex_event("_x.ai/session_notification",
+                {{"sessionId", grok_session_id}, {"update", Object{{"sessionUpdate", "goal_updated"},
+                  {"goal_id", "g"}, {"objective", "DAY_GOAL"}, {"status", clear ? "cleared" : "active"}}}}));
+        }
+#endif
         lines.insert(lines.begin(), first);
         return lines;
     }
