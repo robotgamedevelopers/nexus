@@ -756,83 +756,103 @@ void run_functional_suite() {
 
         CHECK_F(all_start);
 
-        const fs::path agy = state / "harness" / "antigravity" / "emma";
-        const fs::path answers = agy / ".gemini" / "antigravity-cli" / "brain" / "one";
-        write_text_file(answers / "answer.txt", "ANSWER\n");
-        const fs::path ways = state / "drivers" / "git-ways" / "emma.home";
-        write_text_file(ways / "way.txt", "WAY\n");
-        const fs::path helpers = home9 / ".local" / "bin";
-        write_text_file(helpers / "nova-cairn", "#!/bin/sh\necho helper-ok\n", 0700);
-        write_text_file(home9 / "other" / "notes.txt", "KEPT\n");
-        write_text_file(home9 / ".ssh" / "id_ed25519", "KEPT\n");
+        // Its state in the kept-out home, and outside it, as a rehearsal's is: then nothing of the AI's own is in the home.
+        for (const fs::path& at : {state, base / "desk_state"}) {
+            fs::create_directories(at, ec);
+            CHECK_F(::chmod(at.c_str(), 0700) == 0);
+            engine::PlatformWallEnforcer walls(at.string(), wall_bin);
+            const fs::path agy = at / "harness" / "antigravity" / "emma";
+            const fs::path answers = agy / ".gemini" / "antigravity-cli" / "brain" / "one";
+            write_text_file(answers / "answer.txt", "ANSWER\n");
+            const fs::path ways = at / "drivers" / "git-ways" / "emma.home";
+            write_text_file(ways / "way.txt", "WAY\n");
+            const fs::path helpers = home9 / ".local" / "bin";
+            write_text_file(helpers / "nova-cairn", "#!/bin/sh\necho helper-ok\n", 0700);
+            write_text_file(home9 / "other" / "notes.txt", "KEPT\n");
+            write_text_file(home9 / ".ssh" / "id_ed25519", "KEPT\n");
 
-        engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
-        std::vector<std::string> configured;
-        engine::WalledRunnerConfig wcfg;
-        wcfg.state_dir = state.string();
-        wcfg.wall_builder = &enforcer;
-        wcfg.pinned_helper_dir = helpers.string();
-        wcfg.seat_lookup = [&](std::string_view caller, engine::AsyncConnectionTag) -> std::optional<engine::WalledSeatConfig> {
-            if (caller != "emma") return std::nullopt;
-            engine::WalledSeatConfig sc;
-            sc.seat_name = "emma";
-            sc.session_id = "desk-antigravity";
-            sc.account_home = agy.string();
-            sc.rw_roots = {project.string()};
-            sc.ro_roots = configured;
-            sc.keep_out = {home9.string()};
-            return sc;
-        };
-        engine::WalledProcessRunner runner(coord, wcfg);
-        const auto conn9 = coord.open_connection(99);
-        const auto run = [&](engine::WalledRunRequest req) {
-            req.caller_ai = "emma";
-            req.conn = conn9;
-            req.untrusted_env = {};
-            req.timeout_ms = 10000;
-            std::optional<engine::WalledRunResult> res;
-            const auto st = runner.submit(std::move(req), [&](engine::WalledRunResult r) { res = std::move(r); });
-            if (!st.ok()) {
-                engine::WalledRunResult refused;
-                refused.ok = false;
-                refused.stderr_text = st.what;
-                return refused;
+            engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
+            std::vector<std::string> configured;
+            engine::WalledRunnerConfig wcfg;
+            wcfg.state_dir = at.string();
+            wcfg.wall_builder = &walls;
+            wcfg.pinned_helper_dir = helpers.string();
+            wcfg.seat_lookup = [&](std::string_view caller, engine::AsyncConnectionTag) -> std::optional<engine::WalledSeatConfig> {
+                if (caller != "emma") return std::nullopt;
+                engine::WalledSeatConfig sc;
+                sc.seat_name = "emma";
+                sc.session_id = "desk-antigravity";
+                sc.account_home = agy.string();
+                sc.rw_roots = {project.string()};
+                sc.ro_roots = configured;
+                sc.keep_out = {home9.string()};
+                return sc;
+            };
+            engine::WalledProcessRunner runner(coord, wcfg);
+            const auto conn9 = coord.open_connection(99);
+            const auto run = [&](engine::WalledRunRequest req) {
+                req.caller_ai = "emma";
+                req.conn = conn9;
+                req.untrusted_env = {};
+                req.timeout_ms = 10000;
+                std::optional<engine::WalledRunResult> res;
+                const auto st = runner.submit(std::move(req), [&](engine::WalledRunResult r) { res = std::move(r); });
+                if (!st.ok()) {
+                    engine::WalledRunResult refused;
+                    refused.ok = false;
+                    refused.stderr_text = st.what;
+                    return refused;
+                }
+                const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                while (!res.has_value() && std::chrono::steady_clock::now() < end) {
+                    (void)coord.drain_completions();
+                    if (!res.has_value()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                CHECK_F(res.has_value());
+                return *res;
+            };
+            const auto shell = [&] {
+                engine::WalledRunRequest req;
+                req.mode = engine::WalledRunMode::SeatWorkspace;
+                req.own_command = true;
+                req.working_directory = project.string();
+                req.server_read_dirs = {ways.string(), helpers.string()};
+                req.own_harness_reads = {answers.string()};
+                req.argv = {"/bin/sh", "-c",
+                            "cat \"$1\" \"$2\" && nova=$(\"$3\") && echo \"$nova\" && for f in \"$4\" \"$5\"; do "
+                            "if cat \"$f\" >/dev/null 2>&1; then echo LEAK; exit 21; fi; done",
+                            "_", (ways / "way.txt").string(), (answers / "answer.txt").string(), (helpers / "nova-cairn").string(),
+                            (home9 / "other" / "notes.txt").string(), (home9 / ".ssh" / "id_ed25519").string()};
+                return run(std::move(req));
+            };
+            std::fprintf(stderr, "9 the server's state in %s\n", at.c_str());
+            const auto said = shell();
+            if (!said.ok || said.exit_code != 0) std::fprintf(stderr, "9 shell: %s%s\n", said.stderr_text.c_str(), said.stdout_text.c_str());
+            CHECK_F(said.ok && said.exit_code == 0);
+            CHECK_F(said.stdout_text == "WAY\nANSWER\nhelper-ok\n");
+            engine::WalledRunRequest pinned;
+            pinned.mode = engine::WalledRunMode::PinnedHelper;
+            pinned.helper_name = "nova-cairn";
+            const auto helped = run(std::move(pinned));
+            if (!helped.ok) std::fprintf(stderr, "9 helper: %s\n", helped.stderr_text.c_str());
+            CHECK_F(helped.ok && helped.stdout_text == "helper-ok\n");
+            configured = {(home9 / "other").string()};
+            CHECK_F(!shell().ok);
+            coord.shutdown();
+            // A place the server names is never a credential's, nor the kept-out place itself.
+            for (const fs::path& named : {home9 / ".ssh", home9}) {
+                engine::SeatWallRequest direct;
+                direct.seat_name = "emma";
+                direct.account_home = agy.string();
+                direct.rw_paths = {project.string()};
+                direct.keep_out = {home9.string()};
+                direct.server_ro_paths = {named.string()};
+                std::vector<std::string> argv = {"/bin/echo", "no"}, env = {"PATH=/usr/bin:/bin"};
+                std::vector<int> fds;
+                CHECK_F(!walls.wrap_seat_argv(direct, argv, env, fds).ok());
+                close_all(fds);
             }
-            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-            while (!res.has_value() && std::chrono::steady_clock::now() < end) {
-                (void)coord.drain_completions();
-                if (!res.has_value()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-            CHECK_F(res.has_value());
-            return *res;
-        };
-        const auto shell = [&] {
-            engine::WalledRunRequest req;
-            req.mode = engine::WalledRunMode::SeatWorkspace;
-            req.own_command = true;
-            req.working_directory = project.string();
-            req.server_read_dirs = {ways.string(), helpers.string()};
-            req.own_harness_reads = {answers.string()};
-            req.argv = {"/bin/sh", "-c",
-                        "cat \"$1\" \"$2\" && nova=$(\"$3\") && echo \"$nova\" && for f in \"$4\" \"$5\"; do "
-                        "if cat \"$f\" >/dev/null 2>&1; then echo LEAK; exit 21; fi; done",
-                        "_", (ways / "way.txt").string(), (answers / "answer.txt").string(), (helpers / "nova-cairn").string(),
-                        (home9 / "other" / "notes.txt").string(), (home9 / ".ssh" / "id_ed25519").string()};
-            return run(std::move(req));
-        };
-        const auto said = shell();
-        if (!said.ok || said.exit_code != 0) std::fprintf(stderr, "9 shell: %s%s\n", said.stderr_text.c_str(), said.stdout_text.c_str());
-        CHECK_F(said.ok && said.exit_code == 0);
-        CHECK_F(said.stdout_text == "WAY\nANSWER\nhelper-ok\n");
-        engine::WalledRunRequest pinned;
-        pinned.mode = engine::WalledRunMode::PinnedHelper;
-        pinned.helper_name = "nova-cairn";
-        const auto helped = run(std::move(pinned));
-        if (!helped.ok) std::fprintf(stderr, "9 helper: %s\n", helped.stderr_text.c_str());
-        CHECK_F(helped.ok && helped.stdout_text == "helper-ok\n");
-        configured = {(home9 / "other").string()};
-        CHECK_F(!shell().ok);
-        coord.shutdown();
+        }
     }
 }
 

@@ -2074,7 +2074,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
         if (is_valid_server_harness_seat_shape(cand)) return true;
         for (const std::string& state : state_dir_forms) {
-            if (is_seat_home_of(raw_cand, state + "/harness")) return true;
+            if (is_seat_home_of(cand, state + "/harness")) return true;
         }
         return std::any_of(login_home_forms.begin(), login_home_forms.end(), [&](const std::string& lh) {
             return !lh.empty() && is_seat_home_of(cand, lh + "/.nexus/harness");
