@@ -1,8 +1,8 @@
 """tools/nexus-switch: go, lift and back over a made-up v1, with v2's real import and server, and made-up apps and windows.
 
-usage: nexus_switch_test.py <nexus-engine> <app_engine_import_accept> <source root> <scratch directory>
+usage: nexus_switch_test.py <nexus-engine> <app_engine_import_accept> <source root> <scratch directory> [case]...
 What stands in for the system's own (osascript, codesign, open, nexus-server, nexus-update-client) is this file with --way: each
-"nexus" is a process that holds the lock the real one holds. Every case ends with v1 up again, as it was.
+"nexus" is a process that holds the lock the real one holds. Every case begins and ends with v1 up as it was, and needs no other.
 """
 import fcntl
 import hashlib
@@ -92,7 +92,7 @@ def v2(root):
           "--repo-root", (root / "source").resolve(), "--port", "0", "--ready-file", root / "ready", "--max-ms", "300000")
 
 
-def main(engine, accept, source, scratch):
+def main(engine, accept, source, scratch, *names):
     with tempfile.TemporaryDirectory(dir=scratch) as at:
         root = Path(at).resolve()
         for folder in ("bin", "home/Applications", "client", "built", "guard/git-hooks"):
@@ -156,11 +156,7 @@ def main(engine, accept, source, scratch):
             now = picture()
             assert now == was, "v1 changed: " + ", ".join(sorted({name for name, _ in set(was.items()) ^ set(now.items())}))
 
-        way(root, "start", [])
-        way(root, "open", [str(installed)])
-        v1_up()
-        was = picture()
-        try:
+        def there_and_back():
             stops(switch("go", room=0), "the disk is full", "free some room")
             v1_up()
             print("ok   go on a full disk: it stops before v1 is touched", flush=True)
@@ -172,6 +168,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   go, lift and back", flush=True)
 
+        def left_over():
             right(switch("go"), "SWITCHED")
             left = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)", str(root / "v2/work")])
             stops(switch("back", "--way=patience=2"), "1 processes of it, or that name its directory, are left", f"pids {left.pid}.", "NO NEXUS RUNS NOW")
@@ -182,6 +179,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   back with a process left over: its number is said, and once it is gone back goes on", flush=True)
 
+        def hangs():
             right(switch("go"), "SWITCHED")
             (root / "deaf").touch()
             for _ in range(2):
@@ -195,6 +193,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   back with a v2 that hangs", flush=True)
 
+        def lingers():
             right(switch("go"), "SWITCHED")
             app = int((root / "v2/client.sock.lock").read_text())
             (root / "lingers").touch()
@@ -207,6 +206,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   back with v2's process there after its state is let go: it is waited for, and named", flush=True)
 
+        def no_app():
             right(switch("go"), "SWITCHED")
             os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGKILL)
             result = switch("back", "--way=patience=2")
@@ -216,6 +216,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   back with v2's app gone and its server left", flush=True)
 
+        def lifted():
             right(switch("go"), "SWITCHED")
             right(switch("lift"), "LIFTED: v2 took the word")
             left = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)", str(root / "v2/work")])
@@ -228,6 +229,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   the same after lift, where go is no way on", flush=True)
 
+        def late():
             (root / "slow").touch()
             stops(switch("go", "--way=patience=2"), "v2 does not run")
             (root / "slow").unlink()
@@ -240,6 +242,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   a v2 that comes later than go waits: lift goes on with it", flush=True)
 
+        def full():
             right(switch("go"), "SWITCHED")
             result = switch("back", room=0)
             stops(result, "the disk is full")
@@ -262,6 +265,16 @@ def main(engine, accept, source, scratch):
             right(switch("back"), "BACK on v1")
             back_on_v1()
             print("ok   back on a full disk, and back after a go that a full disk stopped with v1 ended", flush=True)
+
+        every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full)}
+        cases = [every[name] for name in names or every]
+        way(root, "start", [])
+        way(root, "open", [str(installed)])
+        v1_up()
+        was = picture()
+        try:
+            for case in cases:
+                case()
         finally:
             for name in ("deaf", "lingers", "window.up", "server.up"):
                 (root / name).unlink(missing_ok=True)
@@ -287,4 +300,4 @@ if __name__ == "__main__":
         else:
             hold(sys.argv[3], sys.argv[4], *sys.argv[5:])
     else:
-        main(*map(Path, sys.argv[1:5]))
+        main(*map(Path, sys.argv[1:5]), *sys.argv[5:])
