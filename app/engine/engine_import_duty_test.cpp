@@ -162,7 +162,7 @@ done
             check(notice != std::string::npos && notice < cut && cut < asked && asked != std::string::npos,
                   "with the notice of ended work and the word of the cut turn ahead of it: " + sent);
             check(sent.find("The hose") == std::string::npos && sent.find("The rake") == std::string::npos,
-                  "and none of the messages that waited in its driver");
+                  "and none of the messages that waited in its driver: " + sent);
             check(alder->return_owed == 0, "a turn answered confirms the notice");
             const auto turns = alder->next_turn;
             for (int i = 0; i < 5; ++i) {

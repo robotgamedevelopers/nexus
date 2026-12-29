@@ -1348,9 +1348,11 @@ void test_the_script_is_v1s() {
                                                                               {"@DRAIN_SECONDS@", "5"}}) {
         for (std::size_t p = v1.find(k); p != std::string::npos; p = v1.find(k)) v1.replace(p, k.size(), v);
     }
-    // The one difference (ssh_job.cpp, at its template): the hangup ignored by the shell, not by nohup.
+    // The two differences (ssh_job.cpp, at its template): the hangup ignored by the shell, not by nohup; and what the shell
+    // says as it starts the job goes nowhere.
     for (const auto& [was, is] : std::vector<std::pair<std::string, std::string>>{
-             {"    $s nohup /bin/sh -c ", "    ( trap '' HUP; exec $s /bin/sh -c "}, {"\"$cap\" > /dev/null", "\"$cap\" ) > /dev/null"}}) {
+             {"    $s nohup /bin/sh -c ", "    { ( trap '' HUP; exec $s /bin/sh -c "},
+             {"\"$cap\" > /dev/null 2>&1 < /dev/null &", "\"$cap\" ) > /dev/null 2>&1 < /dev/null & } 2>/dev/null"}}) {
         const std::size_t p = v1.find(was);
         CHECK(p != std::string::npos);
         if (p != std::string::npos) v1.replace(p, was.size(), is);
