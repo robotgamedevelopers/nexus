@@ -8,6 +8,7 @@
 //     `0` replies delivered, and `has_active_async_work()` drains cleanly to `false`.
 #include "app/drivers/rooms.h"
 #include "app/drivers/startup_text.h"
+#include "app/signin/vendor_login.h"
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/engine/walled_runner.h"
@@ -785,16 +786,24 @@ void run_functional_suite() {
             (void)::waitpid(child, &status, 0);
             return text;
         };
+        for (const fs::path& at : {state, home9 / ".nexus" / "server"})
         for (const auto kind : {drv::Harness::Codex, drv::Harness::Antigravity, drv::Harness::Grok, drv::Harness::Muse}) {
             const std::string name(drv::harness_name(kind));
-            const fs::path first = drv::harness_home(state.string(), kind, "emma");
-            const fs::path second = drv::harness_home(state.string(), kind, "emma", "spare");
+            CHECK_F(::chmod(at.c_str(), 0700) == 0);
+            const engine::PlatformWallEnforcer wall(at.string(), wall_bin);
+            const auto file = nexus::app::signin::vendor_login_file(name);      // where its program keeps its login
+            CHECK_F(file.has_value());
+            fs::path login_file;
+            for (const auto& d : file->dirs) login_file /= d;
+            login_file /= file->name;
+            const fs::path first = drv::harness_home(at.string(), kind, "emma");
+            const fs::path second = drv::harness_home(at.string(), kind, "emma", "spare");
             const fs::path beside = second.parent_path() / ".signin-spare";
-            std::vector<fs::path> others = {first, drv::harness_home(state.string(), kind, "emma", "third"),
-                                            drv::harness_home(state.string(), kind, "ada", "spare"), beside};
+            std::vector<fs::path> others = {first, drv::harness_home(at.string(), kind, "emma", "third"),
+                                            drv::harness_home(at.string(), kind, "ada", "spare"), beside};
             for (const fs::path& home : {others[0], others[1], others[2], others[3], second}) {
-                write_text_file(home / "login", "LOGIN\n", 0600);
-                for (fs::path p = home; p != state; p = p.parent_path()) CHECK_F(::chmod(p.c_str(), 0700) == 0);
+                write_text_file(home / login_file, "LOGIN\n", 0600);
+                for (fs::path p = (home / login_file).parent_path(); p != at; p = p.parent_path()) CHECK_F(::chmod(p.c_str(), 0700) == 0);
             }
             const auto driver = [&](const fs::path& home, const std::string& account, std::vector<fs::path> kept) -> std::string {
                 drv::SessionConfig dc;
@@ -814,15 +823,15 @@ void run_functional_suite() {
                     lo.wall.cwd = fs::canonical(home / "room").string();
                 }
                 std::vector<std::string> argv = {"/bin/sh", "-c",
-                    "cat \"$1/login\" || echo NO-LOGIN; echo x > \"$1/tmp/mine\" && echo WROTE; shift; "
-                    "for h in \"$@\"; do (cat \"$h/login\") 2>/dev/null && echo \"READ $h\"; "
-                    "(echo x > \"$h/tmp/theirs\") 2>/dev/null && echo \"WROTE $h\"; done; exit 0", "_", home.string()};
+                    "f=$1; shift; cat \"$1/$f\" || echo NO-LOGIN; echo x > \"$1/tmp/mine\" && echo WROTE; shift; "
+                    "for h in \"$@\"; do (cat \"$h/$f\") 2>/dev/null && echo \"READ $h\"; "
+                    "(echo x > \"$h/tmp/theirs\") 2>/dev/null && echo \"WROTE $h\"; done; exit 0", "_", login_file.string(), home.string()};
                 for (const fs::path& k : kept) {
                     fs::create_directories(k / "tmp", ec);
                     argv.push_back(k.string());
                 }
                 std::vector<int> fds;
-                const auto st = enforcer.wrap_driver(dc, lo, argv, fds);
+                const auto st = wall.wrap_driver(dc, lo, argv, fds);
                 if (!st.is_ok()) return "refused: " + st.message();
                 const std::string said = run_walled(argv, fds);
                 close_all(fds);
@@ -849,9 +858,9 @@ void run_functional_suite() {
             login.account_home = beside.string();
             login.stage = stage.string();
             std::vector<std::string> argv = {"/bin/sh", "-c",
-                "echo x > \"$1/new\" && echo MADE; (cat \"$2/login\") 2>/dev/null && echo READ; exit 0", "_", stage.string(), second.string()};
+                "echo x > \"$1/new\" && echo MADE; (cat \"$2\") 2>/dev/null && echo READ; exit 0", "_", stage.string(), (second / login_file).string()};
             std::vector<int> fds;
-            const auto signs = enforcer.wrap_login(login, argv, fds);
+            const auto signs = wall.wrap_login(login, argv, fds);
             const std::string made = signs.is_ok() ? run_walled(argv, fds) : "refused: " + signs.message();
             close_all(fds);
             if (made != "MADE\n") std::fprintf(stderr, "9 %s, sign-in to the second account: %s\n", name.c_str(), made.c_str());
