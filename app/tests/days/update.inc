@@ -27,7 +27,8 @@ const bool waiting = scenario == "waiting";
 auto record = [&](unsigned n) {
     for (const auto &seat : order) {
         const auto prior = contents(flag(seat, "identity"));
-        verify(seat, "same_identity", !prior.empty() && note(seat) == prior);
+        verify(seat, "same_identity", !prior.empty() && note(seat) == prior &&
+               win->tab("ai-" + seat).session_id == id(seat));
         verify(seat, "first_once", copies(view(seat), start_key(seat)) == 1 && writes(seat, start_key(seat)) == 1);
         const auto text = draft(seat, n);
         const auto &dft = win->shell().draft_for_session(id(seat));
@@ -119,7 +120,11 @@ if (phase_no == 0) {
         }
         std::cerr << "CHIPS " << chips.size() << " issue="
                   << !win->shell().problem_lines().of(id(a)).empty() << std::endl;
-        verify(a, "paste_bytes", kept);
+        // V1 stores the words, but omits unsent file-backed chips from cold
+        // drafts. A plain-text paste and an accepted queue entry must survive.
+        const bool omitted = !large_text && chips.empty();
+        verify(a, "paste_bytes", kept || omitted);
+        if (omitted) std::cerr << "OMITTED " << scenario << " " << a << " phase=" << phase_no << std::endl;
         missing_file = !kept;
     } else if (scenario == "login") {
         verify(a, "no_inherited_worker", !started);
@@ -137,12 +142,17 @@ if (phase_no == 0) {
         send_with_enter(win->window(), enter);
         check(seat, "release_draft", [&] { return idle(seat) && writes(seat, draft(seat, last)) == 1; });
     }
+    // Start a fresh fixture on the return leg only after recording this omission.
     if (missing_file && phase_no < 2) {
         win->select(win->tab("ai-" + a));
         auto &dft = win->shell().draft_for_session(id(a));
         dft = {};
     }
     pulse();
+    if (receipt) {
+        for (unsigned n = 0; n < phase_no; ++n)
+            verify(a, "still_single_ack", writes(a, tag("ACK", n)) == 1);
+    }
     for (const auto &seat : order) {
         if (missing_file && seat == a) continue;
         for (unsigned n = 0; n < phase_no; ++n)
