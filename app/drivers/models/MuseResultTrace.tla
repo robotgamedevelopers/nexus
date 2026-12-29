@@ -35,7 +35,8 @@ Step(op) ==
 
 Init == M!Init /\ i = 0
 Next == IF i < Len(Inputs) THEN /\ i' = i + 1 /\ Step(Inputs[i+1])
-        ELSE UNCHANGED <<i, M!vars>>
+        ELSE UNCHANGED <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped,
+          agents, ended, results, gave, cancelled, interrupted, prompts, i>>
 
 TraceMatches ==
     /\ Len(Trace) = Len(Inputs)
