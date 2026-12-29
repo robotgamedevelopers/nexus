@@ -19,7 +19,12 @@ inline bool ci_starts_with(std::string_view s, std::string_view lower_pfx) noexc
 inline std::size_t next_line_break(std::string_view s, std::size_t from, std::size_t& break_len) noexcept {
     for (std::size_t i = from; i < s.size(); ++i) {
         if (s[i] == '\r') {
-            break_len = (i + 1 < s.size() && s[i + 1] == '\n') ? 2 : 1;
+            // A trailing CR may be the first half of CRLF. It is not a line break until the next byte is known.
+            if (i + 1 >= s.size()) {
+                break_len = 0;
+                return std::string_view::npos;
+            }
+            break_len = (s[i + 1] == '\n') ? 2 : 1;
             return i;
         }
         if (s[i] == '\n') {
@@ -87,7 +92,12 @@ inline bool is_armor_header(std::string_view line) noexcept {
 
 inline bool is_base64_line(std::string_view line) noexcept {
     if (line.empty()) return false;
-    for (char c : line) {
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c == '\\' && i + 1 < line.size() && line[i + 1] == '/') {
+            ++i;
+            continue;
+        }
         const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
                         c == '+' || c == '/' || c == '=';
         if (!ok) return false;
@@ -95,9 +105,53 @@ inline bool is_base64_line(std::string_view line) noexcept {
     return true;
 }
 
+
+// Leading blanks and quote marks and trailing blanks are layout, stripped before the body checks.
+inline std::string_view lead_view(std::string_view line) noexcept {
+    std::size_t b = 0;
+    while (b < line.size() && (line[b] == ' ' || line[b] == '\t' || line[b] == '>')) ++b;
+    return line.substr(b);
+}
+
+inline std::string_view body_view(std::string_view line) noexcept {
+    std::string_view v = lead_view(line);
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1);
+    return v;
+}
+
+// An unfinished break at the end of a read: a CR, or a JSON break (backslash, backslash-r, backslash-r-backslash).
+inline std::string_view strip_open_escape(std::string_view line) noexcept {
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.size() >= 3 && line[line.size() - 3] == '\\' && line[line.size() - 2] == 'r' && line.back() == '\\') {
+        line.remove_suffix(3);
+    } else if (line.size() >= 2 && line[line.size() - 2] == '\\' && line.back() == 'r') {
+        line.remove_suffix(2);
+    } else if (!line.empty() && line.back() == '\\') {
+        line.remove_suffix(1);
+    }
+    return line;
+}
+
+// An unbroken line that is only layout, base64 so far, or the start of an armor header may still grow.
+// allow_trailing_blanks is for holdback: a finished span does not take a line whose trailing blanks are still open.
+inline bool could_continue_body(std::string_view partial, bool allow_trailing_blanks = false) noexcept {
+    partial = strip_open_escape(partial);
+    const std::string_view rest = lead_view(partial);
+    if (rest.empty() || is_base64_line(allow_trailing_blanks ? body_view(partial) : rest) || is_armor_header(rest)) {
+        return true;
+    }
+    for (std::string_view pfx : {"proc-type:", "dek-info:", "version:", "comment:", "charset:", "messageid:", "hash:"}) {
+        if (rest.size() < pfx.size() && ci_starts_with(rest, pfx.substr(0, rest.size()))) return true;
+    }
+    return false;
+}
+
 // Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.
-inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out) noexcept {
+// at_end is true when the text ends here: one shot, finish, or a feed slice with nothing after it.
+// A feed slice with bytes still after it is not the end, so an unfinished line keeps a trailing blank.
+inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out, bool at_end = true) noexcept {
     closed_out = false;
+    if (pos + 11 > s.size() || s.substr(pos, 11) != "-----BEGIN ") return 0;
     std::size_t blen = 0;
     const std::size_t fb = next_line_break(s, pos, blen);
     const std::size_t hdr_end = find_marker_end((fb == std::string_view::npos) ? s.substr(pos) : s.substr(pos, fb - pos),
@@ -105,7 +159,7 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
     if (hdr_end == std::string_view::npos) return 0;
     std::size_t p = pos + hdr_end;
     if (fb != std::string_view::npos && p == fb) p += blen;
-    bool saw_armor = false, used_blank = false;
+    bool saw_body = false, used_blank = false;
     while (p < s.size()) {
         const std::size_t brk = next_line_break(s, p, blen);
         const std::string_view line = (brk == std::string_view::npos) ? s.substr(p) : s.substr(p, brk - p);
@@ -114,13 +168,19 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
             closed_out = true;
             return (p + eend) - pos;
         }
-        if (is_armor_header(line)) {
-            saw_armor = true;
-            used_blank = false;
-        } else if (line.empty() && saw_armor && !used_blank) {
-            used_blank = true;
-        } else if (is_base64_line(line)) {
-            saw_armor = false;
+        const std::string_view raw = (brk == std::string_view::npos) ? strip_open_escape(line) : line;
+        // At the end, a trailing blank is layout. When more bytes follow the slice, that blank stays.
+        const std::string_view body = (brk == std::string_view::npos && !at_end) ? lead_view(raw) : body_view(raw);
+        if (is_armor_header(body)) {
+            // Armor stays inside the block.
+        } else if (body.empty()) {
+            // Blank lines before the first body line, and one blank after it has started.
+            if (saw_body && used_blank) return p - pos;
+            if (saw_body) used_blank = true;
+        } else if (is_base64_line(body)) {
+            saw_body = true;
+        } else if (brk == std::string_view::npos && could_continue_body(line)) {
+            return s.size() - pos;
         } else {
             return p - pos;
         }
@@ -133,6 +193,7 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
 struct PemStreamState {
     bool active = false;
     bool saw_armor = false;
+    bool saw_body = false;
     bool used_blank = false;
     bool line_saw_end = false;
     bool line_oversized = false;
@@ -140,6 +201,7 @@ struct PemStreamState {
     void enter() noexcept {
         active = true;
         saw_armor = false;
+        saw_body = false;
         used_blank = false;
         line_saw_end = false;
         line_oversized = false;
@@ -177,15 +239,20 @@ struct PemStreamState {
                 line_oversized = false;
                 continue;
             }
-            if (is_armor_header(line)) {
+            const std::string_view body = body_view(line);
+            if (is_armor_header(body)) {
                 saw_armor = true;
-                used_blank = false;
                 drop_bytes = brk + blen;
-            } else if (line.empty() && saw_armor && !used_blank) {
-                used_blank = true;
+            } else if (body.empty()) {
+                if (saw_body && used_blank) {
+                    active = false;
+                    return false;
+                }
+                if (saw_body) used_blank = true;
                 drop_bytes = brk + blen;
-            } else if (is_base64_line(line)) {
+            } else if (is_base64_line(body)) {
                 saw_armor = false;
+                saw_body = true;
                 drop_bytes = brk + blen;
             } else {
                 active = false;
@@ -207,7 +274,8 @@ struct PemStreamState {
             drop_bytes = eend;
             return false;
         }
-        if (was_oversized || is_armor_header(buf) || is_base64_line(buf)) {
+        const std::string_view body = body_view(strip_open_escape(buf));
+        if (was_oversized || body.empty() || is_armor_header(body) || is_base64_line(body)) {
             drop_bytes = buf.size();
             return true;
         }

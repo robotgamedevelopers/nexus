@@ -461,10 +461,11 @@ private:
             const std::string_view slice(buf_.data(), emit_len);
             const std::size_t pb = slice.rfind("-----BEGIN ");
             bool pem_closed = false;
+            const bool at_end = emit_len == buf_.size();
             const bool opens_pem = (pb != std::string_view::npos &&
-                pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
+                pem_scan::scan_pem_span(slice, pb, pem_closed, at_end) == slice.size() - pb && !pem_closed);
             auto mapped = cuts_.prefix(emit_len);
-            std::string out = structural_scan::scrub_structural(slice, opts, mapped.empty() ? nullptr : &mapped);
+            std::string out = structural_scan::scrub_structural(slice, opts, mapped.empty() ? nullptr : &mapped, at_end);
             cuts_.consume(emit_len, mapped);
             if (opens_pem) pem_.enter();
             buf_.erase(0, emit_len);
