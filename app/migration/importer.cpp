@@ -1,6 +1,7 @@
 // The side-by-side importer: the v1 reader, the v2 root guard and sink, a run, and the state a directory is in.
 // importer.h says what each part holds.
 #include "importer.h"
+#include "clone_tree.h"
 #include "importer_v1_state.h"
 
 #include "v1_parsers.h"
@@ -374,6 +375,18 @@ public:
     store::Status adopt_lock(const std::string& dir, int, std::unique_ptr<store::FileLock>&) override {
         return store::Status::refused("import: no adopted lock under " + dir);
     }
+    // ImportSink::place: the directory of `path`, walked to as every other, and nothing at its name.
+    Status place(const std::string& path, const ImportSink::Maker& make) const {
+        Fd parent;
+        std::string leaf;
+        if (const auto st = parent_of(path, parent, leaf); !st.is_ok()) return Status::IoError("import: place " + path + ": " + st.message());
+        struct stat there{};
+        if (::fstatat(parent.get(), leaf.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0) {
+            return Status::Refused("import: " + path + " is there already");
+        }
+        return make(parent.get(), leaf);
+    }
+    int root_fd() const noexcept { return root_fd_.get(); }
 
 private:
     // `path` relative to --to, in components; the root itself is no components.
@@ -729,6 +742,31 @@ Status V1Source::stamp_file(std::string_view rel, std::uint64_t& size, std::stri
     size = static_cast<std::uint64_t>(st.st_size);
     stamp = stamp_of(st);
     return Status::Ok();
+#endif
+}
+
+Status V1Source::saw_file(std::string_view rel, std::uint64_t& size, bool& exists) {
+    if (sealed_) return Status::Refused("import: v1 file " + std::string(rel) + " looked at after the snapshot was taken");
+    std::string stamp;
+    if (const Status st = stamp_file(rel, size, stamp, exists); !st.ok()) return st;
+    if (exists) reads_.push_back(V1ReadRecord{std::string(rel), size, "-", stamp});
+    return Status::Ok();
+}
+
+Status V1Source::clone_to(std::string_view rel, int to_dir, const std::string& to_name) const {
+#if defined(_WIN32)
+    (void)rel;
+    (void)to_dir;
+    (void)to_name;
+    return Status::Refused("import: not built for Windows");
+#else
+    int parent_raw = -1;
+    std::string leaf;
+    bool exists = false;
+    if (const Status st = open_parent(rel, parent_raw, leaf, exists); !st.ok()) return st;
+    if (!exists) return Status::ConcurrentV1Mutation("import: v1 " + std::string(rel) + " is gone", "run the import again");
+    const Fd parent(parent_raw);
+    return clone_entry(parent.get(), leaf, to_dir, to_name, "v1's " + std::string(rel));
 #endif
 }
 
@@ -1437,11 +1475,18 @@ Status ImportSink::make_dirs(std::string_view rel) {
     std::string path = root_;
     for (const auto& p : parts) {
         path += "/" + p;
-        if (std::find(made_.begin(), made_.end(), path) != made_.end()) continue;
+        if (made_.count(path) != 0) continue;
         if (const Status st = from_store(fs_.make_dir(path), "import: make " + path); !st.ok()) return st;
-        made_.push_back(path);
+        made_.insert(path);
     }
     return Status::Ok();
+}
+
+Status ImportSink::place(std::string_view rel, const Maker& make) {
+    std::string path;
+    if (const Status st = abs_path(rel, path); !st.ok()) return st;
+    if (!placer_) return Status::Refused("import: nothing can be placed at " + path);
+    return placer_(path, make);
 }
 
 Status ImportSink::write_file(std::string_view rel, std::string_view bytes) {
@@ -1800,6 +1845,8 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         }
         return Status::Refused("import: --to " + to + " is no longer the directory this import opened");
     });
+    sink.set_placer([&pinned](const std::string& path, const ImportSink::Maker& make) { return pinned.place(path, make); },
+                    [&pinned] { return sync_disk(pinned.root_fd()); });
     if (const Status st = sink.write_file(kImportMarkerName, "nexus-import in progress\n"); !st.ok()) {
         if (st.code == StatusCode::Refused) {
             tell(opts.observer, "refuse");

@@ -11,6 +11,7 @@
 #include "app/drivers/json.h"
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
+#include "app/migration/homes_check.h"
 #include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_homes_fixture.h"
 
@@ -205,6 +206,9 @@ void first_turns(const std::string& self, bool live) {
     nexus::app::test::store_claude_fixture_tokens(fs::path(to) / "nexus-config");
 
     engine::EngineConfig config;
+    mig::HomesCheckReport homes_same;
+    const auto same = mig::check_homes((root / "v1-gone").string(), to, homes_same);
+    check(same.ok() && homes_same.trees != 0, "the conversations' directories are in v2 as in v1: " + same.message);
     std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     config.state_dir = to;
     config.game_dir = NEXUS_TEST_REPO_ROOT;

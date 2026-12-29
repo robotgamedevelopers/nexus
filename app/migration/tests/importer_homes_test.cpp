@@ -19,6 +19,7 @@
 // Made-up data only (importer_homes_fixture.h), under the test's own working directory.
 #include "../importer.h"
 #include "../importer_gate.h"
+#include "homes_check.h"
 #include "importer_homes_fixture.h"
 
 #include "../../drivers/sessions.h"
@@ -440,6 +441,47 @@ void running() {
     if (lock >= 0) ::close(lock);
 }
 
+// A conversation's directory is taken whole, whatever is in it, and compared all the way down before an AI may start.
+void taken_whole() {
+    Rig r;
+    const HomeSeat& fir = kHomeSeats[4];
+    const HomeSeat& elm = kHomeSeats[3];
+    const std::string brain = ".gemini/antigravity-cli/brain/" + std::string(fir.id) + "/";
+    const std::string deep = brain + ".system_generated/logs/9/output.txt";
+    fixture_put(r.home_v1(fir) + deep, "a step\n");
+    fixture_put(r.home_v1(fir) + brain + "auth.json", "the AI's own words\n");
+    fixture_put(r.home_v1(fir) + brain + "run.sh", "#!/bin/sh\n");
+    std::error_code ec;
+    fs::permissions(r.home_v1(fir) + brain + "run.sh", fs::perms::owner_all, ec);
+    fs::create_symlink("/made/up/elsewhere", r.home_v1(fir) + brain + "out", ec);
+    // elm's conversation is filed under a second directory too, and comes into one.
+    const std::string sessions = ".grok/sessions/";
+    fixture_put(r.home_v1(elm) + sessions + grok_folder("/made/up/before") + "/" + elm.id + "/goal/older.md", "older\n");
+    if (!r.run()) return;
+    check(slurp(r.home_v2(fir) + deep) == "a step\n" && fs::exists(r.home_v2(fir) + brain + "auth.json"), "all of it is there");
+    check((fs::status(r.home_v2(fir) + brain + "run.sh").permissions() & fs::perms::owner_exec) != fs::perms::none, "a program is one still");
+    check(fs::is_symlink(r.home_v2(fir) + brain + "out") && fs::read_symlink(r.home_v2(fir) + brain + "out") == "/made/up/elsewhere",
+          "a link in it stays a link, and nothing behind it is taken");
+    const std::string grok = r.home_v2(elm) + sessions + grok_folder(r.runs_in(elm, "")) + "/" + elm.id + "/goal/";
+    check(slurp(grok + "plan.md") == std::string(elm.said) + "\n" && slurp(grok + "older.md") == "older\n", "two directories of one are one");
+
+    const std::string list = r.to + "/" + kHomesToCheck;
+    check(fs::exists(list), "the directories are to be compared");
+    fixture_put(r.home_v2(fir) + deep, "a stop\n");
+    HomesCheckReport seen;
+    Status st = check_homes(r.v1, r.to, seen);
+    check(!st.ok() && st.message.find(std::string(fir.id) + " (1)") != std::string::npos && fs::exists(list),
+          "one that was written since, of the same size, is found, and stays to be compared: " + st.message);
+    fs::last_write_time(r.home_v2(fir) + deep, fs::last_write_time(r.home_v1(fir) + deep), ec);
+    fixture_put(r.home_v1(fir) + brain + ".system_generated/logs/10/output.txt", "one more\n");
+    st = check_homes(r.v1, r.to, seen);
+    check(!st.ok(), "one that v1 has more is found");
+    fs::remove_all(r.home_v1(fir) + brain + ".system_generated/logs/10", ec);
+    st = check_homes(r.v1, r.to, seen);
+    check(st.ok() && seen.trees == 2 && seen.entries >= 9 && !fs::exists(list), "all the same, and the list is gone: " + st.message);
+    check(check_homes(r.v1, r.to, seen).ok() && seen.trees == 0, "a second look has nothing to do");
+}
+
 }  // namespace
 
 int main() {
@@ -447,6 +489,7 @@ int main() {
     sign_ins();
     resumed();
     held();
+    taken_whole();
     login();
     renamed();
     memory();

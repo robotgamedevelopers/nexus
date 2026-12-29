@@ -12,6 +12,8 @@ Step(r) ==
       [] r.op = "refused" -> Refused(r.arg)
       [] r.op = "clear"   -> Clear
       [] r.op = "word"    -> Word
+      [] r.op = "compare" -> Compare
+      [] r.op = "save"    -> Save
       [] r.op = "close"   -> Close
       [] r.op = "back"    -> Back
       [] r.op = "stop-v1" -> StopV1
@@ -27,6 +29,7 @@ Matches == LET r == Trace[cursor] IN
     /\ dir = r.dir
     /\ owed = r.owed
     /\ hold = r.hold
+    /\ waiting = r.waiting
     /\ go = r.go
     /\ server = r.server
     /\ May = r.may

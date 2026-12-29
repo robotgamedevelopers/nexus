@@ -8,6 +8,7 @@
 #include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
+#include "app/migration/homes_check.h"
 #include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_homes_fixture.h"
 #include "app/tests/claude_token_fixture.h"
@@ -148,6 +149,9 @@ int main() {
         check(host.started.empty(), "and starts nothing");
         eng.close();
     }
+    mig::HomesCheckReport homes_same;
+    const auto same = mig::check_homes(v1, to, homes_same);
+    check(same.ok() && homes_same.trees != 0, "the conversations' directories are in v2 as in v1: " + same.message);
     std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     // Twice: the first open settles the tabs, the second finds them settled.
     for (int open = 1; open <= 2; ++open) {

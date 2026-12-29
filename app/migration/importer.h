@@ -35,6 +35,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -260,6 +261,10 @@ public:
     [[nodiscard]] Status list_dir_kept(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists,
                                        V1Growth growth = V1Growth::Replaced);
     // A file looked for in a listing and not there, for the receipt as well.
+    // A file that is there and not read: a line of the receipt with its stamp, as one that holds a secret has. `exists` false: none.
+    [[nodiscard]] Status saw_file(std::string_view rel, std::uint64_t& size, bool& exists);
+    // `rel`, a file or a whole directory, into `to_dir` as `to_name` (clone_tree.h). It is no read: nothing of it is in reads().
+    [[nodiscard]] Status clone_to(std::string_view rel, int to_dir, const std::string& to_name) const;
     void saw_none(std::string_view rel) { reads_.push_back(V1ReadRecord{std::string(rel), 0, std::string(kV1Absent), {}}); }
 
     // Every file read so far of this directory, in the order read; all_reads() adds the other two directories'.
@@ -404,13 +409,25 @@ public:
     // it. Its directory must exist; a file already there is refused.
     [[nodiscard]] Status create_file(std::string_view rel, std::unique_ptr<ImportFile>& out);
 
+    // Has `make` put a new file or directory at `rel`, given its directory's descriptor and its name there. Its directory must
+    // exist (make_dirs), and nothing may be there. It is synced by sync_all(), once, and not by itself.
+    using Maker = std::function<Status(int dir, const std::string& name)>;
+    [[nodiscard]] Status place(std::string_view rel, const Maker& make);
+    [[nodiscard]] Status sync_all() const { return sync_ ? sync_() : Status::Ok(); }
+    void set_placer(std::function<Status(const std::string& path, const Maker& make)> placer, std::function<Status()> sync) {
+        placer_ = std::move(placer);
+        sync_ = std::move(sync);
+    }
+
 private:
     [[nodiscard]] Status abs_path(std::string_view rel, std::string& out) const;
 
     store::Fs& fs_;
     std::string root_;
     std::function<Status()> still_pinned_;
-    std::vector<std::string> made_;
+    std::set<std::string> made_;
+    std::function<Status(const std::string& path, const Maker& make)> placer_;
+    std::function<Status()> sync_;
 };
 
 // ---- One kind of data ----
@@ -569,6 +586,10 @@ std::unique_ptr<ImportKind> make_secrets_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
+
+// The whole directories an import carried of v1's homes, and where each is: written by it below --to, for the look inside them
+// that is not taken while v1 is stopped (homes_check.h). While it is there no AI starts (app/engine/import_hold.h).
+inline constexpr const char* kHomesToCheck = "homes-to-check";
 
 // ---- A run ----
 
