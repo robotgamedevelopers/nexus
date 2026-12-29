@@ -1249,7 +1249,9 @@ bool holds_file(const fs::path& path) {
 bool holds_a_helper(const fs::path& dir) {
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().filename().string().rfind("nova-", 0) == 0) return true;
+        // The app's own are named nexus- (nexus-cairn, -config, -roadmap, -sandbox, -tools), the fleet's nova-.
+        const std::string name = it->path().filename().string();
+        if (name.rfind("nova-", 0) == 0 || name.rfind("nexus-", 0) == 0) return true;
     }
     return false;
 }

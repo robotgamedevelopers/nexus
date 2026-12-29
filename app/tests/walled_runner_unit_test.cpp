@@ -706,6 +706,15 @@ void test_pinned_helper_trust() {
         CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).parent_path().filename() == "Contents");
         write_regular_file(contents / "Resources" / "bin" / "nova-cairn", "#!/bin/sh\nexit 0\n", 0755);
         CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).parent_path().filename() == "Resources");
+        // As the app is installed: its own helpers, by their own names, and no nova- one.
+        fs::remove(contents / "Resources" / "bin" / "nova-cairn", ec);
+        fs::remove(contents / "bin" / "nova-cairn", ec);
+        for (const char* own : {"nexus-cairn", "nexus-config", "nexus-roadmap", "nexus-sandbox", "nexus-tools"}) {
+            const fs::path file = contents / "Resources" / "bin" / own;
+            write_regular_file(file, "#!/bin/sh\nexit 0\n", 0755);
+            CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).parent_path().filename() == "Resources");
+            fs::remove(file, ec);
+        }
     }
 
     // 4. Group-writable (0775) pinned_helper_dir is REFUSED.
