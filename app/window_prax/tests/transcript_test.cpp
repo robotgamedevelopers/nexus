@@ -1297,15 +1297,17 @@ void a_copy_across_pieces_is_the_text() {
         r.frames(30);
         const auto end = need_with(last).at;
         const std::string copied = dragged(r, {end.left + 1, end.top - 60}, {end.right - 1, end.bottom - 3});
+        check(copied.size() > 60, "it goes across the cut");
         check(copied.find(cut) != std::string::npos && text.find(copied) != std::string::npos,
               "copied: [" + copied.substr(0, 600) + "]");
     };
     // 10 bytes a line, 205 lines a piece: the last has 10 of them.
+    // The prose is cut after 228 words, and the last piece has 76.
     std::string code, prose;
     for (int i = 1000; i < 1625; ++i) code += "line " + std::to_string(i) + "\n";
     across("```\n" + code + "```", "line 1624", "line 1614\nline 1615");
-    for (int i = 1000; i < 1900; ++i) prose += (i != 1000 ? " word" : "word") + std::to_string(i);
-    across(prose, "word1899", "word");
+    for (int i = 1000; i < 1760; ++i) prose += (i != 1000 ? " word" : "word") + std::to_string(i);
+    across(prose, "word1759", "word1683 word1684");
 }
 
 // The part of a long table has rows nobody sees, which size its columns as the whole table's are.
