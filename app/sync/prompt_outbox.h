@@ -7,6 +7,7 @@
 
 #include "sync.h"
 #include "session_cursor.h"
+#include "session_called.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -83,7 +84,6 @@ struct PromptValidationLimits {
 // as the configured label. A name set or cleared is silent. session_name is never rewritten from the other parts.
 [[nodiscard]] std::string read_session_name(const store::Store& store, const std::string& session_id);
 // The harness's name and the prompt's, copied from an import once, beside session_name and never over it.
-inline constexpr const char* kKindSessionCalled = "session_called";
 // Copies import.v1_session's harness name and prompt name into session_called where that key has none yet. Leaves
 // session_name and the import record as they are.
 [[nodiscard]] store::Status note_imported_session_names(store::Store& store);

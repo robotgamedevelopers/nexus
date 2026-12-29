@@ -302,8 +302,8 @@ void WindowSecrets::settle_vault() {
     }
     if (!said->empty()) {
         vault_.page = VaultPage::Message;
-        // No vault on this server: the request never started (v1 LinkSecrets::fetchVault, src/frame_host.cpp). A request
-        // that ran and was refused keeps vault_failed.
+        // No vault on this server: the request never started. v1's trigger was a window that could not start
+        // the request (LinkSecrets::fetchVault, src/frame_host.cpp). A request that ran and was refused keeps vault_failed.
         vault_.why = *said == signin::kNoVault ? "vault_unavailable" : "vault_failed";
     } else if (!vault_.name.empty()) {
         vault_value_ = std::move(reply);

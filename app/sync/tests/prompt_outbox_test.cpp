@@ -617,6 +617,30 @@ void test_session_name_is_durable_silent_and_scoped() {
 
 }  // namespace
 
+void test_first_prompt_is_kept_once_and_a_harness_name_replaces_it() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> st;
+    CHECK(store_ns::Store::open(fs, "called", store_ns::OpenOptions{}, st).is_ok());
+    if (!st) return;
+    CHECK(note_session_opening(*st, "8", "Hello there").is_ok());
+    CHECK(note_prompt_session_name_once(*st, "8", "Hello there").is_ok());
+    CHECK(read_session_name(*st, "8").empty());
+    CHECK(note_prompt_session_name_once(*st, "8", "Draw the map").is_ok());
+    CHECK(read_session_name(*st, "8") == "Draw the map");
+    CHECK(note_prompt_session_name_once(*st, "8", "Later words").is_ok());
+    CHECK(read_session_name(*st, "8") == "Draw the map");
+    CHECK(note_harness_session_name(*st, "8", "  From Codex  ").is_ok());
+    CHECK(read_session_name(*st, "8") == "From Codex");
+    CHECK(note_harness_session_name(*st, "8", "").is_ok());
+    CHECK(read_session_name(*st, "8") == "Draw the map");
+    CHECK(note_session_opening(*st, "9", "").is_ok());
+    CHECK(note_prompt_session_name_once(*st, "9", "Let's begin").is_ok());
+    CHECK(read_session_name(*st, "9") == "Let's begin");
+    CHECK(note_prompt_session_name_once(*st, "10", "/name").is_ok());
+    CHECK(note_prompt_session_name_once(*st, "10", "Real title").is_ok());
+    CHECK(read_session_name(*st, "10") == "Real title");
+}
+
 int main() {
     test_canonical_sid_and_collision_free_request_id();
     test_codecs_bounds_and_full_consumption();
@@ -625,6 +649,7 @@ int main() {
     test_lost_prompt_ack_survives_dedup_cap_and_restart();
     test_opening_is_not_the_name_and_a_stored_name_stays();
     test_session_name_is_durable_silent_and_scoped();
+    test_first_prompt_is_kept_once_and_a_harness_name_replaces_it();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_sync_prompt_outbox_test: %d/%d FAILED\n", g_failed, g_checks);
         return 1;

@@ -522,8 +522,13 @@ void UnifiedWindowEngine::apply_new_session_results() {
                     std::fprintf(stderr, "nexus window: could not archive the session: %s\n", sent.message.c_str());
             }
         } else if (it->on_page) {
-            // v1 FrameHost::sendAfterCreate says only that what was entered is held, and only when something was.
+            // What was entered stays held. The reason is logged and shown as well when the server gave one,
+            // including the session limit.
             leave_new_page(*it, "refused");
+            if (!failed.empty()) {
+                std::fprintf(stderr, "nexus window: a new session was refused: %s\n", failed.c_str());
+                if (it->asked_from != 0) shell_.problem_lines().say_too(it->asked_from, failed);
+            }
         }
         it = new_sessions_.erase(it);
     }

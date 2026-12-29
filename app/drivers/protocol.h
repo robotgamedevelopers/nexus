@@ -275,9 +275,14 @@ struct Goal {
     std::string text;
 };
 
+// The harness's own name for this session (kind "name"). Empty clears that half. The person's name is elsewhere.
+struct HarnessName {
+    std::string text;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, Usage, Quota, ChildAgents, Done,
                                    Error, AskSecret, Queue, Settled, BusQuery, Wake, Busy, BusSend, MeterUpdate, Ready,
-                                   Goal, Compaction, Unknown>;
+                                   Goal, Compaction, HarnessName, Unknown>;
 
 std::string encode_server_message(const ServerMessage& msg);
 std::string encode_driver_message(const DriverMessage& msg);

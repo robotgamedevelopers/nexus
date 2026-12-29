@@ -182,6 +182,11 @@ public:
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
                             std::uint64_t now_ms = 0, bool predates_prompt = false, bool stopped_children = false);
+    // Codex thread/start and thread/resume: a non-empty thread.name, once this thread is the session's.
+    void take_codex_thread_name(const JsonValue& thread, std::vector<proto::DriverMessage>& events_out);
+    // Codex thread/name/updated for vendor_sid_. Empty clears. Another thread says nothing.
+    void take_codex_name_line(std::string_view method, const JsonValue* params,
+                              std::vector<proto::DriverMessage>& events_out);
     // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
     // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
     VendorLineFault last_line_fault() const { return last_line_fault_; }
@@ -426,6 +431,8 @@ private:
                                 std::vector<proto::DriverMessage>& events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
+    // The last name this adapter said. A repeat of the same collapsed text says nothing.
+    void say_harness_name(std::string text, std::vector<proto::DriverMessage>& events_out);
     void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
                           std::vector<proto::DriverMessage>& events_out);
 
@@ -442,6 +449,7 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    std::optional<std::string> harness_name_said_;
     // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
     // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
     mutable std::map<std::uint64_t, std::string> login_requests_;

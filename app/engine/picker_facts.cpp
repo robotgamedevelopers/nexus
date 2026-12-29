@@ -34,9 +34,16 @@ store::Status make_records(store::Store& store, const char* kind, std::map<std::
 std::string name_of(const store::Store& store, const drivers::SessionSnapshot& snap, const std::string& sid) {
     // The same order as the session menu (v1 sessionLabel): the person's name, else the harness's, else the prompt's.
     if (const auto shown = sync::read_session_name(store, sid); !shown.empty()) return shown;
+    bool first = true;
     for (const auto& entry : snap.transcript) {
         if (entry.kind != drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt || entry.peer) continue;
-        if (auto name = sync::session_name_of_prompt(entry.text); !name.empty()) return name;
+        auto name = sync::session_name_of_prompt(entry.text);
+        if (name.empty()) continue;
+        if (first) {
+            first = false;
+            if (sync::text_is_opening(entry.text, sync::kStockOpeningPrompt)) continue;
+        }
+        return name;
     }
     return {};
 }

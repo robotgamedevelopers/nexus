@@ -225,6 +225,9 @@ std::string encode_driver_message(const DriverMessage& msg) {
         o["kind"] = "goal";
         o["state"] = gl->state;
         if (!gl->text.empty()) o["text"] = gl->text;
+    } else if (const auto* hn = std::get_if<HarnessName>(&msg)) {
+        o["kind"] = "name";
+        o["text"] = hn->text;
     } else if (const auto* ses = std::get_if<Session>(&msg)) {
         o["kind"] = "session";
         o["id"] = ses->id;
@@ -542,6 +545,9 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         auto state = doc.get_str("state");
         if (!state || state->empty()) return Status::refused("invalid goal message");
         out = Goal{*state, doc.get_str("text").value_or("")};
+    } else if (*kind == "name") {
+        // A missing text clears the harness half, as a present empty one does.
+        out = HarnessName{doc.get_str("text").value_or("")};
     } else if (*kind == "wake") {
         auto prompt = doc.get_str("prompt");
         if (!prompt) return Status::refused("invalid wake message");

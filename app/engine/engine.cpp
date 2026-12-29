@@ -2571,7 +2571,7 @@ Status UnifiedServerEngine::open_components(
     }
     // The import's harness name and prompt name, copied once beside the person's name, which is left as stored.
     if (const auto named = sync::note_imported_session_names(*store_); !named.is_ok()) {
-        return Status{Code::os, 0, "could not keep imported session names: " + named.message()};
+        std::fprintf(stderr, "nexus engine: could not keep imported session names\n");
     }
     {
         AiFactsConfig facts;
@@ -4704,7 +4704,12 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         }
         // Once, though a crash brings the request here again: a session that was given something is past its opening.
         const auto* made = drivers_->session(config.session_id);
-        if (!row.opening.empty() && made->next_turn == 1 && made->queue.empty()) {
+        if (made != nullptr && made->next_turn == 1 && made->queue.empty()) {
+            if (!sync::note_session_opening(*store_, config.session_id, row.opening).is_ok()) {
+                std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
+            }
+        }
+        if (!row.opening.empty() && made != nullptr && made->next_turn == 1 && made->queue.empty()) {
             const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
             const auto opened = drivers_->submit_opening(config.session_id, row.opening, now_ms);
             if (!opened.is_ok() || !person_starts_ai(config.session_id, now_ms)) {

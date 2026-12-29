@@ -1,0 +1,127 @@
+// Codex names its thread when the thread starts and when that thread's name changes.
+// v1 drivers/rpc/nexus_rpc/harness_name.py. HarnessAdapter alone: no process, clock or file.
+
+#include "adapters.h"
+#include "harness_name.h"
+#include "json.h"
+#include "protocol.h"
+
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+using namespace nexus::app::drivers;
+
+#define CHECK(expr) do { if (!(expr)) throw std::runtime_error(std::string(#expr) + " at line " + std::to_string(__LINE__)); } while (false)
+
+namespace {
+
+std::vector<std::string> names_of(const std::vector<proto::DriverMessage>& events) {
+    std::vector<std::string> out;
+    for (const auto& event : events) {
+        if (const auto* name = std::get_if<proto::HarnessName>(&event)) out.push_back(name->text);
+    }
+    return out;
+}
+
+std::string tab_gap() { return std::string(1, static_cast<char>(9)); }
+
+void test_collapse_and_codec() {
+    CHECK(collapse_harness_name("  Ship" + tab_gap() + "the  build  ") == "Ship the build");
+    std::string linesep = "A";
+    linesep.push_back(static_cast<char>(0xE2));
+    linesep.push_back(static_cast<char>(0x80));
+    linesep.push_back(static_cast<char>(0xA8));
+    linesep += "B";
+    CHECK(collapse_harness_name(linesep) == "A B");
+    CHECK(collapse_harness_name(std::string("Ship") + static_cast<char>(1) + "it") == "Shipit");
+    CHECK(collapse_harness_name("   ").empty());
+    CHECK(!codex_thread_name(JsonValue::object()));
+    JsonValue thread;
+    CHECK(parse_json(R"({"id":"thr-1"})", thread).is_ok());
+    CHECK(!codex_thread_name(thread));
+    CHECK(parse_json(R"({"id":"thr-1","name":null})", thread).is_ok());
+    CHECK(!codex_thread_name(thread));
+    CHECK(parse_json(R"({"id":"thr-1","name":"  Ship the build  "})", thread).is_ok());
+    CHECK(codex_thread_name(thread) == std::optional<std::string>("Ship the build"));
+
+    JsonValue params;
+    CHECK(parse_json(R"({"threadId":"thr-1","threadName":"Other"})", params).is_ok());
+    CHECK(!codex_name_of("thread/name/updated", &params, "thr-2"));
+    CHECK(codex_name_of("thread/name/updated", &params, "thr-1") == std::optional<std::string>("Other"));
+    CHECK(parse_json(R"({"threadId":"thr-1","threadName":null})", params).is_ok());
+    CHECK(codex_name_of("thread/name/updated", &params, "thr-1") == std::optional<std::string>(""));
+    CHECK(parse_json(R"({"threadId":"thr-1"})", params).is_ok());
+    CHECK(codex_name_of("thread/name/updated", &params, "thr-1") == std::optional<std::string>(""));
+    CHECK(!codex_name_of("session/update", &params, "thr-1"));
+
+    const std::string line = proto::encode_driver_message(proto::HarnessName{"Ship the build"});
+    proto::DriverMessage back;
+    CHECK(proto::decode_driver_message(line, back).is_ok());
+    const auto* named = std::get_if<proto::HarnessName>(&back);
+    CHECK(named && named->text == "Ship the build");
+    CHECK(proto::decode_driver_message(R"({"kind":"name"})", back).is_ok());
+    named = std::get_if<proto::HarnessName>(&back);
+    CHECK(named && named->text.empty());
+    CHECK(proto::decode_driver_message(R"({"kind":"thinking"})", back).is_ok());
+    CHECK(std::holds_alternative<proto::Unknown>(back));
+}
+
+void test_codex_lines() {
+    HarnessAdapter adapter(Harness::Codex);
+    adapter.bind_codex_thread("thr-1");
+    std::vector<proto::DriverMessage> events;
+    std::string started = R"({"id":1,"result":{"thread":{"id":"thr-1","name":"  Ship)";
+    started += tab_gap();
+    started += R"(the build  "}}})";
+    CHECK(adapter.feed_vendor_line(started, 0, events).is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({"Ship the build"}));
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","threadName":"Ship the build"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-2","threadName":"Other"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"id":9,"result":{"thread":{"id":"thr-9","name":"Beta"}}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","threadName":null}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({""}));
+    CHECK(adapter.feed_vendor_line(R"({"id":2,"result":{"thread":{"id":"thr-1"}}})", 0, events).is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","threadName":""}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"thread/name/updated","params":{"threadId":"thr-1","threadName":"Again"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({"Again"}));
+}
+
+}  // namespace
+
+int main() {
+    try {
+        test_collapse_and_codec();
+        test_codex_lines();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "app_drivers_harness_name_test: %s\n", error.what());
+        return 1;
+    }
+    std::printf("app_drivers_harness_name_test passed\n");
+    return 0;
+}
