@@ -154,7 +154,7 @@ ClaudeRenewals::Ended ClaudeRenewals::ended(const std::string& account, RenewalO
             out.then = waited ? Then::sign_in : Then::go_on;
             return out;
         case RenewalOutcome::deferred:
-            out.tell = ++a.deferred == kDeferredTell;
+            if (!out.look_alone) out.tell = ++a.deferred == kDeferredTell;   // a look's own is the look's line
             break;
         case RenewalOutcome::unusable:
         case RenewalOutcome::other_email:

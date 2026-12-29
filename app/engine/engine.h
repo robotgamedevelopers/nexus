@@ -780,6 +780,7 @@ private:
     void vendor_usage_ended(const std::string& sid, const std::shared_ptr<struct VendorLookup>& lookup);
     void log_usage(const std::string& account, const std::string& text) const;
     void usage_after_renewal(const std::string& account);
+    void usage_over(const std::string& account, std::optional<std::uint64_t> reset_s);
     void answer_usage(const std::vector<std::string>& sessions);
     [[nodiscard]] std::function<std::string(const std::string&)> session_account() const;
     void tick_claude_renewals(std::uint64_t now_ms);

@@ -85,16 +85,19 @@ public:
     bool waits_for_renewal(const std::string& account) const;
     bool in_flight(const std::string& account) const;             // the provider is being asked
     bool on_its_way(const std::string& account) const;
-    // `session`'s /usage is answered when the lookup ends: once, however often it asks meanwhile.
-    void waits(const std::string& account, const std::string& session, std::uint64_t now_ms);
-    std::size_t waiting(const std::string& account, const std::string& session) const;  // for the walk
-    // The account a session is on now, for the answers below. A session that asked on one account and was moved to another
-    // is never answered with the other's older reading: it waits on for the other's lookup when that is on its way, by its
-    // own first time, and else for nothing.
+    // `session`'s /usage waits for its account's lookup. It has one entry, with the time it first asked: it is answered
+    // once, however often it asks meanwhile and whatever accounts it is moved to.
+    void waits(const std::string& session, std::uint64_t now_ms);
+    bool waiting(const std::string& session) const;  // for the walk
+    // The account a session is on now: the answers below are drawn from it.
     using On = std::function<std::string(const std::string& session)>;
-    // The lookup ended, however: the sessions to answer. `reset_s` is the reading's, nothing when there is none.
-    std::vector<std::string> over(const std::string& account, std::optional<std::uint64_t> reset_s, const On& on);
-    // The sessions that have waited kAnswerMs: they wait no more.
+    // `account`'s lookup ended, however: the sessions to answer. `reset_s` is the reading's, nothing when there is none.
+    // Every session that waits is looked at, for it may have been moved since it asked. One whose account has a lookup on
+    // its way waits on: an older reading never answers first. One on `account`, or on an account asked within kEveryMs, is
+    // answered, as its /usage would be at once. One on an account that was not asked is not, and waits no more.
+    std::vector<std::string> over(const std::string& account, std::optional<std::uint64_t> reset_s, std::uint64_t now_ms,
+                                  const On& on);
+    // The sessions that have waited kAnswerMs: they wait no more, and are answered by the same rule but for the wait.
     std::vector<std::string> waited_out(std::uint64_t now_ms, const On& on);
 
 private:
@@ -103,9 +106,10 @@ private:
         At at = At::rest;
         std::optional<std::uint64_t> last_ms;  // when the provider was last asked
         std::uint64_t reset_ms = 0;
-        std::vector<std::pair<std::string, std::uint64_t>> waiting;
     };
+    bool asked_lately(const std::string& account, std::uint64_t now_ms) const;
     std::map<std::string, Account> accounts_;
+    std::map<std::string, std::uint64_t> waiting_;  // by session: when it first asked
 };
 
 }  // namespace nexus::app::engine

@@ -3,6 +3,7 @@
 // sign in. Made-up tokens, a stand-in process host, a fake provider, the coordinator's manual executor: no socket, no
 // thread, no real time. POSIX only (the token's descriptor).
 #include "app/engine/async_jobs.h"
+#include "app/engine/claude_renewals.h"
 #include "app/engine/claude_token.h"
 #include "app/engine/claude_usage.h"
 #include "app/engine/engine.h"
@@ -709,6 +710,26 @@ void a_switch_during_a_lookup_draws_no_old_reading() {
     }
 }
 
+// The same, the account it was moved to answering first (the first one's login must be renewed): that account's card then,
+// and nothing when the first one's comes.
+void a_switch_during_a_lookup_answered_by_the_second_account() {
+    std::string spare = record_of(7, kStart + 24 * kHour);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    Rig r(true, record_of(1, kStart), "Person@Example.test", spare);
+    r.clock.now += 24 * kHour;
+    r.usage_says(R"({"seven_day":{"utilization":83}})");
+    r.ask_usage();
+    (void)r.eng->tick_bus();        // work's renewal is out
+    r.move_to("spare");
+    r.eng->account_chosen("7");     // spare's lookup is out
+    CHECK(r.eng->shared_async_jobs()->run_next_manual_work() && r.eng->shared_async_jobs()->run_next_manual_work());
+    (void)r.eng->drain_async_completions();
+    CHECK((r.shown() == std::vector<std::string>{"**Usage**\nWeekly 83% used"}));
+    (void)r.jobs();                 // work's own lookup
+    CHECK(r.looked.size() == 2 && r.shown().size() == 1 && r.wire->provider.requests == 1);
+}
+
 // A token refused while a lookup is out is renewed at once, as ever; and a signed-out account is not looked up.
 void a_look_never_holds_back_a_refusal() {
     Rig r(true, record_of(1, kStart));
@@ -918,12 +939,116 @@ void one_look_in_five_minutes_but_for_a_reset() {
     CHECK(asks.ask("a", t));
     asks.sent("a", t);
     CHECK(!asks.ask("a", t + 1) && asks.ask("b", t + 1));
-    asks.waits("a", "7", t + 1);
-    CHECK((asks.over("a", (t + 60000) / 1000, on) == std::vector<std::string>{"7"}));
+    asks.waits("7", t + 1);
+    CHECK((asks.over("a", (t + 60000) / 1000, t + 2, on) == std::vector<std::string>{"7"}));
     CHECK(!asks.ask("a", t + 59999) && asks.ask("a", t + 60000));
     asks.sent("a", t + 60000);
-    CHECK(asks.over("a", std::nullopt, on).empty());
+    CHECK(asks.over("a", std::nullopt, t + 60001, on).empty());
     CHECK(!asks.ask("a", t + 60001) && !asks.ask("a", t + 359999) && asks.ask("a", t + 360000));
+}
+
+// A /usage gets one card, whatever accounts its conversation is moved to while it waits and whichever lookup ends first:
+// of the account it is on by then, and never an old reading while that account's lookup is on its way.
+void a_moved_conversation_gets_one_card() {
+    using Sessions = std::vector<std::string>;
+    const std::uint64_t t = 1'800'000'000'000ULL;
+    struct Asks : engine::ClaudeUsageAsks {
+        std::string at = "a";
+        std::uint64_t now = 0;
+        Sessions ends(const std::string& account) {
+            return over(account, std::nullopt, now, [this](const std::string&) { return at; });
+        }
+        Sessions waits_too_long() {
+            return waited_out(now, [this](const std::string&) { return at; });
+        }
+        // The person's switch, and the lookup it asks for.
+        void goes_to(const std::string& account) {
+            at = account;
+            if (ask(account, now)) sent(account, now);
+        }
+    };
+    const auto asked = [&] {    // on a, its lookup out
+        Asks x;
+        x.now = t;
+        x.goes_to("a");
+        x.waits("7", t);
+        return x;
+    };
+    const Sessions card{"7"}, none;
+    {   Asks x = asked();       // b ends first
+        x.goes_to("b");
+        CHECK(x.ends("b") == card && x.ends("a") == none);
+    }
+    {   Asks x = asked();       // a ends first
+        x.goes_to("b");
+        CHECK(x.ends("a") == none && x.ends("b") == card);
+    }
+    {   Asks x = asked();       // there and back, b first
+        x.goes_to("b");
+        x.goes_to("a");
+        CHECK(x.ends("b") == none && x.ends("a") == card);
+    }
+    {   Asks x = asked();       // there and back, a first, while it is on b
+        x.goes_to("b");
+        CHECK(x.ends("a") == none);
+        x.goes_to("a");
+        CHECK(x.ends("b") == card);
+    }
+    {   Asks x;                 // b was asked two minutes ago: its reading is the card, as its /usage would have it
+        x.now = t;
+        x.goes_to("b");
+        CHECK(x.ends("b") == none);
+        x.now += 2 * 60000;
+        x.goes_to("a");
+        x.waits("7", x.now);
+        x.goes_to("b");
+        CHECK(!x.on_its_way("b") && x.ends("a") == card);
+    }
+    {   Asks x = asked();       // the server's own move, to one nobody asked about: what is known of it may be days old
+        x.at = "b";
+        CHECK(x.ends("a") == none && !x.waiting("7"));
+    }
+    {   Asks x = asked();       // asked again on b while it waits: one card
+        x.goes_to("b");
+        x.now += 5000;
+        x.waits("7", x.now);
+        CHECK(x.ends("a") == none && x.ends("b") == card && x.waits_too_long() == none);
+    }
+    {   Asks x = asked();       // twenty seconds from the first time, wherever it is by then, and nothing after
+        x.goes_to("b");
+        x.now += 5000;
+        x.waits("7", x.now);
+        x.now = t + 19999;
+        CHECK(x.waits_too_long() == none);
+        x.now = t + 20000;
+        CHECK(x.waits_too_long() == card && x.ends("a") == none && x.ends("b") == none);
+    }
+    {   Asks x = asked();       // the same, b's lookup over and a's still out: b's fresh reading, at once
+        x.goes_to("b");
+        CHECK(x.ends("b") == card);
+        x.now = t + 20000;
+        CHECK(x.waits_too_long() == none);
+    }
+}
+
+// A renewal that only a look wanted, and that was put off, is not one of the five in a row that the sessions are told of.
+void a_looks_renewal_put_off_is_not_counted() {
+    engine::ClaudeRenewals book;
+    std::uint64_t now = 1'800'000'000'000ULL;
+    for (int i = 0; i < 6; ++i) {
+        book.look("a");
+        now += engine::ClaudeRenewals::kLookMs;
+        CHECK(book.due({}, now).size() == 1);
+        const auto end = book.ended("a", engine::RenewalOutcome::deferred, now);
+        CHECK(end.look_alone && !end.tell);
+    }
+    book.ended_token("a");
+    for (int i = 1; i <= engine::ClaudeRenewals::kDeferredTell; ++i) {
+        now += engine::ClaudeRenewals::kLookMs;
+        CHECK(book.due({}, now).size() == 1);
+        const auto end = book.ended("a", engine::RenewalOutcome::deferred, now);
+        CHECK(!end.look_alone && end.tell == (i == engine::ClaudeRenewals::kDeferredTell));
+    }
 }
 
 }  // namespace
@@ -931,6 +1056,8 @@ void one_look_in_five_minutes_but_for_a_reset() {
 int main() {
     the_usage_answer_is_read_as_v1_did();
     one_look_in_five_minutes_but_for_a_reset();
+    a_moved_conversation_gets_one_card();
+    a_looks_renewal_put_off_is_not_counted();
     usage_of_an_idle_account_is_renewed_and_shown();
     an_old_reading_waits_for_the_lookup();
     a_switch_to_an_idle_account_renews_it();
@@ -938,6 +1065,7 @@ int main() {
     a_look_that_fails_draws_nothing();
     a_look_signs_nobody_out();
     a_switch_during_a_lookup_draws_no_old_reading();
+    a_switch_during_a_lookup_answered_by_the_second_account();
     a_look_never_holds_back_a_refusal();
     a_renewal_nobody_waits_for_is_not_tried_again();
     a_closed_tab_is_told_nothing();

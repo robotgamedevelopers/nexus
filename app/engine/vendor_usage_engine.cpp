@@ -26,7 +26,7 @@ void UnifiedServerEngine::begin_vendor_usage(const std::string& sid, std::uint64
     const std::string account = config.account;
     const auto over = [&](const std::string& why) {
         log_usage(account, "not run: " + why);
-        answer_usage(desk.asks.over(account, std::nullopt, session_account()));
+        usage_over(account, std::nullopt);
     };
     if (drivers_->account_signed_out(account)) return over("the account is signed out");
     // The home's login is the one that would be asked about, and nobody asked about another account's.
@@ -42,11 +42,6 @@ void UnifiedServerEngine::begin_vendor_usage(const std::string& sid, std::uint64
     lookup->look.home = config.account_home;
     lookup->look.cloud = desk.cloud;
     lookup->look.now_s = now_ms / 1000;
-    lookup->look.host = cfg_.driver_process_host_override;
-    if (lookup->look.host == nullptr) {
-        lookup->host = drivers::make_os_process_host();
-        lookup->look.host = lookup->host.get();
-    }
     lookup->look.clock_ms = [] {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                               std::chrono::steady_clock::now().time_since_epoch())
@@ -65,6 +60,13 @@ void UnifiedServerEngine::begin_vendor_usage(const std::string& sid, std::uint64
 }
 
 void UnifiedServerEngine::run_vendor_usage(const std::string& sid, std::shared_ptr<VendorLookup> lookup) {
+    if (lookup->look.launch) {      // only a program needs one
+        lookup->look.host = cfg_.driver_process_host_override;
+        if (lookup->look.host == nullptr) {
+            lookup->host = drivers::make_os_process_host();
+            lookup->look.host = lookup->host.get();
+        }
+    }
     AsyncJobSpec spec;
     spec.ai_name = "server";
     spec.conn = default_async_conn_;
@@ -74,7 +76,8 @@ void UnifiedServerEngine::run_vendor_usage(const std::string& sid, std::shared_p
         lookup->got = lookup->config.harness == drivers::Harness::Codex ? look_codex(lookup->look, cancel)
                                                                         : look_antigravity(lookup->look, cancel);
         lookup->look.launch.reset();
-        if (!lookup->got.renew) lookup->host.reset();   // its end may wait for a child: here, never on the loop
+        lookup->look.host = nullptr;
+        lookup->host.reset();   // its end may wait for a child: here, never on the loop
         return std::string("ok");
     };
     spec.on_reply = [this, sid, lookup](std::string) { vendor_usage_ended(sid, lookup); };
@@ -82,7 +85,7 @@ void UnifiedServerEngine::run_vendor_usage(const std::string& sid, std::shared_p
     const core::platform::Status st = jobs ? jobs->submit(std::move(spec)) : core::platform::Status{core::platform::Code::invalid, 0, "the server is closing"};
     if (st.ok()) return;
     log_usage(lookup->account, "not run: its job did not start: " + st.what);
-    answer_usage(claude_desk_->asks.over(lookup->account, std::nullopt, session_account()));
+    usage_over(lookup->account, std::nullopt);
 }
 
 void UnifiedServerEngine::vendor_usage_ended(const std::string& sid, const std::shared_ptr<VendorLookup>& lookup) {
@@ -109,7 +112,7 @@ void UnifiedServerEngine::vendor_usage_ended(const std::string& sid, const std::
                                                   bus_clock_ ? bus_clock_->now_ms() : 0ULL, got.beyond, got.models);
         if (!st.is_ok()) log_usage(account, "was not stored: " + st.message());
     }
-    answer_usage(claude_desk_->asks.over(account, kept ? std::make_optional(got.reset_s) : std::nullopt, session_account()));
+    usage_over(account, kept ? std::make_optional(got.reset_s) : std::nullopt);
 }
 
 // A program's own words and an endpoint's can be in it: never what looks like a credential.

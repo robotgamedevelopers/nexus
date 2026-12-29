@@ -30,23 +30,27 @@ int main(int argc, char** argv) {
     std::map<std::string, std::string> on{{"one", "a"}, {"two", "a"}};
     std::map<std::string, std::optional<std::uint64_t>> last;   // the last request, until five minutes have passed
     std::map<std::string, std::uint64_t> reset;                 // the reset time still ahead, 0 for none
-    int waited = 0, late = 0, more = 0, went_on = 0, dropped = 0;   // what the walk must reach
+    int waited = 0, late = 0, more = 0, went_on = 0, dropped = 0, second = 0;   // what the walk must reach
+    std::vector<std::string> answered;                          // by the step
     // --faulty-moved: the engine that answered a conversation whatever account it was on by then.
     const ClaudeUsageAsks::On where = [&](const std::string& c) { return on.at(c); };
     const auto emit = [&](const std::string& op) {
-        std::string at, waiting;
+        std::string at;
         for (const std::string& a : kAccounts) {
             at += (at.empty() ? "" : ", ") + a + " |-> \"" +
                   (asks.in_flight(a) ? "sent" : asks.waits_for_renewal(a) ? "renewing" : "rest") + "\"";
         }
+        const auto set = [](const std::vector<std::string>& names) {
+            std::string out = "{";
+            for (const std::string& name : names) out += (out.size() == 1 ? "\"" : ", \"") + name + "\"";
+            return out + "}";
+        };
+        std::vector<std::string> waits;
         for (const std::string& c : kConversations) {
-            std::string set;
-            for (const std::string& a : kAccounts) {
-                if (asks.waiting(a, c) != 0) set += (set.empty() ? "\"" : ", \"") + a + "\"";
-            }
-            waiting += (waiting.empty() ? "" : ", ") + c + " |-> {" + set + "}";
+            if (asks.waiting(c)) waits.push_back(c);
         }
-        records.push_back("[op |-> \"" + op + ", at |-> [" + at + "], waiting |-> [" + waiting + "]]");
+        records.push_back("[op |-> \"" + op + ", at |-> [" + at + "], waiting |-> " + set(waits) + ", answered |-> " + set(answered) + "]");
+        answered.clear();
     };
     // The engine's begin_claude_usage: at once, or after the account's renewal.
     const auto begin = [&](const std::string& a) {
@@ -84,7 +88,7 @@ int main(int argc, char** argv) {
                 if (asks.ask(account, now)) begin(account);
                 const bool waits = asks.on_its_way(account);
                 // --faulty-old-answer: the engine before 2026-12-28, which answered at once from an older reading.
-                if (waits && args.faulty != "old-answer") asks.waits(account, c, now);
+                if (waits && args.faulty != "old-answer") asks.waits(c, now);
                 emit((waits ? "usage\", c |-> \"" : "at-once\", c |-> \"") + c + "\"");
                 break;
             }
@@ -105,11 +109,16 @@ int main(int argc, char** argv) {
                 const unsigned r = asks.in_flight(a) ? random.below(3) : 0;
                 if (r == 1) reset[a] = 0;
                 if (r == 2) reset[a] = now + 60000 + 1000 * random.below(600);
+                std::vector<std::string> before;
                 for (const std::string& who : kConversations) {
-                    if (asks.waiting(a, who) != 0 && on[who] != a) ++(asks.on_its_way(on[who]) ? went_on : dropped);
+                    if (asks.waiting(who) && on[who] != a) before.push_back(who);
                 }
-                (void)asks.over(a, r == 0 ? std::nullopt : std::make_optional(reset[a] / 1000),
-                                args.faulty == "moved" ? ClaudeUsageAsks::On([&](const std::string&) { return a; }) : where);
+                answered = asks.over(a, r == 0 ? std::nullopt : std::make_optional(reset[a] / 1000), now,
+                                     args.faulty == "moved" ? ClaudeUsageAsks::On([&](const std::string&) { return a; }) : where);
+                for (const std::string& who : before) {
+                    const bool card = std::count(answered.begin(), answered.end(), who) != 0;
+                    ++(card ? second : asks.waiting(who) ? went_on : dropped);
+                }
                 emit("end\", a |-> \"" + a + "\", r |-> \"" + (r == 0 ? "keep" : r == 1 ? "none" : "ahead") + "\"");
                 break;
             }
@@ -117,13 +126,9 @@ int main(int argc, char** argv) {
                 pass(7000);
                 break;
             case 7: {
-                const auto still = [&] {
-                    std::size_t n = 0;
-                    for (const auto& who : kConversations) for (const auto& of : kAccounts) n += asks.waiting(of, who);
-                    return n;
-                };
-                const std::size_t before = still();
-                (void)asks.waited_out(now, where);
+                const auto still = [&] { return int(asks.waiting("one")) + int(asks.waiting("two")); };
+                const int before = still();
+                answered = asks.waited_out(now, where);
                 if (still() == before) break;
                 ++waited;
                 late += still() != 0;
@@ -143,10 +148,10 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (args.faulty.empty() && args.steps >= 600 && (waited == 0 || late == 0 || more == 0 || went_on == 0 || dropped == 0)) {
+    if (args.faulty.empty() && args.steps >= 600 && (waited == 0 || late == 0 || more == 0 || went_on == 0 || dropped == 0 || second == 0)) {
         std::fprintf(stderr, "usage_asks_walk: it reached too little: %d waited out, %d of them leaving others, %d after a "
-                             "reset, %d moved and waiting on, %d moved and waiting no more\n",
-                     waited, late, more, went_on, dropped);
+                             "reset, %d moved and waiting on, %d moved and sent away, %d answered on another account\n",
+                     waited, late, more, went_on, dropped, second);
         return 1;
     }
     return walk::write(args.out, "UsageAsksTraceData", records) ? 0 : 1;

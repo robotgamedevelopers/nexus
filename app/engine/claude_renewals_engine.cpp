@@ -287,7 +287,7 @@ bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_
     account_chosen(sid);
     const auto* snap = drivers_->session(sid);
     if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->config.account)) return false;
-    claude_desk_->asks.waits(snap->config.account, sid, now_ms);
+    claude_desk_->asks.waits(sid, now_ms);
     return true;
 }
 
@@ -316,7 +316,7 @@ void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::ui
     ClaudeRenewalDesk& desk = *claude_desk_;
     const auto over = [&](const std::string& why) {
         log(account, "usage lookup not run: " + why);
-        answer_usage(desk.asks.over(account, std::nullopt, session_account()));
+        usage_over(account, std::nullopt);
     };
     const ClaudeAccountRoster roster = claude_account_roster(account);
     if (drivers_->account_signed_out(account)) return over("the account is signed out");
@@ -370,8 +370,7 @@ void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::ui
                                                         bus_clock_ ? bus_clock_->now_ms() : 0ULL);
             if (!kept.is_ok()) log(account, "its usage was not stored: " + kept.message());
         }
-        answer_usage(claude_desk_->asks.over(account, reading ? std::make_optional(reading->reset_s) : std::nullopt,
-                                             session_account()));
+        usage_over(account, reading ? std::make_optional(reading->reset_s) : std::nullopt);
     };
     desk.asks.sent(account, now_ms);
     if (const core::platform::Status st = jobs->submit(std::move(spec)); !st.ok()) over("its job did not start: " + st.what);
@@ -383,10 +382,14 @@ void UnifiedServerEngine::usage_after_renewal(const std::string& account) {
     const auto stored = verified_start(*vault_, account, claude_account_roster(account), static_cast<double>(now_ms));
     if (stored.is == VerifiedStart::Is::renewing) {  // the renewal did not come through: not tried again for a look
         log(account, "usage lookup not run: its login could not be renewed just now");
-        answer_usage(claude_desk_->asks.over(account, std::nullopt, session_account()));
+        usage_over(account, std::nullopt);
         return;
     }
     begin_claude_usage(account, now_ms);
+}
+
+void UnifiedServerEngine::usage_over(const std::string& account, std::optional<std::uint64_t> reset_s) {
+    answer_usage(claude_desk_->asks.over(account, reset_s, bus_clock_ ? bus_clock_->now_ms() : 0ULL, session_account()));
 }
 
 // The usage card, or nothing at all (AGENTS.md "The usage card").

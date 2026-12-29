@@ -1752,6 +1752,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NeverEarly NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_moved UsageAsks witnesses/WUsageAsksMoved.cfg
                        invariant PROPERTY NeverEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_loses UsageAsks witnesses/WUsageAsksLoses.cfg
+                       invariant PROPERTY NobodyLost NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_forgets UsageAsks witnesses/WUsageAsksForgets.cfg
                        invariant PROPERTY NobodyForgotten NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_often UsageAsks witnesses/WUsageAsksOften.cfg

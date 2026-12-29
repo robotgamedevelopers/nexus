@@ -374,8 +374,8 @@ jobs:
           # runs every one).
           accounts='^app_engine_tlc_(usage_asks|claude_|sign_in_run)'
           n=$(ctest --test-dir "$NEXUS_BUILD" -N -R "$accounts" -E '^app_engine_tlc_claude_renewal$' | sed -n 's/^Total Tests: //p')
-          if [ "$n" != 55 ]; then
-            echo "::error::expected 55 usage, renewal and sign-in TLC checks, ctest lists ${n:-none}"
+          if [ "$n" != 56 ]; then
+            echo "::error::expected 56 usage, renewal and sign-in TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -R "$accounts" -E '^app_engine_tlc_claude_renewal$' -j 4 --output-on-failure
