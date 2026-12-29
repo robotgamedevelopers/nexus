@@ -3150,6 +3150,19 @@ if(NEXUS_UNIFIED_ENGINE)
                 cut_mail_tlc(app_engine_tlc_cut_mail_trace_faulty_${fault} ${cut_mail_walk} -DSEED=${seed} -DFAULTY=${fault}
                              -DEXPECT=invariant -DPROPERTY=TraceMatches -DNODEADLOCK=ON)
             endforeach()
+            set(cut_mail_mixed_walk -DMODULE=AppCutMailMixedTrace -DCFG=AppCutMailMixedTrace.cfg
+                -DWALK=$<TARGET_FILE:app_engine_cut_mail_walk> -DDATA=AppCutMailMixedData -DSTEPS=1)
+            foreach(seed RANGE 8101 8107)
+                cut_mail_tlc(app_engine_tlc_cut_mail_mixed_trace_${seed} ${cut_mail_mixed_walk} -DSEED=${seed} -DEXPECT=pass)
+            endforeach()
+            foreach(pair mixedorder:8101 mixedsize:8103 mixedretry:8105 mixedowner:8102
+                         mixedwire:8104 mixedturn:8104 mixedactive:8107 mixedinput:8101)
+                string(REPLACE ":" ";" parts "${pair}")
+                list(GET parts 0 fault)
+                list(GET parts 1 seed)
+                cut_mail_tlc(app_engine_tlc_cut_mail_mixed_trace_faulty_${fault} ${cut_mail_mixed_walk}
+                             -DSEED=${seed} -DFAULTY=${fault} -DEXPECT=invariant -DPROPERTY=MixedMatches -DNODEADLOCK=ON)
+            endforeach()
         endif()
 
         add_executable(app_engine_restart_stop_test tests/engine_restart_stop_test.cpp)

@@ -135,6 +135,7 @@ struct Tool {
     std::uint64_t turn = 0;
     std::string name;
     std::string summary;
+    bool delivery_evidence_only = false;  // adapter-only, never read from the wire
 };
 
 struct Usage {
@@ -160,6 +161,8 @@ struct ChildAgents {
     bool wake_required = false;
     std::vector<std::string> models;
     std::vector<std::string> efforts;
+    // Local adapter evidence only. Every previous task ID left in one roster update.
+    bool replaced_group = false;
 };
 
 enum class Outcome { Ok, Stopped, Error };
@@ -230,6 +233,8 @@ struct BusQuery {
 
 struct Wake {
     std::string prompt;
+    // Local adapter evidence only. A driver cannot set this on the wire.
+    bool stopped_child = false;
 };
 
 struct Busy {

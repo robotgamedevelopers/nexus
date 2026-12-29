@@ -260,6 +260,7 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     next.child_labels.clear();
     next.child_models.clear();
     next.child_efforts.clear();
+    next.stopped_children = false;
     next.driver_alive = false;
     // As clear_session_context: what is owed of ended work goes with it, and so does the mark of the driver about to end.
     if (next.ended.turn != 0) next.ended.resend(2);
@@ -353,8 +354,8 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         mail.replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
         leave(std::move(mail));
     }
-    if (auto person = std::exchange(rt.deferred_person_prompt, std::nullopt)) leave(std::move(*person));
-    if (auto timer = std::exchange(rt.deferred_timer_prompt, std::nullopt)) leave(std::move(*timer));
+    if (auto person = std::exchange(snap.deferred_person_prompt, std::nullopt)) leave(std::move(*person));
+    if (auto bus = std::exchange(snap.deferred_bus_prompt, std::nullopt)) leave(std::move(*bus));
     for (auto& steer : snap.pending_steers) {
         SessionSnapshot::QueuedPrompt left{std::move(steer.text), !steer.person, false, false, std::move(steer.bus_shown)};
         left.give = steer.give;

@@ -113,6 +113,29 @@ void one_that_begins_before_the_answer_is_the_next_turn() {
     std::printf("  PASS one_that_begins_before_the_answer_is_the_next_turn\n");
 }
 
+// Grok has begun the handoff, but the parent prompt still owns the open turn.
+void a_stop_cancels_the_buffered_handoff() {
+    Rig r;
+    CHECK(r.ok && r.submit("work"));
+    const auto turn = r.snap().open_turn;
+    CHECK(r.say(spawned("c")) && r.say(finished("c", "all well")));
+    CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "CANCELLED.")));
+    CHECK(turn != 0 && r.snap().open_turn == turn && r.snap().child_count == 0);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    CHECK(!r.snap().stopped_by_person && r.prompts.size() == 1);
+    CHECK(r.answer(R"({"stopReason":"cancelled"})"));
+    CHECK(r.snap().open_turn == 0 && r.snap().next_turn == turn + 1 && !r.snap().wake_pending);
+    CHECK(r.say(turn_completed("subagent-completed-c", "cancelled")));
+    CHECK(r.ai_text().find("CANCELLED.") == std::string::npos);
+    CHECK(r.submit("fresh work") && r.prompts.size() == 1);
+    CHECK(r.say(spawned("d")) && r.answer(kEnd) && r.say(finished("d", "fresh")));
+    CHECK(r.say(runs("subagent-completed-d")) && r.snap().open_turn_is_wake);
+    CHECK(r.say(text(kSid, "FRESH.")) && r.say(turn_completed("subagent-completed-d")));
+    CHECK(r.snap().open_turn == 0 && r.ai_text().find("FRESH.") != std::string::npos);
+    std::printf("  PASS a_stop_cancels_the_buffered_handoff\n");
+}
+
 // _acp_prompt 2647-2662: nexus's prompt goes to Grok only when its own turn has ended.
 void a_queued_prompt_waits_for_it() {
     Rig r;
@@ -129,11 +152,65 @@ void a_queued_prompt_waits_for_it() {
     std::printf("  PASS a_queued_prompt_waits_for_it\n");
 }
 
+// A queued prompt may cross the result before the manager can process a wake.
+void cancelled_results_do_not_cross_a_queued_prompt(bool mixed) {
+    Rig r;
+    CHECK(r.ok && r.submit("old") && r.say(spawned("a")) && r.answer(kEnd));
+    CHECK(r.say(finished("a", "old result")) && r.mgr->blank_slate("s").is_ok());
+    CHECK(r.submit("new") && r.submit("queued"));
+    CHECK(r.say(runs("subagent-completed-a")) && r.say(text(kSid, "CANCELLED.")));
+    if (mixed) {
+        CHECK(r.say(turn_completed("subagent-completed-a")));
+        CHECK(r.say(spawned("b")) && r.say(finished("b", "new result")));
+        CHECK(r.say(runs("subagent-completed-b")) && r.say(text(kSid, "FRESH.")));
+    }
+    CHECK(r.answer(kEnd));
+    CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake && r.prompts.empty());
+    CHECK(r.ai_text().find("CANCELLED.") == std::string::npos);
+    CHECK((r.ai_text().find("FRESH.") != std::string::npos) == mixed);
+    CHECK(r.say(turn_completed(mixed ? "subagent-completed-b" : "subagent-completed-a")));
+    CHECK(r.poll() && r.prompts.size() == 1 && r.answer(kEnd));
+    CHECK(r.snap().open_turn == 0);
+}
+
+// Result prompts can run out of completion order. The queued prompt takes the
+// finished fresh words, but its write must wait for the cancelled turn to end.
+void a_fresh_result_precedes_a_cancelled_one() {
+    Rig r;
+    CHECK(r.ok && r.submit("old") && r.say(spawned("a")) && r.answer(kEnd));
+    CHECK(r.say(finished("a", "old result")) && r.mgr->blank_slate("s").is_ok());
+    CHECK(r.submit("new") && r.submit("queued"));
+    CHECK(r.say(spawned("b")) && r.say(finished("b", "new result")));
+    CHECK(r.say(runs("subagent-completed-b")) && r.say(text(kSid, "FRESH.")));
+    CHECK(r.say(turn_completed("subagent-completed-b")));
+    CHECK(r.say(runs("subagent-completed-a")) && r.say(text(kSid, "CANCELLED.")));
+    CHECK(r.answer(kEnd));
+    CHECK(r.ai_text().find("FRESH.") != std::string::npos);
+    CHECK(r.ai_text().find("CANCELLED.") == std::string::npos);
+    CHECK(r.poll() && r.prompts.empty());
+    CHECK(r.say(turn_completed("subagent-completed-a")) && r.poll());
+    CHECK(r.prompts.size() == 1 && r.answer(kEnd) && r.snap().open_turn == 0);
+}
+
+// One summary can cover two children while their turns still start separately.
+void a_stop_still_cancels_the_second_result() {
+    Rig r;
+    CHECK(r.ok && r.submit("old") && r.say(spawned("a")) && r.say(spawned("b")) && r.answer(kEnd));
+    CHECK(r.say(finished("a", "first")) && r.say(finished("b", "second")));
+    CHECK(r.say(runs("subagent-completed-a")) && r.snap().open_turn_is_wake);
+    CHECK(r.say(turn_completed("subagent-completed-a")));
+    CHECK(r.mgr->blank_slate("s").is_ok() && r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    CHECK(r.say(runs("subagent-completed-b")) && r.say(text(kSid, "CANCELLED.")));
+    CHECK(r.snap().open_turn == 0 && r.ai_text().find("CANCELLED.") == std::string::npos);
+    CHECK(r.say(turn_completed("subagent-completed-b", "cancelled")));
+}
+
 // The person has the AI stopped: it is told to stop, and none of it is shown.
-void a_stopped_ai_runs_none() {
+void a_stopped_ai_runs_none(bool lifted) {
     Rig r;
     CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.answer(kEnd));
     CHECK(r.mgr->blank_slate("s").is_ok());
+    if (lifted) CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
     CHECK(r.say(finished("c", "all well")));
     const std::size_t before = r.written.size();
     CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "OWN.")));
@@ -174,8 +251,14 @@ int main() {
     the_recorded_answer_after_a_sub_agent_is_shown();
     a_late_interjection_is_answered();
     one_that_begins_before_the_answer_is_the_next_turn();
+    a_stop_cancels_the_buffered_handoff();
     a_queued_prompt_waits_for_it();
-    a_stopped_ai_runs_none();
+    cancelled_results_do_not_cross_a_queued_prompt(false);
+    cancelled_results_do_not_cross_a_queued_prompt(true);
+    a_fresh_result_precedes_a_cancelled_one();
+    a_stop_still_cancels_the_second_result();
+    a_stopped_ai_runs_none(false);
+    a_stopped_ai_runs_none(true);
     std::printf("grok own turn: all passed\n");
     return 0;
 }

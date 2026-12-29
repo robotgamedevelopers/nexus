@@ -10,7 +10,7 @@
 EXTENDS Naturals, Sequences, TLC, HarnessOwnTurnTraceData
 
 VARIABLES run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped, agents,
-          ended, results, gave, prompts, i
+          ended, results, gave, prompts, cancelled, interrupted, i
 
 M == INSTANCE HarnessOwnTurn WITH Harness <- TraceHarness, MaxOwn <- TraceMaxOwn, MaxPrompts <- TraceMaxPrompts,
                                   MaxAgents <- TraceMaxAgents, Fault <- "none"
@@ -32,21 +32,25 @@ Step(r) ==
 
 \* The code's state after record i - 1. ownRuns is HarnessAdapter::own_turn_running: held or dropped and not ended, or
 \* ahead of a prompt that waits for it. gave is what reached the harness in a prompt.
+\* Codex marks stopped agent threads, including old ones. The walk excludes
+\* results already seen in written prompts from those cancellation marks.
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ open = r.open /\ unsent = r.unsent /\ endWaits = r.endWaits /\ queued = r.queued
              /\ stopped = r.stopped /\ hold = r.hold /\ mineIn = r.mineIn /\ agents = r.agents
              /\ held = r.held /\ shown = r.shown /\ gave = r.gave
+             /\ (TraceHarness = "codex" => cancelled = r.cancelled)
              /\ (quelled \/ heldRuns \/ unsent) = r.ownRuns
 
 traceVars == <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped,
-               agents, ended, results, gave, prompts, i>>
+               agents, ended, results, gave, prompts, cancelled, interrupted, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
 Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
 TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
+StoppedResult == M!StoppedResult
 NothingLost == M!NothingLost
 ShownOnce == M!ShownOnce
 ResultsKept == M!ResultsKept

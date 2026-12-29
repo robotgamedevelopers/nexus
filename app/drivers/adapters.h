@@ -181,7 +181,7 @@ public:
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
-                            std::uint64_t now_ms = 0);
+                            std::uint64_t now_ms = 0, bool predates_prompt = false, bool stopped_children = false);
     // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
     // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
     VendorLineFault last_line_fault() const { return last_line_fault_; }
@@ -269,6 +269,8 @@ public:
     }
     std::vector<std::string> take_own_turn_lines();
     const std::vector<std::string>& held_own_turn_lines() const { return claude_own_turn_lines_; }
+    const std::set<std::string>& stopped_result_ids() const { return stopped_result_ids_; }
+    void stop_child_results(std::uint64_t open_turn);
     void quell_own_turn();
     // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
     void drop_taken_own_turn(bool running);
@@ -305,7 +307,7 @@ public:
     }
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
-    bool can_dispatch_queued_steer(std::uint64_t now_ms);
+    bool can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64_t open_turn);
     void note_mcp_preempted();
     void on_steer_dispatched(std::uint64_t steer_id, bool person);
     // A steer encode_steer recorded but whose line never reached the driver (refused or failed write):
@@ -373,6 +375,7 @@ private:
                             std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     bool take_codex_agent_line(std::string_view method, const JsonValue& params, std::uint64_t active_turn,
                                std::vector<proto::DriverMessage>& events_out);
+    const std::string& muse_interrupt_turn_id() const;
     void note_muse_result(std::uint64_t active_turn, const JsonValue& item);
     void close_harness_turn(const std::string& id);
     std::size_t steers_unanswered() const { return steer_texts_.size() + (codex_joining_ ? 1u : 0u); }
@@ -383,7 +386,8 @@ private:
 
     VendorLineFault last_line_fault_ = VendorLineFault::None;
     Status read_vendor_line(std::string_view line, std::uint64_t active_turn,
-                            std::vector<proto::DriverMessage>& events_out, std::uint64_t now_ms);
+                            std::vector<proto::DriverMessage>& events_out, std::uint64_t now_ms,
+                            bool predates_prompt, bool stopped_children);
     // grok_own_turn.cpp. True: the line is the own turn's (or the queue's news) and nothing else reads it.
     bool grok_own_line(std::string_view line, std::string_view method, const JsonValue& params,
                        std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
@@ -391,7 +395,7 @@ private:
                            std::vector<proto::DriverMessage>& events_out);
     void grok_wake_after_turn(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
-    std::string take_grok_wake();
+    proto::Wake take_grok_wake();
     // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
     static bool acp_prompt_usage(const JsonValue& usage, proto::Usage& out);
     struct AgyManageOp {
@@ -470,6 +474,9 @@ private:
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
     std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
+    std::set<std::string> stopped_result_ids_; // Muse item ids or Grok child ids from a committed stop
+    std::set<std::string> stopped_muse_parent_ids_;
+    std::set<std::string> grok_pending_results_; // completed children whose own prompts have not begun
     std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
     std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
     std::size_t grok_wake_count_ = 0;                        // and how many there were
@@ -480,6 +487,7 @@ private:
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
     std::vector<std::string> claude_finished_;               // "<label>: <summary>" of each finished background task
+    bool claude_finished_stopped_ = false; // only cancelled children contributed to the pending handoff
     std::uint32_t claude_finished_commands_ = 0;             // how many of those are shells or Monitors
     std::vector<std::string> claude_own_turn_lines_;         // Claude's own turn, held until the manager adopts it
     bool claude_had_turn_ = false;                           // nexus has opened a turn on this Claude
@@ -532,6 +540,7 @@ private:
     std::string claude_message_id_;
     std::set<std::string> claude_reported_messages_;
     std::string codex_turn_id_;
+    std::string codex_reply_turn_id_;
     std::string codex_last_closed_id_;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;
@@ -565,6 +574,7 @@ private:
 
     // R249 / R250 Antigravity turn & steer FIFO state:
     std::uint64_t p0_req_id_ = 0;
+    std::uint64_t agy_last_prompt_end_ = 0;
     // Row 2.10: the ids of steer calls written and not yet answered (numeric JSON-RPC ids). An answer to one is that
     // steer's, not the turn's; an answer whose id is neither one of these nor the turn's own prompt is a stray (v1
     // drivers/rpc/nexus_rpc/driver.py:472-503 and :539-540).
@@ -587,8 +597,10 @@ private:
     // Codex: the prompt was written while a turn of Codex's own ran; its answer names the turn that took it.
     bool codex_joining_ = false;
     CodexAgents codex_agents_;
+    std::uint64_t codex_stopped_turn_ = 0;
     // Muse: the results of sub-agents that ended with no turn open, by item, for the wake's words.
     std::vector<std::pair<std::string, std::string>> muse_results_;
+    std::set<std::string> muse_seen_result_ids_;
     void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
@@ -660,6 +672,7 @@ struct HarnessAdapter::TurnContextSnapshot {
     bool concurrent_steer_sent = false;
     std::vector<std::string> claude_own_turn_lines;
     std::vector<std::string> claude_finished;
+    bool claude_finished_stopped = false;
     std::uint32_t claude_finished_commands = 0;
     bool claude_own_turn_quelled = false;
     bool claude_quelled_ends_turn = false;
