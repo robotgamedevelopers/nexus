@@ -160,7 +160,19 @@ if(NOT IOS)
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         nexus_core_sign_program(core_test_stub_b_module)
     endif()
+    foreach(version day_a day_b)
+        add_library(core_test_${version} SHARED update_day_module.cpp)
+        target_compile_definitions(core_test_${version} PRIVATE NEXUS_STUB_VARIANT="${version}")
+        target_link_libraries(core_test_${version} PRIVATE nexus_core_interface)
+        target_compile_options(core_test_${version} PRIVATE ${core_warnings})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            nexus_core_sign_program(core_test_${version})
+        endif()
+    endforeach()
     add_executable(core_daemon_functional_test daemon_functional_test.cpp)
+    add_dependencies(core_daemon_functional_test core_test_day_a core_test_day_b)
+    target_compile_definitions(core_daemon_functional_test PRIVATE
+        DAY_A="$<TARGET_FILE:core_test_day_a>" DAY_B="$<TARGET_FILE:core_test_day_b>")
     target_compile_definitions(core_daemon_functional_test PRIVATE ${test_definitions}
         NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>"
         NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
@@ -172,7 +184,7 @@ if(NOT IOS)
     target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
     add_dependencies(core_daemon_functional_test nexus_core nexus_application_module core_test_hang_module
                      core_test_stub_b_module core_test_slow_end_module)
-    foreach(case broken healthy hung ordered_stop opening shell swap reset lifeline held_swap)
+    foreach(case broken healthy hung ordered_stop opening shell swap reset lifeline held_swap normal nohello dies slow)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
         add_test(NAME core_daemon_functional_${case} COMMAND core_daemon_functional_test ${case}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
