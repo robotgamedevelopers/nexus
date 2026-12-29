@@ -503,7 +503,10 @@ void hold(Rig& r) {
     r.ends("t1");
     r.person("more");
     r.takes("t2");
-    r.refuse("turn/start", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    // As each says it (provider_refusal.h): words alone are no limit.
+    r.refuse("turn/start", r.h == Harness::Codex
+                               ? R"({"message":"slow down","data":{"codexErrorInfo":"rateLimitExceeded","resetsAt":9000}})"
+                               : R"({"message":"out","data":{"quota":{"limitKind":"tierLimit","resetsAtMs":9000000}}})");
     CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now));
     if (r.h == Harness::Codex) r.ends("t2", "failed");
 }
@@ -631,7 +634,7 @@ void groks_own_turn_is_kept_while_mail_waits() {
     r.ends("t1");
     r.person("more");
     CHECK(r.mgr->submit_prompt("s", "MAIL-FROM-BO", nullptr, true, ++r.now).is_ok());
-    r.refuse("session/prompt", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    r.refuse("session/prompt", R"({"message":"slow down","data":{"kind":"rate_limited","resetsAt":9000}})");
     CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now) && r.snap().queue.size() == 1);
     r.out(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"root"}})");
     r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"content":{"text":"OWN","type":"text"},"sessionUpdate":"agent_message_chunk"}}})");
