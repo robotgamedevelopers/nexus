@@ -4,7 +4,9 @@
 #include "desktop_test_harness.h"
 #include "app/sync/attention_record.h"
 
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -22,6 +24,7 @@ using nexus::app::test::require;
 using nexus::app::test::write_fixture;
 using nexus::app::test::write_roster_fixtures;
 
+constexpr char kNotices[] = "scripts/views/window_notices.star";
 constexpr char kProbe[] = "scripts/views/attention_probe.star";
 constexpr char kPrompt[] = "Look at the two fixes.";
 constexpr char kBreak[] = "Now break.";
@@ -47,6 +50,14 @@ void test_attention(const char* repo_root) {
                   "    return [r[\"facts\"][\"session_id\"] for r in sync_facts(\"window_view\")]\n"
                   "def runs():\n"
                   "    return [r[\"facts\"][\"run\"] > 0 for r in sync_facts(\"server_run\")]\n");
+    // The settings of the notifications cannot be read at first.
+    std::ifstream shipped(game / kNotices);
+    const std::string notices{std::istreambuf_iterator<char>(shipped), {}};
+    const std::string head = "def settings(layer = {}):\n";
+    require(notices.find(head) != std::string::npos, "the notifications' settings are where this test breaks them");
+    std::string broken = notices;
+    broken.insert(broken.find(head) + head.size(), "    return {}\n");
+    write_fixture(game / kNotices, broken);
     PerSessionMockHost host([](const std::string&, std::string_view line) -> std::vector<std::string> {
         if (line.find(kBreak) != std::string_view::npos) {
             return {
@@ -92,13 +103,7 @@ void test_attention(const char* repo_root) {
                     return tx.put(sync::kKindAttention, "999", sync::encode_attention_record(
                         {999, {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Failed, 1, "gone"}, {}}));
                 }).is_ok(), "a mark that was left behind");
-        desktop.type_and_submit(alpha, kPrompt);
-        require(desktop.pump_until([&] {
-                    return call(desktop, "marks").find(std::string("\"question/") + kQuestion + "\"") != std::string::npos;
-                }),
-                "the question marks the session, with its text");
-
-        // Nobody looks: one notification, in v1's words.
+        const auto asks = [&] { return call(desktop, "marks").find(std::string("\"question/") + kQuestion + "\"") != std::string::npos; };
         namespace nc = engine::notice_channel;
         std::vector<nc::Notice> said;
         const auto heard = [&](std::size_t many) {
@@ -109,6 +114,32 @@ void test_attention(const char* repo_root) {
             }
             return said.size() == many;
         };
+
+        // With settings that cannot be read, and none read before, nothing is posted: the person may have turned them off.
+        desktop.type_and_submit(desktop.tab("beta"), kPrompt);
+        require(desktop.pump_until(asks), "a question marks its session");
+        desktop.pump(16);
+        require(heard(0), "and is not posted");
+        write_fixture(game / kNotices, notices);
+        bool changed = false;
+        require(desktop.window().reload_starlark_if_changed(&changed).ok && changed, "the settings can be read again");
+
+        // A session that is closed with its mark takes the mark with it, and the notification.
+        const auto close = [&] {
+            require(desktop.window().send_session_action(sync::kCmdSessionClose, desktop.tab("beta").session_id).is_ok(), "close it");
+            return desktop.pump_until([&] { return !asks(); });
+        };
+        require(close(), "a closed session wants nobody");
+        desktop.type_and_submit(desktop.tab("beta"), kPrompt);
+        require(desktop.pump_until([&] { return heard(1); }) && said[0].title == "Beta has a question", "its AI's next session is told of");
+        const auto closed = said[0].session;
+        require(close() && desktop.pump_until([&] { return heard(2); }) && said[1].withdraw && said[1].session == closed,
+                "and closed, its notification is taken away");
+        said.clear();
+
+        // Nobody looks: one notification, in v1's words.
+        desktop.type_and_submit(alpha, kPrompt);
+        require(desktop.pump_until(asks), "the question marks the session, with its text");
         require(desktop.pump_until([&] { return heard(1); }), "a notification is asked for");
         std::cout << said[0].title << ": " << said[0].body << '\n';
         require(said[0].session == id && !said[0].withdraw && said[0].title == "Alpha has a question" && said[0].body == kQuestion &&
@@ -157,6 +188,15 @@ void test_attention(const char* repo_root) {
                 "a click on the notification shows its session");
         keyboard(true);
         require(desktop.pump_until([&] { return server.attention().desk().viewers() == 1; }), "the window views it again");
+
+        // Its commands go under another name (its file could not be written): what it said under the first is gone with that.
+        const auto named = desktop.window_sync()->client_epoch();
+        require(desktop.pump_until([&] { return desktop.window_sync()->leave_checkpoint(); }) &&
+                    desktop.window_sync()->client_epoch() != named, "the window has another name");
+        keyboard(false);
+        require(desktop.pump_until([&] { return server.attention().desk().viewers() == 0; }), "and looks away under it");
+        keyboard(true);
+        require(desktop.pump_until([&] { return server.attention().desk().viewers() == 1; }), "and looks again");
     }
     server.stop_sync_channel();
     require(server.attention().desk().viewers() == 0, "a window whose link ended views nothing");

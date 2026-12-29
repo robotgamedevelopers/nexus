@@ -257,7 +257,18 @@ constexpr std::uint32_t kEnter = 13, kBackspace = 8;
 // A window may lose itself and nothing else (Glenn, 2026-12-24: "a client may only lose its own connection").
 void hurt(const std::string& self, const std::string& root) {
     Program nexus(self, root);
+    // The native window has the keyboard from the start, and says so only as that changes. Each window that comes is told, and
+    // so looks at the AI's conversation: it takes away what may stand of it.
+    std::vector<std::uint64_t> looked_at;
+    nexus.pair().notice = [&](const ae::notice_channel::Notice& n) { if (n.withdraw) looked_at.push_back(n.session); };
     nexus.settled("the two come up");
+    nexus.until([&] { return !looked_at.empty(); }, "the window knows that it has the keyboard");
+    looked_at.clear();
+    const auto first = nexus.pid(Child::window);
+    nexus.pair().restart_window();
+    nexus.until([&] { return nexus.pid(Child::window) != first; }, "another window");
+    nexus.settled("it shows");
+    nexus.until([&] { return !looked_at.empty(); }, "and knows it too");
     {
         // A notification goes to the program that posts it, which here is a stand-in: nothing is posted anywhere.
         namespace nc = ae::notice_channel;
