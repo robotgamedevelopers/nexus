@@ -256,8 +256,9 @@ Drain(C, t) ==
     LET x == C.s[t] IN
     IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.sh \/ x.stopped THEN [c |-> C, ok |-> TRUE]
     ELSE IF x.awaitP /\ Head(x.q) # {} THEN [c |-> C, ok |-> TRUE]
-    ELSE LET C1 == IF Pre(t) /\ (x.proc # "live" \/ x.boot # "ready")
-                   THEN [Start(C, t) EXCEPT !.s[t].refused = FALSE] ELSE C IN
+    ELSE LET C1 == IF Pre(t) /\ x.proc # "live" THEN [Start(C, t) EXCEPT !.s[t].refused = FALSE]
+                   ELSE IF Codex(t) /\ x.boot # "ready" THEN [C EXCEPT !.s[t].refused = FALSE]
+                   ELSE C IN
          IF C1.s[t].boot # "ready" \/ C1.s[t].need # "none" THEN [c |-> C1, ok |-> TRUE]
          ELSE LET S == Head(x.q)
                   R == OpenTurn([C1 EXCEPT !.s[t].q = Tail(@)], t, S)
