@@ -73,9 +73,9 @@ void test_codex_lines() {
     HarnessAdapter adapter(Harness::Codex);
     adapter.bind_codex_thread("thr-1");
     std::vector<proto::DriverMessage> events;
-    std::string started = R"({"id":1,"result":{"thread":{"id":"thr-1","name":"  Ship)";
-    started += tab_gap();
-    started += R"(the build  "}}})";
+    // A JSON string holds the two characters backslash and t. A raw tab is not JSON.
+    const char* started =
+        R"({"id":1,"result":{"thread":{"id":"thr-1","name":"  Ship\tthe build  "}}})";
     CHECK(adapter.feed_vendor_line(started, 0, events).is_ok());
     CHECK(names_of(events) == std::vector<std::string>({"Ship the build"}));
     CHECK(adapter.feed_vendor_line(
