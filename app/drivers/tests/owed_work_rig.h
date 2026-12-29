@@ -34,7 +34,13 @@ private:
 };
 
 struct ServerRig {
-    store::MemFs mem;
+    struct FixtureFs : store::MemFs {
+        bool refuse_next_commit = false;
+        store::Status ready_to_commit() override {
+            if (std::exchange(refuse_next_commit, false)) return store::Status::refused("no spare descriptors");
+            return store::Status::ok();
+        }
+    } mem;
     std::unique_ptr<store::Store> store;
     std::vector<std::string> written;
     MockProcessHost host;

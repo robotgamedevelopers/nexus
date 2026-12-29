@@ -75,6 +75,37 @@ struct Bench {
     }
 };
 
+void test_deferred_command_survives_recovery_and_a_second_open() {
+    Bench b;
+    SessionSnapshot s;
+    s.config.session_id = "7";
+    s.config.ai_name = "emma";
+    s.config.harness = Harness::Mock;
+    s.config.binary = "/bin/fixture";
+    s.open_turn = 1;
+    s.next_turn = 2;
+    s.durable_live = true;
+    const std::string text = "/goal finish the report";
+    s.transcript.push_back({Item::Kind::UserPrompt, 1, text, false});
+    auto& held = s.deferred_person_prompt.emplace();
+    held.text = text;
+    held.shown = true;
+    held.command = true;
+    // Identical words typed as ordinary text must not become a command.
+    s.queue.emplace_back().text = text;
+    CHECK(SessionRecords(*b.store).commit(s).is_ok());
+    for (int pass = 0; pass < 2; ++pass) {
+        b.reopen_store();
+        b.manage();
+        const auto* restored = b.mgr->session("7");
+        CHECK(restored && !restored->deferred_person_prompt && restored->queue.size() == 2);
+        const auto& first = restored->queue.front();
+        CHECK(first.command && first.shown && first.text == text && first.give == 0);
+        CHECK(!restored->queue.back().command && restored->queue.back().text == text);
+        CHECK(b.items().size() == 1 && !b.items()[0].peer && b.items()[0].text == text);
+    }
+}
+
 void test_a_change_writes_what_changed() {
     Bench b;
     std::vector<Item> many;
@@ -122,6 +153,66 @@ void test_an_old_store_opens_and_is_moved_over() {
     const auto seq = b.store->seq();
     b.manage();
     CHECK(b.store->seq() == seq && same());    // moved over once
+}
+
+void test_recovering_legacy_open_turns_without_write_markers() {
+    for (const bool split_record : {false, true}) {
+        Bench b;
+        const std::string head_kind(DriverSessionManager::kSessionKind);
+        const std::string prefix =
+            R"({"session_id":"7","global_id":"guid.7","ai_name":"emma","harness":"mock","binary":"/bin/fixture",)"
+            R"("open_turn":1,"next_turn":2,"durable_live":true,"queue":[{"text":"later person","is_peer":false}])";
+        // Write prior head bytes directly, without a marker supplied by the current encoder.
+        const std::string old_head = prefix + (split_record
+            ? R"(,"open_turn_is_peer":true,"turn_gives":[42],"unwritten_turn_gives":[43]})"
+            : R"(,"transcript":[{"kind":"user","turn":1,"text":"old opener"}]})");
+        if (split_record) {
+            // The split transcript layout is the same as in the old writer.
+            SessionSnapshot saved;
+            saved.config.session_id = "7";
+            saved.config.ai_name = "emma";
+            saved.config.harness = Harness::Mock;
+            saved.transcript.push_back({Item::Kind::Bus, 1, "old opener", true});
+            CHECK(SessionRecords(*b.store).commit(saved).is_ok());
+        }
+        const auto schema = split_record ? st::SchemaVersion{1, 2, 1} : st::SchemaVersion{1, 1, 1};
+        CHECK(b.store->transact([&](st::Transaction& tx) {
+            return tx.put(head_kind, "7", st::Bytes(old_head.begin(), old_head.end()), schema);
+        }).is_ok());
+
+        b.reopen_store();
+        if (split_record) {
+            const auto prior = b.store->get(head_kind, "7");
+            const auto prior_log = b.store->get(kTranscriptLogKind, "7");
+            CHECK(prior && prior_log);
+            b.mem.fail_next_write();
+            CHECK(!DriverSessionManager::open(*b.store, b.host, "guid", "/srv", b.mgr).is_ok());
+            CHECK(!b.mgr && b.host.spawned_specs().empty());
+            b.mem.clear_faults();
+            b.reopen_store();
+            const auto after = b.store->get(head_kind, "7");
+            const auto after_log = b.store->get(kTranscriptLogKind, "7");
+            CHECK(after && after->value == prior->value && after->version == prior->version);
+            CHECK(after_log && after_log->value == prior_log->value && after_log->version == prior_log->version);
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+            b.manage();
+            const auto* restored = b.mgr->session("7");
+            CHECK(restored && restored->open_turn == 0 && !restored->durable_live && restored->return_owed == 1);
+            CHECK(restored->queue.size() == 2);
+            CHECK(restored->queue.front().is_wake &&
+                  restored->queue.front().text == "The session was interrupted. Please continue");
+            CHECK(restored->queue.back().text == "later person" && !restored->queue.back().is_peer);
+            CHECK(b.items().size() == 1 && b.items()[0].text == "old opener");
+            CHECK(b.items()[0].kind == (split_record ? Item::Kind::Bus : Item::Kind::UserPrompt));
+            CHECK(b.host.spawned_specs().empty());
+            if (split_record) {
+                CHECK(b.mgr->cut_gives("7") == std::vector<std::uint64_t>{42});
+                CHECK(b.mgr->unwritten_cut_gives("7") == std::vector<std::uint64_t>{43});
+            }
+            b.reopen_store();
+        }
+    }
 }
 
 // A rollback: an older build reads the session with no transcript, adds its own, and this one joins the two.
@@ -387,9 +478,11 @@ void test_the_list() {
 }  // namespace
 
 int main() {
+    test_deferred_command_survives_recovery_and_a_second_open();
     test_the_list();
     test_a_change_writes_what_changed();
     test_an_old_store_opens_and_is_moved_over();
+    test_recovering_legacy_open_turns_without_write_markers();
     test_an_older_build_in_between();
     test_a_fresh_conversation();
     test_an_empty_one_set_aside();

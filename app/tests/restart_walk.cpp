@@ -293,6 +293,11 @@ private:
                 p.turn_open = true;
                 p.turn_started = false;
                 p.stop_written = false;
+                // The restart model's open turn is ready for mail. Acknowledge the
+                // turn/start request with its ID here. Out and Done still own the
+                // notifications. The driver tests cover mail before this answer.
+                p.out.push_back(R"({"id":)" + std::to_string(json_id(line).value_or(0)) +
+                                R"(,"result":{"turn":{"id":"vt-)" + std::to_string(p.turns) + R"("}}})");
                 p.steer_calls.clear();
             } else if (line.find("\"method\":\"turn/steer\"") != std::string_view::npos) {
                 p.steer_calls.push_back(json_id(line).value_or(0));

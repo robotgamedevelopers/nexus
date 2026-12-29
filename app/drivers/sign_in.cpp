@@ -33,7 +33,8 @@
 //     words, the login is kept, the person told once, and the host asked again at v1's recovery backoff until it
 //     answers; then the cut turn and what waited go on. No other session of the account is touched. Model:
 //     models/AppDriversLoginReach.tla, bound by tests/login_reach_walk.cpp.
-// Kept in memory only, as v1 keeps refused_ and its owed recovery: a server restart forgets it (hub.h:1415).
+// The hold and retry deadline live in memory. As in v1 (Supervisor::markWorking), a confirmed refusal's
+// interrupted work stays owed across a cold start even though the hold is forgotten (hub.h:1415).
 // The model is models/AppDriversSignIn.tla, bound to this code by tests/sign_in_walk.cpp.
 // The waits for a renewal are app/engine/models/ClaudeLoginWait.tla, bound by app/tests/claude_login_wait_walk.cpp.
 //
@@ -153,6 +154,7 @@ void DriverSessionManager::hold_for_sign_in(Runtime& rt, std::uint64_t failed_tu
         if (!rt.go_on_owed) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
         rt.go_on_owed = true;
     }
+    if (rt.go_on_owed && !persons_wait(rt)) rt.snap.sign_in_go_on_owed = true;
     if (rt.snap.config.account.empty()) return;
     // v1 Hub::needsSignIn (hub.cpp:4132-4133, 4164-4165): what was known of the account's usage goes.
     (void)usage_book_.forget(rt.snap.config.account);
