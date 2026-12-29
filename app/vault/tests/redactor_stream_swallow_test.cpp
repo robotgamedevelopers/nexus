@@ -92,5 +92,28 @@ int main() {
         CHECK(!contains(out, "@ss:wo"));
         CHECK(contains(out, "\n"));
     }
+    // Many needles. A swallowed line still hides the one that is present.
+    {
+        Redactor many;
+        for (int i = 0; i < 60; ++i) {
+            const char first = static_cast<char>('A' + (i % 26));
+            many.add_secret_view("N", std::string(1, first) + "SEC" + std::to_string(1000 + i));
+        }
+        for (int i = 0; i < 30; ++i) {
+            many.add_secret_view("P", "pWORD" + std::to_string(100 + i));
+        }
+        many.add_secret_view("PW", "p@ss:word1");
+        const std::string out = stream(many, {std::string(16400, 'F'), "pp@ss:word1\nkeep\n"});
+        CHECK(!contains(out, "p@ss:w"));
+        CHECK(!contains(out, "@ss:wo"));
+        CHECK(contains(out, "keep\n"));
+        const std::string zed = "ZSEC1025";
+        const std::string hid = stream(many, {"keep " + zed + "\n"});
+        CHECK(!contains(hid, zed));
+        CHECK(contains(hid, "keep "));
+        const std::string word = "pWORD100";
+        const std::string hid_p = stream(many, {"keep " + word + "\n"});
+        CHECK(!contains(hid_p, word));
+    }
     return check::finish("redactor_stream_swallow_test");
 }
