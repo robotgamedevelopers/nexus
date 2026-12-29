@@ -147,6 +147,10 @@ static size_t copies(const S &hay, const S &val) {
         ++n;
     return n;
 }
+#ifdef MORNING
+#include "morning.h"
+#endif
+
 static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) {
     if (after) {
         for (const auto &seat : seats)
@@ -167,6 +171,15 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     cfg.driver_process_host_override = &host;
     cfg.local_roster_window = true;
     day_options(cfg);
+#ifdef MORNING
+    base = morning_start;
+    clock.set(base + (after ? 3600000ULL : 0ULL));
+    cfg.server_guid = engine::kBuiltinDefaultServerGuid;
+    cfg.repo_root = repo;
+    cfg.composer_checkpoint_path = (state / "l6-composers.bin").string();
+    cfg.roster_selection_path = (state / "l6-roster-selection.bin").string();
+    cfg.window_painter = window_prax::make_prax_painter();
+#endif
     if (limit_trial) cfg.window_painter = window_prax::make_prax_painter();
     engine::UnifiedServerEngine server(cfg);
     auto status = server.open(after);
@@ -269,6 +282,9 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     auto start_key = [&](const S &seat) { return "HELLO_" + std::to_string(seed) + "_" + seat + "_END"; };
     const S suffix = "_" + std::to_string(seed) + "_END";
     const S cut = "CUT" + suffix;
+#ifdef MORNING
+#include "morning.inc"
+#endif
     if (limit_trial) {
 #include "limits.inc"
     }
@@ -931,6 +947,10 @@ int main(int argc, char **argv) {
         require(argc == 5, "server args");
         unsigned seed = static_cast<unsigned>(std::stoul(argv[3]));
         const S phase = argv[4];
+#ifdef MORNING
+        if (phase == "make") return make_old_day(seed);
+        if (phase == "morning") store_claude_fixture_tokens(state / "nexus-config");
+#endif
         const bool trial = phase == "limit" || phase == "limit-after";
         if (phase == "first" || phase == "limit")
             day_config(state, !trial || (seed != 103 && seed != 104 && seed != 111));
