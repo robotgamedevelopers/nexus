@@ -14,6 +14,7 @@ Path == CASE Scenario = 1 -> <<"intent", "cold", "cold">>
 \* while Grok answers nothing, then the server loses power twice.
 Init ==
     /\ i = 1
+    /\ down = FALSE
     /\ owner = IF Scenario = 4 THEN "acp" ELSE "muse"
     /\ IF Scenario = 1
        THEN /\ phase = "intent" /\ disk = M!Empty /\ shown = 1
