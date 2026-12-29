@@ -2,7 +2,9 @@
 #include "app/engine/window_state.h"
 #include "app/sync/session_info.h"
 
+#include <chrono>
 #include <cstdint>
+#include <thread>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -162,15 +164,12 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         desktop.verify_render_clean();
 
         clock.advance(1);
-        const bool woken = desktop.pump_until([&] {
+        // Its driver starts with the account's renewed login, which a job looks at first, on its own thread.
+        for (int i = 0; i < 10'000 && wake_sends == 0u; ++i) {
             (void)server.tick_bus();
-            return wake_sends != 0u;
-        });
-        {
-            const auto* d = server.drivers().session(alpha_sid);
-            const std::string why = "down " + std::to_string(d->driver_down) + " queue " + std::to_string(d->queue.size()) + " turn " + std::to_string(d->open_turn) + " alive " + std::to_string(d->driver_alive) + " spawns " + std::to_string(host.spawned_specs().size()) + " err " + d->last_error_message + " woke " + std::to_string(d->credits.last_woke_reset_at()) + (d->transcript.empty() ? "" : " said " + d->transcript.back().text);
-            require(woken && wake_sends == 1u, ("engine dispatched one wake at the reset deadline: " + why).c_str());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        require(wake_sends == 1u, "engine dispatched one wake at the reset deadline");
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* v = desktop.transcript(alpha_id);
