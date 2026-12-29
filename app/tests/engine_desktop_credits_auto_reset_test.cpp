@@ -166,7 +166,12 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     return wake_sends != 0u;
-                }) && wake_sends == 1u, "engine dispatched one wake at the reset deadline");
+                }) && wake_sends == 1u, ("engine dispatched one wake at the reset deadline: " + [&] {
+                    const auto* d = server.drivers().session(alpha_sid);
+                    return "down " + std::to_string(d->driver_down) + " out " + std::to_string(d->credits.out()) + " queue " + std::to_string(d->queue.size()) +
+                           " turn " + std::to_string(d->open_turn) + " held " + std::to_string(d->sign_in_held) + " pending " + std::to_string(d->wake_pending) +
+                           " alive " + std::to_string(d->driver_alive) + " err " + d->last_error_message + " spawns " + std::to_string(host.spawned_specs().size());
+                }()).c_str());
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* v = desktop.transcript(alpha_id);
