@@ -309,8 +309,12 @@ void SecretService::follow_holds() {
         const drivers::SessionSnapshot* s = env_.drivers->session(sid);
         if (s == nullptr || s->config.account.empty()) continue;
         const std::string& account = s->config.account;
-        // A closed tab's hold asks nobody to sign in.
-        if (s->sign_in_held && held.count(account) == 0 && env_.drivers->tab_is_open(sid)) held.insert(account);
+        // An open tab of an account that is signed out asks for its sign-in, whichever tab the login was refused in; a closed
+        // tab's hold asks nobody.
+        if ((s->sign_in_held || env_.drivers->account_signed_out(account)) && held.count(account) == 0 &&
+            env_.drivers->tab_is_open(sid)) {
+            held.insert(account);
+        }
         // A /restart, or a prompt, lifts the hold of a session whose last turn was answered, on an account that is signed
         // out all the same: no answer came of it, and the offer stands.
         const Seen seen{account, s->turn_answered && !s->sign_in_held && !env_.drivers->account_signed_out(account)};
