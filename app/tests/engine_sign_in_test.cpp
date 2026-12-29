@@ -794,12 +794,16 @@ void finished_during_the_stop(const std::string& root) {
     require(r.vault("server", "acct-one", "verified-claude.json").find(kSecret) != std::string::npos, "it has the login");
 
     // One that is over, before the loop has heard of it, is not counted.
+    std::atomic<bool> ran{false};
     Rig over("engine-sign-in-over", "claude", ":", root, "pat@example.com", false, false, [&](const signin::LoginJob&) {
+        ran = true;
         return signin::LoginEnd{signin::LoginEnd::Kind::Ended, {}, {}, "it exited 1"};
     });
     over.refuse();
     over.press();
-    over.until([&] { return over.server->claude_renewals_left_ms() == 0; }, "nothing left to save");
+    over.until([&] { return ran.load(); }, "its program");
+    for (int i = 0; i < 2000 && over.server->claude_renewals_left_ms() != 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(over.server->claude_renewals_left_ms() == 0, "nothing left to save");
 }
 
 // A tab on the account, closed since, that kept a home of its own: the login does not go there, but to the home a start of the
