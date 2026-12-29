@@ -58,9 +58,9 @@ struct Bench {
     void open() {
         mgr.reset();
         CHECK(DriverSessionManager::open(*store, host, "guid", "/srv", mgr).is_ok());
-        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                                  std::vector<int>&) {
-            if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
             return Status::ok();
         });
         // The admin seat's Mock driver starts unwalled in the library as shipped.

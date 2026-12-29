@@ -166,7 +166,7 @@ struct WallPolicySpec {
     std::vector<std::string> explicit_env;
     std::vector<int> dial_fds;  // explicit --dial-fd whitelist (>= 3) preserved across execve
     std::vector<std::string> argv;
-    std::vector<int> preserve_fds;
+    std::vector<int> preserve_fds;  // other explicit descriptors (>= 3) kept by the wall
 };
 
 struct BpfInsn {

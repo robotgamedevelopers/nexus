@@ -1218,7 +1218,31 @@ public:
 // A2StoreBusBackend
 
 core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out) {
-    return fill_roster_from_config(state_dir, out);
+    const Status loaded = fill_roster_from_config(state_dir, out);
+#if defined(__linux__)
+    if (loaded.ok()) {
+        const auto& roots = wall::linux_system_roots();
+        const auto warn = [&](const std::string& ai, const char* field, const std::string& directory) {
+            const std::filesystem::path path(directory);
+            if (!path.is_absolute()) return;
+            const std::string clean = path.lexically_normal().generic_string();
+            const auto root = std::find_if(roots.begin(), roots.end(), [&](const std::string& candidate) {
+                return clean.compare(0, candidate.size(), candidate) == 0 &&
+                       (clean.size() == candidate.size() || clean[candidate.size()] == '/');
+            });
+            if (root == roots.end()) return;
+            std::fprintf(stderr, "nexus-server: roster: %s's %s directory %s is inside Linux system root %s and is "
+                                 "already readable through the system wall grant.\n",
+                         ai.c_str(), field, clean.c_str(), root->c_str());
+        };
+        for (std::size_t i = 0; i < out.settings.size(); ++i) {
+            const auto& settings = out.settings[i];
+            for (const auto& instance : settings.instances) warn(out.ais[i], "project", instance.dir);
+            if (settings.memory_on) warn(out.ais[i], "memory", settings.memory_dir);
+        }
+    }
+#endif
+    return loaded;
 }
 
 // ---------------------------------------------------------------------------

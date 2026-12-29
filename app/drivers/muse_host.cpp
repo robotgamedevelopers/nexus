@@ -56,7 +56,9 @@ Status DriverSessionManager::write_muse_boot_call(Runtime& rt, std::string_view 
         line = with_session_open_instructions(
             Harness::Muse,
             rt.adapter->encode_session_open(rt.codex_boot_req_id,
-                                            driver_working_dir(Harness::Muse, rt.snap.config.account_home, rt.snap.config.project_dir),
+                                            driver_working_dir(Harness::Muse, rt.snap.config.account_home,
+                                                               rt.snap.config.project_dir, rt.snap.config.session_id,
+                                                               rt.snap.config.include_project_tools),
                                             rt.snap.vendor_session_id,
                                             rt.snap.config.include_project_tools, rt.snap.config.model,
                                             rt.snap.config.effort, mcp_cmd),
