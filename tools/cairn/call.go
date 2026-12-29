@@ -112,6 +112,12 @@ func importNotes(h *rootStore, session string, prevH *rootStore, now time.Time, 
 	return err
 }
 
+// noSuchNote says that the store was read and holds no such note: the one answer that lets a receipt look in the previous
+// store. A record that is there and cannot be read is an error, never the text another record holds under the same ID.
+func noSuchNote(err error) bool {
+	return errors.Is(err, errNoSuchSession) || errors.Is(err, errNoSuchEntry)
+}
+
 func openOptionalStore(path string) (*rootStore, error) {
 	if path == "" {
 		return nil, nil
@@ -250,11 +256,14 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 		return err
 	case "receipt":
 		_, text, err := receiptIn(h, session, req.Entry)
-		if err != nil && !errors.Is(err, errSymlink) && prevH != nil {
+		if noSuchNote(err) && prevH != nil {
 			_, text, err = receiptIn(prevH, legacySession, req.Entry)
 		}
-		if err != nil {
+		if noSuchNote(err) {
 			return errors.New("cannot read this note ID")
+		}
+		if err != nil {
+			return errors.New("this note ID has a record, but it cannot be read: it is damaged, or the store refused the read")
 		}
 		_, err = io.WriteString(out, text)
 		return err
