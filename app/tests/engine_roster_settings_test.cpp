@@ -1299,14 +1299,14 @@ void committed_from_the_registry() {
 #if defined(__linux__)
 std::string g_self_exe;
 
-// The probe driver (started as Grok: argv[1] == "agent"). Its orders are in probe.txt in its working directory:
+// The probe driver (started as Grok: argv[1] == "agent"; as Codex: "app-server"). Its orders are in probe.txt in its working directory:
 // "<a file in an old home> <a file in a keep-out> <result file>", then any number of files to try to make.
-int probe_driver_main() {
-    // First the two lines the engine writes as it starts a Grok driver (initialize, session/new): exiting before
+int probe_driver_main(int lines) {
+    // First the lines the engine writes as it starts a driver (Grok: initialize, session/new; Codex: initialize): exiting before
     // them makes start_driver's write fail (EPIPE), which is the race this avoids. Bounded: SIGALRM after 20 s.
     ::alarm(20);
     std::string line;
-    for (int i = 0; i < 2 && std::getline(std::cin, line); ++i) {
+    for (int i = 0; i < lines && std::getline(std::cin, line); ++i) {
     }
     std::ifstream in("probe.txt");
     std::string visible, kept, result;
@@ -1346,7 +1346,8 @@ void real_wall_keep_out() {
     write_file(old_home_dir / "note.txt", "OLD_HOME_NOTE\n");
     write_file(s.kept / "inner" / "note.txt", "OLD_HOME_NOTE\n");
     write_file(s.state / "nexus-config/accounts.json",
-               R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"}]})");
+               R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"},)"
+               R"({"name":"codex-sub","provider":"codex","billing":"subscription"}]})");
     write_file(s.state / "nexus-config/ais.json",
                R"({"version":2,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)"
                R"({"name":"boss","accounts":["grok-sub"],"admin":true},)"
@@ -1355,11 +1356,12 @@ void real_wall_keep_out() {
                R"({"name":"wanda","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
                    (s.kept / "inner").string() + R"("]},)"
                // willa works in a home of her own outside the state directory, reached through a link; an import brought
-               // her memory. wendy works in the home beside it, her memory named inside it.
-               R"({"name":"willa","accounts":["grok-sub"],"old_homes":[")" + exe_dir.string() + R"("],)"
+               // her memory. wendy works in the home beside it, her memory named inside it. Codex starts there itself (Grok, in a
+               // room of its account's home).
+               R"({"name":"willa","accounts":["codex-sub"],"old_homes":[")" + exe_dir.string() + R"("],)"
                R"("instances":[{"name":"main","machine":")" + short_host_name() + R"(","dir":")" +
                    (s.root / "homes/willa").string() + R"("}]},)"
-               R"({"name":"wendy","accounts":["grok-sub"],"memory":")" + (s.root / "homes/wendy/working-memory").string() +
+               R"({"name":"wendy","accounts":["codex-sub"],"memory":")" + (s.root / "homes/wendy/working-memory").string() +
                    R"(","old_homes":[")" + exe_dir.string() + R"("],"instances":[{"name":"main","machine":")" +
                    short_host_name() + R"(","dir":")" + (s.root / "homes/wendy").string() + R"("}]}]})");
     const fs::path willa_home = s.root / "homes/willa-real", wendy_home = s.root / "homes/wendy";
@@ -1370,7 +1372,7 @@ void real_wall_keep_out() {
     write_file(s.state / "ais/willa/memory/MEMORY.md", "- willa remembers\n");
     write_file(s.state / "ais/willa" / engine::kImportedMemoryMark, "");
     write_file(s.state / "nexus-config/driver-launch.json",
-               R"({"version":1,"binaries":{"grok":")" + probe + R"("}})");
+               R"({"version":1,"binaries":{"grok":")" + probe + R"(","codex":")" + probe + R"("}})");
 
     engine::EngineConfig config;
     config.state_dir = s.state.string();
@@ -1476,7 +1478,7 @@ void real_wall_keep_out() {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
 #if defined(__linux__)
-    if (mode == "agent") return probe_driver_main();
+    if (mode == "agent" || mode == "app-server") return probe_driver_main(mode == "agent" ? 2 : 1);
     char exe[4096];
     const ssize_t en = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (en > 0) {
