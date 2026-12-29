@@ -125,14 +125,16 @@ struct World {
         backend = std::make_unique<engine::A2StoreBusBackend>(*st);
         // As in engine startup, an exact open-turn claim must still have
         // real mail in the recovered bus. A later steer cannot stand in for it.
-        const auto replays_opener = [&](std::uint64_t attempt) {
+        const auto replays_opener = [&](std::uint64_t attempt, bool unwritten) {
             bus::NullWakeSink unused;
             bus::BusEngine reader(*backend, clock, scanner, unused, bus::BusOptions{});
             bus::BusState state;
             if (!reader.snapshot_checked(state).ok) return false;
             return std::any_of(state.messages.begin(), state.messages.end(), [&](const auto& msg) {
-                if (msg.from_timer || msg.attempt != attempt || attempt == 0 ||
+                if (msg.attempt != attempt || attempt == 0 ||
                     (msg.stage != bus::MessageStage::Delivered && msg.stage != bus::MessageStage::TakenPending))
+                    return false;
+                if (msg.from_timer && (!unwritten || bus::ascii_lower(msg.from_ai) == bus::ascii_lower(msg.to_ai)))
                     return false;
                 const auto* origin = bus::find_session(state, msg.origin_session);
                 const auto* recipient = bus::find_ai(state, msg.to_ai);
