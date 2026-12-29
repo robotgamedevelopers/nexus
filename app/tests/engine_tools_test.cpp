@@ -11,6 +11,7 @@
 #include "app/broker/json.h"
 #include "app/drivers/startup_text.h"
 #include "app/engine/engine.h"
+#include "app/engine/secret_service.h"
 #include "core/platform/platform.h"
 #include "app/store/fs.h"
 #include "tests/check.h"
@@ -236,6 +237,31 @@ std::size_t tells(engine::UnifiedServerEngine& eng) {
         ++n;
     }
     return n;
+}
+
+// v1 tools/secrets/mcp.go names: the AI's own secrets by name, never a value, never another AI's, and never the login or
+// the keys that lie beside them; an empty vault reads as empty.
+void test_an_ai_is_told_the_names_of_its_own_secrets() {
+    Rig rig;
+    rig.place("build-7", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const auto names = [&](std::uint64_t from) { return rig.call(eng, from, "nexus_secrets", {{"action", "names"}}); };
+    CHECK(names(rig.emma).rfind("None. The vault this session reads, AI emma's, holds no secret.", 0) == 0);
+    for (const char* name : {"FIRST_KEY", "SECOND_KEY"}) {
+        nexus::app::signin::PrivateAction set;
+        set.kind = nexus::app::signin::PrivateActionKind::VaultSet;
+        set.session = rig.emma;
+        set.ai = "emma";
+        set.account = "fixture";
+        set.name = name;
+        set.secret = nexus::app::signin::SecretValue("a-made-up-value");
+        nexus::app::signin::SecretValue reply;
+        CHECK(eng.secrets()->vault_page(set, reply).empty());
+    }
+    CHECK(names(rig.emma) == "FIRST_KEY\nSECOND_KEY");
+    CHECK(names(rig.rowan).rfind("None. The vault this session reads, AI rowan's, holds no secret.", 0) == 0);
 }
 
 void test_a_fixed_rough_edge_is_told_once() {
@@ -670,10 +696,11 @@ bool says_and_takes_v1s(const broker::JsonValue& tool, const broker::JsonValue* 
         {"nexus_sprint", " In v2 show and queue are not summed up yet, with full or without, and --repo takes no directory."},
         {"nexus_reserve", " Not served in v2 yet: every call is refused."},
         {"nexus_config", " Not served in v2 yet: use nexus_registry."},
+        {"nexus_sandbox", " In v2 only the admin AI can use it so far. Your own shell is already held by your wall; for code you do not trust, ask the admin AI."},
         {"nexus_tools", " The catalog and manuals are v1's; in v2 nexus_reserve and nexus_config are not served yet."},
         {"nexus_secrets", " In v2 exec is for the admin AI and its children alone."},
         {"nexus_bus_send", " In v2 an AI outside nexus, and all of an AI's tabs at once, are not reached yet."},
-        {"nexus_bus_status", " In v2 start and restart are not served yet, and no AI outside nexus is listed."},
+        {"nexus_bus_status", " In v2 no AI outside nexus is listed."},
     };
     std::string name, said, was;
     if (v1 == nullptr || !tool.get_string("name", name) || !tool.get_string("description", said) ||
@@ -788,6 +815,7 @@ int main(int argc, char** argv) {
         {"each_harness_is_offered_v1s_tools", test_each_harness_is_offered_v1s_tools},
         {"every_field_v1_had_reaches_its_handler", test_every_field_v1_had_reaches_its_handler},
         {"tools_from_a_session", test_tools_from_a_session},
+        {"an_ai_is_told_the_names_of_its_own_secrets", test_an_ai_is_told_the_names_of_its_own_secrets},
         {"a_fixed_rough_edge_is_told_once", test_a_fixed_rough_edge_is_told_once},
         {"a_build_that_stops_an_ai_is_asked_about", test_a_build_that_stops_an_ai_is_asked_about},
     });

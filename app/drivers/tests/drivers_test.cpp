@@ -1083,6 +1083,7 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(build_launch_spec(muse_opts, mspec).is_ok());
     CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
     CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
+    CHECK(muse_subagent_instructions().find("nexus_reserve") == std::string::npos);  // refused in v2: not theirs to try
 
 
     // wrap_with_wall fails closed when use_linux_wall is requested without a sandbox binary.
@@ -3391,6 +3392,64 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     std::printf("  PASS test_person_steer_preempts_antigravity_mcp_without_cancel\n");
 }
 
+// Fault 1 (beside #2511): an Antigravity tool update with status "canceled" or "cancelled" ends the tool call, as
+// completed and failed do (v1 driver.py _TERMINAL_TOOL_STATUSES, backends.py _CHILD_TOOL_ENDS): the call stops
+// blocking later steers.
+void test_antigravity_canceled_statuses_end_the_mcp_call() {
+    for (const char* st : {"canceled", "cancelled", "completed", "failed"}) {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"mcp-1","kind":"mcp","title":"nexus_status"}}})",
+            1, evs).is_ok());
+        CHECK(agy.has_active_mcp_call());
+        const std::string upd =
+            std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"mcp-1","status":")") +
+            st + R"("}}})";
+        CHECK(agy.feed_vendor_line(upd, 1, evs).is_ok());
+        CHECK(!agy.has_active_mcp_call());
+    }
+    std::printf("  PASS test_antigravity_canceled_statuses_end_the_mcp_call\n");
+}
+
+
+void test_antigravity_canceled_parent_tool_settle_behaviour() {
+    // Behaviour check on the Antigravity parent-tool gate, not a pin on its parent_tools_ edit: no order of fed
+    // lines isolates that edit, since the reply text itself also settles the gate. A canceled tool, the reply text
+    // after its end, and a usage_update let queued steers dispatch again once idle-settled (fault 1's statuses).
+    const char* call =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","title":"read"}}})";
+    const char* text =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"working"}}}})";
+    const char* usage =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update"}}})";
+    for (const char* st : {"canceled", "cancelled", "completed", "failed", "rejected"}) {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> events;
+        CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
+        const std::string upd =
+            std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":")") +
+            st + R"("}}})";
+        CHECK(agy.feed_vendor_line(upd, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(usage, 1, events).is_ok());
+        CHECK(agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1, 1));
+    }
+    // A tool still running holds the gate: nothing has settled it.
+    {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> events;
+        CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(
+                  R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"running"}}})",
+                  1, events)
+                  .is_ok());
+        CHECK(!agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1, 1));
+    }
+    std::printf("  PASS test_antigravity_canceled_parent_tool_settle_behaviour\n");
+}
+
+
 void test_r244_antigravity_quota_usage_update_and_usage_report() {
     // 1. Parse Google Cloud Code / G1 retrieveUserQuota buckets JSON + ISO-8601 resetTime.
     const std::string cloud_code_json = R"({
@@ -3462,6 +3521,17 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(fs, "r243", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
+    // The session's model is told on the live session (session_settings.cpp): answer the tell, so the held
+    // prompt goes and the streamed text lands in growing_text as it did before the tell existed.
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue req;
+        if (!parse_json(line, req).is_ok() || !req.is_object()) return {};
+        const auto method = req.get_str("method").value_or("");
+        if (method != "session/set_model" && method != "session/set_config_option") return {};
+        const auto id = req.get_u64("id");
+        if (!id) return {};
+        return {R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":{}})"};
+    });
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(open_test_mgr(*store, host, "g-r243", tmp.path.string(), mgr).is_ok());
 
@@ -4164,6 +4234,27 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
         CHECK(worker_open.find("Committed README.") != std::string::npos);
         CHECK(worker_open.find("invoke_subagent") == std::string::npos);
+
+        // As the engine runs it: a stored session that never heard of the setting is told of the tools its endpoint serves,
+        // and of the nova-* commands that they replace, and of no tool it does not have.
+        mgr->set_served_tools([](const SessionConfig&) { return std::set<std::string>{"nexus_bus_send", "nexus_cairn"}; });
+        const fs::path room_served = nbs_tmp.path / "room-served";
+        fs::create_directories(room_served);
+#if !defined(_WIN32)
+        ::chmod(room_served.c_str(), 0700);
+#endif
+        SessionConfig cfg_served = cfg_closed;
+        cfg_served.session_id = "s-served";
+        cfg_served.account_home = room_served.string();
+        CHECK(mgr->create_or_update_session(cfg_served).is_ok());
+        CHECK(mgr->load_instructions_and_room("s-served", ireq).is_ok());
+        CHECK(mgr->start_driver("s-served").is_ok());
+        const std::string worker_served = read_text_file(room_served / "room/tab-s-served/.agents/agents/nexus-worker/agent.md");
+        CHECK(worker_served.find("Use nexus_bus_send to send or reply as yourself.") != std::string::npos);
+        CHECK(worker_served.find("\n\nInside nexus, use the nexus MCP tools, not the nova-* commands.") != std::string::npos);
+        CHECK(worker_served.find("- `nova-cairn` -> nexus_cairn") != std::string::npos);
+        CHECK(worker_served.find("nexus_sprint") == std::string::npos);
+        mgr->set_served_tools(nullptr);
     }
 
     // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,
@@ -4277,7 +4368,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             CHECK(words != std::string::npos && image != std::string::npos && words < image);
             CHECK(line.find(R"("media_type":"image/png","type":"base64"},"type":"image"}])") != std::string::npos);
         }
-        // One past 2000 pixels a side, and those past what one line takes together, go as their paths, which the text says.
+        // One past 2000 pixels a side that cannot be made smaller (it holds no pixels) goes as its path, which the text says; four
+        // of 3.5 MB go together. What is made smaller: prompt_images_test.cpp.
         const auto place = [&](const std::string& name, std::uint32_t side, std::size_t bytes) {
             std::string file(reinterpret_cast<const char*>(png1x1), sizeof(png1x1));
             for (int i = 0; i < 4; ++i) file[16 + i] = file[20 + i] = static_cast<char>(side >> (24 - 8 * i));
@@ -4291,11 +4383,11 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             return n;
         };
         const auto wide = claude.encode_turn_start(4, 3, "sid", place("wide.png", 2001, 0) + place("fits.png", 2000, 0), "", "");
-        CHECK(images(wide) == 1 && wide.find("wide.png is 2001 x 2001 pixels, past the 2000 a side") != std::string::npos);
+        CHECK(images(wide) == 1 && wide.find("wide.png could not be given as an image: no image tool on this machine could read this PNG") != std::string::npos);
         std::string four;
         for (int i = 0; i < 4; ++i) four += place("big" + std::to_string(i) + ".png", 100, 3500u * 1024u);
         const auto many = claude.encode_turn_start(5, 4, "sid", four + "which one?", "", "");
-        CHECK(images(many) == 3 && many.find("big3.png takes this prompt's images past") != std::string::npos);
+        CHECK(images(many) == 4 && many.find("(nexus:") == std::string::npos);
         CHECK(many.find("which one?") != std::string::npos && many.size() < max_write_line_bytes(Harness::Claude));
         for (const std::string& plain : {std::string("hello"), "see incoming/" + hex24 + "/gone.png"}) {
             CHECK(claude.encode_turn_start(3, 2, "sid", plain, "", "").find("\"content\":\"" + plain + "\"") != std::string::npos);
@@ -5787,7 +5879,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         wait_posix_session_open(*mgr, "h3-overcap");
 
-        const std::string huge_prompt(17u * 1024u * 1024u, 'B');
+        const std::string huge_prompt(max_write_line_bytes(Harness::Claude) + 1024u * 1024u, 'B');
         std::uint64_t turn = 99;
         const Status bad = mgr->submit_prompt("h3-overcap", huge_prompt, &turn);
         CHECK(!bad.is_ok());
@@ -6657,7 +6749,7 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
     {
         Rig r("/1280-phantom-size", Harness::Claude);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
-        const std::string quotes(9u * 1024u * 1024u, '"');
+        const std::string quotes(max_write_line_bytes(Harness::Claude) / 2 + 1024u * 1024u, '"');
         CHECK(quotes.size() <= max_write_line_bytes(Harness::Claude));
         CHECK(!r.mgr->steer_open_turn("s", quotes, true, nullptr, 1500).is_ok());
         CHECK(r.snap().pending_steers.empty());
@@ -10629,6 +10721,8 @@ int main(int argc, char** argv) {
         test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
+        test_antigravity_canceled_statuses_end_the_mcp_call();
+        test_antigravity_canceled_parent_tool_settle_behaviour();
         test_r244_antigravity_quota_usage_update_and_usage_report();
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();

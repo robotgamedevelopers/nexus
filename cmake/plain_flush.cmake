@@ -35,7 +35,9 @@ if(NEXUS_TEST_PLAIN_FLUSH)
     nexus_plain_flush("${CMAKE_CURRENT_SOURCE_DIR}" macos_plain_flush_in)
     nexus_plain_flush("${CMAKE_CURRENT_SOURCE_DIR}/app"
         app_engine_own_link_test app_engine_own_link_work_test app_engine_own_link_ends_test
-        app_engine_wall_test app_engine_restart_stop_test app_engine_window_sync_l3a_test
+        app_engine_wall_test app_engine_window_sync_l3a_test
+        app_engine_restart_stop_test_admin app_engine_restart_stop_test_cut
+        app_engine_restart_stop_test_muse app_engine_restart_stop_test_stopped
         app_engine_claude_renewal_engine_test app_engine_account_settle_test app_engine_account_homes_test
         app_engine_seat_endpoint_test_drivers app_engine_seat_endpoint_test_calls
         app_engine_roster_aside_test app_engine_sign_in_test app_engine_bridge_test

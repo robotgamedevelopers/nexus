@@ -194,6 +194,12 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (prog == "nova-fleet") {
+        const char* both = std::getenv("SEED_ORDER");
+        std::printf("FLEET_PROBE_OK handed=%zu\n", both != nullptr ? std::string(both).size() : std::size_t{0});
+        return 0;
+    }
+
     std::fprintf(stderr, "PROBE_FAIL: unknown argv[0] %s\n", prog.c_str());
     return 99;
 #endif

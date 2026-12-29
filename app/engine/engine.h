@@ -691,6 +691,16 @@ private:
     drivers::Status close_session(const std::string& sid);
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
+    // admin_mend.cpp: nexus_bus_status start and restart. The answer is said at once, the act done by the next pass.
+    struct AdminAsk {
+        bool restart = false;
+        std::string by, name;
+    };
+    std::vector<std::string> open_sessions_of(const std::string& name) const;
+    broker::DutyAnswer ask_admin_start(const std::string& by, const std::string& name);
+    broker::DutyAnswer ask_admin_restart(const std::string& by, const std::string& name);
+    void serve_admin_asks(std::uint64_t now_ms);
+    std::vector<AdminAsk> admin_asks_;
     // limit_moves.cpp: what each session that a limit stopped goes on on. False: there is nothing for it.
     void settle_limits(std::uint64_t now_ms);
     bool go_to_account(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms);

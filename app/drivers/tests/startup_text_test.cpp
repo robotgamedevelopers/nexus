@@ -282,6 +282,11 @@ void handed_over_as_v1() {
 // The words every conversation gets, against v1.0.80's files (their sha256, as v1 strips them), and which harness is
 // told of the project shell: v1's PROJECT_HARNESSES only, never Claude or Codex, which have shells of their own.
 void words_as_v1() {
+    // The table names a tool for a command only when the AI has it (policy/nova_steer.py: "Only a command whose tool exists").
+    CHECK(drv::tool_table({}).empty() && drv::tool_table({"nexus_health"}).empty());
+    CHECK(drv::tool_table({"nexus_bus_send", "nexus_sprint"}) ==
+          "Inside nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that does its "
+          "work:\n- `nova-bus send` -> nexus_bus_send\n- `nova-sprint` -> nexus_sprint");
     const auto sha = [](std::string_view s) {
         return drv::sha256_hex(drv::ByteSpan(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()));
     };

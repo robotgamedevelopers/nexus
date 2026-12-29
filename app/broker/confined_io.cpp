@@ -141,6 +141,33 @@ int open_beneath(int root_fd, const std::string& rel, const std::vector<std::str
     return walk_open_beneath(root_fd, parts, flags, mode);
 }
 
+// The folder that holds parts.back(), reached as the walk reaches it, its folders that are not there made on the way (as
+// v1's os.mkdir, by the login's umask). -1 when one is a link or no folder. The caller closes it.
+int open_parent_making(int root_fd, const std::vector<std::string>& parts) {
+    int cur = ::fcntl(root_fd, F_DUPFD_CLOEXEC, 0);
+    for (std::size_t i = 0; cur >= 0 && i + 1 < parts.size(); ++i) {
+        constexpr int kFolder = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        int next = ::openat(cur, parts[i].c_str(), kFolder);
+        if (next < 0 && errno == ENOENT && (::mkdirat(cur, parts[i].c_str(), 0777) == 0 || errno == EEXIST)) {
+            next = ::openat(cur, parts[i].c_str(), kFolder);
+        }
+        ::close(cur);
+        cur = next;
+    }
+    return cur;
+}
+
+// A new file in `folder` under a name nothing has, 0600: what a copy writes before it takes the real name.
+int open_beside(int folder, std::string& name) {
+    static std::atomic<std::uint64_t> made{0};
+    for (int tries = 0; tries < 100; ++tries) {
+        name = ".nexus-copy-" + std::to_string(::getpid()) + "-" + std::to_string(++made);
+        const int fd = ::openat(folder, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST) return fd;
+    }
+    return -1;
+}
+
 int open_root(const std::string& root) {
     return ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
@@ -405,26 +432,44 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         why = "SSH REFUSED: copy_from workspace root cannot be opened";
         return false;
     }
-    // No O_TRUNC here: the file is checked first, then truncated, so a refused file is left as it was.
-    Fd dfd(open_beneath(root_fd.fd, rel, parts, O_WRONLY | O_CREAT | O_NONBLOCK, 0600));
+    Fd folder(open_parent_making(root_fd.fd, parts));
+    const char* const unreachable = "SSH REFUSED: copy_from destination cannot be reached below its workspace root without "
+                                    "following a symlink";
+    if (folder.fd < 0) {
+        why = unreachable;
+        return false;
+    }
+    // What is there now, opened to write so that one the login may not write is refused as before, and never written:
+    // the bytes go into a new file beside it, which takes its name once they are all on the disk. A disk that fills, or a
+    // copy that is stopped, leaves the old file whole.
+    mode_t mode = 0600;
+    {
+        Fd old(::openat(folder.fd, parts.back().c_str(), O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+        struct stat dst {};
+        if (old.fd < 0 && errno != ENOENT) {
+            why = unreachable;
+            return false;
+        }
+        if (old.fd >= 0 && (::fstat(old.fd, &dst) != 0 || !S_ISREG(dst.st_mode))) {
+            why = "SSH REFUSED: copy_from destination must be a regular file";
+            return false;
+        }
+        if (old.fd >= 0 && dst.st_nlink != 1) {
+            why = "SSH REFUSED: copy_from destination has more than one hard link";
+            return false;
+        }
+        if (old.fd >= 0) mode = dst.st_mode & 0777;
+    }
+    std::string beside;
+    Fd dfd(open_beside(folder.fd, beside));
     if (dfd.fd < 0) {
-        why = "SSH REFUSED: copy_from destination cannot be reached below its workspace root without following a "
-              "symlink";
+        why = "SSH REFUSED: failed writing staged copy_from payload into destination";
         return false;
     }
-    struct stat dst {};
-    if (::fstat(dfd.fd, &dst) != 0 || !S_ISREG(dst.st_mode)) {
-        why = "SSH REFUSED: copy_from destination must be a regular file";
-        return false;
-    }
-    if (dst.st_nlink != 1) {
-        why = "SSH REFUSED: copy_from destination has more than one hard link";
-        return false;
-    }
-    const int fl = ::fcntl(dfd.fd, F_GETFL);
-    if (fl >= 0) (void)::fcntl(dfd.fd, F_SETFL, fl & ~O_NONBLOCK);
-    if (::ftruncate(dfd.fd, 0) != 0 ||
-        !copy_fd_all(sfd.fd, dfd.fd, static_cast<std::uint64_t>(sst.st_size), cancel)) {
+    if (!copy_fd_all(sfd.fd, dfd.fd, static_cast<std::uint64_t>(sst.st_size), cancel) || ::fchmod(dfd.fd, mode) != 0 ||
+        ::fsync(dfd.fd) != 0 || cancelled(cancel) ||
+        ::renameat(folder.fd, beside.c_str(), folder.fd, parts.back().c_str()) != 0) {
+        (void)::unlinkat(folder.fd, beside.c_str(), 0);
         why = "SSH REFUSED: failed writing staged copy_from payload into destination";
         return false;
     }

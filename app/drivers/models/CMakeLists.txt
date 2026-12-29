@@ -675,6 +675,10 @@ foreach(seed RANGE 1 3)
     app_drivers_tlc(app_drivers_tlc_deferred_person_trace_${seed} AppDeferredPersonTrace AppDeferredPersonTrace.cfg pass
                     WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1)
 endforeach()
+# Scenario 4 is the ACP wait's hold/cold/cold, driven by its own walk: the prompt a
+# session/set_config_option answer holds across two cold opens.
+app_drivers_tlc(app_drivers_tlc_deferred_person_trace_4 AppDeferredPersonTrace AppDeferredPersonTrace.cfg pass
+                WALK app_drivers_deferred_person_acp_walk DATA AppDeferredPersonTraceData SEED 4 STEPS 1)
 foreach(pair missingintent:1 lostprompt:2 nowarning:3)
     string(REPLACE ":" ";" parts "${pair}")
     list(GET parts 0 fault)
@@ -683,3 +687,22 @@ foreach(pair missingintent:1 lostprompt:2 nowarning:3)
                     invariant PROPERTY DeferredMatches
                     WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1 FAULTY ${fault})
 endforeach()
+
+# Prompts and steers that wait for their pictures (app/drivers/prompt_images.cpp).
+app_drivers_tlc(app_drivers_tlc_prompt_images PromptImages PromptImages.cfg pass NODEADLOCK)
+foreach(w Unread:NeverUnread Overtakes:NoneOvertakes AnyAnswer:NeverUnread Forgets:NothingLost)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_prompt_images_${lower} PromptImages witnesses/WPromptImages${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_prompt_images_trace_${seed} PromptImagesTrace PromptImagesTrace.cfg pass
+                    WALK app_drivers_prompt_images_walk DATA PromptImagesTraceData SEED ${seed} STEPS 150)
+endforeach()
+# Faulty walk: the pictures are never waited for (no fitter is set), so a prompt goes at once.
+app_drivers_tlc(app_drivers_tlc_prompt_images_trace_faulty_unread PromptImagesTrace PromptImagesTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_prompt_images_walk DATA PromptImagesTraceData SEED 1 STEPS 150 FAULTY unread)

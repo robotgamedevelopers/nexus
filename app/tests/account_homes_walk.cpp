@@ -282,6 +282,22 @@ int main(int argc, char** argv) {
         tick(2);
         record("ended", t, "");
     };
+    const auto open_turn = [&](const std::string& t, const std::string& on) {     // the one that was asked for
+        tick(12);
+        // What a start looks up first is read by a job, on a thread of its own: no time of the walk's clock passes.
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+             snap(t).open_turn == 0 && std::chrono::steady_clock::now() < end;) {
+            (void)eng->tick_bus();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (snap(t).open_turn == 0) {
+            fail("no turn: record " + std::to_string(records.size()) + ", " + t + " on " + on + ", waits " +
+                 std::to_string(eng->drivers().start_waits(tabs.at(t))) + ", definition " +
+                 std::to_string(static_cast<int>(eng->drivers().definition_wait(tabs.at(t)))) + ", down " +
+                 std::to_string(snap(t).driver_down) + ", held " + std::to_string(snap(t).sign_in_held) + ", queued " +
+                 std::to_string(snap(t).queue.size()) + ", " + snap(t).last_error_code + " " + snap(t).last_error_message);
+        }
+    };
     bool faulted = false;
     for (int tries = 0; static_cast<int>(records.size()) - 1 < args.steps && tries < args.steps * 200; ++tries) {
         const std::string t = rnd.below(2) == 0 ? "t1" : "t2";
@@ -320,20 +336,7 @@ int main(int argc, char** argv) {
                 // driver holds the login from before a sign-in starts anew too; any other running driver takes the prompt at once.
                 if (turn || file_of(mine).empty() || ((!live || worn[t]) && left(mine)) || (live && !live->renewed.empty() && worn[t])) break;
                 if (!eng->drivers().submit_prompt(tabs[t], "words", nullptr, false, clock.now_ms()).is_ok()) fail("a prompt");
-                tick(12);
-                // What a start looks up first is read by a job, on a thread of its own: no time of the walk's clock passes.
-                for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-                     snap(t).open_turn == 0 && std::chrono::steady_clock::now() < end;) {
-                    (void)eng->tick_bus();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-                if (snap(t).open_turn == 0) {
-                    fail("no turn: record " + std::to_string(records.size()) + ", " + t + " on " + mine + ", waits " +
-                         std::to_string(eng->drivers().start_waits(tabs.at(t))) + ", definition " +
-                         std::to_string(static_cast<int>(eng->drivers().definition_wait(tabs.at(t)))) + ", down " +
-                         std::to_string(snap(t).driver_down) + ", held " + std::to_string(snap(t).sign_in_held) + ", queued " +
-                         std::to_string(snap(t).queue.size()) + ", " + snap(t).last_error_code + " " + snap(t).last_error_message);
-                }
+                open_turn(t, mine);
                 worn[t] = false;
                 record("prompt", t, "");
                 break;
@@ -359,15 +362,23 @@ int main(int argc, char** argv) {
                 break;
             case 7: case 8: {
                 if (turn || account == mine || (live && ending(t))) break;
+                // An AI that had a turn goes on at once after the switch: only where its next driver need not wait (as above).
+                const bool goes_on = snap(t).next_turn > 1;
+                if (goes_on && (file_of(account).empty() || left(account))) break;
                 eng->secrets()->hub().report_signed_in(account, true);
+                bool switched = true;
                 if (args.faulty == "stay" && !faulted && records.size() > 5) {
                     faulted = true;
+                    switched = false;
                 } else if (const auto why = claim(t, account, ""); !why.empty()) {
                     fail("a switch to " + account + ": " + why);
                 }
                 worn[t] = false;
                 tick(2);
-                record("switch", t, account);
+                if (goes_on && switched) {
+                    open_turn(t, account);
+                }
+                record(goes_on ? "goes-on" : "switch", t, account);
                 break;
             }
             default:
@@ -395,7 +406,7 @@ int main(int argc, char** argv) {
     eng->close();
     eng.reset();
     fs::remove_all(base, ec);
-    for (const char* op : {"signin", "prompt", "answer", "renew", "store", "switch", "ended", "restart"}) {
+    for (const char* op : {"signin", "prompt", "answer", "renew", "store", "goes-on", "ended", "restart"}) {
         std::fprintf(stderr, "%s %d; ", op, done[op]);
         if (args.faulty.empty() && args.steps >= 100 && done[op] == 0) fail(std::string("a walk with no ") + op + " checks too little");
     }

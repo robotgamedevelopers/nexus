@@ -1411,7 +1411,7 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             }
             msg.prompt = format_bus_prompt(head, from_ai,
                                            req.reply_to.empty() ? shown_reply_to : std::string_view(req.reply_to),
-                                           subj, body, extra_note, msg.seq);
+                                           subj, body, extra_note);
 
             if (target.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
                 msg.stage = MessageStage::Held;

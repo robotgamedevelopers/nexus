@@ -350,7 +350,14 @@ private:
             if (elsewhere != nullptr) snap.config.instance = elsewhere->name;
             const SessionAccount on = session_account(has_roster_ ? &roster_ : nullptr, s.info, continuing);
             snap.config.account = on.account;
+            const auto before_harness = snap.config.harness;
             if (const auto harness = drivers::parse_harness(on.provider)) snap.config.harness = *harness;
+            // Going on with another harness keeps nothing of the old one's: its model and effort go with it,
+            // as settle_account clears them (engine.cpp).
+            if (snap.config.harness != before_harness) {
+                snap.config.model.clear();
+                snap.config.effort.clear();
+            }
             const HomeSession& own = homes_.sessions[id];
             if (own.resume == HomeResume::Resume) {
                 snap.vendor_session_id = s.driver.session;

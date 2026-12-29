@@ -219,7 +219,7 @@ inline std::string bus_shown_setting(const std::string& value) {
     return value.empty() ? std::string("default") : bus_cell(value);
 }
 
-// name and show sessions. An empty start or restart callback says those actions are not served yet.
+// name, show sessions, start and restart. An empty start or restart callback says who else can do it.
 class BusSessionTools final : public SessionToolsHost {
 public:
     using ModelFn = std::function<std::optional<std::pair<std::string, std::string>>(std::uint64_t)>;
