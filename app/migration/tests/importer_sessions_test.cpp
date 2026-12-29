@@ -283,6 +283,7 @@ void sessions_end_to_end() {
         check(!s2->get_into(kV1PendingKind, "3", none), "a session that owes nothing has no record");
     }
     const auto& b = snaps["2"];
+    check(!b.account_pinned, "one that changed accounts by itself does so here");
     check(b.transcript.size() == 2 && b.transcript[1].text == "The fence is sound." &&
               b.transcript[1].at_ms == kT0 + 6000,
           "the entry v1's log appended after its snapshot is carried, with its time");

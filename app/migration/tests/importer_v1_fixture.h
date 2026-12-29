@@ -100,6 +100,7 @@ inline V1StoreState fixture_store() {
     b.info.ai_name = "birch";
     b.info.harness = "claude";
     b.info.account = "acct-north";
+    b.info.auto_account = true;
     b.transcript.push_back(fixture_entry(0, "Check the fence.", kT0 + 500));
     b.driver.next_turn = 3;
     b.driver.open_turn = 2;  // v1 was in a turn when it was read, with a prompt waiting for its driver
