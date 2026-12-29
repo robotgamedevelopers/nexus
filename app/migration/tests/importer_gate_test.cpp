@@ -625,6 +625,17 @@ void store_gone() {
         check(!s.ok() && rep.sessions == 0, "and one that lost its end: " + s.message);
         fs::remove_all(to + "/store");
     }
+    // Damage at the log's end, which an open to write would cut off and go on.
+    fs::copy(t.path + "/kept", to + "/store", fs::copy_options::recursive);
+    {
+        const fs::path log = to + "/store/log";
+        check(fs::exists(log), "the store has a log");
+        std::ofstream(log, std::ios::binary | std::ios::app) << "half a saved change";
+        const auto size = fs::file_size(log);
+        const Status s = release(v1, to, rep);
+        check(s.code == StatusCode::Refused && rep.sessions == 0 && fs::file_size(log) == size, "one with a damaged end refuses, and is left as it is: " + s.message);
+        fs::remove_all(to + "/store");
+    }
     fs::rename(t.path + "/kept", to + "/store");
     st = release(v1, to, rep);
     check(st.ok() && rep.sessions == 2, "with it again, it releases: " + st.message);

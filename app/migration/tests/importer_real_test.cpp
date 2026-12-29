@@ -13,7 +13,7 @@
 //                               its formats, or a link out of v1 refuses with --to absent; no current: count 0
 //   house_end_to_end            edges, turns, asked/started and a round are carried byte for byte, complete lines
 //                               only; names v1 never reads are not read; counts and checksum are over what was written
-//   house_refuses               a house file without its header, a house that is a file, a link in the house
+//   house_left                  a house file without its header, a house that is a file, a link in the house
 //   house_large                 a house file of many pieces carries every record, the unfinished last line left out
 //   house_appended_during_run   v1 appends to a house file between the importer's read and its write: the import
 //                               carries what it read and counts it the same
@@ -517,27 +517,35 @@ void house_end_to_end() {
     check(!fs::exists(none.path + "/v2/house"), "and no house is written");
 }
 
-void house_refuses() {
+// A house file v1 would not read either stays in v1, and is said; the rest of v1 comes.
+void house_left() {
     TempDir t;
+    const auto said = [](const ImportReport& rep) {
+        std::string out;
+        for (const auto& [kind, line] : rep.notices) {
+            if (kind == "house" && line.find(kCameWithout) == 0) out += line + "\n";
+        }
+        return out;
+    };
     {
         const std::string v1 = t.path + "/a";
         put(v1 + "/house/edges", "nexus-house-turns 1\nkind=ok\n");
         ImportReport rep;
         const Status st = import(v1, t.path + "/a2", rep);
-        check(st.code == StatusCode::Refused, "edges without its header refuses, as v1 does: " + st.message);
-        check(!fs::exists(t.path + "/a2"), "and --to is never made");
+        check(st.ok() && said(rep).find("house/edges does not start with") != std::string::npos, "edges without its header: " + st.message + said(rep));
+        check(!fs::exists(t.path + "/a2/house/edges"), "and it is not carried");
     }
     {
         const std::string v1 = t.path + "/b";
         put(v1 + "/house/asked/2026-12-02", "something else\nkind=round\n");
         ImportReport rep;
-        check(import(v1, t.path + "/b2", rep).code == StatusCode::Refused, "a round without its header refuses");
+        check(import(v1, t.path + "/b2", rep).ok() && !said(rep).empty(), "a round without its header");
     }
     {
         const std::string v1 = t.path + "/c";
         put(v1 + "/house", "a file, not v1's house\n");
         ImportReport rep;
-        check(import(v1, t.path + "/c2", rep).code == StatusCode::Refused, "a house that is a file refuses");
+        check(import(v1, t.path + "/c2", rep).ok() && !said(rep).empty(), "a house that is a file");
     }
     {
         const std::string v1 = t.path + "/d";
@@ -545,7 +553,7 @@ void house_refuses() {
         fs::create_directories(v1 + "/house");
         fs::create_symlink(t.path + "/elsewhere-edges", v1 + "/house/edges");
         ImportReport rep;
-        check(import(v1, t.path + "/d2", rep).code == StatusCode::Refused, "a house file that is a link refuses");
+        check(import(v1, t.path + "/d2", rep).ok() && !said(rep).empty() && !fs::exists(t.path + "/d2/house/edges"), "a house file that is a link");
         check(!read_listed(rep, "house/edges"), "and the link is not followed");
     }
     {
@@ -1299,7 +1307,7 @@ int main(int argc, char** argv) {
     resolve_refuses();
     build_kind();
     house_end_to_end();
-    house_refuses();
+    house_left();
     house_large();
     house_appended_during_run();
     house_rewritten_during_run();

@@ -432,6 +432,10 @@ private:
 
 // ---- One kind of data ----
 
+// How a notice begins that says an item came over with a part missing, or stayed in v1: one damaged item of v1's never stops the
+// import, and none goes unsaid. The switch lists these at its end (tools/nexus-switch).
+inline constexpr const char* kCameWithout = "came over with something missing: ";
+
 // What one kind carried: how many items (the kind says what an item is) and a SHA-256 the kind defines over what it
 // wrote, so two imports of the same v1 data agree and a reader of the receipt can check it. v2's own server id, which each
 // import draws afresh, is not in it: a session's record is summed with the zero id importer_sessions.cpp gives it first

@@ -97,9 +97,16 @@ private:
         std::vector<std::string> dirs, files;
     };
 
+    // One that cannot be read stays in v1, and is named; the rest of the memory comes.
+    Status left(const std::string& path, const Status& st) {
+        if (st.code != StatusCode::Refused) return st;
+        read_notices_.push_back(kCameWithout + path + ": " + st.message);
+        return Status::Ok();
+    }
+
     Status collect(V1Source& v1, const std::string& dir, Memory& m, bool& exists) {
         std::vector<V1DirEntry> entries;
-        if (const Status st = v1.list_dir_kept(dir, entries, exists, V1Growth::Still); !st.ok() || !exists) return st;
+        if (const Status st = v1.list_dir_kept(dir, entries, exists, V1Growth::Still); !st.ok() || !exists) return left(dir, st);
         m.dirs.push_back(dir);
         for (const V1DirEntry& e : entries) {
             const std::string path = dir + "/" + e.name;
@@ -110,6 +117,10 @@ private:
                 bool there = false;
                 const Status st = v1.stream_file(path, [](std::string_view) { return Status::Ok(); }, there, kV1WholeFile,
                                                  V1Growth::Still);
+                if (st.code == StatusCode::Refused) {
+                    if (const Status go = left(path, st); !go.ok()) return go;
+                    continue;
+                }
                 if (!st.ok()) return st;
                 m.files.push_back(path);
             } else {

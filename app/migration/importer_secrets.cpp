@@ -243,7 +243,7 @@ private:
                 return Status::Refused("import: secrets: the AI " + ai + " cannot have a seat in v2's vault: a seat's name is "
                                        "letters, digits, '-' and '_', is not \"server\" or \"recovery\", and differs from "
                                        "every other's by more than case",
-                                       "rename the AI in v1's ais.json");
+                                       "rename the AI in v1's ais.json (its \"name\")");
             }
         }
         vlt::WrapLocation where;
@@ -414,7 +414,11 @@ private:
                 if (slot.type != V1DirEntry::Type::Dir || !is_v1_name(slot.name)) continue;
                 Values got;
                 if (const Status st = open_store(v1, rel + "/.config/nova-secrets", "owner", got, notices_); !st.ok()) {
-                    return st;
+                    if (st.code != StatusCode::Refused) return st;
+                    // v1 opens it for nobody either: that AI's secrets of this account are to be entered again.
+                    notices_.push_back(kCameWithout + ai->name + "'s secrets for " + slot.name + ", which v1 cannot open either (" + st.message +
+                                       "): enter them again on v2 with /secrets set");
+                    continue;
                 }
                 put(ai->name, got, rel);
             }
@@ -477,7 +481,9 @@ private:
                                    "first start says it is not signed in, sign in on v2");
             }
             if (!seats_[kServerSeat].emplace(name, vlt::SecretBytes(text)).second) {
-                return Status::Refused("import: secrets: two accounts' sign-ins would both be " + name);
+                return Status::Refused("import: secrets: two accounts' sign-ins would both be " + name,
+                                       "rename one of the two accounts in v1's accounts.json, and in ais.json where it is listed: the names differ only "
+                                       "in case or in . _ -");
             }
         }
         return Status::Ok();

@@ -122,6 +122,15 @@ constexpr char kNoServer[] = "00000000-0000-4000-8000-000000000000";
 // is owed for it), and one it then cannot store again is one it cannot open. The room is far more than it ever adds.
 constexpr std::size_t kMostHead = store::kMaxValueBytes - (std::size_t{1} << 20);
 
+// An entry longer than this is more than v2's store holds in one record once it is escaped, and no person's or AI's words: its
+// beginning is kept (app/tests/engine_import_accept.py counts by the same rule).
+constexpr std::size_t kCutAt = std::size_t{32} << 20;
+std::string cut_entry(const std::string& text) {
+    std::size_t at = std::size_t{1} << 20;
+    while (at != 0 && (static_cast<unsigned char>(text[at]) & 0xc0u) == 0x80u) --at;
+    return text.substr(0, at) + "\n[nexus: the rest of this entry is in v1's store only: it was " + std::to_string(text.size()) + " bytes]";
+}
+
 class SessionsKind final : public ImportKind {
 public:
     std::string_view name() const noexcept override { return kKind; }
@@ -139,25 +148,40 @@ public:
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;
         if (const Status st = read_v1_roster(v1, kKind, roster_, has_roster_); !st.ok()) return st;
-        for (const auto& [id, s] : store_.sessions) {
-            const std::string where = "import: sessions: v1 session " + std::to_string(id);
-            if (id == 0) return Status::Refused(where + " has id 0");
-            if (s.info.ai_name.empty()) return Status::Refused(where + " names no AI");
-            if (!drivers::parse_harness(s.info.harness)) {
-                return Status::Refused(where + " has the harness \"" + s.info.harness + "\", which v2 has no driver for");
+        for (auto it = store_.sessions.begin(); it != store_.sessions.end();) {
+            V1Session& s = it->second;
+            const std::string who = "session " + std::to_string(it->first);
+            if (it->first == 0 || s.info.ai_name.empty()) {
+                read_notices_.push_back(kCameWithout + who + (it->first == 0 ? std::string(" has no number") : std::string(" names no AI")) +
+                                        ", so no AI can show it: its " + std::to_string(s.transcript.size()) + " entries stay in v1");
+                it = store_.sessions.erase(it);
+                continue;
             }
+            if (!drivers::parse_harness(s.info.harness)) {
+                // Its words come over, to be read; there is no program to go on with it.
+                read_notices_.push_back(kCameWithout + who + " of " + s.info.ai_name + " ran on \"" + s.info.harness +
+                                        "\", which v2 has no program for: it is archived, with all that was said");
+                if (!s.info.closed && !s.info.archived) s.info.archived = true;
+            }
+            ++it;
         }
         if (store_.sessions.empty()) return Status::Ok();
         if (const Status st = plan_vendor_homes(v1, store_, has_roster_ ? &roster_ : nullptr, homes_); !st.ok()) return st;
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
         build();
-        for (const auto& snap : snaps_) {
+        for (auto& snap : snaps_) {
             const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
             const std::string most = " bytes, over the " + std::to_string(store::kMaxValueBytes) + " v2's store holds in one record";
             if (const std::size_t n = drivers::encode_session_head(snap).size(); n > kMostHead) {
                 return Status::Refused(who + " is " + std::to_string(n) + " bytes, over the " + std::to_string(kMostHead) + " a session that is to go on may have");
             }
             for (std::size_t i = 0; i < snap.transcript.size(); ++i) {
+                std::string& text = snap.transcript[i].text;
+                if (text.size() > kCutAt) {
+                    read_notices_.push_back(kCameWithout + "session " + snap.config.session_id + " of " + snap.config.ai_name + ": its entry " +
+                                            std::to_string(i + 1) + " is " + std::to_string(text.size()) + " bytes, and comes with its beginning");
+                    text = cut_entry(text);
+                }
                 // An escaped byte is at most six: the entry is encoded only when it could be too long.
                 if (snap.transcript[i].text.size() < store::kMaxValueBytes / 8) continue;
                 if (const std::size_t n = drivers::encode_transcript_item(snap.transcript[i]).size(); n > store::kMaxValueBytes) {
@@ -304,7 +328,7 @@ private:
             snap.config.session_id = std::to_string(id);
             snap.global_id = std::string(kNoServer) + "." + snap.config.session_id;  // write() puts the id in
             snap.config.ai_name = s.info.ai_name;
-            snap.config.harness = *drivers::parse_harness(s.info.harness);
+            snap.config.harness = drivers::parse_harness(s.info.harness).value_or(drivers::Harness::Mock);  // none of v2's: archived
             snap.config.account = s.info.account;
             snap.config.model = s.info.model;
             snap.config.effort = s.info.effort;

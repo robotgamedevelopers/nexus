@@ -142,10 +142,14 @@ private:
         good = false;
         std::string text;
         bool exists = false;
-        if (const Status st = client.read_file(rel, text, exists); !st.ok()) return st;
+        if (const Status st = client.read_file(rel, text, exists); !st.ok()) {
+            if (st.code != StatusCode::Refused) return st;
+            notices_.push_back(kCameWithout + std::string("v1's ") + rel + " is not carried: " + st.message);
+            return Status::Ok();
+        }
         if (!exists) return Status::Ok();
         if (const Status st = parse(text); !st.ok()) {
-            notices_.push_back(std::string("v1's ") + rel + " does not read, so it is not carried: " + st.message);
+            notices_.push_back(kCameWithout + std::string("v1's ") + rel + " does not read, so it is not carried: " + st.message);
             return Status::Ok();
         }
         good = true;
