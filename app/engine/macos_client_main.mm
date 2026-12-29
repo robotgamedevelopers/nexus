@@ -4,6 +4,7 @@
 #include "app/engine/application_pair.h"
 #include "app/engine/engine.h"
 #include "app/engine/macos_travel.h"
+#include "app/engine/server_path.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
@@ -11,7 +12,11 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -100,6 +105,30 @@ int run_application_child(ci::Side side, const EngineConfig& cfg, const std::str
     return 0;
 }
 
+// To whoever started it: the log or the terminal, and, opened by a person (launchd is then the parent, and there is no
+// terminal), a notice on the screen, which needs no permission and waits for nobody.
+void tell(const std::string& what) {
+    std::fprintf(stderr, "Nexus.app: %s\n", what.c_str());
+    if (::getppid() != 1 || ::isatty(STDERR_FILENO)) return;
+    @autoreleasepool {
+        NSString* text = [NSString stringWithUTF8String:what.c_str()];
+        (void)CFUserNotificationDisplayNotice(0, kCFUserNotificationStopAlertLevel, nullptr, nullptr, nullptr,
+                                              CFSTR("nexus was not opened"), (__bridge CFStringRef)(text ? text : @""), nullptr);
+    }
+}
+
+// The default state directory is the installed nexus's alone. A copy to try, or a build, opened by a double-click would
+// otherwise be on the person's real state and copy real logins into it.
+bool is_installed(const std::filesystem::path& home) {
+    NSString* bundle = [NSBundle mainBundle].bundlePath;
+    if (bundle == nil) return false;
+    for (const auto& folder : {home / "Applications", std::filesystem::path("/Applications")}) {
+        std::error_code error;  // the same file: a disk that knows nexus.app as Nexus.app is right
+        if (std::filesystem::equivalent(folder / "Nexus.app", bundle.fileSystemRepresentation, error) && !error) return true;
+    }
+    return false;
+}
+
 cp::Status resolve_desktop_state(const std::string& given, const std::filesystem::path& home,
                                  bool require_explicit, std::string& out) {
     namespace fs = std::filesystem;
@@ -107,6 +136,9 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
         return {cp::Code::invalid, 0, "cannot determine the home directory for Nexus desktop state"};
     if (given.empty() && require_explicit)
         return {cp::Code::invalid, 0, "headless and child modes require an explicit --state-dir"};
+    if (given.empty() && !is_installed(home))
+        return {cp::Code::invalid, 0, "this copy of nexus is not the installed one (Nexus.app in Applications), so it "
+                                      "opens nothing by itself: name its state with --state-dir"};
 
     const auto location = given.empty() ? (home / ".nexus-v2").string() : given;
     std::string validated;
@@ -132,11 +164,45 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
     return {};
 }
 
+// One nexus on a state directory, as v1's window had one on its home (v1.0.80 src/client_home.cpp claimClientHome): two
+// would be two servers for one store. Held to the end; the system lets it go however this process ends.
+struct StateClaim {
+    cp::Listener opened;  // <state>/client.sock: a second open connects, and is told kShown once the window is shown
+    cp::Lock lock;        // the listener's own lock, where the path is too long for a socket
+};
+constexpr char kShown = 's';
+constexpr char kNoWindow = 'n';  // it was started headless: there is none to show
+// One that quits says nothing and is waited for, longer than its children are given to end; then nexus opens here.
+constexpr auto kClaimBudget = std::chrono::seconds(25);
+constexpr int kAnswerMs = 500;
+
+// ok: this process has it. busy: another has, and `answer` is what it said, 0 for nothing.
+cp::Status claim_state(const std::string& state_dir, StateClaim& claim, char& answer) {
+    answer = 0;
+    std::error_code error;
+    std::filesystem::create_directories(std::filesystem::path(state_dir).parent_path(), error);
+    if (::mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST)
+        return {cp::Code::os, errno, "could not make " + state_dir + ": " + std::strerror(errno)};
+    const std::string name = state_dir + "/client.sock";
+    const auto until = std::chrono::steady_clock::now() + kClaimBudget;
+    for (;;) {
+        auto status = cp::Listener::listen(name, claim.opened);
+        if (status.code == cp::Code::too_long) status = cp::Lock::try_acquire(name + ".lock", claim.lock);
+        if (status.code != cp::Code::busy) return status;
+        cp::Handle first;
+        std::size_t got = 0;
+        if (cp::connect_local(name, first).ok() &&
+            cp::read_some_timeout(first, &answer, 1, kAnswerMs, got).ok() && got == 1) return status;
+        if (std::chrono::steady_clock::now() >= until) return status;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
 // launchd, and `kill`, ask with this one: nexus quits as from its menu.
 volatile std::sig_atomic_t asked_to_end = 0;
 
 int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once,
-                    bool fault_once) {
+                    bool fault_once, cp::Listener& opened) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 1;
@@ -210,6 +276,19 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             // The window's close button ends the window, as /quit does: the server and every AI go on.
             if (presenter.native_close_requested()) pair.quit_window();
             if (presenter.take_reopened()) pair.open_window();
+            for (;;) {
+                cp::Handle second;
+                bool came = false;
+                // Not ok: not listening, where the path was too long for a socket.
+                if (!opened.accept_ready(second, came).ok() || !came) break;
+                if (pair.quitting()) continue;
+                if (!headless) {
+                    pair.open_window();
+                    if (!pair.window_ready()) continue;  // not yet: it asks again
+                    if (!overlay) [NSApp activateIgnoringOtherApps:YES];
+                }
+                (void)cp::write_all_timeout(second, headless ? &kNoWindow : &kShown, 1, kAnswerMs);
+            }
             if (once) {
                 saw_rescue |= presenter.snapshot().rescue_active;
                 if (!faulted && !pair.last_failure().empty()) return give_up({cp::Code::closed, 0, pair.last_failure()});
@@ -260,6 +339,12 @@ int main(int argc, char** argv) {
         namespace ci = nexus::core::interface;
         namespace cp = nexus::core::platform;
 
+        {
+            const char* given = std::getenv("PATH");
+            const char* home = std::getenv("HOME");
+            // Here, once, for the window and the server: both are started from this process.
+            if (::setenv("PATH", server_path(given ? given : "", home ? home : "").c_str(), 1) != 0) return 1;
+        }
         std::string mode = "interactive";
         EngineConfig cfg;
         cfg.viewport_w = 960;
@@ -281,10 +366,13 @@ int main(int argc, char** argv) {
         bool expect_handover = false;
         bool fault_once = false;
 
+        bool value_missing = false;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             auto next_val = [&]() -> std::string {
-                return (i + 1 < argc) ? std::string(argv[++i]) : std::string{};
+                if (i + 1 < argc) return argv[++i];
+                value_missing = true;
+                return {};
             };
             if (arg == "--verify-client" || arg == "verify-client") mode = "verify-client";
             else if (arg == "--ssp-client" || arg == "ssp-client") mode = "ssp-client";
@@ -311,6 +399,15 @@ int main(int argc, char** argv) {
                      arg == "--text-session" || arg == "--read-latest") {
                 std::fprintf(stderr, "Nexus.app: travel options require text-client as the first argument\n");
                 return 2;
+            } else {
+                // Never opened as if it had not been said: a login item or a supervisor with words of another program's
+                // would have a second nexus on the default state directory.
+                tell("\"" + arg + "\" is no argument of nexus");
+                return 2;
+            }
+            if (value_missing) {
+                std::fprintf(stderr, "Nexus.app: %s needs a value\n", arg.c_str());
+                return 2;
             }
         }
 
@@ -329,7 +426,7 @@ int main(int argc, char** argv) {
             const auto status = resolve_desktop_state(cfg.state_dir, home ? home : "",
                                                       headless || application_child, cfg.state_dir);
             if (!status.ok()) {
-                std::fprintf(stderr, "Nexus.app: %s\n", status.what.c_str());
+                tell(status.what);
                 return 2;
             }
         }
@@ -343,7 +440,22 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
             }
-            return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once);
+            StateClaim claim;
+            char answer = 0;
+            if (const auto status = claim_state(cfg.state_dir, claim, answer); answer == kShown) {
+                std::fprintf(stderr, "Nexus.app: nexus is open already on %s, and its window is shown\n",
+                             cfg.state_dir.c_str());
+                return 0;
+            } else if (status.code == cp::Code::busy) {
+                // `what` names the process that has it.
+                tell(answer == kNoWindow ? "nexus runs already on " + cfg.state_dir + ", started without a window: " + status.what
+                                         : "nexus is open already on " + cfg.state_dir + " and does not answer: " + status.what);
+                return answer == kNoWindow ? 0 : 1;
+            } else if (!status.ok()) {
+                tell(status.what);
+                return 1;
+            }
+            return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once, claim.opened);
         }
 
         if (mode == "ssp-client") {
