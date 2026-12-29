@@ -22,6 +22,8 @@
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/store.h"
 #include "app/store/fs.h"
+#include "app/sync/sync.h"
+#include "app/sync/transcript_log.h"
 #include "app/tests/claude_token_fixture.h"
 
 #include <algorithm>
@@ -227,6 +229,11 @@ done
                 return it.text.find(mig::testing::kHeldMessageId) != std::string::npos || it.text == held_text;
             });
             check(entries == 1, "and the transcript holds exactly one entry for it (" + std::to_string(entries) + ")");
+            std::uint64_t open_turn = 0;
+            std::vector<nexus::app::sync::SyncedTranscriptEntry> given;
+            check(nexus::app::sync::read_session_transcript(eng.store(), 1, open_turn, given) &&
+                      std::count_if(given.begin(), given.end(), [&](const auto& e) { return e.text == held_text; }) == 1,
+                  "and a window is given it once");
         }
 
         // The released timer fires at its time, to alder's session 1.
