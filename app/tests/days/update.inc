@@ -24,12 +24,35 @@ const bool screenshot = scenario == "screenshot";
 const bool upload = scenario == "upload";
 const bool attachment = scenario == "files" || scenario == "ready" || upload || large_text || screenshot;
 const bool waiting = scenario == "waiting";
+// A new account gets the old conversation as context (session_account.cpp,
+// summary_of). Check the quote and the request separately, even in one frame.
+auto first_request_once = [&](const S &seat) {
+    const S key = start_key(seat);
+    if (!receipt || seat != "codex") return writes(seat, key) == 1;
+    const S quoted = "The person: " + key;
+    const S end = "[nexus: the prompt follows.]";
+    std::istringstream stream(io(seat));
+    S line;
+    unsigned prompts = 0, summaries = 0;
+    while (std::getline(stream, line)) {
+        auto marker = line.find(end);
+        auto pos = line.find(quoted);
+        if (pos != S::npos && marker != S::npos && pos < marker &&
+            line.find("continues in a fresh harness session") < pos) {
+            ++summaries;
+            line.erase(pos, quoted.size());
+        }
+        prompts += static_cast<unsigned>(copies(line, key));
+    }
+    std::cerr << "CONTEXT requests=" << prompts << " summaries=" << summaries << std::endl;
+    return prompts == 1 && summaries == 1;
+};
 auto record = [&](unsigned n) {
     for (const auto &seat : order) {
         const auto prior = contents(flag(seat, "identity"));
         verify(seat, "same_identity", !prior.empty() && note(seat) == prior &&
                win->tab("ai-" + seat).session_id == id(seat));
-        verify(seat, "first_once", copies(view(seat), start_key(seat)) == 1 && writes(seat, start_key(seat)) == 1);
+        verify(seat, "first_once", copies(view(seat), start_key(seat)) == 1 && first_request_once(seat));
         const auto text = draft(seat, n);
         const auto &dft = win->shell().draft_for_session(id(seat));
         if (upload && seat == a)
