@@ -1198,14 +1198,6 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     rt.adapter->set_agent_parent_context(std::move(ctx));
 }
 
-void SessionSnapshot::disown_conversation() {
-    if (vendor_session_id.empty()) return;
-    vendor_session_id.clear();
-    // What the conversation held: the harness's goal, and the standing instructions a new one is given again.
-    goal = {};
-    instructions_carried = false;
-}
-
 bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms) {
     if (s.config.account.empty() || s.credits.out()) return false;
     if (s.open_turn != 0 || s.child_count != 0) return false;
