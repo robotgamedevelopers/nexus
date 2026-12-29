@@ -185,6 +185,28 @@ void test_duty_through_broker_into_bus() {
         CHECK(!is_err && !has(childs, "your ledger") && has(childs, "In flight for rowan"));
     }
 
+    // What the session manager and the ledger know stands in v1's order (src/sync/ledger.cpp:239-317), in the list and on the
+    // way back from off duty, and is in flight.
+    host.set_ledger_fill([&](const std::string& ai, std::uint64_t session, broker::LedgerView& view) {
+        CHECK(ai == "rowan" && session == r1);
+        view.person_queued = 1;
+        view.working = {"your conversation 9 is working"};
+        view.owned = {broker::owned_line("own-4", "a bench", "2026-12-15T12:00:00Z", "2026-12-15T13:00:00Z", true, "")};
+        view.others = {"your conversation 8: idle, no turn open. nexus started nothing there for you"};
+    });
+    const std::string parts =
+        "\nWaiting for you, oldest first:\n- the person: 1 prompt queued"
+        "\nWhat you left running:\n- your conversation 9 is working\n- own-4: a bench (declared 2026-12-15T12:00:00Z, past its until "
+        "time 2026-12-15T13:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before "
+        "starting it again\nYour other conversations, not working now:\n- your conversation 8: idle, no turn open. nexus started "
+        "nothing there for you\nYour presence: on duty.";
+    (void)call(srv, rowan, id++, R"({"state":"off"})", is_err);
+    text = call(srv, rowan, id++, R"({"state":"on"})", is_err);
+    CHECK(!is_err && text.size() > parts.size() && text.compare(text.size() - parts.size(), parts.size(), parts) == 0);
+    (void)call(srv, rowan, id++, R"({"action":"declare","what":"a run"})", is_err, "nexus_own");
+    text = call(srv, rowan, id++, R"({"action":"list"})", is_err, "nexus_own");
+    CHECK(!is_err && has(text, "\n- your conversation 9 is working\n- own-1: a run (declared ") && !has(text, "Nothing is in flight"));
+
     // An AI the bus does not know is refused, never a silent success.
     broker::CallerContext ghost = rowan;
     ghost.ai_name = "ghost";

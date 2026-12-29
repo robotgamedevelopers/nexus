@@ -5,9 +5,13 @@
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/engine.h"
 #include "app/engine/house_pass.h"
+#include "app/sync/prompt_outbox.h"
 
+#include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -104,6 +108,44 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
         for (const std::string& id : server_sync_->connected_client_ids()) {
             versions.clients.push_back(broker::VersionClient{id, "version not reported"});
         }
+    }
+}
+
+void UnifiedServerEngine::fill_ledger(const std::string& ai, std::uint64_t session, broker::LedgerView& view) const {
+    if (stored_owned_work_) view.owned = broker::owned_lines(stored_owned_work_->list(ai));
+    if (!drivers_) return;
+    std::map<std::uint64_t, const drivers::SessionSnapshot*> mine;  // oldest first
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* s = drivers_->session(sid);
+        std::uint64_t id = 0;
+        const auto read = std::from_chars(sid.data(), sid.data() + sid.size(), id);
+        if (s == nullptr || s->closed || s->config.ai_name != ai || read.ec != std::errc{} || read.ptr != sid.data() + sid.size()) continue;
+        mine[id] = s;
+    }
+    for (const auto& [id, s] : mine) {
+        view.person_queued += static_cast<std::size_t>(
+            std::count_if(s->queue.begin(), s->queue.end(), [](const auto& p) { return !p.is_peer && !p.is_wake; }));
+        if (id == session) continue;
+        std::string line = "your conversation " + std::to_string(id);
+        if (s->open_turn != 0 || s->child_count != 0) {
+            line += " is working";
+            if (s->child_count != 0) line += " (" + std::to_string(s->child_count) + " sub-agents or background programs)";
+            view.working.push_back(std::move(line));
+            continue;
+        }
+        if (s->next_turn <= 1) continue;  // it never had a turn
+        if (const std::string name = sync::read_session_name(*store_, std::to_string(id)); !name.empty()) line += " (\"" + name + "\")";
+        line += ": ";
+        if (s->credits.out()) {
+            const std::uint64_t reset = s->credits.reset_at();
+            line += "out of credits" + (reset != 0 ? ", until " + bus::utc_time(reset * 1000) : std::string());
+        } else {
+            line += s->driver_down ? "stopped, its driver down" : "idle, no turn open";
+        }
+        if (const std::size_t waits = s->queue.size(); waits != 0) {
+            line += "; " + std::to_string(waits) + (waits == 1 ? " prompt waits" : " prompts wait") + " for its next turn";
+        }
+        view.others.push_back(line + ". nexus started nothing there for you");
     }
 }
 

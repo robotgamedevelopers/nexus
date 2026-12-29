@@ -3420,6 +3420,9 @@ Status UnifiedServerEngine::open_components(
         return std::make_pair(snap->config.model, snap->config.effort);
     };
     auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
+    duty->set_ledger_fill([this](const std::string& ai, std::uint64_t session, broker::LedgerView& view) {
+        fill_ledger(ai, session, view);
+    });
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);

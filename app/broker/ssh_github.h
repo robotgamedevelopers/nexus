@@ -32,8 +32,10 @@ struct OwnedWorkItem {
     std::string id;
     std::string ai_name;
     std::string what;
-    std::string until;
+    std::string until;       // a UTC time from a host that keeps the clock; else as it was given
     std::string how_to_stop;
+    std::string declared{};  // a UTC time, from such a host
+    bool past_until = false;
 };
 
 // The vault secret that holds `ai`'s GitHub token, as v1.0.80's nexus-config/credentials.json names it (docs/policy.md): the
@@ -88,6 +90,9 @@ struct BrokerInfraResult {
     // What the audit record says of a call that did not succeed, in place of `text` (nexus_secrets exec: never its output).
     std::string audit_reason = {};
 };
+
+// Each item as nexus_own list and the return summary say it (ledger_view.h owned_line).
+std::vector<std::string> owned_lines(const std::vector<OwnedWorkItem>& items);
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
 
