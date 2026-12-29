@@ -22,9 +22,12 @@
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/git_grant.h"
+#include "app/engine/project_shell.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
@@ -88,6 +91,8 @@ struct AsyncMcpToolPlan {
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
     bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
+    bool few_at_once = false;       // AsyncJobSpec::few_at_once: the work keeps a processor busy
+    std::string timed_out{};  // the answer at timeout_ms; empty: the engine's own words
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -105,6 +110,10 @@ struct EngineConfig {
     // means "no id configured": the engine mints a random one at first start instead.
     std::string server_guid = std::string(kBuiltinDefaultServerGuid);
     std::string build_tag = "v2.0.0";
+    // The placed build this engine runs from: its folder, whose drivers/source holds its source when it was staged
+    // (nexus_source), and its id (nexus_version). Empty: run from a build tree, and those tools say so.
+    std::string app_dir;
+    std::string build_id;
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
@@ -207,6 +216,8 @@ struct EngineConfig {
     // everything as it is there, as the end of the process would.
     std::function<bool(const char* step)> script_outbox_stop;
 #endif
+    // The PATH project_shell gives, with no login shell run for it (tests); empty: the login shell's own.
+    std::string project_shell_path;
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
     AsyncMcpToolPlanner async_mcp_planner;
@@ -235,8 +246,9 @@ struct EngineConfig {
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
 // Both files absent: files_present is false and the roster is empty.
-// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
-// A present roster with no seat marked "admin": true fails closed. The first seat is not admin.
+// A mistake in either file, or one missing: the last files that were in use are used, whole (choose_open_roster). With
+// none, each bad account or AI is set aside and the other entries load.
+// No kept AI has admin true: the roster still loads, admin_name stays empty, and nobody is made admin.
 // workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
 struct ConfiguredRoster {
     bool files_present = false;
@@ -266,6 +278,13 @@ struct ConfiguredRoster {
     migration::V1Registry registry;
     std::map<std::string, std::string> provider_of;  // each account's provider
     std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
+    // What is wrong in the files, a line each: written to stderr, and told in a conversation.
+    std::vector<std::string> notices;
+    // Something of the files was set aside, so an AI or account that is not here is UNKNOWN, never removed: nothing that
+    // prunes by the roster may prune while this is true.
+    bool incomplete = false;
+    bool fell_back = false;     // these are the last files that were right, not the ones there are
+    RosterTexts texts;          // the files, when they are to be the last ones from now on; empty otherwise
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -377,6 +396,10 @@ public:
     [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
         return vault_ && vault_->is_seat_unusable(seat);
     }
+    // The tool calls the broker answered, oldest first (the newest 4,096).
+    [[nodiscard]] std::vector<broker::AuditRecord> tool_audit() const {
+        return broker_ ? broker_->default_audit().snapshot() : std::vector<broker::AuditRecord>{};
+    }
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
@@ -434,6 +457,8 @@ public:
     void sync_link_ended(sync::ChannelTransport& transport);
     void clear_window_views();
     void pump_sync();
+    // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
+    std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
@@ -456,6 +481,8 @@ public:
         std::function<std::optional<broker::BrokerInfraResult>(const broker::CallerContext&, const broker::JsonValue&)> tool;
         std::function<bool(const broker::CallerContext&, const broker::JsonValue&, std::uint64_t, AsyncJobSpec::CancelFn&)> wait;
     };
+    // How much longer than its own time a nexus_child_batch wait may stay open: past it the engine ends the call.
+    static constexpr std::uint64_t kBatchWaitMarginMs = 5000;
     void set_child_batch_hooks(ChildBatchHooks hooks);
     bool complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result);
     [[nodiscard]] std::size_t pending_batch_wait_count() const;
@@ -587,6 +614,13 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
+    void note_roster_aside(const std::vector<std::string>& notices);
+    void announce_roster_aside();
+    // One session: the one the window shows first. A saved selection names it when that
+    // session still belongs to a kept AI. Otherwise it is the primary session of the first
+    // AI tab. Empty when none exists yet.
+    [[nodiscard]] std::string roster_aside_target() const;
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
@@ -639,6 +673,13 @@ private:
     [[nodiscard]] bool grant_actor_on_roster(const std::string& actor) const;
     // An EngineConfig::initial_grants entry, written at open only where its row is missing (never over a revoke).
     [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
+    // engine_status.cpp: what the running server tells its own tools of itself.
+    void fill_caller_from_server(broker::CallerContext& caller) const;
+    void configure_house(broker::BrokerConfig& config) const;
+    std::size_t pass_house(std::uint64_t now_ms);
+    void tell_house_turn_ended(const drivers::SessionSnapshot& snap);
+    std::uint64_t next_house_pass_ms_ = 0;
+    std::set<std::string> house_refused_;  // the messages whose wait was logged, once each
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -667,6 +708,7 @@ private:
     std::unique_ptr<jobs::JobManager> job_mgr_;
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    std::unique_ptr<StoredOwnedWork> stored_owned_work_;  // nexus_own over owned_ledger_
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;
@@ -677,6 +719,7 @@ private:
     std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
+    bool startup_replay_offered_ = false;
     // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
     drivers::UpgradeDrain upgrade_drain_;
 
@@ -687,6 +730,10 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    // Damaged-log sentence from this open's Store::open. Empty when the log was whole. Told once.
+    std::string store_log_damage_notice_;
+    bool store_log_damage_told_ = false;
+    void announce_store_log_damage();
     bool pending_failed_login_seeds_ = true;
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
@@ -698,6 +745,7 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    std::optional<std::string> sync_error_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -707,11 +755,18 @@ private:
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
+    std::unique_ptr<broker::SessionToolsHost> session_tools_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    // The registry's address and password, for a program that reads it (v1 capabilities.Registry). Loop only.
+    bool registry_access(std::vector<std::string>& env, std::shared_ptr<vault::SecretBytes>& password, std::string& private_dir,
+                         std::string& why);
+    void open_git_grant(const PlatformWallEnforcer* wall, const broker::BrokerDirectory& dir, const std::string& login_home);
+    std::unique_ptr<GitGrant> git_grant_;  // its runs are walled_runner_'s too
+    std::unique_ptr<ProjectShell> project_shell_;  // its runs are walled_runner_'s, so it goes first
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
     std::map<std::string, AsyncConnectionTag> committed_conns_;
@@ -764,6 +819,16 @@ private:
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
     std::vector<std::string> roster_account_names_;
+    std::map<std::string, std::string> roster_cairns_;  // by the AI's name in lower case: the "cairns" ais.json gives it
+    void set_roster_cairns(const ConfiguredRoster& roster);
+    // Where a helper that holds a credential of the server's runs: a directory no seat writes.
+    [[nodiscard]] std::string helper_run_dir() const { return cfg_.state_dir + "/helper-run"; }
+    // Both roster files were present. False when both are absent: that is not an empty kept roster.
+    bool roster_files_present_ = false;
+    bool roster_incomplete_ = false;
+    std::vector<std::string> roster_aside_pending_;
+    // Lines already put in one session this open. A reload of the same damage, and a later tab, do not add them.
+    std::vector<std::string> roster_aside_shown_;
     std::map<std::string, std::string> roster_account_emails_;
     // Claude's renewed sign-ins (claude_renewals_engine.cpp).
     std::shared_ptr<struct ClaudeRenewalDesk> claude_desk_;
@@ -884,6 +949,12 @@ public:
 
     sync::Status tick_window_sync();
     void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
+    // Whoever runs the link asks after a tick, its own or a frame's, whether the sync could go on with it: why not, once.
+    std::optional<std::string> take_link_error() { return std::exchange(link_error_, std::nullopt); }
+    void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
+    // The server's wire and this window's cannot be read by each other: the window says which end to update, and asks no more.
+    bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
+    void link_again();      // there is a new link: the window's sync says hello on it
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -1000,6 +1071,9 @@ private:
     bool link_heard_ = false;     // this window has had its server's state
     bool link_was_lost_ = false;  // what tick_window_sync last told secrets_
     sync::Status link_status_;    // the last tick's
+    std::optional<std::string> link_error_;
+    sync::ChannelTransport* sync_transport_ = nullptr;
+    std::uint64_t sync_link_id_ = 0;    // the connection the window's sync is on
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);

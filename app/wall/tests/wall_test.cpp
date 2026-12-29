@@ -495,6 +495,15 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
     CHECK(dropped.size() == 14);
 
+    // The push guard's hooks, which every walled git reads (app/engine/git_grant.h).
+    for (const char* in : {"/.nexus/push-guard", "/.nexus/server/push-guard/git-hooks", "/.nexus/studio-recovery/push-guard"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).size() == 1);
+    }
+    for (const char* in : {"/.nexus/push-guard2", "/.nexus/studio-recovery", "/.nexus/studio-recovery/profile", "/.nexus/a/b/push-guard",
+                           "/.nexus/vault/push-guard", "/.nexus/mcp/push-guard", "/.nexus/accounts/push-guard", "/.nexus/ais/push-guard"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).empty());
+    }
+
     // The seats' MCP endpoints, ~/.nexus/mcp/<seat>/ep-*: the floor has no seat to narrow by, so an exception for the
     // directory would open every seat's endpoints to any grant. No place in it passes, this seat's own included, nor
     // the server's copy of it, in any case.
@@ -1137,6 +1146,57 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
     }
 }
 
+// v1 891ecba74 (tests/policy/wall.cpp, models/MCProcessWall.tla): xcrun metal runs the Metal Toolchain, a cryptex
+// cryptexd mounts under /private/var/run/com.apple.security.cryptexd/mnt, and Prax's shader step failed walled. The
+// mount is read whole; /private/var/run and cryptexd's directory only by their own metadata, so sudo's and cryptexd's
+// other directories (codex.system) stay unlisted.
+void test_darwin_metal_toolchain_cryptex_reads(const std::string& base) {
+    std::printf("-- macOS: the Metal Toolchain cryptex is a system root, its parents metadata only\n");
+    const std::string login_home = base + "/mt_alice";
+    const std::string ai_home = login_home + "/emma";
+    const std::string tmp_dir = base + "/mt_tmp";
+    fs::create_directories(ai_home);
+    fs::create_directories(tmp_dir);
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+    WallPolicySpec s;
+    s.role = SeatRole::ai;
+    s.login_home = login_home;
+    s.ai_home = ai_home;
+    s.tmp_dir = tmp_dir;
+    s.cwd = ai_home;
+    s.net_deny = true;
+    s.preflight_command = false;
+    s.argv = {"/bin/sh"};
+    const WallPlan p = build_plan(s, mac);
+    CHECK(p.ok());
+    const std::string& t = p.darwin.profile_text;
+    const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
+    const auto& roots = darwin_system_roots();
+    CHECK(std::find(roots.begin(), roots.end(), mnt) != roots.end());
+    const std::string grant = "(allow file-read* process-exec* (subpath \"" + mnt + "\"))";
+    CHECK(t.find(grant) != std::string::npos);
+    const std::string mapped = "(allow file-map-executable (subpath \"" + mnt + "\"))";
+    CHECK(t.find(mapped) != std::string::npos);
+    // The mount is named by those two alone (it is code, as every program root), and no place the wall lets be written is it, holds it or is in it. (A
+    // place to write is a parameter of the profile, not in its text.)
+    for (const std::string& kv : p.darwin.params) {
+        const std::string at = kv.substr(kv.find('=') + 1) + "/";
+        CHECK((mnt + "/").rfind(at, 0) != 0 && at.rfind(mnt + "/", 0) != 0);
+    }
+    std::size_t named = 0;
+    for (std::size_t at = t.find(mnt); at != std::string::npos; at = t.find(mnt, at + 1)) ++named;
+    CHECK(named == 2);
+    CHECK(t.find("(literal \"/private/var/run\")") != std::string::npos);
+    CHECK(t.find("(literal \"/private/var/run/com.apple.security.cryptexd\")") != std::string::npos);
+    CHECK(t.find("(subpath \"/private/var/run\")") == std::string::npos);
+    CHECK(t.find("(subpath \"/private/var/run/com.apple.security.cryptexd\")") == std::string::npos);
+    CHECK(t.find("codex.system") == std::string::npos);
+    CHECK(t.find("/private/var/run/sudo") == std::string::npos);
+}
+
 void test_live_kernel_wall_probes(const std::string& base) {
     const HostCapabilities host = probe_host_wall();
     std::printf("-- live kernel sandbox probes (%s)\n", host.note.c_str());
@@ -1330,6 +1390,39 @@ void test_live_kernel_wall_probes(const std::string& base) {
     }
 #endif
 
+#if defined(__APPLE__)
+    // 3d) The Metal Toolchain's own metal runs walled where cryptexd has mounted one (v1 891ecba74,
+    //     TestFunctionalMetalToolchainCryptexReads); /private/var/run is not listed.
+    {
+        const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
+        std::string metal;
+        std::error_code mec;
+        for (fs::directory_iterator it(mnt, mec), end; !mec && it != end; it.increment(mec)) {
+            const std::string at = it->path().string() + "/Metal.xctoolchain/usr/bin/metal";
+            std::error_code none;
+            if (it->path().filename().string().rfind("com.apple.MobileAsset.MetalToolchain-", 0) == 0 &&
+                fs::exists(at, none)) metal = at;
+        }
+        WallPolicySpec s = base_spec();
+        if (metal.empty()) {
+            std::printf("   no Metal Toolchain cryptex is found here: its metal was not run\n");
+        } else {
+            s.argv = {metal, "--version"};
+            const RunResult r = run_walled(s);
+            CHECK_DETAIL(r.launched && r.exit_code == 0 &&
+                             (r.stdout_text + r.stderr_text).find("Apple metal") != std::string::npos,
+                         r.stdout_text + r.stderr_text);
+            std::printf("   the Metal Toolchain's metal ran walled\n");
+        }
+        s.argv = {"/bin/ls", "/private/var/run"};
+        s.preflight_command = false;
+        const RunResult listed = run_walled(s);
+        CHECK_DETAIL(listed.launched && listed.exit_code != 0 &&
+                         listed.stderr_text.find("Operation not permitted") != std::string::npos,
+                     listed.stdout_text + listed.stderr_text);
+    }
+#endif
+
     // 4) ~/.ssh key and ~/.nexus/server DENIED both pre-flight and by kernel; macOS ID_* denied while id_map.go allowed!
     {
         WallPolicySpec s_pre = base_spec();
@@ -1477,36 +1570,6 @@ void test_live_kernel_wall_probes(const std::string& base) {
 
 }  // namespace
 
-void test_darwin_sdk_mount_reads(const std::string& base) {
-    const std::string ai_home = base + "/sdk-seat";
-    const std::string tmp_dir = base + "/sdk-tmp";
-    fs::create_directories(ai_home);
-    fs::create_directories(tmp_dir);
-    HostCapabilities mac;
-    mac.os = TargetOS::macos;
-    mac.arch = CpuArch::arm64;
-    mac.sandbox_exec_available = true;
-    WallPolicySpec spec;
-    spec.role = SeatRole::ai;
-    spec.login_home = base;
-    spec.ai_home = ai_home;
-    spec.tmp_dir = tmp_dir;
-    spec.cwd = ai_home;
-    spec.preflight_command = false;
-    spec.argv = {"/bin/sh"};
-
-    const WallPlan plan = build_plan(spec, mac);
-    CHECK(plan.ok());
-    const std::string& profile = plan.darwin.profile_text;
-    const std::string mount = "(subpath \"/private/var/run/com.apple.security.cryptexd/mnt\")";
-    CHECK(profile.find("(allow file-read* " + mount + ")\n") != std::string::npos);
-    CHECK(profile.find("(allow file-read-metadata (literal \"/private/var/run\") "
-                       "(literal \"/private/var/run/com.apple.security.cryptexd\"))\n") != std::string::npos);
-    CHECK(profile.find("(subpath \"/private/var/run\")") == std::string::npos);
-    CHECK(profile.find("(subpath \"/private/var/run/com.apple.security.cryptexd\")") == std::string::npos);
-    CHECK(profile.find(mount) == profile.rfind(mount));
-}
-
 // The Seatbelt profile's Mach services are v1.0.80's, name for name (tools/sandbox/darwin.sb.tmpl): libinfo, logger
 // and trustd.agent always; the resolver's dnssd and configd only with egress ports (v1's driver profiles); never
 // com.apple.SecurityServer (securityd, the user's Keychain; v1 #1823). Live on macOS: a walled lookup of
@@ -1618,6 +1681,7 @@ int main(int argc, char** argv) {
     test_darwin_ioctl_is_limited_to_null(base);
     test_secret_guard_and_policy_refusals(base);
     test_egress_ports_and_deny_write_plans(base);
+    test_darwin_metal_toolchain_cryptex_reads(base);
     const std::string live_base = "/tmp/nexus-wall-live-" + std::to_string(
 #if !defined(_WIN32)
         static_cast<long>(::getpid())
@@ -1627,7 +1691,6 @@ int main(int argc, char** argv) {
     );
     fs::remove_all(live_base);
     fs::create_directories(live_base);
-    test_darwin_sdk_mount_reads(live_base);
     test_live_kernel_wall_probes(live_base);
     test_darwin_mach_lookup_is_v1s(live_base);
     fs::remove_all(live_base);

@@ -2,7 +2,7 @@
 // each other, gives the window its input and its ticks and shows its frames, and carries out what AppKeeper decides when
 // one of them ends, or the person restarts or quits the window, or quits nexus (app_keeper.h has the rules).
 //
-// Nothing here waits for a child, but for a write a child does not read (kWriteMs): the loop that owns this goes on, so
+// Nothing here waits for a child, but for a hello it has begun (kGreetingMs): the loop that owns this goes on, so
 // the window goes on being drawn while another is started, and the person's keys are never held up.
 //
 // It holds no word of the application's: a child's failure is shown by core's rescue view, and is over by itself once
@@ -22,6 +22,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,12 @@ public:
     void quit_and_wait();
 
     bool done() const { return keeper_.done(); }
+    // Asked to quit, and not taken back: nothing opens a window here any more.
+    // A window of nexus's is on the screen, or may be hidden and shown: its process is up and an overlay has its settings.
+    bool window_ready() const {
+        return keeper_.life(AppKeeper::Child::window) == AppKeeper::Life::up && (!options_.overlay || overlay_configured_);
+    }
+    bool quitting() const { return leave_ == AppKeeper::Goal::quit || keeper_.goal() == AppKeeper::Goal::quit; }
     const AppKeeper& keeper() const { return keeper_; }
     // Called before a connection of connections() is closed (Presenter::unwatch).
     std::function<void()> before_close;
@@ -78,6 +85,9 @@ public:
     // Why the last lost child was, for a check.
     const std::string& last_failure() const { return why_; }
     core::platform::Process* process_for_test(AppKeeper::Child child);
+    // As if the window had sent it.
+    void from_server_for_test(core::interface::Message m);
+    void from_window_for_test(core::interface::Message message);
 
 private:
     struct Process;
@@ -95,6 +105,7 @@ private:
     core::platform::Status frame(core::interface::Message& message);
     core::platform::Status greet(Child child);
     void to_server(core::interface::Message message);
+    void send_to_server();
     void to_window(core::interface::Channel said);
     void beat_server();
     void beat_window(std::uint64_t round);
@@ -110,10 +121,15 @@ private:
     core::rescue::DisplayRuntime& display_;
     AppKeeper keeper_;
     std::unique_ptr<Process> server_, window_, next_, old_;
-    std::vector<core::interface::Message> held_;    // the window's words to a server that has not come up yet
+    // What waits to go to the server, in order: until it has come up, and while it has enough to read.
+    std::deque<core::interface::Message> held_;
+    std::size_t held_bytes_ = 0;
     std::vector<std::uint8_t> handover_;            // the window's, for the one that follows it
     core::platform::Status display_status_;         // the first failure of the window itself
     std::string why_;
+    void unknown_channel(Child from, const core::interface::Message& m);
+    std::set<std::string> unknown_;                 // the channels that were said to be nobody's
+    std::string refused_;                           // the server's own words for why it cannot open, until it is lost
 
     bool server_synced_ = false, window_synced_ = false;
     WindowLink link_;
@@ -133,6 +149,7 @@ private:
     double window_beat_deadline_ = 0, server_beat_deadline_ = 0, next_server_beat_ = 0;
     core::window::OverlaySettingsWait overlay_wait_;
     bool overlay_configured_ = false;
+    bool show_when_configured_ = false;  // opened again with no window: an overlay comes hidden, and is shown once it can be
 };
 
 // The command line's word for a child that is given a handover.

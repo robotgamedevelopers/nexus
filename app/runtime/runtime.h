@@ -116,6 +116,8 @@ public:
     // Between the hello and the ready: the server says that it is opening its store, which core waits for as long as it
     // goes on saying so.
     core::platform::Status say_opening(const core::platform::Handle& connection);
+    // The server cannot open, by what a person mends: why, in words, before it ends with core::interface::kOpenRefusedExit.
+    core::platform::Status say_refused(const core::platform::Handle& connection, const std::string& why);
     core::platform::Status check_deadline(std::uint64_t now_ms);
 
     core::platform::Status send_heartbeat(const core::platform::Handle& connection, std::uint64_t round,
@@ -158,6 +160,7 @@ public:
 
 private:
     core::platform::Status refuse(core::platform::Code code, const std::string& what, bool peer_closed = false);
+    core::platform::Status refuse_send(const core::platform::Status& s);
     core::platform::Status validate_channel_outbound(const core::interface::Channel& ch) const;
     core::platform::Status send_channel_wire(const core::platform::Handle& connection,
                                              const core::interface::Channel& channel);

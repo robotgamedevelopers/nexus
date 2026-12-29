@@ -9,6 +9,7 @@
 #include "types.h"
 
 #include <functional>
+#include <optional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -106,6 +107,22 @@ public:
     std::string who(std::string_view name = {},
                     const std::map<std::uint64_t, TabSettings>& settings = {}) const;
 
+    // What an AI says of itself (nexus_bus_status status). In memory, beside presence; who(name) prints it.
+    struct SaidStatus {
+        std::string text;
+        std::string taking;
+    };
+    void set_said(std::string ai_name, SaidStatus said);
+    SaidStatus said_status(std::string_view ai_name) const;
+    // Friend-note kinds this AI has turned off (bitmask of NoteKind). In memory, on RuntimeAvailability.
+    std::uint32_t notify_off(std::string_view ai_name) const;
+    void set_notify_off(std::string ai_name, std::uint32_t kinds_off);
+    // The session menu's name. Not the address slug, and not written into the SESS record.
+    Status set_menu_name(std::uint64_t session_id, std::string name);
+    std::string menu_name(std::uint64_t session_id) const;
+    // Empty when this session's driver has never been reported.
+    std::optional<DriverSessionState> driver_state(std::uint64_t session_id) const;
+
     // Duty, availability & FriendNotes (v1.0.35 parity)
     Status set_duty(std::string_view ai_name, Duty duty, std::string_view until_text = {},
                     std::string_view note = {}, std::uint64_t caller_session = 0,
@@ -146,12 +163,18 @@ public:
 
     // Dispatch & A8 vendor turn reconciliation (#1016 §3.5)
     DispatchReport dispatch_session(std::uint64_t session_id);
-    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch);
+    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only = false);
+    std::size_t dispatch_cut_replays();
     std::size_t dispatch_all();
     Status confirm_vendor_turn(std::uint64_t session_id, std::uint64_t attempt_id, std::string vendor_turn_id);
     Status on_driver_exit(std::uint64_t session_id);
     Status reconcile_pending(std::uint64_t session_id);
     Status simulate_restart_recovery();
+    // Replay peer mail by the globally unique attempts recorded in a cut turn. An unwritten attempt waits again
+    // without a warning; a maybe-read attempt warns the recipient to check before acting. Matching delivered and
+    // pending records are eligible. Timers and other attempts keep their normal recovery. Repeating the call is safe.
+    Status give_cut_turn_again(const std::vector<std::uint64_t>& unwritten_attempts,
+                               const std::vector<std::uint64_t>& maybe_read_attempts);
     Status migrate_legacy();
 
     // Scheduled wakes & repeating timers (at/in/every/key/cancel)
@@ -196,6 +219,16 @@ public:
 
 private:
     friend struct BusRetryWalkProbe;
+    // One call only: a rejected merged take already consumed these notices.
+    struct ReplayRetry {
+        std::optional<std::uint64_t> order;  // ordinary mail has rank zero
+        WakeDeliveryOutcome::Split split = WakeDeliveryOutcome::Split::None;
+        bool new_mail = false;
+        std::string summary;
+        std::string friend_notes;
+    };
+    DispatchReport dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
+                                  ReplayRetry& retry);
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
     // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
     SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only = nullptr);
@@ -249,6 +282,8 @@ private:
     mutable std::mutex mu_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
+    std::map<std::string, SaidStatus> said_;
+    std::map<std::uint64_t, std::string> menu_names_;
     std::map<std::string, DriverHolds> driver_holds_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // Session -> the clock millisecond before which dispatch_session does not try it (WakeDeliveryOutcome::retry_at_ms).

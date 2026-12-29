@@ -20,6 +20,12 @@ struct ProcessExit {
     std::optional<int> signal;
 };
 
+struct ProcessWriteResult {
+    Status status;
+    // Only on failure, when no byte of this line reached stdin and none of it remains queued for writing.
+    bool definitely_unwritten = false;
+};
+
 class ProcessHandle;
 
 // A program ready to be started for a look at an account (DriverSessionManager::look_launch), and the descriptors its
@@ -57,6 +63,9 @@ public:
     virtual bool read_slice_full() const { return false; }
 
     virtual Status write_line(std::string_view line) = 0;
+    virtual ProcessWriteResult write_line_with_evidence(std::string_view line) {
+        return {write_line(line), false};
+    }
     virtual Status close_stdin() = 0;
     virtual Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) = 0;
     virtual ProcessExit poll_exit() = 0;

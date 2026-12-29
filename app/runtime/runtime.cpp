@@ -2,6 +2,8 @@
 #include "app/runtime/runtime.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <utility>
 
 namespace nexus::app::runtime {
@@ -53,6 +55,9 @@ Status AppHost::refuse(Code code, const std::string& what, bool peer_closed) {
     phase_ = peer_closed ? AppPhase::closed : AppPhase::refused;
     return err_status(code, what);
 }
+
+// Core's end of the connection is gone: that is seen by a write as well as by a read.
+Status AppHost::refuse_send(const Status& s) { return refuse(s.code, s.what, s.code == Code::closed); }
 
 bool AppHost::can_mark_ready() const {
     if (phase_ != AppPhase::adopting) return false;
@@ -139,6 +144,17 @@ Status AppHost::say_opening(const Handle& connection) {
     return sent;
 }
 
+Status AppHost::say_refused(const Handle& connection, const std::string& why) {
+    if (phase_ != AppPhase::adopting) {
+        return err_status(Code::invalid, std::string("app say_refused: invalid phase ") + app_phase_name(phase_));
+    }
+    constexpr std::size_t kMost = 4096;     // of a reason: some words, and a path
+    Message msg;
+    msg.kind = MessageKind::channel;
+    msg.channel = {core::interface::ChannelOp::close, 1, core::interface::kOpeningChannel, why.substr(0, kMost), {}};
+    return session_.send(connection, msg);
+}
+
 Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, std::uint64_t now_ms) {
     if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
         return err_status(Code::invalid, std::string("app heartbeat: cannot send in phase ") + app_phase_name(phase_));
@@ -153,8 +169,8 @@ Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, st
     msg.kind = MessageKind::heartbeat;
     msg.heartbeat.side = config_.side;
     msg.heartbeat.round = round;
-    Status s = session_.send(connection, msg);
-    if (!s.ok()) return refuse(s.code, s.what);
+    Status s = session_.post(connection, std::move(msg));
+    if (!s.ok()) return refuse_send(s);
     last_beat_sent_ms_ = std::max(last_beat_sent_ms_, now_ms);
     return check_deadline(now_ms);
 }
@@ -167,6 +183,8 @@ Status AppHost::validate_channel_outbound(const Channel& ch) const {
         }
         return Status{};
     }
+    // A send before this one found core's end gone: this one finds the same, and is no fault of the sender's.
+    if (phase_ == AppPhase::closed && link_closed_) return err_status(Code::closed, "app channel: core's end is closed");
     if (phase_ != AppPhase::ready) {
         return err_status(Code::invalid, std::string("app channel: cannot send in phase ") + app_phase_name(phase_));
     }
@@ -183,8 +201,8 @@ Status AppHost::send_channel_wire(const Handle& connection, const Channel& ch) {
     Message msg;
     msg.kind = MessageKind::channel;
     msg.channel = ch;
-    Status s = session_.send(connection, msg);
-    if (!s.ok()) return refuse(s.code, s.what);
+    Status s = session_.post(connection, std::move(msg));
+    if (!s.ok()) return refuse_send(s);
 
     ChannelState& state = channels_[ch.id];
     state.id = ch.id;
@@ -230,8 +248,8 @@ Status AppHost::request_process(const Handle& connection, core::interface::Proce
     msg.kind = MessageKind::process_request;
     msg.process_request = std::move(request);
     msg.handle = std::move(attached);
-    Status s = session_.send(connection, msg);
-    if (!s.ok()) return refuse(s.code, s.what);
+    Status s = session_.post(connection, std::move(msg));
+    if (!s.ok()) return refuse_send(s);
     return Status{};
 }
 
@@ -250,8 +268,8 @@ Status AppHost::submit_surface(const Handle& connection, const core::interface::
     msg.kind = MessageKind::surface;
     msg.surface = surface;
     msg.handle = std::move(surface_handle);
-    Status s = session_.send(connection, msg);
-    if (!s.ok()) return refuse(s.code, s.what);
+    Status s = session_.post(connection, std::move(msg));
+    if (!s.ok()) return refuse_send(s);
     return Status{};
 }
 
@@ -267,7 +285,7 @@ Status AppHost::submit_unchanged(const Handle& connection, std::uint64_t frame_n
     msg.kind = MessageKind::surface;
     msg.surface.frame_number = frame_number;
     msg.surface.unchanged = true;
-    if (Status s = session_.send(connection, msg); !s.ok()) return refuse(s.code, s.what);
+    if (Status s = session_.post(connection, std::move(msg)); !s.ok()) return refuse_send(s);
     return Status{};
 }
 
@@ -372,12 +390,16 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
             if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
                 return refuse(Code::invalid, "app dispatch: channel message received before ready");
             }
-            ChannelState& state = channels_[msg.channel.id];
-            state.id = msg.channel.id;
-            if (!msg.channel.name.empty()) state.name = msg.channel.name;
-            if (msg.channel.op == ChannelOp::open) state.open = true;
-            else if (msg.channel.op == ChannelOp::data) state.bytes_received += msg.channel.payload.size();
-            else if (msg.channel.op == ChannelOp::close) state.open = false;
+            // The other child's channels, which core passes on under app.pair.*, are the handler's alone: their numbers and
+            // names are that child's choice, and nothing is kept of them here.
+            if (msg.channel.name.rfind("app.pair.", 0) != 0) {
+                ChannelState& state = channels_[msg.channel.id];
+                state.id = msg.channel.id;
+                if (!msg.channel.name.empty()) state.name = msg.channel.name;
+                if (msg.channel.op == ChannelOp::open) state.open = true;
+                else if (msg.channel.op == ChannelOp::data) state.bytes_received += msg.channel.payload.size();
+                else if (msg.channel.op == ChannelOp::close) state.open = false;
+            }
             return handler.on_channel(msg.channel);
         }
         case MessageKind::frame_tick: {
@@ -414,6 +436,19 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
 
 Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::uint64_t now_ms) {
     if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
+    // While core has not taken all that was sent to it, both are waited for: what it has room for, and what it says.
+    const auto start = std::chrono::steady_clock::now();
+    const auto limit = std::chrono::milliseconds(config_.limits.io_timeout_ms);
+    while (session_.unsent() != 0 && (limit.count() < 0 || std::chrono::steady_clock::now() - start < limit)) {
+        bool got = false;
+        if (Status ps = poll_recv_once(connection, handler, got, now_ms); !ps.ok() || got) return ps;
+        const auto before = session_.unsent();
+        if (before == 0) break;
+        core::platform::wait_ready(connection, true, 5);
+        if (Status fs = session_.flush(connection); !fs.ok()) return refuse_send(fs);
+        // Room for a byte may be too little for what is next (a descriptor, on macOS): never a tight loop.
+        if (session_.unsent() == before) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     Message msg;
     Status rs = session_.recv(connection, msg);
     if (!rs.ok()) {
@@ -426,6 +461,7 @@ Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::ui
 Status AppHost::poll_recv_once(const Handle& connection, AppHandler& handler, bool& got_message, std::uint64_t now_ms) {
     got_message = false;
     if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
+    if (Status fs = session_.flush(connection); !fs.ok()) return refuse_send(fs);
     Message msg;
     bool ready = false;
     Status rs = session_.poll_recv(connection, msg, ready);

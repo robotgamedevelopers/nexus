@@ -3,9 +3,6 @@
 // Each step is one tools/call by the named AI at the step's clock; the reply's isError and content[0].text must equal
 // v1's word for word. tools/list must offer nexus_asked with v1's description and inputSchema.
 //
-// Expected to fail on v2 at e7a726da4 / 2542e007f: the broker does not serve nexus_asked (PORTS.md, "A note on the v2
-// broker"), so tools/list lacks it and every call is a JSON-RPC error "unknown tool: nexus_asked".
-//
 // The one seam the port fills: give_house() hands the broker the house directory, laid out as v1's
 // <server dir>/house (asked/<round> files, "nexus-house-asked 1"), which the scenario's seed is copied into. v1's
 // rounds must read unchanged after cutover, so the port reads this layout (or migrates it) and this seam says where.
@@ -13,6 +10,7 @@
 //   asked_parity_test <cases.json>      (the seeds are read from seeds/ beside it)
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
 #include "../common/v1_check.h"
 
 #include <cstdint>
@@ -40,10 +38,9 @@ void pass(const std::string& where) {
     CHECK_V1(true, where);
 }
 
-// PORT: give the broker the house at `house_dir` (v1: <server dir>/house). Today v2 has no house: nothing to set.
+// The house directory (v1: <server dir>/house). The broker reads this layout unchanged.
 void give_house(BrokerConfig& cfg, const std::string& house_dir) {
-    (void)cfg;
-    (void)house_dir;
+    cfg.house_dir = house_dir;
 }
 
 std::string read_file(const fs::path& p) {
@@ -117,7 +114,11 @@ struct Broker {
 
 void check_listing(const JsonValue& want_tool) {
     Broker b;
-    b.start((fs::temp_directory_path() / "v1-parity-asked-listing").string());
+    const fs::path listing = fs::current_path() / "v1-parity-asked-work" / "listing";
+    std::error_code listing_ec;
+    fs::remove_all(listing, listing_ec);
+    fs::create_directories(listing);
+    b.start(listing.string());
     JsonValue doc;
     std::string why;
     const std::string reply = b.srv->handle_json(caller_for("wren"), R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
@@ -145,7 +146,7 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
     std::string name, seed;
     sc.get_string("name", name);
     std::error_code ec;
-    const fs::path tmp = fs::temp_directory_path() / ("v1-parity-asked-" + name);
+    const fs::path tmp = fs::current_path() / "v1-parity-asked-work" / name;
     fs::remove_all(tmp, ec);
     const fs::path house = tmp / "house";
     fs::create_directories(house);
@@ -213,9 +214,15 @@ int main(int argc, char** argv) {
     SETUP(parse_json(read_file(cases), doc, why, false, 4u * 1024u * 1024u), "cases.json: " + why);
     SETUP(doc.find("tool") != nullptr, "cases.json has no tool");
     check_listing(*doc.find("tool"));
+    JsonValue* scenarios = doc.mutable_find("scenarios");
+    SETUP(scenarios != nullptr && scenarios->is_array(), "cases.json: scenarios is not an array");
+    std::string ov_err;
+    int named = 0;
+    SETUP(nexus::v1_parity::apply_case_overrides(*scenarios, cases.parent_path() / "overrides.json", "asked", ov_err,
+                                                 named),
+          ov_err);
     int id = 1;
-    const JsonValue* scenarios = doc.find("scenarios");
-    for (std::size_t i = 0; scenarios && i < scenarios->array_val.size(); ++i)
+    for (std::size_t i = 0; i < scenarios->array_val.size(); ++i)
         run_scenario(scenarios->array_val[i], cases.parent_path() / "seeds", &id);
     std::int64_t count = 0;
     doc.get_int("case_count", count);

@@ -15,11 +15,22 @@ bool login_in_home(drivers::Harness harness) {
 std::string tab_start_refusal(const LaunchRoster& roster, const drivers::SessionConfig& tab) {
     if (tab.harness == drivers::Harness::Mock) return {};
     const auto found = roster.ais.find(tab.ai_name);
-    if (found == roster.ais.end()) return {};
+    if (found == roster.ais.end()) {
+        if (!roster.incomplete) return {};
+        return "Session " + tab.session_id + " is " + tab.ai_name + "'s, and what ais.json says of " + tab.ai_name +
+               " cannot be used, so the prompt was not sent. Mend it and restart nexus.";
+    }
     const LaunchRoster::Ai& ai = found->second;
     const std::string session = "Session " + tab.session_id;
     const std::string harness(drivers::harness_name(tab.harness));
 
+    if (roster.incomplete && !tab.instance.empty()) {
+        const migration::V1Instance* own = instance_of(ai.settings, tab.instance);
+        if (own == nullptr || own->name != tab.instance) {
+            return session + " belongs to " + tab.ai_name + "'s instance " + tab.instance + ", which ais.json does not name, and "
+                   "ais.json has a mistake in it, so the prompt was not sent. Mend it and restart nexus.";
+        }
+    }
     if (const migration::V1Instance* in = instance_of(ai.settings, tab.instance);
         in != nullptr && !same_machine(in->machine, roster.machine, roster.host_name)) {
         return session + " belongs to " + tab.ai_name + "'s instance " + in->name + ", on the machine " + in->machine +
@@ -50,7 +61,12 @@ std::string tab_start_refusal(const LaunchRoster& roster, const drivers::Session
                "was not sent. Add " + harness + "'s program there.";
     }
     if (login_in_home(tab.harness)) {
-        const auto home = roster.home_account.find(home_key(tab.harness, tab.ai_name));
+        const auto key = home_key(tab.harness, tab.ai_name);
+        if (roster.unconfirmed_homes.count(key)) {
+            return session + " has a " + harness + " home whose account could not be confirmed from the incomplete "
+                   "roster, so the prompt was not sent.";
+        }
+        const auto home = roster.home_account.find(key);
         if (home != roster.home_account.end() && home->second != tab.account) {
             return session + " runs on the account " + tab.account + ", and " + tab.ai_name + "'s " + harness +
                    " login is the account " + home->second + "'s, so the prompt was not sent. nexus-server does not yet "

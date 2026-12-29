@@ -364,6 +364,20 @@ void test_same_record_matches_the_encoders() {
     m.from_timer = true; m.own_moved = true; m.stuck_told = true; m.unknown_told_to_ai = true;
     check(flip_disagreements(m, encode_message, decode_message, same_message) == 0,
           "same_message: every encoded field is compared");
+    BusMessage waiting;
+    waiting.id = "nx-1-cd";
+    waiting.stage = MessageStage::Held;
+    waiting.hold_reason = "held, no session";
+    BusMessage replay = waiting;
+    replay.given_again = true;
+    check(!same_message(waiting, replay), "the replay mark changes the stored message");
+    BusMessage read;
+    check(decode_message(encode_message(replay), read).ok && same_message(replay, read) &&
+              read.vendor_turn.empty() && read.hold_reason == waiting.hold_reason,
+          "replay round trip restores the mark without changing user-visible status fields");
+    BusMessage legacy_shape = waiting;
+    legacy_shape.vendor_turn = std::string(1, '\0') + "nexus-cut-mail";
+    check(encode_message(replay) == encode_message(legacy_shape), "the replay mark uses the existing record shape");
     ScheduledWake w;
     w.id = "nw-1-2"; w.author_ai = "au"; w.to_raw = "tr"; w.target_identity = "ti"; w.target_ai = "tai";
     w.target_is_bare_ai = true; w.author_session = 3; w.posted_at_ms = 4; w.due_at_ms = 5; w.start_at_ms = 6;
