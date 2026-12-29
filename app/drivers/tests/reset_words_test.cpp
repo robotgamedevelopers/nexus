@@ -69,6 +69,12 @@ int main() {
     reads("resets Dec 3 at 12am", now, "UTC", utc(2026, 12, 3, 0));
     reads("resets Dec 31 at 11pm (UTC)", utc(2027, 1, 1, 2), ny, utc(2026, 12, 31, 23));
     reads("resets 1am (UTC)", utc(2026, 12, 31, 23), ny, utc(2027, 1, 1, 1));
+    // Refused again just after the time it named: a minute from now, not tomorrow, and past ten minutes tomorrow.
+    reads("resets 11am (UTC)", utc(2026, 12, 1, 11) + 4, ny, utc(2026, 12, 1, 11, 1) + 4);
+    reads("resets 11am (UTC)", utc(2026, 12, 1, 11, 9), ny, utc(2026, 12, 1, 11, 10));
+    reads("resets 11am (UTC)", utc(2026, 12, 1, 11, 10), ny, utc(2026, 12, 2, 11));
+    reads("resets 11:59pm (UTC)", utc(2026, 12, 2, 0, 2), ny, utc(2026, 12, 2, 0, 3));
+    reads("resets Dec 1 at 11am (UTC)", utc(2026, 12, 1, 11) + 4, ny, utc(2026, 12, 1, 11, 1) + 4);
     for (const char* said : {"You've hit your weekly limit", "resets soon", "resets Foo 3 at 12am", "resets Dec 3 at 13am",
                              "resets Dec 3 at 0am", "resets Dec 3 at 12:61am", "resets Dec 32 at 12am", "resets Feb 30 at 12am",
                              "resets Dec 3 at 12am (Mars/Olympus_Mons)", "resets Jun 3 at 12am", "resets Nov 20 at 12am",

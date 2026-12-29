@@ -794,6 +794,7 @@ void codex_limit_reset_from_snapshot() {
         return e != nullptr ? e->code : proto::ErrorCode::NoCredential;
     };
     V1(fails(R"({"message":"You've hit your usage limit. Upgrade to Pro"})") == proto::ErrorCode::UsageLimit);
+    V1(fails(R"({"message":"You've hit your usage limit \n"})") == proto::ErrorCode::UsageLimit);
     V1(fails(R"({"message":"the tool said: you've hit your usage limit"})") == proto::ErrorCode::Harness);
     V1(fails(R"({"message":"You've hit your usage limit.","codexErrorInfo":"badRequest"})") == proto::ErrorCode::Harness);
     V1(fails(R"({"message":"busy","codexErrorInfo":"serverOverloaded"})") == proto::ErrorCode::RateLimit);

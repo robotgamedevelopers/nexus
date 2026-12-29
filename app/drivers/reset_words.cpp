@@ -14,6 +14,9 @@ namespace {
 constexpr std::int64_t kDay = 24 * 60 * 60;
 // Claude's windows are five hours and a week: a time further off is a misreading.
 constexpr std::int64_t kLatest = 32 * kDay;
+// A time that has just come, named again: Claude is some seconds behind this clock, and it is not tomorrow's. Tried again
+// after a short wait, and so for ten minutes at most.
+constexpr std::int64_t kJustPassed = 10 * 60, kAgain = 60;
 
 bool digit(char c) { return c >= '0' && c <= '9'; }
 bool letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
@@ -164,9 +167,10 @@ std::optional<std::uint64_t> reset_from_words(std::string_view said, std::uint64
     if (!today) return std::nullopt;
     const bool dated = named->month >= 0;
     // The year that puts it nearest after now, with a day's slack for one just passed; an hour alone is today's or tomorrow's.
-    for (int i = dated ? -1 : 0; i <= 1; ++i) {
+    for (int i = -1; i <= 1; ++i) {
         const auto at = dated ? when(today->tm_year + i, named->month, named->day, *named, utc, false)
                               : when(today->tm_year, today->tm_mon, today->tm_mday + i, *named, utc, true);
+        if (at && *at <= now && *at > now - kJustPassed) return static_cast<std::uint64_t>(now + kAgain);
         if (!at || *at <= (dated ? now - kDay : now)) continue;
         if (*at - now > kLatest || *at <= 0) return std::nullopt;
         return static_cast<std::uint64_t>(*at);

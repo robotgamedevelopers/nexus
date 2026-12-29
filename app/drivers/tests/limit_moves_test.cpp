@@ -302,6 +302,15 @@ void test_reset_in_words() {
         (void)r.mgr->check_reset_auto_wakes(r.now);
         r.poll(3);
         CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
+        // Claude is behind and says the same again: once more in a minute, and not at once.
+        r.say(R"j({"type":"assistant","error":"rate_limit","message":{"id":"n","content":[{"type":"text","text":"You've hit your session limit · resets 11am (UTC)"}]}})j");
+        r.say(kFailed);
+        CHECK(r.snap().credits.reset_at() == at + 60 && r.mgr->leave_at_limit("1").is_ok());
+        (void)r.mgr->check_reset_auto_wakes(r.now += 1000);
+        CHECK(r.snap().open_turn == 0 && r.sent(kUnfinished) == 1);
+        r.now = (at + 60) * 1000 + 1;
+        (void)r.mgr->check_reset_auto_wakes(r.now);
+        CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 2);
     }
 }
 
