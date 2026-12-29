@@ -4,6 +4,7 @@
 //   For each of the three: what it is listed as; files, git and the environment; what the wall refuses; the refusals;
 //   a deadline; several at once; 64 MB of output; a secret in the output; the harness's cancel; /stop and the driver's
 //   end with everything the command started; and for Antigravity the person's message.
+#include "app/common/testing/plain_words.h"
 #include "app/broker/json.h"
 #include "app/bus/bus.h"
 #include "app/engine/engine.h"
@@ -653,8 +654,9 @@ void test_harness(drivers::Harness harness, const std::string& name) {
                               "<command> | tail -c +12289 | head -c "));
     a = rig.one("kill -9 $$");
     EXPECT(a, a.error && starts(a.text, "Exit -9\n"));
-    a = rig.one("echo so far; sleep 30", 1);
-    EXPECT(a, a.error && starts(a.text, "Timed out after 1 s (the limit), killed:") &&
+    // Ten seconds: on a full machine the shell takes some of them to start.
+    a = rig.one("echo so far; sleep 60", 10);
+    EXPECT(a, a.error && starts(a.text, "Timed out after 10 s (the limit), killed:") &&
                   has(a.text, "Its output so far:\nso far\n"));
     {
         const auto left = rig.one(hanging("late"), 2);
@@ -760,6 +762,22 @@ void test_harness(drivers::Harness harness, const std::string& name) {
 }  // namespace
 #endif
 
+// A command prints the AI's files as they are, for it edits them by what it reads: text that looks like a secret stays, whole
+// and in its place, and only what the vault names is replaced.
+void test_files_as_they_are() {
+    Rig rig(drivers::Harness::Grok, "grok");
+    std::string file = nexus::app::testing::plain_page();
+    for (const auto& form : nexus::app::testing::secret_forms()) file += form.text + "\n";
+    for (const auto& form : nexus::app::testing::field_forms()) file += form.text + "\n";
+    write_file(rig.project / "notes.txt", file);
+    auto a = rig.one("cat notes.txt");
+    EXPECT(a, !a.error && has(a.text, file));
+    const std::string named = "ordinarylookingword";
+    rig.eng->shared_redactor()->add_secret_view("NAMED", named);
+    a = rig.one("echo it is ordinary''lookingword");
+    EXPECT(a, !a.error && has(a.text, "it is <NAMED>") && !has(a.text, named));
+}
+
 int main(int argc, char** argv) {
 #if defined(__linux__) || defined(__APPLE__)
 #if defined(__linux__)
@@ -785,6 +803,7 @@ int main(int argc, char** argv) {
     for (const auto& [harness, name] : all) {
         if (only.empty() || only == name) test_harness(harness, name);
     }
+    if (only.empty() || only == "files") test_files_as_they_are();
 #else
     (void)argc;
     (void)argv;
