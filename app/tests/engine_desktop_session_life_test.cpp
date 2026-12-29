@@ -557,7 +557,8 @@ void restarted_while_it_loads(const char* root) {
 
 // An archived session that an import brought has no directory yet, and a new one is made while the server runs: each works
 // where ais.json says from its first turn, and so do its files; a cold open changes nothing.
-void where_it_works(const char* root) {
+// So it is too while another AI's entry is set aside for a mistake in it.
+void where_it_works(const char* root, bool another_aside) {
     Rig r(root);
     const auto first = r.shown();
     const auto second = r.another();
@@ -567,7 +568,14 @@ void where_it_works(const char* root) {
     r.config.machine_name = "here";
     edit(r.state.path / "nexus-config" / "ais.json", R"("accounts":["fixture","home","code"],)",
          R"("accounts":["fixture","home","code"],"instances":[{"name":"main","machine":"here","dir":")" + here.string() + R"("}],)");
+    if (another_aside) {
+        edit(r.state.path / "nexus-config" / "ais.json", R"("accounts":["fixture","paid"]})",
+             R"("accounts":["fixture","paid"]},{"name":"gamma","accounts":["fixture"],"admin":"yes"})");
+        fs::remove(r.state.path / "nexus-config" / "roster.last");      // or that is what is read
+    }
     r.reopen();
+    const auto& all = r.desktop->shell().tab_strip().tabs();
+    require(std::none_of(all.begin(), all.end(), [](const auto& tab) { return tab.title == "gamma"; }), "the bad entry has no tab");
     require(r.snap(first).config.project_dir == here, "the open one works there");
     auto brought = r.snap(second).config;
     brought.project_dir.clear();
@@ -797,7 +805,8 @@ int main(int argc, char** argv) {
         pressed_before_it_is_made(argv[1]);
         pressed_while_it_loads(argv[1]);
         restarted_while_it_loads(argv[1]);
-        where_it_works(argv[1]);
+        where_it_works(argv[1], false);
+        where_it_works(argv[1], true);
         a_file_on_its_page(argv[1]);
         files_of_a_closed_session(argv[1]);
         typed_new_and_close(argv[1]);

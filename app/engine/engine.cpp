@@ -927,6 +927,18 @@ struct LaunchSettings {
     RosterContext context;
 };
 
+// While an entry of the roster is aside, a session whose account or instance the roster no longer says keeps its complete
+// launch settings, until the old one is confirmed gone.
+bool keeps_its_settings(const ConfiguredRoster& roster, std::size_t i, const drivers::SessionConfig& config) {
+    if (!roster.incomplete) return false;
+    const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
+    const bool account_unlinked = !config.account.empty() && linked != nullptr &&
+                                  std::find(linked->begin(), linked->end(), config.account) == linked->end();
+    const migration::V1Instance* instance = i < roster.settings.size()
+        ? instance_of(roster.settings[i], config.instance) : nullptr;
+    return account_unlinked || (!config.instance.empty() && (instance == nullptr || instance->name != config.instance));
+}
+
 void take_launch_settings(const LaunchSettings& from, const LaunchRoster& launch, std::size_t i, bool settle,
                           drivers::SessionConfig& config, std::vector<std::string>* notes) {
     const auto& [roster, settings, binaries, root, roster_ctx] = from;
@@ -1067,8 +1079,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     later = [kept, &launch](drivers::SessionConfig& config) {
         const auto& ais = kept->roster.ais;
         const auto at = std::find(ais.begin(), ais.end(), config.ai_name);
-        if (at == ais.end() || kept->roster.incomplete || config.harness == drivers::Harness::Mock) return;
-        take_launch_settings(*kept, launch, static_cast<std::size_t>(at - ais.begin()), false, config, nullptr);
+        if (at == ais.end() || config.harness == drivers::Harness::Mock) return;
+        const auto i = static_cast<std::size_t>(at - ais.begin());
+        if (!keeps_its_settings(kept->roster, i, config)) take_launch_settings(*kept, launch, i, false, config, nullptr);
     };
     std::map<std::string, std::uint64_t> primary;
     std::map<std::string, std::vector<std::string>> open_sessions;  // by AI: its stored sessions that are not archived
@@ -1107,15 +1120,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         std::set<std::string> said;  // one line for the AI, not one for each of its tabs
         for (drivers::SessionConfig& config : configs) {
             if (config.harness == drivers::Harness::Mock) continue;
-            const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
-            const bool account_unlinked = !config.account.empty() && linked != nullptr &&
-                std::find(linked->begin(), linked->end(), config.account) == linked->end();
-            const migration::V1Instance* instance = i < roster.settings.size()
-                ? instance_of(roster.settings[i], config.instance) : nullptr;
-            const bool instance_unlisted = !config.instance.empty() &&
-                (instance == nullptr || instance->name != config.instance);
-            // Keep the complete launch settings until the old account or instance is confirmed gone.
-            if (roster.incomplete && (account_unlinked || instance_unlisted)) continue;
+            if (keeps_its_settings(roster, i, config)) continue;
             std::vector<std::string> notes;
             take_launch_settings(*kept, launch, i, true, config, &notes);
             for (const std::string& line : notes) {
