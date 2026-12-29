@@ -1849,6 +1849,9 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_committed_start_trace_bad StartDefinitionTrace StartDefinitionTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY extra-spawn)
+            engine_tlc(app_engine_tlc_committed_start_trace_ends_stays_down StartDefinitionTrace StartDefinitionTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 2 STEPS 300 FAULTY ends-stays-down)
             engine_tlc(app_engine_tlc_committed_start_trace_deadlock StartDefinitionTrace StartDefinitionTrace.cfg
                        deadlock
                        WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY disabled-step)
@@ -2150,6 +2153,7 @@ if(NEXUS_UNIFIED_ENGINE)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 100 earlymail)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_forget_cut_recovery invariant 1 2 forget-cut-recovery)
         endif()
 
         add_executable(app_engine_restart_stop_test tests/engine_restart_stop_test.cpp)

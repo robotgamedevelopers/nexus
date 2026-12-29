@@ -78,6 +78,7 @@ class Race {
 public:
     static constexpr std::uint64_t kSpinBound = std::uint64_t{1} << 28;
     static constexpr int kMaxRounds = 200000;
+    static constexpr int kEnough = 3;
 
     void run() {
         std::thread t0([this] { side(0); });
@@ -123,6 +124,10 @@ private:
         for (int round = 0; round < kMaxRounds; ++round) {
             if (!barrier(sense)) return;
             if (stop_.load(std::memory_order_acquire)) return;
+            // The last to reach the barrier goes on first, and on one processor that is the same thread every time. So a
+            // slot that has won often enough lets the other hold it first, until that one has too.
+            if (wins_[me].load() >= kEnough && wins_[1 - me].load() < kEnough &&
+                !spin_until([&] { return scratch_.holder() != SharedScratch::kFree; })) return;
             SharedScratch::Lease lease;
             const Status st = scratch_.acquire(slot, 64, lease);
             if (st.ok()) {
@@ -143,7 +148,7 @@ private:
             if (me == 0) {
                 asked_.store(0, std::memory_order_relaxed);
                 rounds_ = round + 1;
-                if ((wins_[0].load() >= 3 && wins_[1].load() >= 3) || bad_.load() != 0) stop_.store(true, std::memory_order_release);
+                if ((wins_[0].load() >= kEnough && wins_[1].load() >= kEnough) || bad_.load() != 0) stop_.store(true, std::memory_order_release);
             }
             if (!barrier(sense)) return;
         }
