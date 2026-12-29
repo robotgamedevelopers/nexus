@@ -734,6 +734,7 @@ public:
 
 private:
     friend struct DriverContinuation;
+    friend struct DriverRecoveryWalkProbe;
     struct Runtime {
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
