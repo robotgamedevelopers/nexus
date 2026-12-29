@@ -757,6 +757,10 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
                           SteerFailure* failure = nullptr);
+    // Takes out of `shown` the entries at `before` (of mail a cut turn was given before, in rising order) that the
+    // transcript has: each is shown once (v1 Hub::replayPrompt adds none). One that never got its entry stays.
+    void leave_out_shown(const std::string& session_id, const std::vector<std::size_t>& before,
+                         std::vector<std::string>& shown) const;
     // What the person sends next to this session is the outbox's `request`; empty ends it. person_gave: the session's stored
     // record holds that one, so it is never handed over again (bus_given.h).
     void person_gives(const std::string& session_id, const std::string& request);

@@ -290,7 +290,7 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
         std::cerr << "TAB " << seat << " " << id(seat) << std::endl;
     auto start_key = [&](const S &seat) { return "HELLO_" + std::to_string(seed) + "_" + seat + "_END"; };
     const S suffix = "_" + std::to_string(seed) + "_END";
-    if (seed >= 301 && seed <= 306) {
+    if ((seed >= 301 && seed <= 306) || (seed >= 311 && seed <= 317)) {
 #include "pictures.inc"
     }
     const S cut = "CUT" + suffix;

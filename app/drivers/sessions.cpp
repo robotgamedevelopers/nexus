@@ -1686,6 +1686,27 @@ Status DriverSessionManager::submit_bus_prompt(const std::string& session_id, st
     return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown), delivery_uncertain);
 }
 
+void DriverSessionManager::leave_out_shown(const std::string& session_id, const std::vector<std::size_t>& before,
+                                           std::vector<std::string>& shown) const {
+    const auto it = sessions_.find(session_id);
+    if (before.empty() || it == sessions_.end()) return;
+    const auto& transcript = it->second.snap.transcript;
+    // From the last back, so that of two messages with the same words each needs an entry of its own.
+    auto row = transcript.rbegin();
+    std::map<std::string, std::size_t> spare;  // entries passed on the way and not yet matched
+    for (auto place = before.rbegin(); place != before.rend(); ++place) {
+        if (*place >= shown.size()) continue;
+        const std::string text = scrub_text(shown[*place]);
+        while (spare[text] == 0 && row != transcript.rend()) {
+            if (row->kind == SessionSnapshot::TranscriptItem::Kind::Bus) ++spare[row->text];
+            ++row;
+        }
+        if (spare[text] == 0) continue;
+        --spare[text];
+        shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(*place));
+    }
+}
+
 Status DriverSessionManager::steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                                             std::optional<std::vector<std::string>> bus_shown, SteerFailure* failure) {
     BusGiveScope scope(bus_give_, bus_give_session_, give, session_id);
