@@ -33,6 +33,7 @@ struct TraceStep {
     bool driver_alive = false;
     std::uint64_t open_turns = 0;
     std::uint64_t children = 0;
+    bool stopped_children = false;
     bool credits_out = false;
     bool quota_zero = false;
     bool has_fallback = false;
@@ -250,6 +251,7 @@ int main(int argc, char** argv) {
         const UpdateBook* ub = mgr->updater().book("mock");
         ts.open_turns = (snap->open_turn != 0) ? 1 : 0;
         ts.children = snap->child_count;
+        ts.stopped_children = snap->stopped_children;
         ts.credits_out = snap->credits.out();
         ts.quota_zero = snap->meter.has_value() &&
                         !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
@@ -921,6 +923,7 @@ int main(int argc, char** argv) {
             << ", driverAlive |-> " << tbool(r.driver_alive)
             << ", openTurns |-> " << r.open_turns
             << ", children |-> " << r.children
+            << ", stoppedChildren |-> " << tbool(r.stopped_children)
             << ", creditsOut |-> " << tbool(r.credits_out)
             << ", quotaZero |-> " << tbool(r.quota_zero)
             << ", hasFallback |-> " << tbool(r.has_fallback)
