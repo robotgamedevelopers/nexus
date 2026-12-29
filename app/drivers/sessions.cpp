@@ -4243,7 +4243,13 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     const bool had_driver = current.proc != nullptr;
     fresh.snap.ended = std::move(current.snap.ended);
     fresh.snap.durable_live = false;
+    // A clear ends one of the fresh drivers the whole AI is waiting for. Keep
+    // the restart's reply address until the failure reaches the requesting tab.
+    fresh.restart = std::move(current.restart);
     current = std::move(fresh);
+    if (current.restart) {
+        fail_pending_restart(current.snap.config.ai_name, "a conversation was cleared during the restart");
+    }
     return had_driver ? persist_session(current.snap) : Status::ok();
 }
 
