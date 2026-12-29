@@ -57,6 +57,26 @@ def say(*words):
         pass
 
 
+def only_one(beside, name):
+    """The lock nexus-switch and nexus-update share, open (tools/nexus-switch has the same)."""
+    f = open(beside.parent / "nexus-app.lock", "a+b", buffering=0)
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.seek(0)
+        raise Stop(f"{f.read().decode(errors='replace').strip() or 'nexus-switch or another nexus-update'} works, and one of the two at a time may") from None
+    name_it(f, name)
+    return f
+
+
+def name_it(f, name):
+    try:
+        f.truncate(0)
+        f.write(f"{name} (process {os.getpid()})\n".encode())
+    except OSError:     # a full disk: the lock holds without its name
+        pass
+
+
 def held(path):
     """Whether a process holds the lock on this file or directory. Asked for a shared one: a nexus that is just starting takes
     that for a reader and waits, where another's exclusive lock would end its start."""
@@ -160,7 +180,8 @@ class Update:
         # The lock is free a moment before the process is gone, and until then `open` would only bring that one to the front.
         while self.there(family):
             if time.monotonic() - began > told:
-                say(f"nexus (process {pid}) has not ended after {told} s; it was asked to, and is waited for")
+                say(f"nexus (processes {' '.join(map(str, family))}) has not ended after {told} s; it was asked to, and is waited for. "
+                    "Does it hang: SWITCH-STEPS.md, F1, says from when on `kill -9` of these is right. This then goes on by itself")
                 told += 60
             time.sleep(0.1)
         say(f"nexus has ended (process {pid})")
@@ -350,6 +371,7 @@ def main():
             fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Stop("an update runs already") from None
+        both = only_one(a.dir, "nexus-update")
         u = Update(a)
         new = a.app.absolute() if a.app else u.before()
         u.look(new)
@@ -362,6 +384,7 @@ def main():
     print(f"nexus ends in {a.after:g} s and comes back by itself. What happens is in {log}")
     if not apart(out):
         return 0
+    name_it(both, "nexus-update")       # this process has it now
     say(f"=== {a.verb} {new}")
     time.sleep(a.after)
     try:

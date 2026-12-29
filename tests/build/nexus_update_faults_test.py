@@ -161,6 +161,39 @@ def watch_that_fails():
     print("ok   an error while the new app is watched: the one before is there again")
 
 
+def hangs():
+    """A nexus that does not end: the log says which processes, and what to do. It is waited for."""
+    clock, looks = [0], []
+    tool.children, tool.holder = lambda pid: {"--app-server": 8}, lambda state: 0
+    tool.any_there = lambda pids: looks.append(pids) or len(looks) < 1500
+    tool.time.sleep, tool.time.monotonic, os.kill = lambda s: clock.__setitem__(0, clock[0] + s), lambda: clock[0], lambda pid, signal: None
+    said, os.write = [], lambda fd, words: said.append(words.decode()) or len(words)
+    try:
+        def check(case):
+            del case.update.end
+            case.update.end(7)
+        with_case(check)
+    finally:
+        os.write, tool.time.sleep, tool.time.monotonic, os.kill = write, sleep, monotonic, kill
+    assert len(said) == 3 and "processes 7 8) has not ended after 120 s" in said[1] and "SWITCH-STEPS.md, F1" in said[1], said
+    print("ok   a nexus that hangs as it ends: named, with the page that says what to do")
+
+
+def one_at_a_time():
+    with tempfile.TemporaryDirectory() as at:
+        first = tool.only_one(Path(at) / "updates", "nexus-switch")
+        try:
+            tool.only_one(Path(at) / "updates", "nexus-update")
+            raise AssertionError("both have the lock")
+        except tool.Stop as e:
+            assert f"nexus-switch (process {os.getpid()}) works" in str(e), e
+        first.close()
+        tool.only_one(Path(at) / "updates", "nexus-update").close()
+    print("ok   nexus-switch and nexus-update: one at a time")
+
+
+hangs()
+one_at_a_time()
 log_that_fails()
 exchange_that_fails()
 watch_that_fails()
