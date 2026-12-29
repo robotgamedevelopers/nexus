@@ -1733,6 +1733,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NeverAskedEarly NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_renewals_stale ClaudeRenewals witnesses/WClaudeRenewalsStale.cfg
                        invariant PROPERTY NeverAskedEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_look_out ClaudeRenewals witnesses/WClaudeRenewalsLookOut.cfg
+                       invariant PROPERTY NeverByALook NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_renewals_no_wait ClaudeRenewals witnesses/WClaudeRenewalsNoWait.cfg
                        invariant PROPERTY NeverOnAnEndingToken NODEADLOCK)
             foreach(seed 1 2 3)
@@ -1748,6 +1750,8 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_usage_asks UsageAsks UsageAsks.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_old_answer UsageAsks witnesses/WUsageAsksOldAnswer.cfg
                        invariant PROPERTY NeverEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_moved UsageAsks witnesses/WUsageAsksMoved.cfg
+                       invariant PROPERTY NeverEarly NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_forgets UsageAsks witnesses/WUsageAsksForgets.cfg
                        invariant PROPERTY NobodyForgotten NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_often UsageAsks witnesses/WUsageAsksOften.cfg
@@ -1760,6 +1764,8 @@ if(NEXUS_UNIFIED_ENGINE)
             endforeach()
             engine_tlc(app_engine_tlc_usage_asks_trace_bad UsageAsksTrace UsageAsksTrace.cfg deadlock
                        WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY old-answer)
+            engine_tlc(app_engine_tlc_usage_asks_trace_moved UsageAsksTrace UsageAsksTrace.cfg deadlock
+                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY moved)
 
             # What an account's sessions do meanwhile (app/drivers/sign_in.cpp under the book), and its trace walk.
             engine_tlc(app_engine_tlc_claude_login_wait ClaudeLoginWait ClaudeLoginWait.cfg pass NODEADLOCK)

@@ -76,7 +76,8 @@ struct Rig {
     std::string home;
 
     // `with_email`: the account's accounts.json entry has one. `record`: verified-claude.json as the importer brings it.
-    Rig(bool with_email, const std::string& record, const std::string& email = "Person@Example.test") {
+    Rig(bool with_email, const std::string& record, const std::string& email = "Person@Example.test",
+        const std::string& spare = {}) {
         base = fs::temp_directory_path() / ("nexus-claude-renewal-" + std::to_string(std::random_device{}()));
         fs::create_directories(base / "nexus-config");
         put("nexus-config/accounts.json", "{\"version\":3,\"owner\":\"pat\",\"accounts\":[{\"name\":\"work\",\"provider\":"
@@ -97,6 +98,7 @@ struct Rig {
         };
         if (!record.empty()) keep("ACCT_WORK_VERIFIED_CLAUDE_JSON", record);
         keep("ACCT_WORK_OAUTH_TOKEN", kLongLived);
+        if (!spare.empty()) keep("ACCT_SPARE_VERIFIED_CLAUDE_JSON", spare);
         usage.script.on_op = [this](const char* op) {
             if (std::string(op) == "connect") usage.sent.wipe();
             if (std::string(op) == "read" && !usage.sent.str().empty()) {
@@ -584,7 +586,7 @@ void looks_and_a_prompt_share_one_renewal() {
     CHECK(r.host.sent("hello") == 1);
     int cards = 0;
     for (const auto& text : r.shown()) cards += text == kCard ? 1 : 0;
-    CHECK(cards == 2);
+    CHECK(cards == 1);  // one conversation, one card, however often it asked meanwhile
 }
 
 // Whatever goes wrong, nothing is drawn, nobody is asked for a sign-in that is not needed, and nothing is tried again by
@@ -618,7 +620,11 @@ void a_look_that_fails_draws_nothing() {
             (void)r.look(60000);
         }
         CHECK(r.wire->provider.requests == 2);  // the one resend, never a third
-        CHECK(r.shown().empty() && r.looked.empty() && r.snap().sign_in_held);
+        // The login may be lost: the log's alone. Nobody's turn was refused, and the next start asks for the sign-in.
+        CHECK(r.shown().empty() && r.looked.empty() && !r.snap().sign_in_held && !r.eng->drivers().account_signed_out("work"));
+        CHECK(r.person("hello").is_ok());
+        for (int i = 0; i < 3; ++i) (void)r.look(1000);
+        CHECK(r.snap().sign_in_held && r.wire->provider.requests == 2 && r.host.tokens.empty());
     }
     for (const std::string& answer : {fake::ok_response("{}", "401 Unauthorized"), fake::ok_response("not json"),
                                       fake::ok_response("{}")}) {
@@ -639,6 +645,67 @@ void a_look_that_fails_draws_nothing() {
         r.ask_usage();
         CHECK(r.look() == 0);
         CHECK((r.shown() == std::vector<std::string>{kCard}));
+    }
+}
+
+// /usage alone never signs an account out: a login its renewal finds ended by the provider is the log's, and the last
+// reading shows. A driver's start that waits for the same renewal still asks for the sign-in.
+void a_look_signs_nobody_out() {
+    Rig r(true, record_of(1, kStart));
+    r.ask_usage();
+    CHECK(r.look() == 1 && (r.shown() == std::vector<std::string>{kCard}));
+    r.clock.now += 24 * kHour;
+    r.wire->provider.live.clear();
+    for (std::size_t i = 0; i < 2; ++i) {
+        r.ask_usage();
+        (void)r.look();
+        (void)r.look(1000);
+        CHECK(!r.snap().sign_in_held && !r.eng->drivers().account_signed_out("work"));
+        CHECK(r.shown().size() == i + 2 && r.shown().back() == kCard);
+        CHECK(r.wire->provider.requests == 1);  // asked of the provider once; the journal says it after that
+    }
+    CHECK(r.person("hello").is_ok());
+    for (int i = 0; i < 3; ++i) (void)r.look(1000);
+    CHECK(r.snap().sign_in_held && r.wire->provider.requests == 1);
+
+    Rig both(true, record_of(1, kStart));
+    both.clock.now += 24 * kHour;
+    both.wire->provider.live.clear();
+    CHECK(both.person("hello").is_ok());
+    both.ask_usage();
+    (void)both.look();
+    CHECK(both.snap().sign_in_held && both.wire->provider.requests == 1);
+}
+
+// A conversation moved to another account while its /usage waits is never answered with that account's old reading: it
+// waits on for that account's own lookup, and with none on its way draws nothing.
+void a_switch_during_a_lookup_draws_no_old_reading() {
+    std::string spare = record_of(7, kStart + 24 * kHour);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    const auto used = [](int weekly) { return "{\"seven_day\":{\"utilization\":" + std::to_string(weekly) + "}}"; };
+    const auto card = [](int weekly) { return "**Usage**\nWeekly " + std::to_string(weekly) + "% used"; };
+    for (const bool person : {true, false}) {   // whose move it is: the person's asks for the account's usage
+        Rig r(true, record_of(1, kStart + 24 * kHour), "Person@Example.test", spare);
+        r.clock.now += 24 * kHour;
+        r.move_to("spare");
+        r.usage_says(used(80));
+        r.ask_usage();
+        CHECK(r.look() == 1 && (r.shown() == std::vector<std::string>{card(80)}));     // spare's, soon an old one
+        r.clock.now += kHour;
+        r.move_to("work");
+        r.usage_says(used(19));
+        r.ask_usage();
+        (void)r.eng->tick_bus();
+        r.move_to("spare");
+        if (person) r.eng->account_chosen("7");
+        CHECK(r.eng->shared_async_jobs()->run_next_manual_work());     // work's lookup ends first
+        (void)r.eng->drain_async_completions();
+        CHECK(r.shown().size() == 1);
+        r.usage_says(used(83));
+        (void)r.jobs();
+        CHECK((r.shown() == (person ? std::vector<std::string>{card(80), card(83)} : std::vector<std::string>{card(80)})));
+        CHECK(r.looked.size() == (person ? 3u : 2u));
     }
 }
 
@@ -846,15 +913,16 @@ void the_usage_answer_is_read_as_v1_did() {
 // One lookup in five minutes, and one more once the account's reset time has come.
 void one_look_in_five_minutes_but_for_a_reset() {
     engine::ClaudeUsageAsks asks;
+    const engine::ClaudeUsageAsks::On on = [](const std::string&) { return std::string("a"); };
     const std::uint64_t t = 1'800'000'000'000ULL;
     CHECK(asks.ask("a", t));
     asks.sent("a", t);
     CHECK(!asks.ask("a", t + 1) && asks.ask("b", t + 1));
     asks.waits("a", "7", t + 1);
-    CHECK((asks.over("a", (t + 60000) / 1000) == std::vector<std::string>{"7"}));
+    CHECK((asks.over("a", (t + 60000) / 1000, on) == std::vector<std::string>{"7"}));
     CHECK(!asks.ask("a", t + 59999) && asks.ask("a", t + 60000));
     asks.sent("a", t + 60000);
-    CHECK(asks.over("a", std::nullopt).empty());
+    CHECK(asks.over("a", std::nullopt, on).empty());
     CHECK(!asks.ask("a", t + 60001) && !asks.ask("a", t + 359999) && asks.ask("a", t + 360000));
 }
 
@@ -868,6 +936,8 @@ int main() {
     a_switch_to_an_idle_account_renews_it();
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
+    a_look_signs_nobody_out();
+    a_switch_during_a_lookup_draws_no_old_reading();
     a_look_never_holds_back_a_refusal();
     a_renewal_nobody_waits_for_is_not_tried_again();
     a_closed_tab_is_told_nothing();

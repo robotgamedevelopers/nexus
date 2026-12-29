@@ -27,6 +27,7 @@ namespace nexus::app::engine {
 struct VendorUsage {
     bool read = false;
     std::string why;            // for the log when nothing was read; never a token
+    bool renew = false;         // Antigravity's login has ended or was refused: its program may renew it, once
     int weekly = -1;            // the percentages used (-1: not said)
     int short_window = -1;
     bool beyond = false;        // it runs on past its included usage
@@ -55,16 +56,15 @@ public:
     };
     virtual ~CloudCodeEndpoint() = default;
     virtual Answer post(const std::string& path, const vault::SecretBytes& token, const std::string& body,
-                        const std::atomic<bool>& cancel) = 0;
+                        std::uint64_t timeout_ms, const std::atomic<bool>& cancel) = 0;
 };
 class HttpsCloudCodeEndpoint final : public CloudCodeEndpoint {
 public:
-    static constexpr std::uint64_t kCallMs = 5000;
     static constexpr const char* kBase = "https://cloudcode-pa.googleapis.com";
     HttpsCloudCodeEndpoint(outbound::TlsBackend& backend, outbound::ClockMsFn clock, std::string base = kBase)
         : backend_(backend), clock_(std::move(clock)), base_(std::move(base)) {}
     Answer post(const std::string& path, const vault::SecretBytes& token, const std::string& body,
-                const std::atomic<bool>& cancel) override;
+                std::uint64_t timeout_ms, const std::atomic<bool>& cancel) override;
 
 private:
     outbound::TlsBackend& backend_;
@@ -75,16 +75,22 @@ std::shared_ptr<CloudCodeEndpoint> make_system_cloud_code_endpoint();
 
 // What a look needs of the server, all of it asked for on the loop.
 struct VendorLook {
-    static constexpr std::uint64_t kProgramMs = 9000;   // v1's bound on the program's part
+    // The whole look, from the person's ask, its wait for a worker too: inside ClaudeUsageAsks::kAnswerMs, so that its
+    // figure is there when the /usage is answered. Within it the program has kProgramMs and each call kCallMs.
+    static constexpr std::uint64_t kLookMs = 15000;
+    static constexpr std::uint64_t kProgramMs = 9000;
+    static constexpr std::uint64_t kCallMs = 5000;
     drivers::ProcessHost* host = nullptr;
-    std::shared_ptr<drivers::LookLaunch> launch;        // null: its program cannot be started, and launch_why says why
-    std::string launch_why;
+    std::shared_ptr<drivers::LookLaunch> launch;        // its program, ready to start
     std::string home;
     std::shared_ptr<CloudCodeEndpoint> cloud;           // Antigravity's
-    std::function<std::uint64_t()> clock_ms;            // steady, for the bound
+    std::function<std::uint64_t()> clock_ms;            // steady
+    std::uint64_t until_ms = 0;                         // by clock_ms: nothing of the look goes on past it
     std::uint64_t now_s = 0;                            // the wall clock, for the token's end
 };
 VendorUsage look_codex(const VendorLook& look, const std::atomic<bool>& cancel);
+// Without a `launch`: Google is asked with the login there is, and `renew` says when that cannot do. With one: the
+// program is started to renew the login first, and `renew` is never said again.
 VendorUsage look_antigravity(const VendorLook& look, const std::atomic<bool>& cancel);
 
 }  // namespace nexus::app::engine

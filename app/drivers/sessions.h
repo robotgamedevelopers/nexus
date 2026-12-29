@@ -673,6 +673,8 @@ public:
                            bool beyond = false, const std::vector<proto::Quota>& models = {});
     // The session's program, for a look at its account alone (usage_look.cpp). Nothing of the session changes.
     Status look_launch(const std::string& session_id, LookLaunch& out) const;
+    // Why no look may read the session's home (a start's own refusal: another account's login is in it); empty: it may.
+    std::string look_refusal(const std::string& session_id) const;
 
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);

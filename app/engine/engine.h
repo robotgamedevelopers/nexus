@@ -776,8 +776,12 @@ private:
     bool usage_waits(const std::string& sid, std::uint64_t now_ms);
     void begin_claude_usage(const std::string& account, std::uint64_t now_ms);
     void begin_vendor_usage(const std::string& sid, std::uint64_t now_ms);  // Codex's and Antigravity's (vendor_usage_engine.cpp)
+    void run_vendor_usage(const std::string& sid, std::shared_ptr<struct VendorLookup> lookup);
+    void vendor_usage_ended(const std::string& sid, const std::shared_ptr<struct VendorLookup>& lookup);
+    void log_usage(const std::string& account, const std::string& text) const;
     void usage_after_renewal(const std::string& account);
     void answer_usage(const std::vector<std::string>& sessions);
+    [[nodiscard]] std::function<std::string(const std::string&)> session_account() const;
     void tick_claude_renewals(std::uint64_t now_ms);
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
     void finish_claude_renewal(const std::string& account, struct RenewalResult& result);

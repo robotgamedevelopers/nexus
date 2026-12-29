@@ -124,7 +124,7 @@ void UnifiedServerEngine::open_claude_renewals() {
 void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
     if (!claude_desk_ || claude_desk_->stopping.load()) return;
     ClaudeRenewalDesk& desk = *claude_desk_;
-    answer_usage(desk.asks.waited_out(now_ms));
+    answer_usage(desk.asks.waited_out(now_ms, session_account()));
     if (roster_account_emails_.empty()) return;
     desk.out.erase(std::remove_if(desk.out.begin(), desk.out.end(), [](const auto& o) { return o->over.load(); }),
                    desk.out.end());
@@ -228,7 +228,9 @@ void UnifiedServerEngine::finish_claude_renewal(const std::string& account, Rene
         std::string text(renewal_outcome_name(result.outcome));
         if (result.outcome == RenewalOutcome::deferred) text = "its renewal has been put off five times; nexus keeps trying";
         log(account, result.why.empty() ? text : text + " (" + result.why + ")");
-        if (result.outcome == RenewalOutcome::unusable || result.outcome == RenewalOutcome::other_email ||
+        if (end.look_alone) {
+            // Nobody but a person's look wanted it: the log's alone (AGENTS.md "The usage card").
+        } else if (result.outcome == RenewalOutcome::unusable || result.outcome == RenewalOutcome::other_email ||
             result.outcome == RenewalOutcome::no_settings) {
             tell_claude_account(account, std::string(renewal_outcome_name(result.outcome)));
         } else if (result.outcome == RenewalOutcome::deferred) {
@@ -289,6 +291,13 @@ bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_
     return true;
 }
 
+std::function<std::string(const std::string&)> UnifiedServerEngine::session_account() const {
+    return [this](const std::string& sid) {
+        const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
+        return snap != nullptr ? snap->config.account : std::string();
+    };
+}
+
 void UnifiedServerEngine::account_chosen(const std::string& sid) {
     const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
     if (snap == nullptr || !claude_desk_ || snap->config.api_billed || snap->config.account.empty()) return;
@@ -307,7 +316,7 @@ void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::ui
     ClaudeRenewalDesk& desk = *claude_desk_;
     const auto over = [&](const std::string& why) {
         log(account, "usage lookup not run: " + why);
-        answer_usage(desk.asks.over(account, std::nullopt));
+        answer_usage(desk.asks.over(account, std::nullopt, session_account()));
     };
     const ClaudeAccountRoster roster = claude_account_roster(account);
     if (drivers_->account_signed_out(account)) return over("the account is signed out");
@@ -361,7 +370,8 @@ void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::ui
                                                         bus_clock_ ? bus_clock_->now_ms() : 0ULL);
             if (!kept.is_ok()) log(account, "its usage was not stored: " + kept.message());
         }
-        answer_usage(claude_desk_->asks.over(account, reading ? std::make_optional(reading->reset_s) : std::nullopt));
+        answer_usage(claude_desk_->asks.over(account, reading ? std::make_optional(reading->reset_s) : std::nullopt,
+                                             session_account()));
     };
     desk.asks.sent(account, now_ms);
     if (const core::platform::Status st = jobs->submit(std::move(spec)); !st.ok()) over("its job did not start: " + st.what);
@@ -373,7 +383,7 @@ void UnifiedServerEngine::usage_after_renewal(const std::string& account) {
     const auto stored = verified_start(*vault_, account, claude_account_roster(account), static_cast<double>(now_ms));
     if (stored.is == VerifiedStart::Is::renewing) {  // the renewal did not come through: not tried again for a look
         log(account, "usage lookup not run: its login could not be renewed just now");
-        answer_usage(claude_desk_->asks.over(account, std::nullopt));
+        answer_usage(claude_desk_->asks.over(account, std::nullopt, session_account()));
         return;
     }
     begin_claude_usage(account, now_ms);

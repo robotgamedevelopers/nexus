@@ -19,16 +19,20 @@ LookLaunch::~LookLaunch() {
 #endif
 }
 
+std::string DriverSessionManager::look_refusal(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it != sessions_.end() && start_refusal_ ? start_refusal_(it->second.snap.config) : std::string();
+}
+
 Status DriverSessionManager::look_launch(const std::string& session_id, LookLaunch& out) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    const SessionConfig& cfg = it->second.snap.config;
+    SessionConfig cfg = it->second.snap.config;
+    cfg.include_project_tools = false;
     const bool admin = seat_is_admin(cfg.ai_name);
     if (cfg.harness == Harness::Mock || cfg.binary.empty() || cfg.account_home.empty())
         return Status::refused("no program is set up for it");
-    if (start_refusal_) {
-        if (std::string why = start_refusal_(cfg); !why.empty()) return Status::refused(std::move(why));
-    }
+    if (std::string why = look_refusal(session_id); !why.empty()) return Status::refused(std::move(why));
     if (!admin && !has_wall()) return Status::refused("no wall is set");
     HarnessLaunchOptions opts;
     opts.harness = cfg.harness;
@@ -39,7 +43,7 @@ Status DriverSessionManager::look_launch(const std::string& session_id, LookLaun
     opts.walled_by_engine = !admin;
     opts.wall.admin = admin;
     opts.wall.limited = cfg.limited;
-    opts.wall.cwd = cfg.project_dir;
+    opts.wall.cwd = driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, cfg.session_id, false);
     opts.wall.keep_out = cfg.keep_out;
     std::vector<std::string> reach = walled_system_reach_;
     if (!cfg.project_dir.empty()) reach.push_back(cfg.project_dir);
