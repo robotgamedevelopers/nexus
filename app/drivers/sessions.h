@@ -130,6 +130,7 @@ struct SessionSnapshot {
     // prompt; sent as that wake once the hold ends, taken by any turn that opens first (v1 Supervisor heldWake_).
     std::string held_wake;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
+    bool stopped_children = false; // /stop covers the reported children even after their turn ends
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;

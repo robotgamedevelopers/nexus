@@ -81,7 +81,8 @@ int main(int argc, char** argv) {
         const char* turn = s.open_turn == 0 ? "none" : s.open_turn_is_wake ? "w" : s.open_turn_is_peer ? "m" : "p";
         trace.push_back("[op |-> \"" + op + "\", n |-> " + std::to_string(n) + ", alive |-> " + tb(s.driver_alive) +
                         ", drivers |-> " + std::to_string(r.host.running()) + ", turn |-> \"" + turn + "\", kids |-> " +
-                        tb(s.child_count > 0) + ", queue |-> <<" + q + ">>, stopped |-> " + tb(s.stopped_by_person) +
+                        tb(s.child_count > 0) + ", stoppedKids |-> " + tb(s.stopped_children) +
+                        ", queue |-> <<" + q + ">>, stopped |-> " + tb(s.stopped_by_person) +
                         ", fails |-> " + std::to_string(s.failed_starts) + ", held |-> " + tb(s.starts_held) +
                         ", err |-> " + tb(s.last_turn_errored) + ", down |-> " + tb(s.driver_down) + ", refused |-> " + tb(r.mgr->start_is_refused("s")) + "]");
         ++kinds[op];

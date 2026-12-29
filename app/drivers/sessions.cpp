@@ -169,6 +169,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     o["driver_down"] = s.driver_down;
     // That background work runs, for the server after this one: it tells the AI to go on (v1 DriverState::working).
     if (s.child_count > 0) o["child_count"] = JsonValue(static_cast<std::uint64_t>(s.child_count));
+    if (s.child_count > 0 && s.stopped_children) o["stopped_children"] = true;
     if (s.go_on_owed) o["go_on_owed"] = true;
     if (s.last_driver_pid > 1) o["last_driver_pid"] = JsonValue(static_cast<std::uint64_t>(s.last_driver_pid));
     if (s.last_turn_errored) {
@@ -407,6 +408,9 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     // restart the account counts as signed in until a driver refuses it again.
     out.sign_in_held = false;
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
+    out.stopped_children = out.child_count != 0 &&
+                           (doc.get_bool("stopped_children").value_or(false) || out.stopped_by_person ||
+                            (out.open_turn != 0 && out.stopped_open_turn == out.open_turn));
     out.await_person = doc.get_bool("await_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
     out.goal = doc.get_str("goal").value_or("");
@@ -789,6 +793,7 @@ struct DriverContinuation {
 
     static void copy_live_fields(SessionSnapshot& dst, const SessionSnapshot& src) {
         dst.child_count = src.child_count;
+        dst.stopped_children = src.stopped_children;
         dst.child_labels = src.child_labels;
         dst.child_models = src.child_models;
         dst.child_efforts = src.child_efforts;
@@ -1704,7 +1709,8 @@ Status DriverSessionManager::recover_from_store(
             }
             s.deferred_write_turn = 0;
             const bool cut_prompt = s.open_turn != 0 && !stopped_turn && !deferred && !replays_opener;
-            const bool cut = cut_prompt || (!stopped_turn && s.child_count != 0 && !faults_.forget_children) ||
+            const bool cut_children = s.child_count != 0 && !stopped_turn && !s.stopped_children && !faults_.forget_children;
+            const bool cut = cut_prompt || cut_children ||
                              (s.go_on_owed && !faults_.forget_go_on);
             const bool told = !s.queue.empty() && s.queue.front().is_wake;
             if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
@@ -1713,6 +1719,7 @@ Status DriverSessionManager::recover_from_store(
             }
             mutated = mutated || s.child_count != 0 || s.go_on_owed;
             s.child_count = 0;
+            s.stopped_children = false;
             s.go_on_owed = false;
         }
         const bool idle_live = s.durable_live && s.open_turn == 0;
@@ -3977,6 +3984,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
                 return ws;
             }
             rt.snap.child_count = 0;
+            rt.snap.stopped_children = false;
             rt.snap.child_labels.clear();
             rt.snap.child_models.clear();
             rt.snap.child_efforts.clear();
@@ -4074,6 +4082,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
     const bool was_await = rt.snap.await_person;
     const bool wake_pending = rt.snap.wake_pending;
     const auto stopped_open_turn = std::exchange(rt.snap.stopped_open_turn, rt.snap.open_turn);
+    const bool stopped_children = std::exchange(rt.snap.stopped_children, rt.snap.child_count != 0);
     const bool go_on_owed = std::exchange(rt.snap.go_on_owed, false);
     std::string held_wake = std::move(rt.snap.held_wake);
     auto previous_queue = std::move(rt.snap.queue);
@@ -4122,6 +4131,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         rt.snap.stopped_by_person = was_stopped;
         rt.snap.await_person = was_await;
         rt.snap.stopped_open_turn = stopped_open_turn;
+        rt.snap.stopped_children = stopped_children;
         rt.snap.queue = std::move(previous_queue);
         rt.snap.pending_steers = std::move(previous_steers);
         rt.snap.turn_gives = previous_gives;
@@ -4791,6 +4801,12 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // Strictly separate from open_turn: child_count can be > 0 while open_turn == 0!
         const std::uint32_t prev_count = rt.snap.child_count;
         rt.snap.child_count = ca->count;
+        // Done and the last child report are independent. A sibling prompt can
+        // lift the session stop before either one arrives.
+        if (ca->count == 0) rt.snap.stopped_children = false;
+        else if (prev_count == 0)
+            rt.snap.stopped_children = rt.snap.stopped_by_person ||
+                                       (rt.snap.open_turn != 0 && rt.snap.stopped_open_turn == rt.snap.open_turn);
         rt.snap.child_labels = ca->labels;
         rt.snap.child_models = ca->models;
         rt.snap.child_efforts = ca->efforts;
@@ -5612,6 +5628,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.mcp_wait_nonce.clear();
     rt.snap.mcp_wait_tool.clear();
     rt.snap.child_count = 0;
+    rt.snap.stopped_children = false;
     rt.snap.child_labels.clear();
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
