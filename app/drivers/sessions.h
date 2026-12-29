@@ -1190,7 +1190,15 @@ private:
             bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
-            bool held_back = false;             // Grok, Antigravity: a turn of the harness's own kept the opener's from being told
+            // Grok, Antigravity: the choice as the turn opened, which is what the session is told for it; a later one is the
+            // next turn's (v1 writes both with the send, supervisor.cpp:2344-2353). held_back: a turn of the harness's own
+            // kept it from being told, and it goes ahead of the turn's prompt.
+            struct Choice {
+                std::string model;
+                std::string effort;
+            };
+            Choice opened_on = {};
+            bool held_back = false;
         };
         Settings settings;
         // The question for the harness's models that is not answered yet (model_catalog.cpp), and the pages so far.
