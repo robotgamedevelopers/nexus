@@ -65,6 +65,24 @@ int main() {
     starts(r, tab(H::Codex, "sub", "no-more"), __LINE__);     // one that is gone: the default
     refuses(r, tab(H::Codex, "sub", "far"), "Session 7 belongs to ivy's instance far, on the machine tower, and this server runs on studio", __LINE__);
     refuses(r, tab(H::Codex, ""), "Session 7 with ivy runs on no account", __LINE__);
+    // ais.json's limit_keeps_out that is or holds a directory of the AI's own; one inside it is the wall's to deny.
+    {
+        auto c = tab(H::Codex, "");
+        c.project_dir = "/home/pat/work/ivy";
+        c.memory_dir = "/home/pat/memories/ivy";
+        c.account_home = "/home/pat/.nexus-v2/harness/codex/ivy";
+        const std::string names = "The AI does not start: limit_keeps_out in ais.json names ";
+        for (const auto& [entry, rest] : std::vector<std::pair<std::string, std::string>>{
+                 {"/home/pat/work/ivy", ", which is the AI's project directory. Change one of the two."},
+                 {"/home/pat/work/", ", which holds the AI's project directory, /home/pat/work/ivy. Change one of the two."},
+                 {"/home/pat/memories", ", which holds the AI's memory directory, /home/pat/memories/ivy. Change one of the two."},
+                 {"/home/pat/.nexus-v2", ", which holds the AI's account's home, "}, {"/", ", which holds the AI's project directory, "}}) {
+            c.keep_out = {"/srv/elsewhere", entry};
+            refuses(r, c, names + entry + rest, __LINE__);
+        }
+        c.keep_out = {"/home/pat/work/ivy/inner", "/home/pat/work/ivyx", "/home/pat/other"};
+        refuses(r, c, "Session 7 with ivy runs on no account", __LINE__);
+    }
     refuses(r, tab(H::Codex, "gone"), "no longer one of ivy's accounts", __LINE__);
     refuses(r, tab(H::Codex, "moon"), "whose provider is claude, but the session's driver is codex's", __LINE__);
 

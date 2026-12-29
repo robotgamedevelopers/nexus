@@ -1,4 +1,5 @@
 #include "app/engine/tab_start.h"
+#include "app/wall/kept_out.h"
 
 #include "app/drivers/rooms.h"
 
@@ -26,6 +27,13 @@ std::string home_of_account(const std::string& state_dir, const LaunchRoster& ro
 
 std::string tab_start_refusal(const LaunchRoster& roster, const drivers::SessionConfig& tab) {
     if (tab.harness == drivers::Harness::Mock) return {};
+    // Before all else: a mistake in ais.json that only the person mends (the wall asks the same of every run, with the
+    // temporary directories it knows).
+    if (std::string why = wall::kept_out_refusal(tab.keep_out, {{"project directory", tab.project_dir}, {"memory directory", tab.memory_dir},
+                                                                {"account's home", tab.account_home}});
+        !why.empty()) {
+        return why;
+    }
     const auto found = roster.ais.find(tab.ai_name);
     if (found == roster.ais.end()) {
         if (!roster.incomplete) return {};

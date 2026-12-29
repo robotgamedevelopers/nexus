@@ -2872,7 +2872,7 @@ done
                     fs::create_directories(beside, ec);
                     CHECK(contradicts(keep_out_start(ada_work.parent_path(), {}).message(), ada_work.parent_path(), "holds the AI's project directory"));
                     CHECK(contradicts(keep_out_start(ada_work, {}).message(), ada_work, "is the AI's project directory"));
-                    CHECK(contradicts(keep_out_start(prod_state, {}).message(), prod_state, "account's home"));
+                    CHECK(contradicts(keep_out_start(prod_state, {}).message(), prod_state, "holds the AI's"));
                     CHECK(contradicts(keep_out_start(ada_work.parent_path(), {beside.string()}).message(), ada_work.parent_path(), "project"));
                     const auto named = keep_out_start(beside, {beside.string()});
                     CHECK(!named.is_ok() && named.message().find("grant_inside_deny") != std::string::npos);

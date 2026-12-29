@@ -646,7 +646,12 @@ void kept_out(const std::string& root) {
     r.server->secrets()->hub().report_signed_in("acct-one", false);
     r.until([&] { return r.offered(); }, "the offer");
     r.press();
-    r.until([&] { return r.desktop->window().secrets()->facts_json().find("limit_keeps_out") != std::string::npos; }, "the line that says why");
+    r.until([&] {
+        for (const auto& item : r.session("alpha").transcript) {
+            if (item.text.find("The AI does not start: limit_keeps_out in ais.json names " + (r.state / "work").string() + ",") == 0) return true;
+        }
+        return false;
+    }, "the line that says why, in its tab");
     require(runs == 0, "nothing was run");
 }
 
