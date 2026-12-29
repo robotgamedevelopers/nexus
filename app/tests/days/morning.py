@@ -44,6 +44,7 @@ def run(binary, repo, engine, seed):
             shutil.copy(stub / "nexus-config/driver-launch.json", v2 / "nexus-config")
             for name in ("login-home", "harness-binaries"):
                 shutil.copytree(stub / name, v2 / name, dirs_exist_ok=True)
+            invoke(binary, repo, v2, seed, "prepare")
             opened = invoke(engine, "self-check", "--state-dir", v2, "--repo-root", repo, accepted=(0, 3))
             print("OPEN", opened[:180], flush=True)
             if "ais=held" not in opened:

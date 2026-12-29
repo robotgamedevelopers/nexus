@@ -95,7 +95,7 @@ static int make_old_day(unsigned seed) {
         st.raw_applied["nexus:mail:" + std::to_string(mail.id) + ":" + msg] = 1;
     }
     auto &file = st.sessions[(seed+2) % 5 + 1];
-    file.queue.push_back("QUEUED_BEANS\n\n" + file_path);
+    file.queue.push_back(file_path + "\n\nQUEUED_BEANS");
     put(homes + "/" + file.info.ai_name + "/" + file_path, old::kSeedsFile);
     auto &goal = st.sessions[6];
     goal.info.goal = old::kFixtureGoal;

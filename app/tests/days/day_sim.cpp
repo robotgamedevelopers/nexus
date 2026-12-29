@@ -949,7 +949,7 @@ int main(int argc, char **argv) {
         const S phase = argv[4];
 #ifdef MORNING
         if (phase == "make") return make_old_day(seed);
-        if (phase == "morning") store_claude_fixture_tokens(state / "nexus-config");
+        if (phase == "prepare") { store_claude_fixture_tokens(state / "nexus-config"); return 0; }
 #endif
         const bool trial = phase == "limit" || phase == "limit-after";
         if (phase == "first" || phase == "limit")
