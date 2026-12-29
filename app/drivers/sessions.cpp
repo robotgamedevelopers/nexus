@@ -2784,7 +2784,9 @@ bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
         unwritten.back().give = rt.unsent_peer_give;
         unwritten.back().replay_order = rt.unsent_peer_replay_order;
     }
-    for (const auto& steer : rt.snap.pending_steers) append(steer);
+    for (const auto& steer : rt.snap.pending_steers) {
+        if (steer.queued_person_parts == 0) append(steer);
+    }
     return serialize_session(rt.snap, false, unwritten, /*save_pending_steers=*/false).size() <= store::kMaxValueBytes;
 }
 
@@ -3646,11 +3648,21 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             continue;
         }
         auto recovery_text = std::exchange(ps.recovery_text, std::nullopt);
+        std::deque<SessionSnapshot::QueuedPrompt> originals;
+        for (std::size_t i = 0; i < ps.queued_person_parts; ++i) {
+            originals.push_back(std::move(rt.snap.queue.front()));
+            rt.snap.queue.pop_front();
+        }
+        const auto restore_originals = [&] {
+            rt.snap.queue.insert(rt.snap.queue.begin(), std::make_move_iterator(originals.begin()),
+                                 std::make_move_iterator(originals.end()));
+        };
         const bool owned_give = std::find(rt.snap.unwritten_turn_gives.begin(), rt.snap.unwritten_turn_gives.end(),
                                           ps.give) != rt.snap.unwritten_turn_gives.end();
         const Status saved = owned_give ? record_peer_write(rt, ps.give)
-                                       : (recovery_text ? records_.commit(rt.snap) : Status::ok());
+                                       : (recovery_text || !originals.empty() ? records_.commit(rt.snap) : Status::ok());
         if (!saved.is_ok()) {
+            restore_originals();
             ps.recovery_text = std::move(recovery_text);
             rt.adapter->forget_unsent_steer(ps.steer_id);
             return saved;
@@ -3666,6 +3678,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             const auto give = ps.give;
             rt.adapter->forget_unsent_steer(id);
             if (written.definitely_unwritten) {
+                restore_originals();
                 ps.recovery_text = std::move(recovery_text);
                 if (owned_give) {
                     forget_turn_give(rt.snap, ps.give);
@@ -3717,7 +3730,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
 Status DriverSessionManager::steer_open_turn(const std::string& session_id, std::string text, bool person,
                                              std::string* yield_notice_out, std::uint64_t now_ms,
                                              std::optional<std::vector<std::string>> bus_shown,
-                                             bool* delivery_uncertain) {
+                                             bool* delivery_uncertain, std::size_t queued_person_parts) {
     if (delivery_uncertain) *delivery_uncertain = false;
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -3771,6 +3784,9 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     const bool waits = !rt.snap.pending_steers.empty() || !rt.unsent_prompt.empty() || rt.muse_model_req != 0 ||
                        (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy && !preempt) ||
                        !rt.adapter->can_dispatch_queued_steer(now_ms > 0 ? now_ms : last_now_ms_);
+    if (queued_person_parts != 0 && (waits || queued_person_parts > rt.snap.queue.size())) {
+        return Status::refused("the queued prompts are not ready to steer");
+    }
     if (waits && !queued_prompt_fits(rt, scrub_text(text), !person)) {
         return Status::refused(std::string(kSteerLineTooLarge));
     }
@@ -3810,9 +3826,10 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (attempt != 0 && !faults_.forget_turn_gives && !faults_.forget_steer_gives) {
         rt.snap.unwritten_turn_gives.push_back(attempt);
     }
-    auto recovery_text = scrub_text(text);
-    rt.snap.pending_steers.push_back(
-        SessionSnapshot::PendingSteer{sid, std::move(text), person, bus_shown, attempt, std::move(recovery_text)});
+    std::optional<std::string> recovery_text;
+    if (queued_person_parts == 0) recovery_text = scrub_text(text);
+    rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{
+        sid, std::move(text), person, bus_shown, attempt, std::move(recovery_text), queued_person_parts});
     const auto drop_this_steer = [&rt, sid]() {
         auto& q = rt.snap.pending_steers;
         const std::size_t before = q.size();
