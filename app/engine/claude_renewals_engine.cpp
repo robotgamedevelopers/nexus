@@ -283,7 +283,7 @@ void UnifiedServerEngine::tell_claude_account(const std::string& account, const 
     if (text == nullptr || text->empty()) return;
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* snap = drivers_->session(sid);
-        if (snap != nullptr && snap->config.account == account && (!only_waiting || drivers_->start_waits(sid)) &&
+        if (snap != nullptr && snap->shown_account() == account && (!only_waiting || drivers_->start_waits(sid)) &&
             drivers_->tab_is_open(sid))
             (void)drivers_->append_mid_turn_notice(sid, *text);
     }

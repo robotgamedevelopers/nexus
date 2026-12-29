@@ -228,6 +228,10 @@ void test_antigravity_reads() {
     fs::create_symlink(data / "brain" / other, data / "brain" / id);
     CHECK(reads(id) == std::vector<std::string>{(data / "mcp" / "nexus_project").string()});
     CHECK(engine::antigravity_reads((state / "elsewhere").string(), other, state.string()).empty());
+    const fs::path second = state / "harness-accounts" / "antigravity" / "emma" / "spare";      // a further account's home
+    fs::create_directories(second / ".gemini/antigravity-cli/brain" / id);
+    CHECK(engine::antigravity_reads(second.string(), id, state.string()) ==
+          std::vector<std::string>{(second / ".gemini/antigravity-cli/brain" / id).string()});
 }
 
 }  // namespace

@@ -1301,6 +1301,18 @@ Status PlatformWallEnforcer::check_policy_state_dir_allowlist(const wall::WallPo
             allowed_harness_roots.push_back(f_state + suffix);
             allowed_harness_roots.push_back(f_state + "/server" + suffix);
         }
+        // A further account's home, <seat>/<account>: that one, and no other of the seat's. A sign-in's seat is the
+        // directory beside one, <ai>/.signin-<account>.
+        const std::string accounts = f_state + "/harness-accounts/" + drv + "/";
+        for (const std::string& own : {c_own_harn, c_own_acct}) {
+            if (own.compare(0, accounts.size(), accounts) != 0) continue;
+            const std::string rel = own.substr(accounts.size());
+            const std::size_t slash = rel.find('/');
+            if (slash == std::string::npos) continue;
+            const std::string ai = rel.substr(0, slash), leaf = rel.substr(slash + 1);
+            const bool own_seat = f_seat.rfind(".signin-", 0) == 0 ? leaf == f_seat : ai == f_seat;
+            if (own_seat && is_valid_single_segment(ai) && is_valid_single_segment(leaf)) allowed_harness_roots.push_back(own);
+        }
     }
     if (allowed_harness_roots.empty()) return s;
 
@@ -1816,19 +1828,6 @@ std::string PlatformWallEnforcer::seat_harness_home(const std::string& login_hom
     return canonical_clean(login_home) + "/.nexus/server/harness/" + hname + "/" + seat_name;
 }
 
-namespace {
-// The v1 directory this state was imported from, as its receipt has it ("from\t<inode>\t<path>"); empty: it is no import.
-std::string imported_from(const std::string& state_dir) {
-    std::ifstream in(state_dir + "/import-receipt", std::ios::binary);
-    for (std::string line; std::getline(in, line);) {
-        if (line.rfind("from\t", 0) != 0) continue;
-        const auto at = line.find('\t', 5);
-        return at == std::string::npos ? std::string() : line.substr(at + 1);
-    }
-    return {};
-}
-}  // namespace
-
 void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
                                                    const std::string& login_home,
                                                    drivers::Harness harness,
@@ -1877,7 +1876,8 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     // Verify dst_account_home is a managed harness/<driver>/<target_ai> path under state_dir or eff_lh.
     std::string auto_parent;
     std::vector<std::string> auto_segs;
-    auto match_managed = [&](const std::string& base_parent, const std::string& sub_name) -> bool {
+    // `further`: <sub_name>/<driver>/<target_ai>/<account>, the home of a further account (drivers/rooms.h harness_home).
+    auto match_managed = [&](const std::string& base_parent, const std::string& sub_name, bool further = false) -> bool {
         if (base_parent.empty()) return false;
         const std::string hroot = base_parent + "/" + sub_name;
         const bool cf = detect_path_case_fold(c_dst) || detect_path_case_fold(base_parent);
@@ -1885,7 +1885,15 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
         const std::string f_dst = fold_macos_firmlink(c_dst);
         const std::string f_hr = fold_macos_firmlink(hroot);
         if (f_dst.size() <= f_hr.size() + 1) return false;
-        const std::string rel = f_dst.substr(f_hr.size() + 1);
+        std::string rel = f_dst.substr(f_hr.size() + 1);
+        std::string own;
+        if (further) {
+            const std::size_t last = rel.rfind('/');
+            if (last == std::string::npos) return false;
+            own = rel.substr(last + 1);
+            if (cf ? ascii_lower(own) != ascii_lower(account) : own != account) return false;
+            rel.resize(last);
+        }
         const std::size_t sl = rel.find('/');
         if (sl == std::string::npos || sl == 0 || sl + 1 >= rel.size() || rel.find('/', sl + 1) != std::string::npos) {
             return false;
@@ -1898,10 +1906,12 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
         if (!deq || !aeq) return false;
         auto_parent = base_parent;
         auto_segs = {sub_name, dseg, lseg};
+        if (further) auto_segs.push_back(own);
         return true;
     };
     const bool managed =
         match_managed(c_state, "harness") ||
+        match_managed(c_state, "harness-accounts", /*further=*/true) ||
         match_managed(c_state + "/server", "harness") ||
         (!eff_lh.empty() && match_managed(eff_lh + "/.nexus/server", "harness")) ||
         (!eff_lh.empty() && match_managed(eff_lh + "/.nexus", "harness"));
@@ -1967,19 +1977,8 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
         }
     }
 
-    // F1: Never copy from <state_dir>/harness/... (which in v2 holds only live per-AI homes), and never copy from
-    // legacy v1 harness/<driver>/<account> if <account> matches another configured AI's name.
-    const std::string acc_low = ascii_lower(account);
-    const std::string target_low = ascii_lower(target_ai);
-    bool collides_other_ai = false;
-    for (const std::string& ai_name : all_configured_ais) {
-        const std::string low = ascii_lower(ai_name);
-        if (low == acc_low && low != target_low) {
-            collides_other_ai = true;
-            break;
-        }
-    }
-
+    // Never from <state_dir>/harness or harness-accounts, which hold the live homes of v2's own AIs.
+    (void)all_configured_ais;
     auto read_owned_regular_nofollow = [&](const std::string& src_root, std::string& out_bytes) -> bool {
         out_bytes.clear();
         if (src_root.empty() || src_root[0] != '/') return false;
@@ -1987,6 +1986,7 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
         if (c_src.empty() || c_src == "/" ||
             fold_wall_path(c_src, true) == fold_wall_path(c_dst, true) ||
             is_same_or_under(c_src, c_state + "/harness", true) ||
+            is_same_or_under(c_src, c_state + "/harness-accounts", true) ||
             is_same_or_under(c_src, c_state + "/server/harness", true)) {
             return false;
         }
@@ -2050,17 +2050,9 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     };
 
     std::vector<std::string> candidates;
+    // This server's own retired shared home alone. A v1 that still runs keeps its logins to itself: a token that is good once
+    // may not have two holders. Its import brings each of them, once v1 has stopped (app/migration/importer_roster.cpp).
     candidates.push_back(c_state + "/accounts/" + account);
-    const std::string from = imported_from(c_state);
-    if (!eff_lh.empty() && eff_lh != "/" && !from.empty() &&
-        fold_wall_path(canonical_clean(eff_lh + "/.nexus/server"), true) == fold_wall_path(canonical_clean(from), true)) {
-        const std::string v1_srv = canonical_clean(eff_lh + "/.nexus/server");
-        if (!collides_other_ai && fold_wall_path(v1_srv, true) != fold_wall_path(c_state, true)) {
-            candidates.push_back(v1_srv + "/harness/" + drv_name + "/" + account);
-        }
-        candidates.push_back(v1_srv + "/accounts/" + account);
-        candidates.push_back(canonical_clean(eff_lh + "/.nexus/accounts/" + account));
-    }
 
     std::string login_bytes;
     bool found_login = false;
@@ -3018,7 +3010,9 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         std::string auto_parent_root;
         std::vector<std::string> auto_segments;
         bool matched_managed_home = false;
-        auto check_harness_root = [&](const std::string& base_parent, const std::string& sub_name) -> drivers::Status {
+        // `account`: <sub_name>/<driver>/<seat>/<the session's account>, a further account's home (drivers/rooms.h).
+        auto check_harness_root = [&](const std::string& base_parent, const std::string& sub_name,
+                                      bool account = false) -> drivers::Status {
             if (base_parent.empty()) return drivers::Status::ok();
             const std::string harn_root = base_parent + "/" + sub_name;
             const bool cf = state_case_fold_ || detect_path_case_fold(c_raw) || detect_path_case_fold(base_parent);
@@ -3028,7 +3022,17 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             if (f_raw.size() <= f_harn.size() + 1) {
                 return drivers::Status::refused("wall refused: account_home cannot be harness root");
             }
-            const std::string rel = f_raw.substr(f_harn.size() + 1);
+            std::string rel = f_raw.substr(f_harn.size() + 1);
+            std::string account_seg;
+            if (account) {
+                const std::size_t last = rel.rfind('/');
+                account_seg = last == std::string::npos ? std::string() : rel.substr(last + 1);
+                rel.resize(last == std::string::npos ? 0 : last);
+                if (!is_valid_single_segment(account_seg) ||
+                    (cf ? ascii_lower(account_seg) != ascii_lower(scfg.account) : account_seg != scfg.account)) {
+                    return drivers::Status::refused("wall refused: harness account_home must be its own account's");
+                }
+            }
             const std::size_t slash = rel.find('/');
             if (slash == std::string::npos || slash == 0 || slash + 1 >= rel.size() ||
                 rel.find('/', slash + 1) != std::string::npos) {
@@ -3053,10 +3057,12 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             }
             auto_parent_root = base_parent;
             auto_segments = {sub_name, drv_seg, leaf_seg};
+            if (account) auto_segments.push_back(account_seg);
             matched_managed_home = true;
             return drivers::Status::ok();
         };
         if (auto st = check_harness_root(c_state, "harness"); !st.is_ok()) return st;
+        if (auto st = check_harness_root(c_state, "harness-accounts", /*account=*/true); !st.is_ok()) return st;
         if (!c_state.empty()) {
             if (auto st = check_harness_root(c_state + "/server", "harness"); !st.is_ok()) return st;
         }
