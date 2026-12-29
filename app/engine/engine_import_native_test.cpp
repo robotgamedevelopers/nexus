@@ -86,7 +86,8 @@ void given_to_a_window(const std::string& base) {
     check(sync::read_session_transcript(eng.store(), 4, open_turn, got), "a window is given the conversation");
     const Kind want[] = {Kind::Person, Kind::Ai, Kind::Bus, Kind::Ai, Kind::Tool, Kind::CommandNotice, Kind::CommandNotice, Kind::CommandNotice,
                          Kind::CommandNotice, Kind::CommandNotice, Kind::Person, Kind::Bus, Kind::Ai, Kind::Bus, Kind::Tool, Kind::Ai,
-                         Kind::CommandNotice, Kind::Person, Kind::Ai, Kind::Person, Kind::Bus, Kind::Ai};
+                         Kind::CommandNotice, Kind::Person, Kind::Ai, Kind::Person, Kind::Bus, Kind::Ai,
+                         Kind::CommandNotice, Kind::Ai};
     check(got.size() == std::size(want), "all of it: " + std::to_string(got.size()));
     std::size_t hidden = 0, folded = 0;
     for (std::size_t i = 0; i < got.size() && i < std::size(want); ++i) {
@@ -100,6 +101,7 @@ void given_to_a_window(const std::string& base) {
     if (got.size() == std::size(want)) {
         check(got[3].continues && got[21].continues && !got[1].continues && !got[12].continues && !got[15].continues && !got[18].continues,
               "only the words a message or the person cut go on");
+        check(!got[23].continues && got[23].turn_id == got[21].turn_id, "what v1 stored as a block of its own after a notice is one");
         check(got[17].turn_id == got[21].turn_id && got[19].turn_id == got[21].turn_id, "and are of the turn they were cut in");
         check(got[5].answer && got[6].detail_start == 17 && got[7].account_email_end == 17 && got[8].compaction && got[9].detail_start == 0,
               "the notices have their marks");

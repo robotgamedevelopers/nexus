@@ -407,6 +407,8 @@ void every_kind_of_entry() {
         {K::UserPrompt, 4, "In blue."},
         {K::Bus, 4, "nexus/birch\nThe paint\n\nLook at it."},
         {K::AiText, 4, ", then the walls, in blue.", "continues"},
+        {K::Notice, 4, "The effort is low."},
+        {K::AiText, 4, "All painted."},
     };
     check(s.transcript.size() == want.size(), "all since the /clear: " + std::to_string(s.transcript.size()));
     for (std::size_t i = 0; i < want.size() && i < s.transcript.size(); ++i) {

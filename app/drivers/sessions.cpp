@@ -146,7 +146,7 @@ JsonValue::Object transcript_item_json(const SessionSnapshot::TranscriptItem& ti
     to["text"] = ti.text;
     if (ti.peer) to["peer"] = true;
     if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
-    if (ti.continues) to["continues"] = true;
+    if (ti.continues || ti.block_known) to["continues"] = ti.continues;     // said to be false only where it is known
     if (ti.answer) to["answer"] = true;
     if (ti.compaction) to["compaction"] = true;
     if (ti.detail_start != 0) to["detail_start"] = JsonValue(static_cast<std::uint64_t>(ti.detail_start));
@@ -414,7 +414,9 @@ SessionSnapshot::TranscriptItem transcript_item_of(const JsonValue& item) {
     ti.text = item.get_str("text").value_or("");
     ti.peer = item.get_bool("peer").value_or(false);
     ti.at_ms = item.get_u64("at_ms").value_or(0);
-    ti.continues = item.get_bool("continues").value_or(false);
+    const auto continues = item.get_bool("continues");
+    ti.continues = continues.value_or(false);
+    ti.block_known = continues.has_value() && !*continues;
     ti.answer = item.get_bool("answer").value_or(false);
     ti.compaction = item.get_bool("compaction").value_or(false);
     // A mark past the text's end marks nothing (v1 src/server/durable.cpp).

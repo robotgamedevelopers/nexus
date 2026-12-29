@@ -140,6 +140,7 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
                 break;
             case 1:
                 it.kind = Item::Kind::AiText;
+                it.block_known = !e.continues;
                 it.turn = turns;
                 break;
             case 3:

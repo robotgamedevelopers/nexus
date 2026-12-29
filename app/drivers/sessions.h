@@ -284,6 +284,7 @@ struct SessionSnapshot {
         // entry time (v1.0.80 src/store/store.h Entry::at_ms) and kept by every later write of the record.
         std::uint64_t at_ms = 0;
         bool continues = false;     // AiText that goes on the block of the AiText before it, cut there by a message
+        bool block_known = false;   // of an AiText v1 stored: `continues` is the whole of it, whatever stands before it
         // Of a Notice, as v1's: it answers the person's own command or act; it says the context was compacted; where
         // its technical detail starts (0: none); where the account's email ends in a switch notice (0: none).
         bool answer = false;
