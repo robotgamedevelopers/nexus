@@ -60,4 +60,13 @@ std::optional<std::string> codex_name_of(std::string_view method, const JsonValu
     return collapse_harness_name(*name->as_string());
 }
 
+std::optional<std::string> muse_name_of(std::string_view method, const JsonValue* params,
+                                       std::string_view session_id) {
+    if (method != "session/nameChanged" || session_id.empty() || !params || !params->is_object()) return std::nullopt;
+    if (params->get_str("sessionId").value_or("") != session_id) return std::nullopt;
+    const JsonValue* name = params->get("name");
+    if (!name || !name->is_string()) return std::string();
+    return collapse_harness_name(*name->as_string());
+}
+
 }  // namespace nexus::app::drivers

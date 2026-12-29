@@ -56,6 +56,13 @@ void test_collapse_and_codec() {
     CHECK(parse_json(R"({"threadId":"thr-1"})", params).is_ok());
     CHECK(codex_name_of("thread/name/updated", &params, "thr-1") == std::optional<std::string>(""));
     CHECK(!codex_name_of("session/update", &params, "thr-1"));
+    CHECK(!muse_name_of("session/nameChanged", &params, ""));
+    CHECK(parse_json(R"({"sessionId":"ses-1","name":"  Field work  "})", params).is_ok());
+    CHECK(!muse_name_of("session/nameChanged", &params, "ses-2"));
+    CHECK(muse_name_of("session/nameChanged", &params, "ses-1") == std::optional<std::string>("Field work"));
+    CHECK(parse_json(R"({"sessionId":"ses-1"})", params).is_ok());
+    CHECK(muse_name_of("session/nameChanged", &params, "ses-1") == std::optional<std::string>(""));
+    CHECK(!muse_name_of("turn/started", &params, "ses-1"));
 
     const std::string line = proto::encode_driver_message(proto::HarnessName{"Ship the build"});
     proto::DriverMessage back;
@@ -112,12 +119,56 @@ void test_codex_lines() {
     CHECK(names_of(events) == std::vector<std::string>({"Again"}));
 }
 
+
+void test_muse_lines() {
+    HarnessAdapter adapter(Harness::Muse);
+    std::vector<proto::DriverMessage> events;
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/nameChanged","params":{"sessionId":"ses-1","name":"Early"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(R"({"id":1,"result":{"session":{"sessionId":"ses-1"}}})", 0, events).is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/nameChanged","params":{"sessionId":"ses-1","name":"  Field work  "}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({"Field work"}));
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/nameChanged","params":{"sessionId":"ses-1","name":"Field work"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/nameChanged","params":{"sessionId":"ses-9","name":"Other"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/nameChanged","params":{"sessionId":"ses-1","name":null}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({""}));
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/nameChanged","params":{"sessionId":"ses-1","name":""}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(adapter.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/nameChanged","params":{"sessionId":"ses-1","name":"Again"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({"Again"}));
+}
+
 }  // namespace
 
 int main() {
     try {
         test_collapse_and_codec();
         test_codex_lines();
+        test_muse_lines();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "app_drivers_harness_name_test: %s\n", error.what());
         return 1;

@@ -3779,6 +3779,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     }
     // After the replay drop: a replayed title is not this session's. Codex is never dropped there.
     if (harness_ == Harness::Codex) take_codex_name_line(method, params, events_out);
+    if (harness_ == Harness::Muse) take_muse_name_line(method, params, events_out);
 
     if (harness_ == Harness::Grok && params && params->is_object() && !method.empty() &&
         grok_own_line(line, method, *params, active_turn, events_out)) {
@@ -4945,6 +4946,12 @@ void HarnessAdapter::take_codex_name_line(std::string_view method, const JsonVal
                                           std::vector<proto::DriverMessage>& events_out) {
     if (harness_ != Harness::Codex) return;
     if (auto name = codex_name_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
+}
+
+void HarnessAdapter::take_muse_name_line(std::string_view method, const JsonValue* params,
+                                         std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Muse) return;
+    if (auto name = muse_name_of(method, params, vendor_sid_)) say_harness_name(std::move(*name), events_out);
 }
 
 } // namespace nexus::app::drivers

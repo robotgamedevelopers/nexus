@@ -21,4 +21,8 @@ std::optional<std::string> codex_thread_name(const JsonValue& thread);
 // Another thread, or any other method, says nothing.
 std::optional<std::string> codex_name_of(std::string_view method, const JsonValue* params, std::string_view session_id);
 
+// session/nameChanged for this session. A string is that name; anything else, including a missing name, clears it.
+// Another session, or any other method, says nothing.
+std::optional<std::string> muse_name_of(std::string_view method, const JsonValue* params, std::string_view session_id);
+
 }  // namespace nexus::app::drivers
