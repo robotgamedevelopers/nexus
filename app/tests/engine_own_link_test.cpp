@@ -37,6 +37,8 @@ class Child {
 public:
     Child(ci::Side side, engine::EngineConfig config) : session_(ci::Role::core) {
         require(cp::local_pair(core_, app_).ok(), "a connection");
+        cp::give_room(core_);       // as core and Nexus.app make it
+        cp::give_room(app_);
         options_.struct_size = sizeof options_;
         options_.abi_version = NEXUS_APP_ABI_VERSION;
         options_.connection_handle = app_.get();

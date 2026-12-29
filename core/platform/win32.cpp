@@ -1385,6 +1385,8 @@ Status connect_local(const std::string& name, Handle& out) {
 // A pipe of a name no one else has (FILE_FLAG_FIRST_PIPE_INSTANCE refuses a name already taken: then the next one),
 // its one instance connected to a client end at once. `a`, the server end, is overlapped; `b` is synchronous, the end
 // to give a child.
+void give_room(const Handle&) {}
+
 Status local_pair(Handle& a, Handle& b) {
     static std::atomic<unsigned> counter{0};
     for (int attempt = 0; attempt < 64; ++attempt) {

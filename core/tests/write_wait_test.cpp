@@ -76,6 +76,8 @@ std::size_t fill(const Handle& to, std::size_t piece) {
 int never_waits(std::size_t piece) {
     Handle a, b;
     if (!local_pair(a, b).ok()) return 2;
+    give_room(a);
+    give_room(b);
     const auto began = Clock::now();
     const std::size_t all = fill(a, piece);
     std::printf("   %zu bytes went in pieces of %zu, in %lld ms\n", all, piece, static_cast<long long>(ms_since(began)));
@@ -108,6 +110,61 @@ int never_waits(std::size_t piece) {
     return (::fcntl(static_cast<int>(a.get()), F_GETFL) & O_NONBLOCK) == 0 ? 0 : 15;
 }
 
+// As core and a child speak: both ends in one loop each, both ways at once, a descriptor now and then, and neither ever waits
+// for the other to read. All of it arrives, in order.
+int both_ways() {
+    Handle ends[2];
+    if (!local_pair(ends[0], ends[1]).ok()) return 2;
+    for (const Handle& end : ends) give_room(end);
+    constexpr std::size_t kAll = 8 * 1024 * 1024, kPart = 128 * 1024;     // a descriptor follows each part
+    struct Way {
+        std::size_t wrote = 0, given = 0, read = 0, taken = 0;
+    } ways[2];
+    std::vector<char> out(kPart), in(kPart);
+    const auto byte_at = [](std::size_t at) { return static_cast<char>((at * 31 + at / 4096) & 0xFF); };
+    while (ways[0].taken < kAll / kPart || ways[1].taken < kAll / kPart) {
+        bool moved = false;
+        for (int me = 0; me < 2; ++me) {
+            Way& mine = ways[me];           // what this end writes
+            Way& theirs = ways[1 - me];     // what it reads
+            if (mine.wrote == (mine.given + 1) * kPart) {
+                const Status st = send_handle_timeout(ends[me], ends[me].get(), 0);
+                if (st.ok()) {
+                    ++mine.given;
+                    moved = true;
+                } else if (st.code != Code::busy) {
+                    return 3;
+                }
+            } else if (mine.wrote < kAll) {
+                const std::size_t left = (mine.given + 1) * kPart - mine.wrote;
+                for (std::size_t i = 0; i < left; ++i) out[i] = byte_at(mine.wrote + i);
+                std::size_t n = 0;
+                const Status st = write_some_now(ends[me], out.data(), left, n);
+                if (!st.ok() && st.code != Code::busy) return 4;
+                mine.wrote += n;
+                moved = moved || n > 0;
+            }
+            if (theirs.read == (theirs.taken + 1) * kPart) {
+                if (theirs.given <= theirs.taken) continue;
+                Handle there;
+                if (!recv_handle(ends[me], there).ok() || !there.valid()) return 5;
+                ++theirs.taken;
+                moved = true;
+            } else {
+                std::size_t n = 0;
+                const std::size_t left = (theirs.taken + 1) * kPart - theirs.read;
+                const Status st = read_some_timeout(ends[me], in.data(), left, 0, n);
+                if (!st.ok() && st.code != Code::busy) return 6;
+                for (std::size_t i = 0; i < n; ++i) if (in[i] != byte_at(theirs.read + i)) return 7;
+                theirs.read += n;
+                moved = moved || n > 0;
+            }
+        }
+        if (!moved) wait_ready(ends[0], true, 1);
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -125,5 +182,11 @@ int main() {
         if (code != 0) std::printf("   step %d did not hold\n", code);
         CHECK(code == 0);
     }
+    std::printf("-- both ways at once, with descriptors, and no end waits\n");
+    const auto began = Clock::now();
+    const int code = in_a_process(both_ways);
+    std::printf("   %s after %lld ms (%d)\n", code == 0 ? "all of it arrived" : code == 100 ? "it did not end in time" : "failed",
+                static_cast<long long>(ms_since(began)), code);
+    CHECK(code == 0);
     return check::finish("write_wait_test");
 }

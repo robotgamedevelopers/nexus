@@ -128,6 +128,8 @@ void ApplicationPair::start(Child child, bool handover) {
     cp::Handle app_end;
     cp::Status st = cp::local_pair(p->connection, app_end);
     if (st.ok()) {
+        cp::give_room(p->connection);
+        cp::give_room(app_end);
         spawn.handles = {{0, app_end.get()}};
         if (const auto err = cp::standard_handle(2); err != cp::invalid_handle) spawn.handles.push_back({2, err});
         st = cp::Process::spawn(spawn, p->process);
