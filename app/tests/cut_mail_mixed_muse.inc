@@ -21,7 +21,18 @@ bool mixed_muse(World& w, bool deferred) {
             if (!params) return {};
             const auto prompt = params->get_str("displayText");
             if (!prompt) return {};
-            // Muse also includes the same text in input. Record one prompt per frame.
+            // The first input can have a separate instructions prelude. Preserve every
+            // fixture token in text-part order, independently of the displayed copy.
+            MixedIds ids;
+            const auto* input = params->get("input");
+            if (input && input->as_array()) {
+                for (const auto& part : *input->as_array()) {
+                    if (part.get_str("type") != "text") continue;
+                    const auto tokens = mixed_tokens(part.get_str("text").value_or(""));
+                    ids.insert(ids.end(), tokens.begin(), tokens.end());
+                }
+            }
+            w.muse_inputs.push_back(std::move(ids));
             w.wire_sizes.push_back(line.size());
             w.prompts.push_back(*prompt);
             const auto turn = std::to_string(++muse->turns);
@@ -48,6 +59,7 @@ bool mixed_muse(World& w, bool deferred) {
     if (deferred && !w.mgr->set_model_or_effort(w.sid, true, "muse-wonder-1.0").is_ok()) return failed(__LINE__);
     w.prompts.clear();
     w.wire_sizes.clear();
+    w.muse_inputs.clear();
     w.observations.clear();
 
     const auto peer = w.bus->schedule(bus::ScheduleRequest{

@@ -93,10 +93,17 @@ struct World {
     std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
     bool trace_mixed = false;
     std::vector<std::size_t> wire_sizes;
+    std::vector<std::vector<unsigned>> muse_inputs;
     struct MockWrite {
         bool steer;
         std::uint64_t turn;
+        std::uint64_t active;
     };
+    // Sample during the synchronous write callback, before polling can complete or replace the turn.
+    std::uint64_t active_turn() const {
+        const auto* s = mgr ? mgr->session(sid) : nullptr;
+        return s ? s->open_turn : 0;
+    }
     std::vector<MockWrite> mock_writes;
     std::string parked;
     std::vector<MixedObservation> observations;
@@ -124,14 +131,14 @@ struct World {
             if (const auto* send = std::get_if<proto::Send>(&m)) {
                 prompts.push_back(send->prompt);
                 if (trace_mixed) {
-                    mock_writes.push_back({false, send->turn});
+                    mock_writes.push_back({false, send->turn, active_turn()});
                     wire_sizes.push_back(line.size());
                 }
             }
             if (const auto* steer = std::get_if<proto::Steer>(&m)) {
                 prompts.push_back(steer->text);
                 if (trace_mixed) {
-                    mock_writes.push_back({true, steer->turn});
+                    mock_writes.push_back({true, steer->turn, active_turn()});
                     wire_sizes.push_back(line.size());
                 }
             }

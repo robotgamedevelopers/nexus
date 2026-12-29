@@ -2206,7 +2206,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cut_mail_tlc(app_engine_tlc_cut_mail_mixed_trace_${seed} ${cut_mail_mixed_walk} -DSEED=${seed} -DEXPECT=pass)
             endforeach()
             foreach(pair mixedorder:8101 mixedsize:8103 mixedretry:8105 mixedowner:8102
-                         mixedwire:8104 mixedturn:8104)
+                         mixedwire:8104 mixedturn:8104 mixedactive:8107 mixedinput:8101)
                 string(REPLACE ":" ";" parts "${pair}")
                 list(GET parts 0 fault)
                 list(GET parts 1 seed)

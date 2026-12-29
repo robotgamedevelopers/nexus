@@ -40,7 +40,8 @@ std::string mixed_snapshot(World& w, bool reverse = false) {
         if (tokens.empty()) continue;
         if (tokens.size() != 1 || !rows.emplace(tokens[0], &m).second) return {};
     }
-    if (w.wire_sizes.size() != w.prompts.size() || (!w.extra && w.mock_writes.size() != w.prompts.size())) return {};
+    const auto frames = w.extra ? w.muse_inputs.size() : w.mock_writes.size();
+    if (w.wire_sizes.size() != w.prompts.size() || frames != w.prompts.size()) return {};
     std::size_t write = 0;
     std::ostringstream out;
     out << "[rows |-> " << mixed_sequence(rows, [](const auto& row) {
@@ -56,9 +57,12 @@ std::string mixed_snapshot(World& w, bool reverse = false) {
         if (reverse) std::reverse(tokens.begin(), tokens.end());
         const auto index = write++;
         std::string wire;
-        if (!w.extra) {
+        if (w.extra) {
+            wire = ", inputIds |-> " + mixed_numbers(w.muse_inputs[index]);
+        } else {
             const auto& frame = w.mock_writes[index];
-            wire = std::string(", steer |-> ") + tb(frame.steer) + ", turn |-> " + std::to_string(frame.turn);
+            wire = std::string(", steer |-> ") + tb(frame.steer) + ", turn |-> " + std::to_string(frame.turn) +
+                   ", active |-> " + std::to_string(frame.active);
         }
         return "[ids |-> " + mixed_numbers(tokens) + ", bytes |-> " + std::to_string(w.wire_sizes[index]) +
                wire + ", marked |-> " + tb(prompt.find("this message is given to you again") != prompt.npos) + "]";
@@ -97,6 +101,10 @@ int mixed_trace(std::uint64_t seed, const char* path, std::string_view fault) {
         w.mock_writes.front().steer = false;
     else if (fault == "--faulty-mixedturn" && w.mock_writes.size() == 2)
         ++w.mock_writes.back().turn;
+    else if (fault == "--faulty-mixedactive" && w.mock_writes.size() == 2)
+        ++w.mock_writes.back().active;  // wire turns still increase, but disagree with the session
+    else if (fault == "--faulty-mixedinput" && w.muse_inputs.size() == 1)
+        std::reverse(w.muse_inputs.front().begin(), w.muse_inputs.front().end());
     else if (!fault.empty() && fault != "--faulty-mixedorder") return 2;
 
     const auto final = mixed_snapshot(w, fault == "--faulty-mixedorder");

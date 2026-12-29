@@ -65,6 +65,11 @@ CheckReceipt(id) ==
              THEN took = {} /\ row.attempt = Checkpoint.rows[id].attempt
              ELSE \E j \in took : took = {j} /\ row.attempt = Attempts[j].attempt
 
+\* Mock frames name a turn. Compare against the driver's state sampled at write time.
+ActiveWrites(snapshot) ==
+    \A k \in DOMAIN snapshot.writes :
+        LET w == snapshot.writes[k] IN w.active > 0 /\ w.turn = w.active
+
 CheckBoundary ==
     CASE Scenario = 8102 ->
         /\ Checkpoint.writes = <<>> /\ Checkpoint.queue = <<>>
@@ -105,6 +110,7 @@ MixedMatches ==
     /\ cursor > 0 => CheckTake(cursor)
     /\ cursor = Len(Attempts) =>
         /\ CheckBoundary
+        /\ Scenario \notin {8101,8102} => ActiveWrites(Checkpoint) /\ ActiveWrites(Observed)
         /\ Observed.queue = <<>> /\ Observed.unwritten = <<>>
         /\ \A id \in DOMAIN Rows :
             /\ CheckReceipt(id)
@@ -113,6 +119,7 @@ MixedMatches ==
         /\ \A k \in DOMAIN Plan.writes :
             LET w == Observed.writes[k] IN
             /\ w.ids = Plan.writes[k] /\ w.bytes <= Limit
+            /\ Scenario \in {8101,8102} => w.inputIds = w.ids
             /\ Scenario \notin {8101,8102} =>
                 /\ w.steer = (Scenario = 8104)
                 /\ IF Scenario = 8104 THEN w.turn = Checkpoint.turn
