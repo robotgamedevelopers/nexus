@@ -640,8 +640,8 @@ DoBootOk(C, t) ==
     IF x.boot = "init" THEN
         IF x.wr # "ok" THEN BootFail(C, t) ELSE [C EXCEPT !.s[t].boot = "thread", !.s[t].said = TRUE]
     ELSE LET ready == Seen([C EXCEPT !.s[t].boot = "ready", !.s[t].said = TRUE], t) IN
-         \* Recovery was checked while the thread was still booting. Finish this poll's queue drain first.
-         IF x.pending THEN ready ELSE Drain(ready, t).c
+         \* Recovery was checked while booting. Finish this poll's drain and bus dispatch before polling again.
+         AfterPoll(IF x.pending THEN ready ELSE Drain(ready, t).c)
 
 DoBootErr(C, t) == BootFail(C, t)
 
