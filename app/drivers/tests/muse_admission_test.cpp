@@ -633,6 +633,12 @@ void driver_death_ends_the_wait() {
     r.prompt("again");
     r.polls(12);
     CHECK(r.count("turn/start") == 2);
+    // The new driver first runs the recovery turn it owes for the death (the interrupted go-on);
+    // the person's prompt opens after it, once, on that driver.
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t9"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t9","terminal":"completed"}})");
+    r.polls(4);
+    CHECK(r.count("turn/start") == 3);
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "again");
 }
 
