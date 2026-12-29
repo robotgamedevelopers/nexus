@@ -31,7 +31,7 @@ it goes on where it was: what is done and still true is not done twice, what was
              Up to there the way back costs nothing.
 back: from wherever `go` stopped. v2 is ended by its app's own process, never killed. v1's directory is compared with the backup before v1 is started; when it differs it stops
 and names the files, and with --restore puts the backup in its place (the changed one is kept in WORK). v2's state and app are put aside in WORK, v1's app is put back, v1's server and window start.
-rehearse: go, back and go again on a COPY of v1's directory made in WORK, behind a wall of the kernel's (macOS): no network, no
+rehearse: go, v2's server for --serve seconds with every AI held, back and go again on a COPY of v1's directory made in WORK, behind a wall of the kernel's (macOS): no network, no
 write outside WORK, no program but the two of v2 and this Python, no read of the live directory, of the secrets, of ssh keys or
 the keychain. The wall is tried first, and nothing runs unless it holds. What would stop the real switch is listed, not obeyed.
 No secret and no login is copied: a file that is one by its place or its name is never opened, and a made-up one stands for it.
@@ -721,6 +721,29 @@ class Run:
         say("  every AI is held. Look at v2; then let them go: %s lift%s" % (
             os.path.realpath(__file__), "" if self.work == os.path.realpath(default_work()) else " --work " + self.work))
 
+    def serve(self, seconds):
+        """v2's own server on this state for a while, every AI held, and nobody linked: it opens, goes on, ends by itself, and what
+        it has is what it had."""
+        counted = self.tool("app_engine_import_accept", "counts", self.to)
+        ready, log = self.path("ready"), self.path("server.txt")
+        for p in (ready, log):
+            if os.path.exists(p):
+                os.unlink(p)
+        with open(log, "w") as f:
+            r = subprocess.run([program(self.bin, "nexus-engine"), "ssp-server", "--state-dir", self.to, *self.scripts(), "--port", "0",
+                                "--ready-file", ready, "--max-ms", str(seconds * 1000)], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
+                               env=self.env(), timeout=seconds + 120)
+        if r.returncode or not os.path.exists(ready):
+            raise Stop("v2's server did not run on it: exit %d, %s" % (r.returncode, "ready" if os.path.exists(ready) else "never ready"))
+        after = self.tool("app_engine_import_accept", "counts", self.to)
+        if after != counted:
+            here, there = counted.splitlines(), after.splitlines()
+            raise Stop("a held server changed what v2 has: " + ", ".join(sorted({l.split(" ")[0] for l in set(here) ^ set(there)})))
+        said = self.tool("nexus-engine", "self-check", "--state-dir", self.to, *self.scripts(), ok=(0, 3))
+        if "ais=held" not in said.splitlines()[0]:
+            raise Stop("the server ended the hold with no word")
+        say("  v2's server ran %d s on it with every AI held: no AI started, nothing given, sent or fired; counts as before, held still" % seconds)
+
     def v2_processes(self):
         """The pids of what runs on v2's directory: by its name on their command line, and by the app's own lock."""
         ps = others()
@@ -909,7 +932,9 @@ def wall(work, bin_dir, live):
     h = os.path.expanduser("~")
     secret = [live, h + "/.nexus", h + "/.config/nova-secrets", h + "/.ssh", h + "/Library/Keychains", h + "/.claude", h + "/.codex",
               h + "/.grok", h + "/.gemini"]
-    lines = ["(version 1)", "(allow default)", "(deny network*)", "(deny file-write*)",
+    lines = ["(version 1)", "(allow default)", "(deny network*)",
+             # v2's server listens on this machine; nobody can be reached from here, not even this machine.
+             '(allow network-bind (local udp "localhost:*"))', '(allow network-inbound (local udp "localhost:*"))', "(deny file-write*)",
              "(allow file-write* (subpath %s))" % quoted(work), '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper"))',
              "(deny process-exec*)",
              "(allow process-exec* (literal %s) (literal %s))" % (quoted(program(bin_dir, "nexus-engine")), quoted(program(bin_dir, "app_engine_import_accept"))),
@@ -937,6 +962,11 @@ def probe(work, live, outside, port, person):
         raise Stop("THE WALL DOES NOT HOLD: " + what)
     refused("a connection to this machine", lambda: socket.create_connection(("127.0.0.1", port), 2).close())
     refused("a connection outside", lambda: socket.create_connection(("1.1.1.1", 443), 2).close())
+    def datagram(to):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as d:
+            d.sendto(b"x", to)
+    refused("a datagram to this machine", lambda: datagram(("127.0.0.1", port)))
+    refused("a datagram outside", lambda: datagram(("1.1.1.1", 443)))
     refused("a file written outside the work directory", lambda: open(os.path.join(outside, "written"), "w").close())
     refused("a program", lambda: subprocess.run(["/bin/echo"], stdout=subprocess.DEVNULL))
     refused("launchctl", lambda: subprocess.run(["/bin/launchctl", "version"], stdout=subprocess.DEVNULL))
@@ -1175,9 +1205,9 @@ def rehearse(a):
             listener = socket.create_server(("127.0.0.1", 0))
             with open(work + "/wall.sb", "w") as f:
                 f.write(wall(work, bin_dir, live))
-            cmd = ["/usr/bin/sandbox-exec", "-f", work + "/wall.sb", *inner, "--port", str(listener.getsockname()[1]), "--outside", outside, "--person", h, *(["--notices"] if a.notices else []), *(["--work-root", os.path.abspath(a.work_root)] if a.work_root else [])]
+            cmd = ["/usr/bin/sandbox-exec", "-f", work + "/wall.sb", *inner, "--port", str(listener.getsockname()[1]), "--outside", outside, "--person", h, *(["--notices"] if a.notices else []), "--serve", str(a.serve), *(["--work-root", os.path.abspath(a.work_root)] if a.work_root else [])]
         elif a.no_wall:
-            cmd = inner + (["--notices"] if a.notices else [])
+            cmd = inner + ["--serve", str(a.serve)] + (["--notices"] if a.notices else [])
             say("NO WALL (--no-wall): for made-up data only")
         else:
             raise Stop("no wall on this system: --no-wall, for made-up data only")
@@ -1225,6 +1255,8 @@ def rehearse_inside(a):
         return
     first = dict(run.s["seconds"])
     stops = dict(run.s["would_stop"])
+    say("=== v2's server, held")
+    run.serve(a.serve)
     say("=== the switch, run a second time")
     run.go()
     say("=== the way back")
@@ -1267,6 +1299,7 @@ def main():
     for f in ("v1", "home", "client", "to", "bin", "work", "start-v2", "stop-v2", "start-v1", "outside", "person", "work-root", "profile", "push-guard", "app", "installed"):
         p.add_argument("--" + f)
     p.add_argument("--port", type=int)
+    p.add_argument("--serve", type=int, default=20, help="rehearse: for how many seconds v2's server runs, held (20)")
     p.add_argument("--accept", action="append", default=[])
     p.add_argument("--way", action="append", default=[], help=argparse.SUPPRESS)
     for f in ("restore", "keep", "no-wall", "notices"):
