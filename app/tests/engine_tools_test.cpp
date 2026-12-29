@@ -480,6 +480,29 @@ void test_the_boards_files_are_the_ais_own() {
 #endif
 }
 
+// A call on a connection bound to no tab is its AI's one open tab's: with two it is neither's, and one that was closed is no
+// second.
+void test_a_closed_tab_is_no_choice() {
+    Rig rig;
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    std::uint64_t second = 0;
+    CHECK(eng.bus().open_session("emma", second).ok && second != 0);
+    drivers::SessionConfig s = eng.drivers().session(std::to_string(rig.emma))->config;
+    s.session_id = std::to_string(second);
+    s.project_dir = (rig.root / "work" / "emma-second").string();
+    fs::create_directories(s.project_dir);
+    CHECK(eng.drivers().create_or_update_session(s).is_ok());
+    broker::CallerContext emma;
+    emma.ai_name = "emma";
+    const auto works = [&] { return fs::path(eng.broker().directory().resolve_ai_project_dir(emma)); };
+    CHECK(works() == fs::path(rig.cfg.state_dir) / "work" / "emma");  // two open: neither
+    CHECK(eng.bus().archive_session(second).ok);
+    CHECK(works() == rig.root / "work" / "emma");
+    eng.close();
+}
+
 // What nexus_own keeps is the stored ledger, the one the import fills: seen again after a restart, each AI's own.
 void test_what_an_ai_declared_is_there_after_a_restart() {
     Rig rig;
@@ -590,6 +613,7 @@ void test_each_harness_is_offered_v1s_tools() {
 }  // namespace
 
 int main() {
+    test_a_closed_tab_is_no_choice();
     test_the_boards_files_are_the_ais_own();
     test_what_an_ai_declared_is_there_after_a_restart();
     test_each_harness_is_offered_v1s_tools();

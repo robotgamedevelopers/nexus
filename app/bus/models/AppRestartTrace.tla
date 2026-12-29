@@ -27,6 +27,7 @@ traceVars == <<tab, busStop, busAwait, curStop, out, last, ghost, cursor, bad>>
 TraceCodexAIs == {CodexAI}
 \* And the AIs whose starts wait for their definition and login.
 TraceNeeds == NeedsAIs
+TraceRecovery == TRUE
 
 \* What the code shows of a tab: a stopped turn's stop line is seen by the driver's host only once written.
 ObsTab(x) ==
@@ -58,16 +59,24 @@ Late(N, r) == [N EXCEPT !.s["a1"].q = LateQ(N.s["a1"].q, r.s["a1"].q),
                         !.s["a2"].q = LateQ(N.s["a2"].q, r.s["a2"].q),
                         !.s["b1"].q = LateQ(N.s["b1"].q, r.s["b1"].q)]
 
-\* Step (AppRestart.tla), with the code's count of copies as Late gives it.
+\* A walk step advances the clock once. All polls within its Settle run at the same clock value.
+Elapsed(op) == IF op = "init" THEN 0 ELSE IF op = "timeout" THEN 45001 ELSE 1
+Age(value, delta) == IF value > delta THEN value - delta ELSE 0
+Aged(C, delta) ==
+    LET Tick(D, u) == [D EXCEPT !.s[u].rec.left = Age(@, delta), !.s[u].rec.window = Age(@, delta)] IN
+    OverAll(Tick, C)
+
+\* Step (AppRestart.tla), with recovery and retry state carried over from the previous model step.
 TraceStep(op, t, r) ==
-    \E N0 \in {After(Cur, op, t)} : \E N \in {Late(N0, r)} :
+    LET before == Aged(Cur, Elapsed(op)) IN
+    \E N0 \in {After(before, op, t)} : \E N \in {Late(N0, r)} :
         /\ tab' = N.s
         /\ busStop' = N.busStop
         /\ busAwait' = N.busAwait
         /\ curStop' = N.curStop
         /\ out' = N.o
         /\ last' = [op |-> op, tab |-> t]
-        /\ ghost' = GhostNext(ghost, op, t, Cur, N)
+        /\ ghost' = GhostNext(ghost, op, t, before, N)
 
 TraceNext ==
     IF cursor < Len(Trace)
@@ -84,6 +93,7 @@ TraceSpec == TraceInit /\ [][TraceNext]_traceVars
 TabFields == <<"proc", "need", "boot", "turn", "intr", "q", "stopped", "down", "wr", "stale", "said", "bh", "bq", "w", "fs", "sh">>
 AiList == <<"a", "b">>
 OutFields == <<"spawned", "gave", "again", "pre", "took", "wrote", "answer">>
+RecoveryFields == <<"kind", "left", "runs", "window">>
 
 RECURSIVE FieldDiffs(_, _, _)
 FieldDiffs(x, y, fs) ==
@@ -103,7 +113,12 @@ Extra(x, m) ==
     \o (IF x.strays # 0 THEN <<<<"strays", "code", ToString(x.strays)>>>> ELSE <<>>)
     \o (IF x.steers # 0 THEN <<<<"steers", "code", ToString(x.steers)>>>> ELSE <<>>)
 
-TabDiffs(u, r, M) == FieldDiffs(ObsTab(M.s[u]), RecTab(r.s[u]), TabFields) \o Extra(r.s[u], M.s[u])
+TabDiffs(u, r, M) ==
+    LET m == M.s[u]
+        dispatch == [retryHeld |-> m.retryHeld, refused |-> (m.refused /\ m.proc = "none" /\ ~m.closing)] IN
+    FieldDiffs(ObsTab(m), RecTab(r.s[u]), TabFields) \o Extra(r.s[u], m)
+    \o FieldDiffs(m.rec, r.recovery[u], RecoveryFields)
+    \o FieldDiffs(dispatch, r.dispatch[u], <<"retryHeld", "refused">>)
 
 Differences ==
     LET r == Trace[cursor]
@@ -114,6 +129,7 @@ Differences ==
        \o Named("step", FieldDiffs(M.o, RecOut(r), OutFields))
        \o Named("busStop", FieldDiffs(M.busStop, r.busStop, AiList))
        \o Named("curStop", FieldDiffs(M.curStop, r.curStop, AiList))
+       \o Named("clock", FieldDiffs([elapsed |-> Elapsed(r.op)], r, <<"elapsed">>))
 
 Matches ==
     LET r == Trace[cursor] IN

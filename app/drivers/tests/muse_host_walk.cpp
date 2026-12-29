@@ -4,8 +4,9 @@
 // Usage: walk <seed> <steps> <out.tla> [--faulty-<fault>]. Faults, in what the stand-in is given: unasked, a notice
 // initialized that never reached it; oldmodel, session/setModel names another model.
 #include "json.h"
-#include "sessions.h"
+#include "recovery_walk_probe.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -23,7 +24,13 @@ namespace st = nexus::app::store;
 struct Record {
     std::string op, ask;
     bool ready = false, alive = false, open = false, told = false, mode = false, same = false;
-    std::size_t queue = 0;
+    std::size_t queue = 0, wakes = 0;
+    bool wake_head = false, recovery_closing = false;
+    DriverRecoveryWalkProbe::Facts exit_poll{};
+    Recovery after{};
+    bool healthy = false, stopped = false;
+    std::uint64_t poll_now = 0;
+    bool exiting = false, exit_ready = false, idle = false;
     int m = 0, c = 0, model = 0;
 };
 
@@ -70,6 +77,11 @@ int main(int argc, char** argv) {
         !DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok())
         return 1;
     mgr->set_admin_authority([](const std::string&) { return true; });
+    mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
+                             std::vector<std::string>& argv, std::vector<int>&) {
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+        return Status::ok();
+    });
     SessionConfig cfg;
     cfg.session_id = "s";
     cfg.ai_name = "ada";
@@ -100,16 +112,26 @@ int main(int argc, char** argv) {
         r.ready = state == "ready";
         r.open = s.open_turn != 0;
         r.queue = s.queue.size();
+        r.wakes = static_cast<std::size_t>(std::count_if(s.queue.begin(), s.queue.end(),
+                                                       [](const auto& prompt) { return prompt.is_wake; }));
+        r.wake_head = !s.queue.empty() && s.queue.front().is_wake;
+        r.recovery_closing = DriverRecoveryWalkProbe::recovery_closing(*mgr, "s");
+        r.stopped = s.stopped_by_person;
+        r.after = DriverRecoveryWalkProbe::read(*mgr, "s").recovery;
         r.told = r.alive && told;
         r.ask = r.alive ? ask : "";
         r.model = ask_model;
         trace.push_back(std::move(r));
     };
 
-    for (std::size_t tries = 0; trace.size() < steps && tries < steps * 60; ++tries) {
+    std::size_t selected = 0;
+    for (std::size_t tries = 0; selected < steps && tries < steps * 60; ++tries) {
         Record r;
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
+        // The recovery window can expire on the first poll of a response, including a two-poll timeout.
+        r.healthy = !s.driver_down && !s.last_turn_errored;
+        r.poll_now = now + 10;
         const bool starting = state != "none" && state != "ready";
         switch (roll(12)) {
             case 0:
@@ -199,6 +221,7 @@ int main(int argc, char** argv) {
                 // Its 45 s pass. The answer that never came is not asked for again.
                 ask.clear();
                 now += DriverSessionManager::kCodexBootStepTimeoutMs;
+                r.poll_now = now + 10;
                 for (int i = 0; i < 2; ++i) (void)mgr->poll_session("s", 0, now += 10);
                 r.op = "late";
                 break;
@@ -208,19 +231,33 @@ int main(int argc, char** argv) {
                     std::to_string(++turns) + R"(","terminal":"completed"}})");
                 r.op = "stray";
                 break;
-            case 11:
+            case 11: {
                 if (state == "none" || roll(12) != 0) continue;
+                const auto old_pid = mgr->driver_pid("s");
                 ask.clear();
                 host.exit_all(1);
-                for (int i = 0; i < 3; ++i) (void)mgr->poll_session("s", 0, now += 1000);
-                r.op = "exits";
+                for (int i = 0; i < 3; ++i) {
+                    now += 1000;
+                    r.exit_poll = DriverRecoveryWalkProbe::read(*mgr, "s");
+                    r.poll_now = now;
+                    r.healthy = !r.exit_poll.down && !mgr->session("s")->last_turn_errored;
+                    r.exiting = r.exit_poll.pid == old_pid;
+                    // exit_all affects only the old mock, whose reads drain through EOF after exit.
+                    r.exit_ready = r.exiting;
+                    r.idle = mgr->session("s")->child_count == 0;
+                    (void)mgr->poll_session("s", 0, now);
+                    r.op = i == 0 ? "exits" : "exitpoll";
+                    if (i < 2) record(r);
+                }
                 break;
+            }
         }
         if (two_asked) {
             std::fprintf(stderr, "a request was written before the one ahead of it was answered\n");
             return 1;
         }
         record(std::move(r));
+        ++selected;
     }
 
     std::ofstream f(argv[3]);
@@ -228,21 +265,33 @@ int main(int argc, char** argv) {
     f << "------------------------- MODULE MuseHostTraceData -------------------------\n"
          "\\* Written by app/drivers/tests/muse_host_walk.cpp, for MuseHostTrace.tla.\n"
          "EXTENDS TLC\n"
-      << "TraceMaxPrompts == " << prompts << "\nTrace == <<\n";
+      << "TraceMaxPrompts == " << prompts
+      << "\nTraceCloseGrace == " << DriverSessionManager::kUpgradeEndGraceMs << "\nTrace == <<\n";
     std::map<std::string, int> kinds;
     for (std::size_t i = 0; i < trace.size(); ++i) {
         const Record& t = trace[i];
         f << "    [op |-> \"" << t.op << "\", ask |-> \"" << t.ask << "\", ready |-> " << b(t.ready) << ", alive |-> "
           << b(t.alive) << ", open |-> " << b(t.open) << ", told |-> " << b(t.told) << ", queue |-> " << t.queue
           << ", mode |-> " << b(t.mode) << ", same |-> " << b(t.same) << ", m |-> " << t.m << ", c |-> " << t.c
-          << ", model |-> " << t.model << "]" << (i + 1 < trace.size() ? ",\n" : "\n");
+          << ", model |-> " << t.model << ", wakes |-> " << t.wakes << ", wakeHead |-> " << b(t.wake_head)
+          << ", recoveryClosing |-> " << b(t.recovery_closing) << ", stopped |-> " << b(t.stopped)
+          << ", debt |-> [owed |-> " << b(t.after.owed) << ", work |-> " << b(t.after.work)
+          << ", due |-> " << t.after.at_ms << ", wait |-> " << t.after.wait_ms
+          << ", count |-> " << t.after.run << ", forget |-> " << t.after.forget_ms << "]"
+          << ", poll |-> [now |-> " << t.poll_now << ", healthy |-> " << b(t.healthy)
+          << ", exiting |-> " << b(t.exiting) << ", exitReady |-> " << b(t.exit_ready) << ", idle |-> " << b(t.idle)
+          << ", workOwed |-> " << b(t.exit_poll.work_owed)
+          << ", polled |-> " << b(t.exit_poll.polled) << ", down |-> " << b(t.exit_poll.down)
+          << ", held |-> " << b(t.exit_poll.held) << ", reaping |-> " << b(t.exit_poll.reaping)
+          << ", closing |-> " << b(t.exit_poll.closing) << ", failedStartLimit |-> " << b(t.exit_poll.failed_start_limit)
+          << "]]" << (i + 1 < trace.size() ? ",\n" : "\n");
         ++kinds[t.op];
     }
     f << ">>\n=============================================================================\n";
     for (const auto& [k, v] : kinds) std::printf("%s %d\n", k.c_str(), v);
     std::printf("records %zu\n", trace.size());
     // Nearly every kind of step was met, or the walk says little.
-    if (trace.size() < steps || kinds.size() < 9) {
+    if (selected < steps || kinds.size() < 9) {
         std::fprintf(stderr, "a poor walk\n");
         return 1;
     }

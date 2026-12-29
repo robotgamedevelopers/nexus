@@ -750,21 +750,21 @@ std::string directory_owner_name(const std::string& path) {
 #endif
 }
 
-// Row 1.14: the engine's PATH, USER, LOGNAME, SHELL and TERM, read once at open by name
-// (drivers::kDriverEngineEnvNames) and nothing else, for driver_base_env. USER and LOGNAME, when the login's
-// environment lacks one, are the effective user's name from the password database (launchd and systemd set both, as
-// v1's server had them). With `override_env` (EngineConfig::driver_env_override) the names are read from it alone.
+// Read the common launch environment and the Claude admin home names once at open for driver_base_env.
+// The effective user's name fills a missing USER or LOGNAME. When provided, driver_env_override supplies every value.
 std::map<std::string, std::string> engine_env_for_drivers(const std::map<std::string, std::string>* override_env) {
     std::map<std::string, std::string> out;
-    for (const std::string_view name : drivers::kDriverEngineEnvNames) {
+    const auto read = [&](std::string_view name) {
         const std::string key(name);
         if (override_env != nullptr) {
             const auto it = override_env->find(key);
             if (it != override_env->end()) out[key] = it->second;
-            continue;
+            return;
         }
         if (const char* v = std::getenv(key.c_str()); v != nullptr && v[0] != '\0') out[key] = v;
-    }
+    };
+    for (std::string_view name : drivers::kDriverEngineEnvNames) read(name);
+    for (std::string_view name : drivers::kClaudeAdminHomeEnvNames) read(name);
 #if !defined(_WIN32)
     if (override_env == nullptr && (out.find("USER") == out.end() || out.find("LOGNAME") == out.end())) {
         const passwd* pw = ::getpwuid(::geteuid());
@@ -2233,7 +2233,7 @@ Status UnifiedServerEngine::open_components(
             if (it == env.end()) return std::nullopt;
             return it->second;
         },
-        walled_driver_system_reach());
+        walled_driver_system_reach(), host_caps.darwin_opt_roots);
     drivers_->set_failure_words([this](const drivers::DriverSessionManager::FailureFacts& f) -> std::string {
         if (!starlark_) return {};
         namespace jl = starlark::detail;
@@ -2752,7 +2752,8 @@ Status UnifiedServerEngine::open_components(
                 std::vector<const drivers::SessionConfig*> ai_sessions;
                 for (const std::string& sid : drivers_->session_ids()) {
                     const auto* snap = drivers_->session(sid);
-                    if (snap != nullptr && snap->config.ai_name == caller_ai) {
+                    // An open tab: one that was closed is no choice between two.
+                    if (snap != nullptr && snap->config.ai_name == caller_ai && drivers_->tab_is_open(sid)) {
                         ai_sessions.push_back(&snap->config);
                     }
                 }

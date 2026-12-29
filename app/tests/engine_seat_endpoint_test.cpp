@@ -23,6 +23,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -102,6 +103,14 @@ std::string argv_value_after(const std::vector<std::string>& argv, std::string_v
     return {};
 }
 
+bool check_driver_start(const drivers::Status& status, const char* session) {
+    CHECK(status.is_ok());
+    if (!status.is_ok()) {
+        std::fprintf(stderr, "session %s did not start: %s\n", session, status.message().c_str());
+    }
+    return status.is_ok();
+}
+
 void test_all_five_harnesses_receive_per_seat_endpoints() {
     const std::string dir = "seat-ep-five-harnesses";
     setup_roster_dir(dir);
@@ -112,8 +121,8 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         return {};
     });
 
-    const fs::path work_root = fs::absolute(fs::path(dir) / "projects");
-    const fs::path acct_root = fs::absolute(fs::path(dir) / "accounts");
+    const fs::path work_root = fs::absolute(fs::path(dir) / "work");
+    const fs::path acct_root = fs::absolute(fs::path(dir) / "harness");
     fs::create_directories(work_root / "rowan");
     fs::create_directories(work_root / "emma");
 
@@ -125,7 +134,16 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
     cfg.async_jobs_manual_executor = true;
 
     engine::UnifiedServerEngine eng(cfg);
-    CHECK(eng.open().ok());
+    const auto close_fixture = [&] {
+        eng.close();
+        (void)cp::remove_tree(dir);
+    };
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        close_fixture();
+        return;
+    }
 
     // ---- 1. Claude (unwalled admin + walled non-admin --mcp-config <readable file>) ----
     {
@@ -135,16 +153,23 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.harness = drivers::Harness::Claude;
         sc.account = "fixture";
         sc.binary = "/bin/sh";
-        sc.account_home = (acct_root / "claude-rowan").string();
+        sc.account_home = (acct_root / "claude/rowan").string();
         sc.project_dir = (work_root / "rowan").string();
         sc.include_project_tools = true;
         fs::create_directories(sc.account_home);
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("101").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("101"), "101")) {
+            close_fixture();
+            return;
+        }
 
         const auto* binding = eng.drivers().active_seat_mcp("101");
         CHECK(binding != nullptr);
+        if (binding == nullptr) {
+            close_fixture();
+            return;
+        }
         CHECK(!binding->credential.empty());
         CHECK(!binding->claude_mcp_config_path.empty());
         CHECK(binding->mcp_config_dir.find("/mcp/rowan/ep-") != std::string::npos ||
@@ -181,16 +206,23 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.harness = drivers::Harness::Codex;
         sc.account = "fixture-codex";
         sc.binary = "/bin/sh";
-        sc.account_home = (acct_root / "codex-rowan").string();
+        sc.account_home = (acct_root / "codex/rowan").string();
         sc.project_dir = (work_root / "rowan").string();
         sc.include_project_tools = true;
         fs::create_directories(sc.account_home);
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("102").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("102"), "102")) {
+            close_fixture();
+            return;
+        }
 
         const auto* binding = eng.drivers().active_seat_mcp("102");
         CHECK(binding != nullptr);
+        if (binding == nullptr) {
+            close_fixture();
+            return;
+        }
         const auto& codex_argv = host.spawned_specs().back().argv;
         CHECK(argv_contains_prefix(codex_argv, "mcp_servers.nexus.command="));
         CHECK(argv_contains_prefix(codex_argv, "mcp_servers.nexus.args="));
@@ -219,13 +251,16 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.harness = drivers::Harness::Grok;
         sc.account = "fixture-grok";
         sc.binary = "/bin/sh";
-        sc.account_home = (acct_root / "grok-rowan").string();
+        sc.account_home = (acct_root / "grok/rowan").string();
         sc.project_dir = (work_root / "rowan").string();
         sc.include_project_tools = true;
         fs::create_directories(sc.account_home);
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("103").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("103"), "103")) {
+            close_fixture();
+            return;
+        }
 
         const auto* parent_mcp = eng.drivers().active_seat_mcp("103");
         CHECK(parent_mcp != nullptr);
@@ -234,8 +269,14 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue snew;
         CHECK(drivers::parse_json(lines.back(), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
-        const auto* srvs = snew.get("params") ? snew.get("params")->get("mcpServers")->as_array() : nullptr;
+        const auto* params = snew.get("params");
+        const auto* mcp_servers = params ? params->get("mcpServers") : nullptr;
+        const auto* srvs = mcp_servers ? mcp_servers->as_array() : nullptr;
         CHECK(srvs != nullptr && srvs->size() == 1);
+        if (parent_mcp == nullptr || srvs == nullptr || srvs->size() != 1) {
+            close_fixture();
+            return;
+        }
         CHECK((*srvs)[0].get_str("name").value_or("") == "nexus_project");
         CHECK((*srvs)[0].get_str("command").value_or("") == parent_mcp->mcp_command.command);
         CHECK((*srvs)[0].get("env") != nullptr && (*srvs)[0].get("env")->as_array() != nullptr);
@@ -256,8 +297,8 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
     // ---- 4. Antigravity (parent ACP gets is_child=false; room/.agents/mcp_config.json gets is_child=true!) ----
     {
-        const fs::path agy_home = acct_root / "agy-rowan";
-        const fs::path stale_mcp = agy_home / "room" / ".agents" / "mcp_config.json";
+        const fs::path agy_home = acct_root / "antigravity/rowan";
+        const fs::path stale_mcp = agy_home / "room" / "tab-104" / ".agents" / "mcp_config.json";
         write_file(stale_mcp, R"({"mcpServers":{"stale":{"command":"/bin/false"}}})");
         CHECK(fs::exists(stale_mcp));
 
@@ -272,13 +313,20 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.include_project_tools = true;
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("104").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("104"), "104")) {
+            close_fixture();
+            return;
+        }
         // Stale room mcp_config.json removed via O_NOFOLLOW unlinkat before session/new opens (v1 nexus#2116)!
         CHECK(!fs::exists(stale_mcp));
 
         const auto* agy_mcp = eng.drivers().active_seat_mcp("104");
         const auto* agy_child_mcp = eng.drivers().active_child_seat_mcp("104");
         CHECK(agy_mcp != nullptr && agy_child_mcp != nullptr);
+        if (agy_mcp == nullptr || agy_child_mcp == nullptr) {
+            close_fixture();
+            return;
+        }
         CHECK(agy_mcp->credential != agy_child_mcp->credential);
         CHECK(agy_mcp->mcp_command.args != agy_child_mcp->mcp_command.args);
         const auto agy_parent_id = eng.identity_for_driver_credential(agy_mcp->credential);
@@ -289,6 +337,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue snew;
         CHECK(drivers::parse_json(written_stdin.back(), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
+        CHECK(snew.get("params")->get_str("cwd") == (agy_home / "room/tab-104").string());
         const auto* srvs = snew.get("params")->get("mcpServers")->as_array();
         CHECK(srvs != nullptr && srvs->size() == 1);
         CHECK((*srvs)[0].get_str("name").value_or("") == "nexus_project");
@@ -312,7 +361,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(first_room_arr != nullptr && !first_room_arr->empty());
         CHECK((first_room_arr->back().as_string() ? *first_room_arr->back().as_string() : "") ==
               agy_child_mcp->mcp_command.args.back());
-        const auto first_child_args = agy_child_mcp->mcp_command.args;
+        const auto first_child_endpoint = agy_child_mcp->mcp_config_dir;
 
         // Calls over the Antigravity child endpoint (is_child=true, as written to room/.agents/mcp_config.json)
         // are answered as rowan's own are.
@@ -329,6 +378,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue sload;
         CHECK(drivers::parse_json(written_stdin.back(), sload).is_ok());
         CHECK(sload.get_str("method").value_or("") == "session/load");
+        CHECK(sload.get("params")->get_str("cwd") == (agy_home / "room/tab-104").string());
         const std::uint64_t load_id = sload.get_u64("id").value_or(0);
         CHECK(load_id != 0);
 
@@ -339,7 +389,11 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto* resumed_parent_mcp = eng.drivers().active_seat_mcp("104");
         const auto* resumed_child_mcp = eng.drivers().active_child_seat_mcp("104");
         CHECK(resumed_parent_mcp != nullptr && resumed_child_mcp != nullptr);
-        CHECK(resumed_child_mcp->mcp_command.args != first_child_args);
+        if (resumed_parent_mcp == nullptr || resumed_child_mcp == nullptr) {
+            close_fixture();
+            return;
+        }
+        CHECK(resumed_child_mcp->mcp_config_dir != first_child_endpoint);
         CHECK(resumed_child_mcp->mcp_command.args != resumed_parent_mcp->mcp_command.args);
         drivers::JsonValue resumed_room_doc;
         CHECK(drivers::parse_json(read_file(stale_mcp), resumed_room_doc).is_ok());
@@ -383,7 +437,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
     // ---- 5. Muse (initialize sessionMcp, session/start promptUnmatched + config.mcpServers.nexus, session/resume) ----
     {
-        const fs::path muse_home = acct_root / "muse-rowan";
+        const fs::path muse_home = acct_root / "muse/rowan";
         fs::create_directories(muse_home);
         drivers::SessionConfig sc;
         sc.session_id = "105";
@@ -397,7 +451,10 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.include_project_tools = true;
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("105").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("105"), "105")) {
+            close_fixture();
+            return;
+        }
         // Its start asks one thing after another (muse_host.cpp): answered up to the open.
         const auto up_to_open = [&](std::uint64_t now) {
             for (int i = 0; i < drivers::muse_answers::kStartPolls; ++i) {
@@ -414,6 +471,10 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         const auto* muse_mcp = eng.drivers().active_seat_mcp("105");
         CHECK(muse_mcp != nullptr);
+        if (muse_mcp == nullptr) {
+            close_fixture();
+            return;
+        }
         const auto lines = written_stdin;
         CHECK(lines.size() >= 2);
         drivers::JsonValue init_doc, start_doc;
@@ -475,8 +536,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(argv_contains(lspec.argv, "mcp_servers.nexus.args=[\"dial\",\"--fd\",\"37\"]"));
     }
 
-    eng.close();
-    (void)cp::remove_tree(dir);
+    close_fixture();
 }
 
 void test_transport_caller_context_child_refusals_and_spoof_resistance() {
@@ -1038,7 +1098,7 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
             return plan;
         });
 
-    const fs::path agy_home = fs::absolute(fs::path(dir) / "acct" / "agy-rowan");
+    const fs::path agy_home = fs::absolute(fs::path(dir) / "harness" / "antigravity" / "rowan");
     const fs::path work_rowan = fs::absolute(fs::path(dir) / "work" / "rowan");
     fs::create_directories(agy_home);
     fs::create_directories(work_rowan);
@@ -1053,7 +1113,11 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     sc.project_dir = work_rowan.string();
     sc.include_project_tools = true;
     CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-    CHECK(eng.drivers().start_driver("91").is_ok());
+    if (!check_driver_start(eng.drivers().start_driver("91"), "91")) {
+        eng.close();
+        (void)cp::remove_tree(dir);
+        return;
+    }
 
     const auto* parent_mcp = eng.drivers().active_seat_mcp("91");
     const auto* child_mcp = eng.drivers().active_child_seat_mcp("91");
@@ -1235,7 +1299,7 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
             sc.harness = harness;
             sc.account = "fixture-" + std::string(drivers::harness_name(harness));
             sc.binary = "/bin/sh";
-            sc.account_home = fs::absolute(fs::path(dir) / "accounts" / sid).string();
+            sc.account_home = fs::absolute(fs::path(dir) / "harness" / std::string(drivers::harness_name(harness)) / "rowan").string();
             sc.project_dir = fs::absolute(fs::path(dir) / "projects" / "rowan").string();
             sc.include_project_tools = project_tools;
             fs::create_directories(sc.account_home);

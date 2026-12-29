@@ -73,6 +73,7 @@ struct AntigravityRoomConfig {
     std::optional<int> dial_fd;    // optional Linux --dial-fd
     std::string mcp_bridge_bin;    // optional dial bridge binary
     bool include_project_tools = true;
+    std::string tab_room;          // a private component underneath room
 };
 
 // Environment sanitization & cache pinning.
@@ -84,17 +85,15 @@ std::map<std::string, std::string> strip_credential_vars(const std::map<std::str
                                                          std::vector<std::string>* removed = nullptr);
 // Row 1.14: the base of a driver's environment (HarnessLaunchOptions::base_env), as v1 gave each harness its own.
 //
-// Claude (and Mock, the test harness): five names read from the engine's environment one at a time, by name, and no
-// other: never a copy of the engine's environment with names taken out, since it may hold tokens and settings no AI
-// should see. v1's Claude CLI got these from nexus-server's own environment (drivers/claude/src/main.ts:194,
-// harnessEnv over the driver's process.env, which src/server/drivers.cpp:225-231 spawnDriver fills from the
-// server's), together with everything else there; v2 narrows that to the five on purpose.
+// Claude and Mock read the common names from the engine's environment one at a time. Admin Claude also reads the
+// login's HOME and XDG directories (v1 drivers/claude/src/env.ts harnessEnv). Claude's config directory comes from
+// the selected account in build_process_env.
 //
-// Codex, Grok, Antigravity and Muse: v1's rpc driver gives these a fixed PATH and none of the five
-// (drivers/rpc/nexus_rpc/account_runtime.py:196-200, process_env), and so does v2; the engine is not asked.
-//
-// build_process_env then adds what every driver gets whatever the engine has (HOME, TMPDIR, LANG and the rest).
+// Codex consults the engine for PATH alone on POSIX. Grok, Antigravity and Muse use v1's fixed PATH
+// (drivers/rpc/nexus_rpc/account_runtime.py:196-200, process_env).
 inline constexpr std::array<std::string_view, 5> kDriverEngineEnvNames = {"PATH", "USER", "LOGNAME", "SHELL", "TERM"};
+inline constexpr std::array<std::string_view, 5> kClaudeAdminHomeEnvNames = {
+    "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"};
 // v1's rpc PATH is "<nova stand-ins>:/bin:/usr/bin" (account_runtime.py:200, os.defpath); v2 has no stand-ins yet.
 // When it does, they go first on this PATH.
 inline constexpr std::string_view kRpcHarnessPath = "/bin:/usr/bin";
@@ -102,12 +101,12 @@ inline constexpr std::string_view kRpcHarnessPath = "/bin:/usr/bin";
 // fallback (src/server/server.cpp:1325-1330).
 inline constexpr std::string_view kDriverFallbackPath = "/usr/bin:/bin";
 
-// The engine's environment, read one name at a time: the value, or nullopt when the name is not set. Never asked for
-// a name outside kDriverEngineEnvNames.
+// The engine's environment, read by allowlisted name. Returns nullopt when the name is unset.
 using EngineEnvLookup = std::function<std::optional<std::string>(std::string_view name)>;
 
 // The base environment of a driver of `harness`:
-//   Codex, Grok, Antigravity, Muse: PATH=kRpcHarnessPath and nothing else (on Windows, nothing).
+//   Codex: PATH uses the rules below on POSIX, with kRpcHarnessPath as its fallback.
+//   Grok, Antigravity and Muse: PATH=kRpcHarnessPath on POSIX. These four get no overrides on Windows.
 //   Claude and Mock:
 //     PATH     the admin seat (unwalled) gets the engine's as it is. A walled seat gets only the entries it can reach:
 //              absolute, with no "." or ".." part, and inside one of `walled_reach` (the directories its wall reads);
@@ -118,6 +117,7 @@ using EngineEnvLookup = std::function<std::optional<std::string>(std::string_vie
 //              left out, as v1 passed none when the server had none.
 //     TERM     the engine's, when it is a plain terminal name (letters, digits, '.', '_', '+', '-', at most 64);
 //              otherwise left out (under launchd v1's Claude saw none).
+//   Admin Claude also gets the engine's HOME and XDG values when defined.
 // A value with a control byte in it is never given. With no `engine_env`, a Claude driver gets only the PATH fallback.
 // On Windows, where no driver runs walled (the wall is macOS's and Linux's), PATH is split on ';' and has no fallback.
 std::map<std::string, std::string> driver_base_env(Harness harness, const EngineEnvLookup& engine_env, bool admin,
@@ -163,7 +163,7 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
 //   (as v1.0.80 writes them, rooms.h; nexus-worker carries the standing instructions whole)
 // - <home>/room/.agents/mcp_config.json (when `include_project_tools` is true)
 Status write_antigravity_room(const AntigravityRoomConfig& cfg);
-Status remove_antigravity_mcp_config_nofol(const std::string& home_dir);
+Status remove_antigravity_mcp_config_nofol(const std::string& home_dir, const std::string& tab_room = {});
 
 // Renders Antigravity settings.json text (for deterministic verification and atomic writes).
 std::string render_antigravity_settings_json();
@@ -193,15 +193,15 @@ bool grok_version_audited(std::string_view version_output);
 // it drops GIT_CONFIG_KEY_0 and keeps GIT_CONFIG_COUNT, and git then stops on every command with "missing config key
 // GIT_CONFIG_KEY_0". v1 names the no-keychain settings again, whole, for that shell, walled and admin alike
 // (drivers/rpc/nexus_rpc/codex_account.py:302-304 and :333-344): Codex's `shell_environment_policy.set`, applied
-// after its excludes. This is that setting: add_no_keychain_git_env's names on an empty environment, each value a
-// quoted string, as v1's json.dumps writes them.
-// `git`'s are among them for the same reason.
-std::string codex_shell_git_setting(const GitSettings& git);
+// after its excludes. This is that setting: add_no_keychain_git_env's names and `git`'s on an empty environment, with the
+// driver's PATH when supplied, each value a quoted string, as v1's json.dumps writes them.
+std::string codex_shell_git_setting(const GitSettings& git, std::string_view path = {});
 
 // Renders Codex config `-c` arguments (`project_doc_max_bytes=0`, `APPROVED_TOOLS`, `TOOL_TIMEOUT_SECONDS`, etc.).
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
-                                                unsigned max_subagents = kDefaultMaxSubagents);
+                                                unsigned max_subagents = kDefaultMaxSubagents,
+                                                std::string_view path = {});
 
 // Row 1.13: what Claude's command line adds so it runs as v1's Agent SDK query() did (drivers/claude/src/main.ts:184-215),
 // each the argument the SDK 0.3.322 itself passes for that option (its sdk.mjs ProcessTransport.initialize):

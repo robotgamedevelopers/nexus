@@ -315,7 +315,9 @@ core/**
 app/store/**
 app/common/**
 app/drivers/**
+drivers/rpc/fixtures/**
 tests/driver/**
+drivers/rpc/fixtures/**
 
 area app-edges
 use github
@@ -402,6 +404,7 @@ scripts/sprint/**
 scripts/views/**
 
 # Full checkout: traced (its test loads every script tree it ships a prelude for).
+tools/toolkit/assets/**
 area app-starlark
 use github
 use cargo
