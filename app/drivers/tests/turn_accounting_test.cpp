@@ -16,9 +16,13 @@ namespace {
 
 struct Feed {
     HarnessAdapter adapter;
-    std::vector<proto::DriverMessage> events;
+    std::vector<proto::DriverMessage> events;  // every line's events: feed_vendor_line clears what it is given
     explicit Feed(Harness h) : adapter(h) {}
-    void line(std::string_view text, std::uint64_t turn) { CHECK(adapter.feed_vendor_line(text, turn, events, 1000).is_ok()); }
+    void line(std::string_view text, std::uint64_t turn) {
+        std::vector<proto::DriverMessage> one;
+        CHECK(adapter.feed_vendor_line(text, turn, one, 1000).is_ok());
+        events.insert(events.end(), one.begin(), one.end());
+    }
     template <class T> std::vector<T> all() const {
         std::vector<T> out;
         for (const auto& e : events) if (const auto* t = std::get_if<T>(&e)) out.push_back(*t);
