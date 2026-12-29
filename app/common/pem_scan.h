@@ -106,10 +106,30 @@ inline bool is_base64_line(std::string_view line) noexcept {
 }
 
 
-// Leading blanks and quote marks and trailing blanks are layout, stripped before the body checks.
+// Leading blanks, quote marks, a line number, and one diff mark are layout, stripped before the body checks.
 inline std::string_view lead_view(std::string_view line) noexcept {
-    std::size_t b = 0;
-    while (b < line.size() && (line[b] == ' ' || line[b] == '\t' || line[b] == '>')) ++b;
+    auto skip_layout = [](std::string_view s, std::size_t b) noexcept {
+        while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '>')) ++b;
+        return b;
+    };
+    std::size_t b = skip_layout(line, 0);
+    std::size_t d = b;
+    while (d < line.size() && line[d] >= '0' && line[d] <= '9') ++d;
+    if (d > b && d < line.size()) {
+        const auto mark = static_cast<unsigned char>(line[d]);
+        if (line[d] == '\t' || line[d] == ':') {
+            b = skip_layout(line, d + 1);
+        } else if (mark == 0xE2 && d + 2 < line.size() &&
+                   static_cast<unsigned char>(line[d + 1]) == 0x86 &&
+                   static_cast<unsigned char>(line[d + 2]) == 0x92) {
+            b = skip_layout(line, d + 3);
+        }
+    }
+    if (b < line.size() && line[b] == '|') {
+        b = skip_layout(line, b + 1);
+    } else if (b < line.size() && line[b] == '-' && (b + 1 >= line.size() || line[b + 1] != '-')) {
+        b = skip_layout(line, b + 1);
+    }
     return line.substr(b);
 }
 
