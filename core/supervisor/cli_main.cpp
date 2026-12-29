@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -73,8 +74,7 @@ int run_app_host(int argc, char** argv) {
             opts.flags |= 1u;
         }
     }
-    std::fprintf(stdout, "IFACE\n");
-    std::fflush(stdout);
+    if (std::fputs("IFACE\n", stdout) == EOF || std::fflush(stdout) == EOF) return 1;
     using AbiFn = int (*)(NexusAppRunOptsRaw*);
     AbiFn fn = nullptr;
     static_assert(sizeof fn == sizeof sym, "fn ptr");
@@ -205,6 +205,11 @@ int run_daemon(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if !defined(_WIN32)
+    // A dead reader of the status or diagnostic pipe must not end the supervisor.
+    // Process::spawn restores default signal dispositions in children before exec.
+    if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
+#endif
     if (argc >= 4 && std::strcmp(argv[1], "run") == 0) return run_daemon(argc, argv);
     if (argc >= 5 && std::strcmp(argv[1], "app") == 0) return run_app_host(argc, argv);
     return nexus::core::supervisor::cli_main(argc, argv);
