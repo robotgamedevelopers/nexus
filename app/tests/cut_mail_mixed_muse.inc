@@ -30,17 +30,22 @@ bool mixed_muse(World& w, bool deferred) {
         return drivers::muse_answers::at_start(line, "cut-mail-muse", "model-a");
     };
 
-    if (!w.first_open()) return false;
+    const auto failed = [&](int line) {
+        std::fprintf(stderr, "mixed Muse at line %d: deferred=%d changes=%u turns=%u pending=%d frames=%zu offers=%zu\n",
+                     line, deferred, muse->changes, muse->turns, !muse->pending.empty(), w.prompts.size(), w.observations.size());
+        return false;
+    };
+    if (!w.first_open()) return failed(__LINE__);
     auto cfg = w.mgr->session(w.sid)->config;
     cfg.harness = drivers::Harness::Muse;
     cfg.model = "model-a";
     cfg.project_dir = cfg.account_home;
-    if (!w.mgr->create_or_update_session(cfg).is_ok() || !w.mgr->start_driver(w.sid).is_ok()) return false;
+    if (!w.mgr->create_or_update_session(cfg).is_ok() || !w.mgr->start_driver(w.sid).is_ok()) return failed(__LINE__);
     for (int i = 0; i < drivers::muse_answers::kStartPolls; ++i) w.settle();
     const auto* idle = w.mgr->session(w.sid);
     if (!idle || !idle->driver_alive || idle->open_turn || w.mgr->driver_not_ready(w.sid) ||
-        muse->turns || muse->changes) return false;
-    if (deferred && !w.mgr->set_model_or_effort(w.sid, true, "muse-wonder-1.0").is_ok()) return false;
+        muse->turns || muse->changes) return failed(__LINE__);
+    if (deferred && !w.mgr->set_model_or_effort(w.sid, true, "muse-wonder-1.0").is_ok()) return failed(__LINE__);
     w.prompts.clear();
     w.wire_sizes.clear();
     w.observations.clear();
@@ -50,7 +55,7 @@ bool mixed_muse(World& w, bool deferred) {
     const auto self = w.bus->schedule(bus::ScheduleRequest{
         w.to, {}, "wren", "Self one-shot", "MIX2END", "", "6m", "", ""});
     if (!peer.status.ok || !self.status.ok || peer.id.empty() || self.id.empty() || peer.id == self.id ||
-        peer.due_at_ms >= self.due_at_ms || peer.every_ms || self.every_ms) return false;
+        peer.due_at_ms >= self.due_at_ms || peer.every_ms || self.every_ms) return failed(__LINE__);
     w.clock.advance(8 * 60 * 1000);
     // tick auto-dispatches. Poll the driver before dispatching again so the
     // bus sees the open turn while the self-wake waits for its own turn.
@@ -66,29 +71,29 @@ bool mixed_muse(World& w, bool deferred) {
     const auto own = occurrence(self);
     if (external == staged.messages.end() || own == staged.messages.end() ||
         !external->from_timer || !own->from_timer || external->from_session != w.from || own->from_session != w.to ||
-        !external->attempt || external->stage != bus::MessageStage::Delivered) return false;
+        !external->attempt || external->stage != bus::MessageStage::Delivered) return failed(__LINE__);
     if (deferred) {
         if (muse->changes != 1 || muse->pending.empty() || !w.prompts.empty() ||
-            own->attempt || own->stage == bus::MessageStage::Delivered) return false;
+            own->attempt || own->stage == bus::MessageStage::Delivered) return failed(__LINE__);
         const auto* waiting = w.mgr->session(w.sid);
         if (!waiting || !waiting->open_turn || waiting->opening_give != external->attempt ||
-            waiting->unwritten_turn_gives != std::vector<std::uint64_t>{waiting->opening_give}) return false;
+            waiting->unwritten_turn_gives != std::vector<std::uint64_t>{waiting->opening_give}) return failed(__LINE__);
         mixed_checkpoint(w);
         w.host.enqueue_stdout_all(drivers::muse_answers::result(muse->pending, "{}"));
         muse->pending.clear();
         w.settle();
     } else if (own->stage != bus::MessageStage::Delivered || own->attempt != external->attempt) {
-        return false;
+        return failed(__LINE__);
     }
     const unsigned expected = deferred ? 2u : 1u;
     for (unsigned turn = 1; turn <= expected; ++turn) {
-        if (muse->turns != turn || !w.mgr->session(w.sid)->open_turn) return false;
+        if (muse->turns != turn || !w.mgr->session(w.sid)->open_turn) return failed(__LINE__);
         w.host.enqueue_stdout_all(
             R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"mixed-)" +
             std::to_string(turn) + R"(","terminal":"completed"}})");
         w.settle();
     }
     const auto* done = w.mgr->session(w.sid);
-    return done && !done->open_turn && done->queue.empty() && muse->turns == expected &&
-           muse->changes == (deferred ? 1u : 0u);
+    return (done && !done->open_turn && done->queue.empty() && muse->turns == expected &&
+           muse->changes == (deferred ? 1u : 0u)) || failed(__LINE__);
 }
