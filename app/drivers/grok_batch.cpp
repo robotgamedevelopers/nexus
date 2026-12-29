@@ -68,6 +68,10 @@ std::string fmt1(double v) {
 
 const JsonValue* field(const JsonValue& o, std::string_view key) { return o.get(key); }
 
+bool effort_word(std::string_view s) {
+    return !s.empty() && s.size() <= 16 && std::all_of(s.begin(), s.end(), [](char c) { return c >= 'a' && c <= 'z'; });
+}
+
 std::string str_field(const JsonValue& o, std::string_view key) {
     const JsonValue* v = o.get(key);
     const std::string* s = v ? v->as_string() : nullptr;
@@ -1000,10 +1004,6 @@ std::optional<std::string> refused_tool(const JsonValue& params, const JsonValue
     }
     bool cut = false;
     return first_chars(line, 120, cut);
-}
-
-bool effort_word(std::string_view s) {
-    return !s.empty() && s.size() <= 16 && std::all_of(s.begin(), s.end(), [](char c) { return c >= 'a' && c <= 'z'; });
 }
 } // namespace
 
