@@ -599,6 +599,7 @@ void test_an_unwritten_command_comes_back_as_one() {
         SessionSnapshot::PendingSteer steer;
         steer.steer_id = 7;
         steer.text = text;
+        steer.recovery_text = text;     // what the record keeps of it
         steer.person = true;
         died.pending_steers.push_back(steer);
         r.mgr->shutdown();
