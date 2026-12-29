@@ -319,10 +319,34 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(draft().text.empty() && draft().quoted_images.empty() && draft().held_text.empty(),
                 "what is above the prompt leaves");
         require(desktop.window().draft_upload_pending(alpha), "the message already on its way stays");
-        require(desktop.pump_until([&] {
-                    return given("/goal clear") >= 0 && desktop.window().draft_upload_pending(alpha);
-                }),
-                "the goal is stopped without waiting for the files");
+        const auto pending_after_flush = desktop.window_sync()->pending_command_count();
+        const bool stopped = desktop.pump_until([&] {
+            return given("/goal clear") >= 0 && desktop.window().draft_upload_pending(alpha);
+        });
+        if (!stopped) {
+            std::string why = "the goal is stopped without waiting for the files";
+            why += " pending_at_flush=" + std::to_string(pending_after_flush);
+            why += " pending_now=" + std::to_string(desktop.window_sync()->pending_command_count());
+            why += desktop.window().draft_upload_pending(alpha) ? " upload=yes" : " upload=no";
+            why += " goal_line=" + std::to_string(given("/goal clear"));
+            if (const auto* s = snap()) {
+                why += " snap_goal="" + s->goal + """;
+                why += " open=" + std::to_string(s->open_turn);
+                why += " harness=" + std::string(nexus::app::drivers::harness_name(s->config.harness));
+                why += " queue=" + std::to_string(s->queue.size());
+            }
+            const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+            why += held ? " window_goal="" + held->goal + """ : " window_goal=none";
+            const auto problem = desktop.shell().problem_lines().of(alpha);
+            if (!problem.empty()) why += " problem=" + problem;
+            why += " lines=" + std::to_string(alpha_lines.size());
+            if (!alpha_lines.empty()) {
+                auto line = alpha_lines.back();
+                if (line.size() > 160) line.resize(160);
+                why += " last=" + line;
+            }
+            throw std::runtime_error(why);
+        }
         require(given("keep this message") < 0 && snap()->config.model != "haiku",
                 "the message and the setting are still waiting");
         host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
