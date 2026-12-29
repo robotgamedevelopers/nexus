@@ -141,10 +141,11 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
         upload.files.push_back(std::move(file));
     }
 
-    // A goal set with files goes alone, as any command; what is held waits.
-    const std::string goal = goal_set_text(draft.text);
+    // A goal set with files goes alone, as any command; what is held waits. One that came back is held, and is a goal still.
+    std::string goal = goal_set_text(draft.text);
     if (goal.empty()) {
         upload.typed = window::composer::take(draft);
+        goal = goal_set_text(upload.typed);
     } else {
         upload.typed = draft.text;
         window::composer::clear_text(draft);
