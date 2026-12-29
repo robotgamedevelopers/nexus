@@ -45,7 +45,7 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
     write_fixture(
         state.path / "nexus-config/accounts.json",
         R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","email":"ada@example.com","label":"Work","provider":"claude","billing":"subscription"}]})");
-    store_claude_fixture_tokens(state.path / "nexus-config");
+    nexus::app::test::store_claude_fixture_tokens(state.path / "nexus-config");
 
     unsigned turn1_sends = 0;
     unsigned wake_sends = 0;
