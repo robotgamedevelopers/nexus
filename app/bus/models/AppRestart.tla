@@ -93,6 +93,7 @@
 (* an answer after it starts a stopped AI. "SiblingWaits": a restart that fails *)
 (* leaves the other tab waiting. "PromptDropped": a refused start drops the     *)
 (* person's prompt it was for. "NoLogin": launched on the definition alone.     *)
+(* "RefusalRetries": a queue poll asks for a definition after a refusal.        *)
 (* Not here: the old driver of a restart that is still ending while the start    *)
 (* is owed (Runtime::start_owed; a step here ends it at once), and a start        *)
 (* refused at once, with no wait. Both are app/drivers/tests/restart_test.cpp's.  *)
@@ -182,14 +183,15 @@ Answers == {"none", "ready", "starting", "failed", "waiting", "started"}
 (* prompt's tab before the prompt was. answer: what a /restart told the person:*)
 (* "ready", "starting" (not yet seen alive), "failed"; on v2 "waiting" (for    *)
 (* open turns to stop) or "started" (it ends now and starts again).            *)
+(* freshRetries records which tabs actually retried through a fresh dispatch. *)
 StepOut == [spawned : [Tabs -> Nat], gave : [Tabs -> Nat], again : [Tabs -> Nat],
-            pre : Nat, took : BOOLEAN, wrote : BOOLEAN, answer : Answers]
+            pre : Nat, took : BOOLEAN, wrote : BOOLEAN, answer : Answers, freshRetries : SUBSET Tabs]
 
 \* (Functions over the tabs and the AIs are written out as records here, never as [t \in Tabs |-> ...] inside an
 \* operator: TLC 1.7.4 keeps such a constructor lazy and evaluates it later in the wrong context.)
 Zero == [a1 |-> 0, a2 |-> 0, b1 |-> 0]
 NoOut == [spawned |-> Zero, gave |-> Zero, again |-> Zero, pre |-> 0, took |-> FALSE, wrote |-> FALSE,
-          answer |-> "none"]
+          answer |-> "none", freshRetries |-> {}]
 
 UnionQ(q) == UNION {q[i] : i \in DOMAIN q}
 PeersOf(q) == SelectSeq(q, LAMBDA e : e # {})
@@ -253,8 +255,10 @@ OpenTurn(C, t, S) ==
 \* drain_queue_internal: the queue's oldest prompt opens a turn, unless the session is stopped, down, in a turn,
 \* waits on a restart (v2's restart_pending), or waits for the person with another AI's prompt at the front.
 Drain(C, t) ==
-    LET x == C.s[t] IN
-    IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.sh \/ x.stopped THEN [c |-> C, ok |-> TRUE]
+    LET x == C.s[t]
+        down == x.down /\ ~(Fault = "RefusalRetries" /\ x.refused)
+    IN
+    IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ down \/ x.sh \/ x.stopped THEN [c |-> C, ok |-> TRUE]
     ELSE IF x.awaitP /\ Head(x.q) # {} THEN [c |-> C, ok |-> TRUE]
     ELSE LET C1 == IF Pre(t) /\ x.proc # "live" THEN [Start(C, t) EXCEPT !.s[t].refused = FALSE]
                    ELSE IF Codex(t) /\ x.boot # "ready" THEN [C EXCEPT !.s[t].refused = FALSE]
@@ -446,7 +450,9 @@ BusDispatch(C, t, k) ==
                  IF (x.sh \/ (x.refused /\ x.proc = "none" /\ ~x.closing)) /\ S \subseteq x.tr
                  THEN [C1 EXCEPT !.s[t].retryHeld = TrackTimedRecovery]
                  \* One that boots is started, and the message stays the bus's until it takes a prompt.
-                 ELSE IF Pre(t) /\ ~Is("QueuedIsBusy") THEN Start([Retry(C1, t) EXCEPT !.s[t].down = FALSE], t)
+                 ELSE IF Pre(t) /\ ~Is("QueuedIsBusy") THEN
+                     LET D == Start([Retry(C1, t) EXCEPT !.s[t].down = FALSE], t)
+                     IN IF x.refused /\ ~(S \subseteq x.tr) THEN [D EXCEPT !.o.freshRetries = @ \cup {t}] ELSE D
                  ELSE LET C2 == [Retry(C1, t) EXCEPT !.s[t].down = FALSE] IN
                       IF x.q # <<>> THEN
                           LET D == Drain([C2 EXCEPT !.s[t].q = Append(@, S)], t)
@@ -832,17 +838,15 @@ GhostNext(g, op, t, C, N) ==
                                < PersonsIn(C.s[u].q)
         RefusalChanged ==
             /\ op = "refuse" /\ ~C.s[t].pending
-            /\ LET D == DoRefuse(C, t)
-                   fresh == ~((C.s[t].bh \cup C.s[t].bq) \subseteq C.s[t].tr)
-               IN
+            /\ LET D == DoRefuse(C, t) IN
                \/ D.s[t].q # C.s[t].q
                \/ D.s[t].fs # C.s[t].fs \/ D.s[t].sh # C.s[t].sh
-               \* Only mail not yet offered may try a fresh start after the refusal.
-               \/ N.o.spawned[t] > (IF fresh THEN 1 ELSE 0)
-               \/ /\ ~fresh
+               \* The refused tab needs a definition. Even an eligible fresh dispatch can only request it.
+               \/ N.o.spawned[t] # 0
+               \/ /\ t \notin N.o.freshRetries
                   /\ \/ N.s[t].q # C.s[t].q
                      \/ N.s[t].fs # C.s[t].fs \/ N.s[t].sh # C.s[t].sh
-                     \/ N.s[t].need # "none" \/ ~N.s[t].refused
+                     \/ N.s[t].need # "none" \/ ~N.s[t].refused \/ ~N.s[t].down
         Fresh(a) == Rs(a) = "ready" /\ (g.rs[a] = "starting" \/ (op = "restart" /\ a = me))
     IN [owed |-> [a |-> Owed("a"), b |-> Owed("b")], stopOwed |-> [a |-> StopOwed("a"), b |-> StopOwed("b")],
         rs |-> [a |-> Rs("a"), b |-> Rs("b")], fresh |-> [a |-> Fresh("a"), b |-> Fresh("b")],
