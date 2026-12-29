@@ -801,9 +801,10 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
         return submit_session_archive(tab.tab_id, target->session_id, sound_event::kSessionClosed);
     }
 
+    const std::string name = target->label.empty() ? "session" : target->label;
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
-                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?",
-                                     target->label};
+                                     (target->clear ? "Clear " : "Archive ") + name + "?",
+                                     target->label, target->clear};
     (void)sounds_.raise(sound_event::kQuestionShown, lock_.draws_content());
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
 }
@@ -1779,7 +1780,7 @@ namespace {
 constexpr unsigned kAheadBits = 16;
 }
 
-std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
+std::uint64_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
     std::size_t count = 0;
     if (const auto* transcript = find_transcript_for_session(session_id)) {
         for (const auto& entry : transcript->committed_entries()) {
@@ -1796,19 +1797,19 @@ std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const
     const auto queue = prompt_queues_.find(session_id);
     if (queue != prompt_queues_.end()) count += queue->second.prompts.size();
     // And how many more were ahead of it, which had none yet (v1 src/prompt_history.h PromptCommands::Position).
-    return (static_cast<std::size_t>(through) << kAheadBits) | std::min<std::size_t>(count, (std::size_t{1} << kAheadBits) - 1);
+    return (through << kAheadBits) | std::min<std::uint64_t>(count, (std::uint64_t{1} << kAheadBits) - 1);
 }
 
-std::size_t WindowShell::prompts_before(std::uint64_t session_id, std::size_t position) const {
+std::size_t WindowShell::prompts_before(std::uint64_t session_id, std::uint64_t position) const {
     std::size_t seen = 0;
     if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
         const auto& numbers = synced->second.prompt_numbers;
         seen = static_cast<std::size_t>(std::upper_bound(numbers.begin(), numbers.end(), position >> kAheadBits) - numbers.begin());
     }
-    return seen + (position & ((std::size_t{1} << kAheadBits) - 1));
+    return seen + static_cast<std::size_t>(position & ((std::uint64_t{1} << kAheadBits) - 1));
 }
 
-void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo) {
+void WindowShell::remember_slash_submission(std::uint64_t session_id, std::uint64_t position, std::string text, std::string echo) {
     slash_submissions_[session_id].push_back({position, std::move(text), std::move(echo)});
 }
 
@@ -2028,12 +2029,24 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "archive_session_cancelled", 0};
         }
         if (ev.key != KeyCode::Enter || ev.super_or_cmd || ev.ctrl || ev.alt || ev.shift) return {};
-        const std::uint64_t tab_id = pending_archive_->tab_id;
-        const std::uint64_t session_id = pending_archive_->session_id;
+        const auto asked = *pending_archive_;
+        const auto target = archive_target_(asked.tab_id, asked.session_id);
+        if (!target || target->session_id != asked.session_id) {
+            pending_archive_.reset();
+            return {};
+        }
+        // Another window can close this AI's other session while the question is open, so yes would clear what the
+        // question said to archive. Ask again with the words that match now.
+        if (target->clear != asked.clear) {
+            const std::string name = target->label.empty() ? "session" : target->label;
+            pending_archive_ = PendingArchive{asked.tab_id, target->session_id,
+                                             (target->clear ? "Clear " : "Archive ") + name + "?",
+                                             target->label, target->clear};
+            (void)sounds_.raise(sound_event::kQuestionShown, lock_.draws_content());
+            return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
+        }
         pending_archive_.reset();
-        const auto target = archive_target_(tab_id, session_id);
-        if (!target || target->session_id != session_id) return {};
-        return submit_session_archive(tab_id, session_id, sound_event::kQuestionAccepted);
+        return submit_session_archive(asked.tab_id, asked.session_id, sound_event::kQuestionAccepted);
     }
     if (active_tab_menu() != TabMenuKind::None) {
         if (ev.key == KeyCode::Escape) {
@@ -2161,6 +2174,13 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (ev.repeated || secret_on_active) return {};
         const TabState* tab = tabs_.active_tab();
         if (tab != nullptr && tab->group == TabGroup::Ai) {
+            if (tab->session_id == 0) {
+                const auto* open = tab_sessions(tab->tab_id);
+                if (open == nullptr || open->empty()) {
+                    (void)close_tab(tab->tab_id, now_sec);
+                    return {};
+                }
+            }
             return request_session_archive(*tab);
         }
         // A terminal closes by the window's own rules alone (scripts/views/window_rules.star), which may have the key unbound.

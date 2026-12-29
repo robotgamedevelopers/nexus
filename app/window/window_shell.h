@@ -68,6 +68,7 @@ struct SessionArchiveTarget {
     std::uint64_t session_id = 0;
     std::string label;
     bool dirty = false;
+    bool clear = false;   // the tab's only session: clear it, do not archive it
 };
 
 // The most of images and files a handover has: half of its one message (core/interface/interface.h kMaxFrameBytes, 16 MB).
@@ -256,10 +257,10 @@ public:
     std::vector<std::string> prompt_history(std::uint64_t session_id) const;
     // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
     void observe_prompt();
-    std::size_t prompt_history_position(std::uint64_t session_id) const;
+    std::uint64_t prompt_history_position(std::uint64_t session_id) const;
     // How many of the prompts the window has now stand before it.
-    std::size_t prompts_before(std::uint64_t session_id, std::size_t position) const;
-    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo = {});
+    std::size_t prompts_before(std::uint64_t session_id, std::uint64_t position) const;
+    void remember_slash_submission(std::uint64_t session_id, std::uint64_t position, std::string text, std::string echo = {});
 
     // Core L7 Engine swap handover:
     // With the files above the prompts while they are no more than kHandoverImageBytes and kHandoverImages; else without any.
@@ -518,6 +519,7 @@ private:
         std::uint64_t session_id = 0;
         std::string title;
         std::string label;      // the session's own name, empty for one with none
+        bool clear = false;    // the question said clear, rather than archive
     };
 
     ArchiveTargetFn archive_target_;
@@ -536,7 +538,7 @@ private:
         std::vector<std::string> prompts;
     };
     struct SlashSubmission {
-        std::size_t position;
+        std::uint64_t position;
         std::string text;
         std::string echo;       // what the conversation shows for it, in its place
     };
