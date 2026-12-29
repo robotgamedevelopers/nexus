@@ -130,10 +130,13 @@ private:
 
 struct Rig {
     struct FixtureFs : st::MemFs {
-        bool refuse_next_commit = false;
+        unsigned refusals_left = 0;
         st::Status ready_to_commit() override {
             // Like PosixFs when it cannot replenish its spare descriptors.
-            if (std::exchange(refuse_next_commit, false)) return st::Status::refused("no spare descriptors");
+            if (refusals_left != 0) {
+                --refusals_left;
+                return st::Status::refused("no spare descriptors");
+            }
             return st::Status::ok();
         }
     } mem;
@@ -494,7 +497,7 @@ void refused_restart_checkpoint_drops_the_deferred_person_prompt() {
     CHECK(r.written.back().get_str("method") == "session/setModel");
     CHECK(r.snap().deferred_person_prompt && r.snap().queue.empty() && r.count("turn/start") == 1);
 
-    r.mem.refuse_next_commit = true;
+    r.mem.refusals_left = 1;
     std::string answer;
     CHECK(r.mgr->restart_driver("s", r.now += 10, &answer).is_ok());
     CHECK(answer.find("no spare descriptors") != std::string::npos && !r.store->failed());
@@ -889,14 +892,15 @@ void a_refused_answer_checkpoint_keeps_the_buffered_completion() {
     CHECK(r.snap().open_turn != 0);
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"turnId":"t1","itemId":"tool1","kind":"toolCall","tool":"project_shell","status":"inProgress"}}})");
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
-    r.mem.refuse_next_commit = true;
+    r.mem.refusals_left = 1;
     CHECK(r.mgr->poll_session("s", 0, r.now += 10).is_ok());
-    CHECK(!r.mem.refuse_next_commit && r.snap().open_turn == 0);
+    CHECK(r.mem.refusals_left == 0 && r.snap().open_turn == 0);
 }
 
 void a_refused_own_turn_open_keeps_the_reply_and_completion() {
     constexpr std::string_view reply = "Muse finished in the same read.";
-    for (const bool refuse_adoption : {false, true}) {
+    // Refuse the adoption alone, then both the adoption and the held wake checkpoint.
+    for (const unsigned refusals : {0u, 1u, 2u}) {
         Rig r("model-a");
         CHECK(r.mgr->start_driver("s").is_ok());
         r.polls();
@@ -910,9 +914,9 @@ void a_refused_own_turn_open_keeps_the_reply_and_completion() {
             R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"root","item":{"turnId":"own","itemId":"reply1","kind":"agentMessage","status":"completed","text":"Muse finished in the same read."}}})");
         r.host.enqueue_stdout_all(
             R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own","terminal":"completed"}})");
-        r.mem.refuse_next_commit = refuse_adoption;
+        r.mem.refusals_left = refusals;
         r.polls(1);
-        CHECK(!r.mem.refuse_next_commit && !r.store->failed());
+        CHECK(r.mem.refusals_left == 0 && !r.store->failed());
 
         // No more stdout arrives. The original read must supply the reply and terminal event.
         r.polls(3);
@@ -955,9 +959,9 @@ void a_refused_ended_work_confirmation_keeps_the_reply() {
         R"({"method":"item/completed","params":{"sessionId":"root","item":{"turnId":"t1","itemId":"reply1","kind":"agentMessage","text":"Words already read from the driver."}}})");
     r.host.enqueue_stdout_all(
         R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
-    r.mem.refuse_next_commit = true;
+    r.mem.refusals_left = 1;
     r.polls(3);
-    CHECK(!r.mem.refuse_next_commit && !r.store->failed());
+    CHECK(r.mem.refusals_left == 0 && !r.store->failed());
     unsigned copies = 0;
     for (const auto& entry : r.snap().transcript) {
         if (entry.turn == turn && entry.text == "Words already read from the driver.") ++copies;

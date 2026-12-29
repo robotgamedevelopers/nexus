@@ -4586,8 +4586,9 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         rt.snap.held_wake = kept;
         rt.snap.wake_pending = true;
         Status saved = persist_session(rt.snap);
-        // Muse can buffer the rest of this read behind the restored start.
-        if (adoption_refused) return saved;
+        // Even if the held wake checkpoint is refused, the restored Muse
+        // adapter still owns this read. Stop only if the store itself failed.
+        if (adoption_refused) return store_.failed() ? saved : Status::ok();
     }
     return os;
 }
