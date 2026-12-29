@@ -71,7 +71,11 @@ OpenOptions options() {
     return o;
 }
 
+std::vector<std::string> records;
+
 [[noreturn]] void stop(const std::string& why) {
+    for (std::size_t i = records.size() > 12 ? records.size() - 12 : 0; i < records.size(); ++i)
+        std::fprintf(stderr, "%s\n", records[i].c_str());
     std::fprintf(stderr, "store_aside_walk: %s\n", why.c_str());
     std::exit(1);
 }
@@ -85,7 +89,6 @@ int main(int argc, char** argv) {
     const bool faulty = argc > 4;
     bool hidden = false;
 
-    std::vector<std::string> records;
     MemFs mem;
     std::unique_ptr<Store> store;
     // written: every number a save was begun with. saved: acknowledged, or found whole by an open. missing: saved, and not in the

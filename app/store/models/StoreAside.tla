@@ -203,8 +203,11 @@ NoNumberTwice == pc = "open" => /\ \A n \in Missing : n < snap.seq
                                 /\ \A n \in acked : n <= Cur
 KeptWhole == pc = "open" => \A n \in Missing : n \in aside \/ n \in gone
 NotEmptied == pc = "open" /\ acked # {} => Has # {}
-\* The open store is what the snapshot has and what follows it, without a gap.
-NoGap == pc = "open" /\ tail = 0 => \A i \in 1..Len(log) : log[i].ok /\ log[i].seq = snap.seq + i
+\* The open store is what the snapshot has and what follows it, without a gap. The log may begin before the snapshot: the
+\* power went before it was emptied.
+NoGap == pc = "open" /\ tail = 0 /\ log # <<>> =>
+    /\ log[1].seq <= snap.seq + 1
+    /\ \A i \in 1..Len(log) : log[i].ok /\ log[i].seq = log[1].seq + i - 1
 RefusedIsWhole == pc = "refused" => snap.seq = 0 /\ Has = {}
 Settles == <>[](pc \in {"open", "refused"})
 AllTold == <>[](pc = "refused" \/ \A n \in Missing : n \in told)
