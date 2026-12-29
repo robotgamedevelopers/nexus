@@ -748,22 +748,34 @@ void codex_wait_on_a_new_turn_only_observes_a_stopped_agent() {
     CHECK(r.snap().open_turn_is_wake && r.count("FRESH-RESULT") == 1 && r.count("STOPPED-RESULT") == 0);
 }
 
-void muse_interrupts_a_stopped_result() {
+void muse_interrupts_a_stopped_result(bool reported_late) {
     Rig r(Harness::Muse);
     r.person("spawn");
     r.takes("t1");
-    r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})");
-    stop_then_lift(r);
+    constexpr auto child_started = R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})";
+    if (reported_late) {
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        r.ends("t1", "cancelled");
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+        r.out(child_started);
+        CHECK(r.snap().child_count == 1 && r.snap().stopped_children);
+        CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    } else {
+        r.out(child_started);
+        stop_then_lift(r);
+    }
     r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":"FOUND-IT"},"turnId":"t1"}}})");
     CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    const auto interrupts = r.count("turn/interrupt");
     r.begins("own");
+    CHECK(r.count("turn/interrupt") == interrupts + 1);
     CHECK(r.snap().open_turn == 0 && r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
     r.ends("own", "cancelled");
     r.person("next");
     CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake);
 }
 
-void muse_distinguishes_overlapping_child_results(bool cancelled_first) {
+void muse_distinguishes_overlapping_child_results(bool cancelled_first, bool reported_late) {
     Rig r(Harness::Muse);
     const auto start_child = [&](const std::string& child, const std::string& turn) {
         r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":")" + child +
@@ -776,8 +788,17 @@ void muse_distinguishes_overlapping_child_results(bool cancelled_first) {
     };
     r.person("start the old child");
     r.takes("t1");
-    start_child("c1", "t1");
-    stop_then_lift(r);
+    if (reported_late) {
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        r.ends("t1", "cancelled");
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+        start_child("c1", "t1");
+        CHECK(r.snap().child_count == 1 && r.snap().stopped_children);
+        CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    } else {
+        start_child("c1", "t1");
+        stop_then_lift(r);
+    }
 
     const auto turn = r.person("start the fresh child");
     r.takes("t2");
@@ -889,10 +910,12 @@ int main(int argc, char** argv) {
     RUN(codex_drops_a_stopped_result());
     RUN(codex_status_from_the_stopped_turn_cannot_restart_an_agent());
     RUN(codex_wait_on_a_new_turn_only_observes_a_stopped_agent());
-    RUN(muse_interrupts_a_stopped_result());
-    RUN(muse_distinguishes_overlapping_child_results(true));
-    RUN(muse_distinguishes_overlapping_child_results(false));
     RUN(muse_repeated_result_cannot_admit_a_cancelled_wake());
+    for (const bool reported_late : {false, true}) {
+        RUN(muse_interrupts_a_stopped_result(reported_late));
+        RUN(muse_distinguishes_overlapping_child_results(true, reported_late));
+        RUN(muse_distinguishes_overlapping_child_results(false, reported_late));
+    }
     RUN(codex_results_open_a_wake());
     RUN(codex_results_go_ahead_of_a_prompt());
     RUN(results_the_ai_waited_for_open_nothing());
