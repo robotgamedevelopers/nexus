@@ -76,7 +76,8 @@ bool opens_with_quota(Harness harness, std::string_view said) {
     } else if (harness == Harness::Muse) {
         phrases = {"out of credits"};
     }
-    const std::string low = lower(unmarked(said));
+    std::string low = lower(unmarked(said));
+    while (!low.empty() && space(low.back())) low.pop_back();
     for (const std::string_view p : phrases) {
         if (low.compare(0, p.size(), p) != 0) continue;
         if (low.size() == p.size() || low[p.size()] == '.' || low[p.size()] == '!' || low[p.size()] == ':') return true;

@@ -70,7 +70,8 @@ std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
 // reset_at 0: the limit says no reset time (AppDrivers.tla HitQuotaLimit(s, FALSE)).
 std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t reset_at, const char* msg) {
     if (h == Harness::Antigravity) {
-        return std::string(R"({"jsonrpc":"2.0","error":{"code":-32029,"message":")") + msg +
+        // In the harness's own words for its account's limit (provider_refusal.h).
+        return std::string(R"({"jsonrpc":"2.0","error":{"code":-32000,"message":"Individual quota reached. )") + msg +
                R"(","data":{"resetsAt":)" + std::to_string(reset_at) + "}}}";
     }
     proto::Error e;

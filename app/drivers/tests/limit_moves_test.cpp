@@ -284,6 +284,36 @@ void test_fable_by_readings_and_words() {
     CHECK(r.snap().limit.waits == Waits::Account && r.snap().credits.out());
 }
 
+// The time a limit resets given in Claude's words alone: with no account left the request goes by itself then, once.
+void test_reset_in_words() {
+    for (const bool window : {false, true}) {
+        Rig r;
+        r.now = 1'800'000'000'000ULL;       // 15 January 2027, 08:00 UTC
+        r.send("words-one");
+        if (window) r.say(out("five_hour", 0));
+        r.say(R"j({"type":"assistant","error":"rate_limit","message":{"id":"m","content":[{"type":"text","text":"You've hit your session limit · resets 11am (UTC)"}]}})j");
+        r.say(kFailed);
+        const std::uint64_t at = 1'800'000'000ULL + 3 * 3600;
+        CHECK(r.snap().credits.reset_at() == at && r.mgr->leave_at_limit("1").is_ok());
+        r.now = (at - 1) * 1000;
+        (void)r.mgr->check_reset_auto_wakes(r.now);
+        CHECK(r.snap().open_turn == 0 && r.sent(kUnfinished) == 0);
+        r.now = at * 1000 + 1;
+        (void)r.mgr->check_reset_auto_wakes(r.now);
+        r.poll(3);
+        CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
+        // Claude is behind and says the same again: once more in a minute, and not at once.
+        r.say(R"j({"type":"assistant","error":"rate_limit","message":{"id":"n","content":[{"type":"text","text":"You've hit your session limit · resets 11am (UTC)"}]}})j");
+        r.say(kFailed);
+        CHECK(r.snap().credits.reset_at() == at + 60 && r.mgr->leave_at_limit("1").is_ok());
+        (void)r.mgr->check_reset_auto_wakes(r.now += 1000);
+        CHECK(r.snap().open_turn == 0 && r.sent(kUnfinished) == 1);
+        r.now = (at + 60) * 1000 + 1;
+        (void)r.mgr->check_reset_auto_wakes(r.now);
+        CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 2);
+    }
+}
+
 // With no model to go to, the person's own choice of one lets the request go on; an effort does not.
 void test_the_persons_model(bool typed) {
     Rig r;
@@ -436,6 +466,7 @@ int main() {
     test_stopped();
     test_model();
     test_fable_by_readings_and_words();
+    test_reset_in_words();
     test_the_persons_model(false);
     test_the_persons_model(true);
     test_let_loose_with_a_kept_wake();
