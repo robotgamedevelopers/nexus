@@ -18,7 +18,9 @@
 #include "app/engine/engine.h"
 #include "app/tests/claude_token_fixture.h"
 #include "core/platform/platform.h"
+#include "app/store/fs.h"
 #include "tests/check.h"
+#include "../../core/tests/cases.h"
 
 #include <atomic>
 #include <algorithm>
@@ -129,6 +131,7 @@ bool check_driver_start(const drivers::Status& status, const char* session) {
 }
 
 void test_all_five_harnesses_receive_per_seat_endpoints() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     const std::string dir = "seat-ep-five-harnesses";
     setup_roster_dir(dir);
     FakeBusClock clock(1000);
@@ -145,6 +148,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
     fs::create_directories(work_root / "emma");
 
     engine::EngineConfig cfg;
+    cfg.store_fs_override = &disk;
     cfg.state_dir = fs::absolute(fs::path(dir)).string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.clock_override = &clock;
@@ -557,12 +561,14 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 }
 
 void test_transport_caller_context_child_refusals_and_spoof_resistance() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     const std::string dir = "seat-ep-identity-policy";
     setup_roster_dir(dir);
     FakeBusClock clock(2000);
     drivers::MockProcessHost host;
 
     engine::EngineConfig cfg;
+    cfg.store_fs_override = &disk;
     cfg.state_dir = fs::absolute(fs::path(dir)).string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.clock_override = &clock;
@@ -751,6 +757,7 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
 }
 
 void test_slash_stop_cancels_only_target_seat_async_jobs() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     // Rowan's required Row 1.3 test: Seat A ("emma", session "41") and Seat B ("rowan", session "42")
     // each have an active async job submitted over their respective per-seat endpoints; /stop on Seat A
     // cancels Seat A's job while Seat B's job continues and delivers its reply untouched!
@@ -761,6 +768,7 @@ void test_slash_stop_cancels_only_target_seat_async_jobs() {
     drivers::MockProcessHost host;
 
     engine::EngineConfig cfg;
+    cfg.store_fs_override = &disk;
     cfg.state_dir = fs::absolute(fs::path(dir)).string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.clock_override = &clock;
@@ -876,6 +884,7 @@ void test_slash_stop_cancels_only_target_seat_async_jobs() {
 }
 
 void test_deferred_async_reply_never_leaks_other_seat_starlark_error() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     const std::string dir = "seat-ep-no-starlark-err-leak";
     setup_roster_dir(dir);
     FakeBusClock clock(4000);
@@ -885,6 +894,7 @@ void test_deferred_async_reply_never_leaks_other_seat_starlark_error() {
     write_file(game_root / "scripts" / "ok.star", "def ping():\n    return 1\n");
 
     engine::EngineConfig cfg;
+    cfg.store_fs_override = &disk;
     cfg.state_dir = fs::absolute(fs::path(dir)).string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.game_dir = game_root.string();
@@ -986,6 +996,7 @@ void test_deferred_async_reply_never_leaks_other_seat_starlark_error() {
 }  // namespace
 
 void test_removed_and_demoted_ais_json_seats_across_reopen() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     // BLOCKING 2: Boot 1 has "keep_admin" (admin: true), "former_admin" (admin: true), and "removed_ai" (admin: false).
     // Boot 2 on the same state_dir removes "removed_ai" and demotes "former_admin" to admin: false.
     // Stale store("roster", "ai:removed_ai") is erased, "removed_ai" cannot issue credentials, and
@@ -1008,6 +1019,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
 
     {
         engine::EngineConfig cfg;
+        cfg.store_fs_override = &disk;
         cfg.state_dir = fs::absolute(fs::path(dir)).string();
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
@@ -1034,6 +1046,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
 
     {
         engine::EngineConfig cfg;
+        cfg.store_fs_override = &disk;
         cfg.state_dir = fs::absolute(fs::path(dir)).string();
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
@@ -1080,6 +1093,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
 }
 
 void test_clear_session_context_releases_parent_and_child_endpoints() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     // BLOCKING 4 + Follow-up C: clear_session_context (/clear) immediately revokes both parent (is_child=false)
     // and child (is_child=true) credentials, closes their endpoints + ep-<pid>-<id> directories, and closes
     // in-flight async connections so late completions are dropped.
@@ -1089,6 +1103,7 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     drivers::MockProcessHost host;
 
     engine::EngineConfig cfg;
+    cfg.store_fs_override = &disk;
     cfg.state_dir = fs::absolute(fs::path(dir)).string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.clock_override = &clock;
@@ -1185,6 +1200,7 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
 // What Muse did to the AI's connection to these tools is told once (app/drivers/tool_link.h): with the first answer that can
 // carry it, given at once or late, never to a sub-agent, and not with a call that came before the drop.
 void test_the_ai_is_told_its_tools_came_back() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     const std::string dir = "seat-ep-tool-note";
     setup_roster_dir(dir);
     FakeBusClock clock(6000);
@@ -1196,6 +1212,7 @@ void test_the_ai_is_told_its_tools_came_back() {
         return drivers::muse_answers::at_start(line, "root");
     });
     engine::EngineConfig cfg;
+    cfg.store_fs_override = &disk;
     cfg.state_dir = fs::absolute(fs::path(dir)).string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.clock_override = &clock;
@@ -1286,6 +1303,7 @@ void test_the_ai_is_told_its_tools_came_back() {
 // tool the session's own endpoint serves, by the list that endpoint gives, and refused for any other. Refused for all of
 // them, those AIs have no nexus tools at all, whatever the endpoint offers.
 void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     const std::string dir = "seat-ep-approvals";
     setup_roster_dir(dir);
     FakeBusClock clock(1000);
@@ -1295,6 +1313,7 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
         return {};
     });
     engine::EngineConfig cfg;
+    cfg.store_fs_override = &disk;
     cfg.state_dir = fs::absolute(fs::path(dir)).string();
     cfg.repo_root = NEXUS_REPO_ROOT;
     cfg.clock_override = &clock;
@@ -1408,14 +1427,17 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
     eng.close();
 }
 
-int main() {
-    test_a_harness_that_asks_is_allowed_what_its_endpoint_serves();
-    test_the_ai_is_told_its_tools_came_back();
-    test_all_five_harnesses_receive_per_seat_endpoints();
-    test_transport_caller_context_child_refusals_and_spoof_resistance();
-    test_slash_stop_cancels_only_target_seat_async_jobs();
-    test_deferred_async_reply_never_leaks_other_seat_starlark_error();
-    test_removed_and_demoted_ais_json_seats_across_reopen();
-    test_clear_session_context_releases_parent_and_child_endpoints();
+int main(int argc, char** argv) {
+    const int asked = cases::run(argc, argv, {
+        {"a_harness_that_asks_is_allowed_what_its_endpoint_serves", test_a_harness_that_asks_is_allowed_what_its_endpoint_serves},
+        {"the_ai_is_told_its_tools_came_back", test_the_ai_is_told_its_tools_came_back},
+        {"all_five_harnesses_receive_per_seat_endpoints", test_all_five_harnesses_receive_per_seat_endpoints},
+        {"transport_caller_context_child_refusals_and_spoof_resistance", test_transport_caller_context_child_refusals_and_spoof_resistance},
+        {"slash_stop_cancels_only_target_seat_async_jobs", test_slash_stop_cancels_only_target_seat_async_jobs},
+        {"deferred_async_reply_never_leaks_other_seat_starlark_error", test_deferred_async_reply_never_leaks_other_seat_starlark_error},
+        {"removed_and_demoted_ais_json_seats_across_reopen", test_removed_and_demoted_ais_json_seats_across_reopen},
+        {"clear_session_context_releases_parent_and_child_endpoints", test_clear_session_context_releases_parent_and_child_endpoints},
+    });
+    if (asked != 0) return asked;
     return check::finish("app_engine_seat_endpoint_test");
 }
