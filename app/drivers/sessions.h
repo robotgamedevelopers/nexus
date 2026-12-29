@@ -1111,6 +1111,9 @@ private:
     static bool setting_needs_new_driver(const Runtime& rt);
     // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
     void replace_host_without_tools(Runtime& rt);
+    // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
+    // KILL: driver_ending.h), so that one storing a login it has just renewed is not cut: that token is good once.
+    void end_for_account_change(Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp

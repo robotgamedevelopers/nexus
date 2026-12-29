@@ -592,16 +592,14 @@ private:
     void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
                        const std::map<std::string, std::string>& driver_env);
     bool switch_session_account(const std::string& session_id, const std::string& account);
+    // The session's settings on another of its AI's accounts; none when it may not start there.
+    [[nodiscard]] std::optional<drivers::SessionConfig> on_account(const drivers::SessionConfig& cfg, const std::string& account) const;
     // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
     std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
     // Another account whose login a sign-in of `account` into the AI's `home` (empty: the AI's own) would replace, or whose
     // sign-in is going there now; empty: none. A home with no login in it is nobody's, whatever the record says.
     std::string login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
                                  const std::string& account) const;
-    // Makes the home `account`'s before its sign-in starts: a server that ends in the middle knows whose login may be there.
-    // False: it is another's. settle: a sign-in that left no login gives the home back.
-    bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
-    void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -818,13 +816,6 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
-    struct ClaimedHome {
-        std::string key;
-        std::string was;        // whose it was before
-        std::string home;
-        drivers::Harness harness{};
-    };
-    std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
