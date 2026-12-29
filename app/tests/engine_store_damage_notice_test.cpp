@@ -153,7 +153,11 @@ void test_one_open_tab_is_told_once() {
             // Nobody has a tab yet: it waits.
             (void)eng.tick_bus();
             CHECK(told_in_all(eng, sentence) == 0);
+            // One of an AI that is not in the roster is not shown, so it waits on.
             add_session(eng, "3", "milo");
+            (void)eng.tick_bus();
+            CHECK(told_in_all(eng, sentence) == 0);
+            add_session(eng, "4", "ada");
             if (admin_there) add_session(eng, "8", "quinn");
             (void)eng.tick_bus();
             CHECK(told_in_all(eng, sentence) == 1);
