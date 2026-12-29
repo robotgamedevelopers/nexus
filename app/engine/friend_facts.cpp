@@ -73,7 +73,7 @@ std::string FriendFacts::Seen::shown_as() const {
         all += '\x1e';
     }
     for (const auto& w : usage) all += std::to_string(w.minutes) + w.model + "=" + std::to_string(w.used_percent) + ",";
-    for (const std::uint64_t n : {static_cast<std::uint64_t>(rank), std::uint64_t{pips}, std::uint64_t{credits_out}, std::uint64_t{signed_out},
+    for (const std::uint64_t n : {static_cast<std::uint64_t>(rank), std::uint64_t{waits}, std::uint64_t{pips}, std::uint64_t{credits_out}, std::uint64_t{signed_out},
                                   reset_at, std::uint64_t{restarts}, restart_day}) {
         all += std::to_string(n) + ",";
     }
@@ -123,7 +123,7 @@ void FriendFacts::look(Seen& s, const drivers::SessionSnapshot& snap, bool made,
 }
 
 void FriendFacts::session_seen(const drivers::SessionSnapshot& snap, std::uint64_t sid, bool live,
-                               drivers::SessionActivity shown, std::uint64_t now_ms) {
+                               drivers::SessionActivity shown, std::uint64_t now_ms, bool waits) {
     if (!live) {
         if (sessions_.erase(sid) != 0) dirty_ = true;
         return;
@@ -166,6 +166,8 @@ void FriendFacts::session_seen(const drivers::SessionSnapshot& snap, std::uint64
     // One at rest whose AI the last health check found cannot run shows down from then on (v1 Hub::refresh).
     if (s.rank == Rank::Idle && config_.not_ready) s.down_why = cut(config_.not_ready(s.ai), 300);
     if (!s.down_why.empty()) s.rank = Rank::Down;
+    s.waits = waits && s.rank == Rank::Idle;
+    if (s.waits) s.rank = Rank::Working;
     s.signed_out = config_.signed_out && config_.signed_out(s.account);
     s.pips = s.rank == Rank::Working ? std::max(1u, snap.child_count + (snap.open_turn != 0 ? 1u : 0u)) : 0u;
     s.children = snap.child_labels;
@@ -232,6 +234,11 @@ void FriendFacts::read_session(bus::FriendStatus& f, const Seen& s, std::uint64_
 std::string FriendFacts::down(std::uint64_t sid) const {
     const auto it = sessions_.find(sid);
     return it == sessions_.end() ? std::string() : it->second.down_why;
+}
+
+bool FriendFacts::waits(std::uint64_t sid) const {
+    const auto it = sessions_.find(sid);
+    return it != sessions_.end() && it->second.waits;
 }
 
 std::vector<bus::FriendStatus> FriendFacts::read(std::uint64_t now_ms) {

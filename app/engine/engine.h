@@ -888,6 +888,7 @@ private:
     std::unique_ptr<FriendTurns> friend_turns_;
     void open_muted();
     void open_friend_facts(const migration::V1Registry& registry, const std::vector<RosterAiSettings>& settings);
+    bool shows_own_wait(std::uint64_t sid) const;
     void see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms);
     bool read_friends(std::uint64_t now_ms);  // true when a reading was due
     std::unique_ptr<AttentionFacts> attention_;

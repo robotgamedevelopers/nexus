@@ -1805,7 +1805,7 @@ std::string BusEngine::who(std::string_view name,
 }
 
 std::string BusEngine::pip_text(const BusState& st, const SessionEndpoint& s, std::uint64_t now_ms,
-                                const std::string& down) const {
+                                const std::string& down, bool waits) const {
     // This tab's pip (#1919): colour, since it last changed, and why. A timed-out
     // health check (Unknown) never turns a tab red.
     std::string colour = "grey";
@@ -1825,6 +1825,9 @@ std::string BusEngine::pip_text(const BusState& st, const SessionEndpoint& s, st
         why = "a turn or its harness's work runs";
     } else if (is_stopped) {
         why = "stopped by the person; waiting for their prompt";
+    } else if (waits) {
+        colour = "blue";
+        why = "pending work it waits on: a wake, a ledger declaration or a reply";
     } else if (av && av->health_unknown) {
         colour = "grey";
         why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";

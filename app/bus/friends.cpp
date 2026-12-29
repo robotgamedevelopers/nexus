@@ -352,7 +352,7 @@ void BusEngine::who_in_full(const BusState& st, const FriendStatus& f, std::stri
         const std::string title = !runs.title.empty() ? runs.title : s->slug;
         row("session\tnexus-" + f.name + "-" + std::to_string(s->id) + "\t" + or_word(title, "new session") +
             "\tmodel " + or_word(runs.model, "default") + "\teffort " + or_word(runs.effort, "default") +
-            pip_text(st, *s, now_ms, runs.down));
+            pip_text(st, *s, now_ms, runs.down, runs.waits));
     }
     std::string credits = f.out_of_credits ? "out of credits, back " + reset_text(f.reset_at) : std::string{};
     for (const auto& window : f.credits) credits += (credits.empty() ? "" : ", ") + window;
