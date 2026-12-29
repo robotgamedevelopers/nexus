@@ -2703,6 +2703,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.starts_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
+        // Rare, accepted for now (reader item 4): a prompt kept while its account is also signed out waits for
+        // the sign-in first; the no-reset hold does not lift it (comment only, no behavior change intended).
         if (held_for_sign_in(rt) && !person_first_while_signed_out(rt)) return Status::ok();
         // Out with no reset ahead, the queue waits for a new prompt: nothing waiting is spent as its own check,
         // whether the queue's front is the person's or not. A newly accepted explicit person prompt carries the one
@@ -3795,6 +3797,8 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
+    // Rare, accepted for now (reader item 4): this drain can fire while a fresh driver is still starting; a
+    // wake it sends then is the resume's, not a new check on the no-reset hold (comment only).
     if (credit_held && rt.snap.open_turn == 0) return drain_queue_internal(rt, now_ms);
     if (rt.snap.open_turn == 0 && !rt.snap.await_person && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         // The drain keeps the queue's order while a fresh Codex driver starts (open_turn_internal would put the oldest
