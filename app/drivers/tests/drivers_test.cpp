@@ -1083,6 +1083,7 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(build_launch_spec(muse_opts, mspec).is_ok());
     CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
     CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
+    CHECK(muse_subagent_instructions().find("nexus_reserve") == std::string::npos);  // refused in v2: not theirs to try
 
 
     // wrap_with_wall fails closed when use_linux_wall is requested without a sandbox binary.
