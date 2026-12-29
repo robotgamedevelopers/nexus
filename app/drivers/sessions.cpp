@@ -4715,19 +4715,23 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         return Status::ok();
     }
     const std::string kept = prompt;
-    Status os = adopts ? adopt_own_turn(rt, std::move(prompt), now_ms)
+    bool adoption_refused = false;
+    Status os = adopts ? adopt_own_turn(rt, std::move(prompt), now_ms, &adoption_refused)
                        : open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr);
     if (os.is_ok() || os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) return os;
     // A write that failed was this event's one try: the wake is kept and sent at a later poll, never lost.
     if (rt.snap.open_turn == 0 && !kept.empty() && !store_.failed()) {
         rt.snap.held_wake = kept;
         rt.snap.wake_pending = true;
-        (void)persist_session(rt.snap);
+        Status saved = persist_session(rt.snap);
+        // Muse can buffer the rest of this read behind the restored start.
+        if (adoption_refused) return saved;
     }
     return os;
 }
 
-Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms) {
+Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms,
+                                           bool* adoption_refused) {
     // Claude's own turn is the wake's turn: opened with nothing written, then given the lines it has said so far
     // (v1 driver.ts send() with wake:true, :1693-1707). Taken before the open, which starts the adapter's turn afresh.
     const bool running = rt.adapter->own_turn_running();
@@ -4743,6 +4747,8 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
             if (!store_.failed()) (void)persist_session(rt.snap);
         } else if (rt.snap.open_turn == 0) {
             rt.adapter->restore_turn_context(before);  // as it was: a later poll adopts it
+            if (adoption_refused && rt.snap.config.harness == Harness::Muse && os.code() == Status::Code::Refused)
+                *adoption_refused = true;
         }
         return os;
     }
