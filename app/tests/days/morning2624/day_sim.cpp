@@ -1,6 +1,7 @@
 #include <fcntl.h>
 #include <cstdlib>
 #include "app/sync/prompt_outbox.h"
+#include "app/sync/session_action.h"
 #include "app/window_prax/prax_painter.h"
 #include "app/tests/desktop_test_harness.h"
 #include "app/drivers/json.h"
