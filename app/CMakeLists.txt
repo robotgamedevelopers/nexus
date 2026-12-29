@@ -3025,6 +3025,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_limit_moves_test COMMAND app_engine_limit_moves_test ${CMAKE_CURRENT_SOURCE_DIR}/..
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_test)
         set_tests_properties(app_engine_limit_moves_test PROPERTIES LABELS unit TIMEOUT 60)
+        # With another provider, or on a second account of the same one.
+        add_executable(app_engine_limit_moves_provider_test tests/engine_limit_moves_provider_test.cpp)
+        target_link_libraries(app_engine_limit_moves_provider_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_limit_moves_provider_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_provider_test)
+        add_test(NAME app_engine_limit_moves_provider_test COMMAND app_engine_limit_moves_provider_test ${CMAKE_CURRENT_SOURCE_DIR}/..
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_provider_test)
+        set_tests_properties(app_engine_limit_moves_provider_test PROPERTIES LABELS unit TIMEOUT 60)
 
         # A session goes to another of its AI's accounts, each in a home of its own.
         add_executable(app_engine_account_switch_test tests/engine_account_switch_test.cpp)
