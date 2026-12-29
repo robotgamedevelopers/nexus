@@ -20,6 +20,7 @@
 //                     the server's and not the person's; to an AI the person stopped, not at all
 //   by_their_entries  each prompt that waits shown already names its own entry, with the same words said twice too: what a
 //                     fresh conversation is told before it ends there
+//   at_a_limit        a request a limit cut is not sent again to the model or the account that refused it
 //   wrong_directory   a copy of the v1 directory that was imported is refused
 //   second_release    a second release changes nothing and counts 0
 //   uncertain_release the release's commit is in place but its last directory sync failed: told as not known, with "do not
@@ -545,6 +546,65 @@ void goals_go_on() {
     }
 }
 
+// What a limit cut waits in v2 as it did in v1, and is not sent again to what refused it: at a model's limit for the person, at an
+// account's for another of the AI's, and at one the person named for the person. On another account it goes on, as in v1.
+void at_a_limit() {
+    using Waits = drivers::SessionSnapshot::Limit::Waits;
+    struct Case {
+        const char* what;
+        bool model, automatic, goal;
+        std::vector<std::string> refused;
+        Waits waits;
+    };
+    const Case cases[] = {
+        {"a model's limit", true, true, false, {"acct-north"}, Waits::Left},
+        {"a model's limit in a goal's turn", true, true, true, {"acct-north"}, Waits::Left},
+        {"an account's limit", false, true, false, {"acct-west", "acct-north"}, Waits::Account},
+        {"the limit of an account the person named", false, false, false, {"acct-north"}, Waits::Left},
+        {"an account chosen after another's limit", false, true, false, {"acct-west"}, Waits::No},
+    };
+    for (const Case& c : cases) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", to = t.path + "/v2", asked = c.goal ? "/goal Go on." : "Go on.";
+        V1StoreState from = fixture_store_for_gate();
+        V1Session& b = from.sessions[2];
+        b.info.auto_account = c.automatic;
+        b.driver.open_turn = 0;
+        b.driver.turn_mail.clear();
+        b.driver.continuation_prompt = asked;
+        b.driver.goal_turn = c.goal;
+        b.driver.exhausted_accounts = c.refused;
+        b.driver.model_limit_pending = c.model;
+        b.driver.waiting = {"And the shed roof."};
+        b.queue.clear();
+        make_v1_from(v1, from);
+        ImportOptions o;
+        o.from = v1;
+        o.to = to;
+        o.home_dir = v1 + "-home";
+        fs::create_directories(o.home_dir);
+        ImportReport irep;
+        GateReport rep;
+        const Status in = run_import(o, irep), out = in.ok() ? release(v1, to, rep) : in;
+        check(out.ok(), std::string(c.what) + ": imported and released: " + out.message);
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> v2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+        if (!v2) return;
+        drivers::SessionSnapshot s;
+        const auto rec = drivers::whole_session_record(*v2, "2");
+        check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), s).is_ok(), "birch's record decodes");
+        const bool held = c.waits != Waits::No;
+        check(s.limit.waits == c.waits && s.limit.request == held && s.limit.of_model == c.model, std::string(c.what) + ": waits as it did");
+        check(s.limit.tried == (c.waits == Waits::Account ? c.refused : std::vector<std::string>{}), std::string(c.what) + ": the accounts tried");
+        check(s.queue.size() == 2 && s.queue[0].unfinished == held && s.queue[0].shown && s.queue[0].command == c.goal &&
+                  s.queue[0].text == (held ? asked : std::string(kV1ContinueNote) + asked) && s.queue[1].text == "And the shed roof.",
+              std::string(c.what) + ": the request is first, once, and what waited is behind it");
+    }
+}
+
 void by_their_entries() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -1019,6 +1079,7 @@ int main() {
     said_once();
     of_no_ai();
     by_their_entries();
+    at_a_limit();
     goals_go_on();
     long_sessions();
     store_gone();

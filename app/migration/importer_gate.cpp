@@ -50,6 +50,9 @@ struct Owed {
     std::uint64_t working = 0;
     std::uint64_t goal_turn = 0;                 // the continuation is a goal command
     std::set<std::uint64_t> waiting_goals, queued_goals;  // which of them are
+    std::uint64_t model_limit = 0;               // the continuation waits for another model
+    std::vector<std::string> refused;            // the accounts whose limit it reached
+    std::string account, model;                  // what the session was imported on
 };
 
 Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
@@ -96,6 +99,14 @@ Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
             of->insert(place);
         }
     }
+    if (v.minor == 1) return Status::Ok();
+    std::uint64_t accounts = 0;
+    if (!u64(out.model_limit) || !u64(accounts) || accounts > view.field_count()) return Status::Corrupt(where + " is short of its limit");
+    out.refused.resize(static_cast<std::size_t>(accounts));
+    for (auto& account : out.refused) {
+        if (!str(account)) return Status::Corrupt(where + " is short of its limit");
+    }
+    if (!str(out.account) || !str(out.model)) return Status::Corrupt(where + " is short of its limit");
     return Status::Ok();
 }
 
@@ -104,6 +115,26 @@ Queued goal_command(const std::string& text, bool shown) {
     Queued q{text, false, false, shown};
     q.command = true;
     return q;
+}
+
+// A continuation v1 held at a limit is held so by v2 (app/drivers/limit_moves.cpp): at a model's for the person, as v1 shows it
+// after a restart too, and at an account's until the server has looked for another, unless the person named that account (v1.0.80
+// src/server/supervisor.cpp awaitingRotation, src/server/drivers.cpp). On another account or model since, it goes on.
+bool held_at_limit(const Owed& o, drivers::SessionSnapshot& snap) {
+    using Waits = drivers::SessionSnapshot::Limit::Waits;
+    const auto& on = snap.config;
+    const bool of_model = o.model_limit != 0;
+    if (snap.next_account) return false;
+    if (of_model ? on.account != o.account || on.model != o.model
+                 : std::find(o.refused.begin(), o.refused.end(), on.account) == o.refused.end()) {
+        return false;
+    }
+    snap.limit = {};
+    snap.limit.of_model = of_model;
+    snap.limit.request = true;
+    snap.limit.waits = of_model || snap.account_pinned ? Waits::Left : Waits::Account;
+    if (snap.limit.waits == Waits::Account) snap.limit.tried = o.refused;
+    return true;
 }
 
 std::string str_of(const store::Bytes& b) { return std::string(b.begin(), b.end()); }
@@ -507,8 +538,14 @@ private:
             const bool told = (!o.waiting.empty() && o.waiting.front() == kV1SwitchedPrompt) ||
                               std::find(o.waiting.begin(), o.waiting.end(), kV1InterruptedPrompt) != o.waiting.end();
             if (o.open_turn == 0 && !o.continuation.empty()) {
+                const bool limited = held_at_limit(o, snap);
                 if (o.goal_turn != 0) {
                     front.push_back(goal_command(o.continuation, true));
+                    front.back().unfinished = limited;
+                } else if (limited) {
+                    front.push_back(Queued{o.continuation, v1_bus_prompt(o.continuation), false, true});
+                    front.back().source = kV1ContinuedSource;
+                    front.back().unfinished = true;     // v2 puts the words to continue before it as it goes
                 } else {
                     front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
                                            false, true});

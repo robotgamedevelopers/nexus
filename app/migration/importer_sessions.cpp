@@ -89,7 +89,7 @@ namespace drivers = nexus::app::drivers;
 namespace sync = nexus::app::sync;
 
 constexpr std::string_view kKind = "sessions";
-const store::SchemaVersion kPendingSchema{1, 1, 1};
+const store::SchemaVersion kPendingSchema{1, 2, 1};
 
 using Item = drivers::SessionSnapshot::TranscriptItem;
 
@@ -531,6 +531,13 @@ private:
                 for (const std::uint64_t at : places) owed.add_u64(at);
                 owed.add_u64(s.driver.queued_goals.size());
                 for (const std::uint64_t at : s.driver.queued_goals) owed.add_u64(at);
+                // Why the continuation waits, when a limit cut it: the model's, or the accounts that refused it; and what the
+                // session is on, for another account or model chosen before the release is what it waited for.
+                owed.add_u64(s.driver.model_limit_pending && !continuation.empty() ? 1 : 0);
+                const auto refused = continuation.empty() ? std::vector<std::string>{} : s.driver.exhausted_accounts;
+                owed.add_u64(refused.size());
+                for (const std::string& account : refused) owed.add_str(account);
+                owed.add_str(snap.config.account).add_str(snap.config.model);
                 pending.emplace_back(snap.config.session_id, owed.finish());
             }
         }

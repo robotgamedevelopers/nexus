@@ -100,6 +100,7 @@ UNMARKED = dict.fromkeys(("peer", "answer", "continues", "compaction", "detail",
 class Driver:
     def __init__(self):
         self.turn, self.waiting, self.goes_on, self.working, self.goal_turn, self.mail = 0, [], b"", False, False, []
+        self.refused, self.model_limit = [], False  # the accounts at their limit, or the model, that what goes on was cut by
         self.goals, self.queued_goals = [], []  # the places of the goal commands among those that wait, and the queued
         self.next, self.live, self.ended, self.later, self.notice = 1, 0, [], [], (0, 0, 0)
         self.session, self.summary, self.dir, self.account = b"", False, b"", None
@@ -133,9 +134,8 @@ def tags(r, d):
             d.account = r.str()
         elif tag == 0xA3:
             d.goes_on = r.str()
-            for _ in range(r.u32()):
-                r.str()
-            r.u8()
+            d.refused = [r.str() for _ in range(r.u32())]
+            d.model_limit = r.u8() == 1
         elif tag == 0xA4:
             i.goal, i.goal_next = r.str(), r.u64()
         elif tag == 0xA5:
@@ -1025,11 +1025,13 @@ def main():
         owing["waiting"] += waiting
         owing["queued"] += len(s.queue)
         owing["working"] += d.working
-        lines.append(b"%d %d %d %d %s waiting%s queued%s goals%s queued goals%s\n" % (sid, d.turn, d.working, bool(d.goal_turn and goes_on), sha(goes_on).encode(),
+        lines.append(b"%d %d %d %d %s waiting%s queued%s goals%s queued goals%s limit %d%s\n" % (sid, d.turn, d.working, bool(d.goal_turn and goes_on), sha(goes_on).encode(),
                                                              b"".join(b" " + sha(p).encode() for p in prompts),
                                                              b"".join(b" " + sha(p).encode() for p in s.queue),
                                                              b"".join(b" %d" % n for n, (_w, goal) in enumerate(kept_in) if goal),
-                                                             b"".join(b" %d" % n for n in d.queued_goals)))
+                                                             b"".join(b" %d" % n for n in d.queued_goals),
+                                                             bool(d.model_limit and goes_on),
+                                                             b"".join(b" " + sha(a).encode() for a in d.refused if goes_on)))
     print("owed", *(x for pair in owing.items() for x in pair), "sha256", sha(b"".join(sorted(lines))))
     ais = {s.ai for s in sessions.values()} | set(listed)
     halted = {ai.lower() for ai in ais if applied.get(b"nexus:stopped:" + ai, 0) % 2}

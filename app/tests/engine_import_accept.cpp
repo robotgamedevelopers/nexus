@@ -398,6 +398,9 @@ int counts(const std::string& dir, bool quick = false) {
             const std::uint64_t goals = view.u64(at++).value_or(0);
             for (std::uint64_t i = 0; i < goals; ++i) line += " " + std::to_string(view.u64(at++).value_or(0));
         }
+        line += " limit " + std::to_string(view.u64(at++).value_or(0));
+        const std::uint64_t refused = view.u64(at++).value_or(0);
+        for (std::uint64_t i = 0; i < refused; ++i) line += " " + sha(view.str(at++).value_or(""));
         lines.push_back(line + "\n");
     }
     std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu sha256 %s\n", ull(owing), ull(open),
