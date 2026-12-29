@@ -224,7 +224,7 @@ Status Journal::check_writable() const {
     if (failed_) {
         return Status::failed("journal " + dir_ + ": an earlier write or sync failed; reopen store before writing");
     }
-    if (!open_) {
+    if (!open_ || cut_to_) {
         return Status::failed("journal " + dir_ + ": not open");
     }
     if (read_only_) {
@@ -348,7 +348,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     read_only_ = read_only;
     failed_ = false;
     notes_.clear();
-    has_snapshot_ = floor_bad_ = covered_log_ = covered_torn_ = false;
+    has_snapshot_ = floor_bad_ = false;
+    cut_to_.reset();
     last_seq_ = durable_seq_ = log_bytes_ = durable_bytes_ = 0;
 
     std::vector<std::string> names;
@@ -619,30 +620,21 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
             std::fprintf(stderr, "nexus-server: store %s: the log was damaged inside changes its snapshot already holds; nothing was lost\n",
                          dir_.c_str());
             out.recovered_from_covered_snapshot = true;
-            if (fault_ != Fault::NoTruncate && keep < log.size()) {
-                Status tr = fs_.truncate_and_sync(path("log"), keep);
-                if (!tr.is_ok()) return tr;
-            }
-            log.resize(keep);
+            // The snapshot has the good part too, unless that goes on past it.
+            if (fault_ != Fault::NoTruncate) cut_to_ = kept_seq > out.snapshot_seq && !apart ? keep : 0;
         }
         if (apart) parsed_batches.clear();
     } else if (kept_seq != 0 && kept_seq <= out.snapshot_seq && !read_only_ && fault_ == Fault::None) {
-        // Whole, and all of it in the snapshot: the power went before a snapshot emptied it. It is emptied before anything is
-        // saved, or what is saved next would stand behind it, and damage to what nobody needs would take that along. But not
-        // here: the snapshot's name may be the running system's only, and nobody has read what it holds
-        // (protect_recovered_log).
+        // Whole, and all of it in the snapshot: the power went before a snapshot emptied it. It goes before anything is saved, or
+        // what is saved next would stand behind it, and damage to what nobody needs would take that along.
         out.truncated_tail_bytes = log.size() - cut;
-        covered_log_ = true;
-        covered_torn_ = cut < log.size();
+        cut_to_ = 0;
         parsed_batches.clear();
     } else if (cut < log.size()) {
-        // Torn tail at EOF (power loss during a write nobody was told of): truncate cleanly to `cut`.
+        // Torn tail at EOF (power loss during a write nobody was told of): it goes, cleanly at `cut`.
         out.truncated_tail_bytes = log.size() - cut;
-        if (!read_only_ && fault_ != Fault::NoTruncate) {
-            Status tr = fs_.truncate_and_sync(path("log"), cut);
-            if (!tr.is_ok()) return tr;
-        }
-        log.resize(cut);
+        if (!read_only_ && fault_ != Fault::NoTruncate) cut_to_ = cut;
+        else log.resize(cut);
     }
 
     // Verify contiguity between snapshot and first kept batch after snapshot.
@@ -693,23 +685,14 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
 }
 
 Status Journal::protect_recovered_log() {
-    if (covered_log_) {
-        // open synced the directory, and with it the snapshot's name.
+    if (cut_to_) {
+        // Only here: `open` has synced the directory, and with it the snapshot's name, and Store has read what the snapshot holds.
+        const std::uint64_t keep = *cut_to_;
         Status size = check_log_size();
         if (!size.is_ok()) return size;
-        const Status emptied = empty_log();
-        if (failed_) return emptied;
-        covered_log_ = false;
-        if (emptied.is_ok()) return emptied;
-        // No room for a new file: it is cut in its own, which needs none. When that fails too the log is whole, and what is
-        // saved next follows it: only a torn end, which would come between them, is a reason not to open.
-        log_.reset();
-        const Status cut = fs_.truncate_and_sync(path("log"), 0);
-        if (!cut.is_ok() && covered_torn_) return cut;
-        Status oa = fs_.open_append(path("log"), log_, &log_bytes_);
-        durable_bytes_ = log_bytes_;
-        // Cut, and the disk did not say so: what it holds is not known, and nothing is saved on that.
-        return oa.is_ok() && !cut.is_ok() && log_bytes_ == 0 ? cut : oa;
+        const Status cut = keep == 0 ? empty_log() : cut_log(keep);
+        if (!cut.is_ok()) return cut;
+        cut_to_.reset();
     }
     if (!needs_floor_) return Status::ok();
     Status size = check_log_size();
@@ -850,17 +833,20 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
         (void)fs_.remove(path("snapshot.tmp"));
         return rn;
     }
-    Status sd1 = fs_.sync_dir(dir_);
-    if (!sd1.is_ok()) {
-        return sd1;
-    }
+    // The snapshot has its name, and from here on nothing may be saved behind what it has: whatever fails ends the saving, and
+    // the next open finds which snapshot the disk has, and what to do with the log.
+    const Status named = fs_.sync_dir(dir_);
+    if (!named.is_ok()) return end_saving(named);
 
     has_snapshot_ = true;
     // One that could not be read says nothing, and would be found damaged again.
     if (floor_bad_) {
+        // On the disk before the log goes: with the bad one back beside an empty log the damage would be found, and told, again.
         Status wf = fs_.write_new(floor_tmp_path_, encode_floor(seq, kBatchHeaderBytes));
         if (wf.is_ok()) wf = fs_.rename(floor_tmp_path_, floor_path_);
-        if (!wf.is_ok()) return wf;
+        if (!wf.is_ok()) (void)fs_.remove(floor_tmp_path_);
+        else wf = fs_.sync_dir(dir_);
+        if (!wf.is_ok()) return end_saving(wf);
         has_floor_ = true;
         floor_bad_ = false;
     }
@@ -869,33 +855,46 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     return empty_log();
 }
 
-// A new, empty log takes the log's place. The snapshot that has all of the old one is on the disk under its name.
+// The snapshot that has all of the log is on the disk under its name. A new, empty one takes the log's place; or, where none can
+// be made or be given the name, the log is cut in its own file, which needs no room. A log that stays all the same ends the
+// saving: nothing may stand behind what the snapshot has.
 Status Journal::empty_log() {
-    Status ln = fs_.write_new(path("log.new"), {});
-    if (!ln.is_ok()) {
-        (void)fs_.remove(path("log.new"));
-        return ln;
+    const Status made = fs_.write_new(path("log.new"), {});
+    if (made.is_ok()) {
+        log_.reset();
+        if (fs_.rename(path("log.new"), path("log")).is_ok()) {
+            const Status named = fs_.sync_dir(dir_);
+            return named.is_ok() ? reopen_log(0) : end_saving(named);
+        }
     }
+    (void)fs_.remove(path("log.new"));
+    return cut_log(0);
+}
+
+// Cuts the log in its own file. After a failure nobody knows what the disk has of it.
+Status Journal::cut_log(std::uint64_t bytes) {
     log_.reset();
-    Status rl = fs_.rename(path("log.new"), path("log"));
-    if (!rl.is_ok()) {
-        failed_ = true;
-        return rl;
+    const Status cut = fs_.truncate_and_sync(path("log"), bytes);
+    return cut.is_ok() ? reopen_log(bytes) : end_saving(cut);
+}
+
+Status Journal::reopen_log(std::uint64_t bytes) {
+    std::uint64_t is = 0;
+    const Status opened = fs_.open_append(path("log"), log_, &is);
+    if (!opened.is_ok()) return end_saving(opened);
+    if (is != bytes) {
+        return end_saving(Status::failed("journal " + dir_ + ": the log has " + std::to_string(is) + " bytes and not the " +
+                                         std::to_string(bytes) + " it was cut to; reopen the store"));
     }
-    Status sd2 = fs_.sync_dir(dir_);
-    if (!sd2.is_ok()) {
-        failed_ = true;
-        return sd2;
-    }
-    std::uint64_t opened_size = 0;
-    Status oa = fs_.open_append(path("log"), log_, &opened_size);
-    if (!oa.is_ok()) {
-        failed_ = true;
-        return oa;
-    }
-    log_bytes_ = opened_size;
-    durable_bytes_ = opened_size;
+    log_bytes_ = durable_bytes_ = is;
     return Status::ok();
+}
+
+// Nothing more is saved until the store is opened again.
+Status Journal::end_saving(Status why) {
+    failed_ = true;
+    log_.reset();
+    return why;
 }
 
 } // namespace nexus::app::store

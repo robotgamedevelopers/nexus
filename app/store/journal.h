@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -111,7 +112,8 @@ public:
     void restart_at(std::uint64_t seq);
     // The notice has reached the person, and that is stored: later opens say it no more.
     Status notice_told();
-    // The snapshot is on the disk under its name, and was read: a log it has all of is emptied. Else the log has its floor.
+    // The snapshot is on the disk under its name, and was read: what the open found is cut off the log, and what is left of it
+    // has its floor.
     Status protect_recovered_log();
     Status commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
                         ByteSpan payload);
@@ -136,6 +138,9 @@ private:
     Status check_writable() const;
     Status check_log_size() const;
     Status empty_log();
+    Status cut_log(std::uint64_t bytes);
+    Status reopen_log(std::uint64_t bytes);
+    Status end_saving(Status why);
     Status write_whole(const std::string& name, ByteSpan bytes);
     Status newer_build(const char* file) const;
     Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
@@ -145,8 +150,9 @@ private:
     bool floor_bad_ = false;            // log.floor is there and cannot be read
     std::vector<std::string> notes_;    // the note files behind Recovery::notice
     bool needs_floor_ = false;
-    bool covered_log_ = false;          // every change in the log is in the snapshot too
-    bool covered_torn_ = false;         // and there is a torn end behind them
+    // What the open found to be cut off the log: all past so many bytes, and with 0 all of it, for the snapshot has every change
+    // in it. Done by protect_recovered_log, and nothing is saved before it is.
+    std::optional<std::uint64_t> cut_to_;
     bool has_floor_ = false;
 
     Fs& fs_;

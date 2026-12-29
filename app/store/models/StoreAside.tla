@@ -31,6 +31,8 @@
 (* Bug = "noaside"    the damaged part is not copied.                      *)
 (* Bug = "empties"    with nothing before the damage it opens empty.       *)
 (* Bug = "refuse"     a log shorter than its floor is refused.             *)
+(* Bug = "goeson"     a snapshot whose log cannot be emptied leaves the    *)
+(*                    store open.                                          *)
 (*                                                                         *)
 (* Not in it: a damaged snapshot and a newer build's format, which are     *)
 (* refused before anything is looked at. Nor a floor that is gone          *)
@@ -102,6 +104,13 @@ Compact ==
 Compacted ==
     /\ pc = "compacted" /\ pc' = "open" /\ log' = <<>>
     /\ UNCHANGED <<snap, tail, floor, acked, notes, nnotes, held, told, aside, gone, next, crashes, hurts>>
+\* The disk can neither make an empty log nor cut the old one, after a snapshot or in the open that takes one: nothing more is
+\* saved, and the store is down until it is opened again. (At an open that finds such a log and cannot empty it the store stays
+\* down as it was.)
+EmptyFails ==
+    /\ pc \in {"compacted", "snapped"} /\ crashes < MaxCrash /\ crashes' = crashes + 1
+    /\ IF Bug = "goeson" THEN pc' = "open" /\ UNCHANGED <<held, next>> ELSE pc' = "down" /\ held' = {} /\ next' = 0
+    /\ UNCHANGED <<log, snap, tail, floor, acked, notes, nnotes, told, aside, gone, hurts>>
 \* The line is in a conversation, and stored; then the note is put away. A crash between says it twice.
 Tell ==
     /\ pc = "open" /\ tail = 0 /\ Bug # "toldfirst" /\ held # {} /\ ~(held \subseteq told)
@@ -163,7 +172,7 @@ Find ==
        THEN pc' = "refused" /\ UNCHANGED <<log, floor, acked, held, next, aside>>
        ELSE IF Highest <= Cur /\ ~Unsure
        THEN \* All of it is in the snapshot: copied, and nobody is told.
-            /\ pc' = "open" /\ log' = (IF Apart THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes
+            /\ pc' = "open" /\ log' = (IF Apart \/ Kept <= snap.seq THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes
             /\ aside' = aside \cup CutOff /\ Recovered /\ UNCHANGED next
        ELSE /\ pc' = IF Bug = "notelast" THEN "noted" ELSE "found"
             /\ next' = IF Bug = "sameseq" THEN Cur ELSE Highest + (IF Unsure THEN UnsureGap ELSE 1)
@@ -195,7 +204,7 @@ Empty ==
     /\ UNCHANGED <<snap, tail, acked, told, aside, gone, next, crashes, hurts>>
 
 Open == Find \/ Note \/ Past \/ Empty
-Next == Write \/ Ack \/ Compact \/ Compacted \/ Tell \/ PutAway \/ PowerCut \/ Hurt \/ Open
+Next == Write \/ Ack \/ Compact \/ Compacted \/ EmptyFails \/ Tell \/ PutAway \/ PowerCut \/ Hurt \/ Open
 Spec == Init /\ [][Next]_vars /\ WF_vars(Open) /\ WF_vars(Compacted) /\ WF_vars(Ack) /\ WF_vars(Tell) /\ WF_vars(PutAway)
 
 (* ---- What holds ---- *)
