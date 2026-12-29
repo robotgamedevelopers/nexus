@@ -183,7 +183,7 @@ void UnifiedServerEngine::settle_accounts() {
         }
         const auto own = account_launch(ai, seat_account(ai));
         if (!own || own->account == shown) continue;
-        const auto moved = drivers_->set_account(sid, {*own, {}, {}, {}, true});
+        const auto moved = drivers_->set_account(sid, {*own, {}, {}, {}, true}, bus_clock_ ? bus_clock_->now_ms() : 0);
         std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s%s%s\n", sid.c_str(), ai.c_str(), shown.c_str(),
                      own->account.c_str(), moved.is_ok() ? "" : ": ", moved.is_ok() ? "" : moved.message().c_str());
     }
@@ -273,7 +273,9 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         const auto at = notice.rfind(!email.empty() ? email : known->label.empty() ? known->name : known->label);
         if (at != std::string::npos) email_end = at + email.size();
     }
-    return drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
+    const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
+    if (chosen.is_ok()) account_chosen(sid);    // the person's own switch asks what is left of it
+    return chosen;
 }
 
 sync::Status UnifiedWindowEngine::load_session(std::uint64_t session_id) {

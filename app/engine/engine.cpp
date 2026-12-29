@@ -37,7 +37,6 @@
 #include "app/engine/sign_in_runner.h"
 #include "app/signin/login_run.h"
 #include "app/engine/store_health.h"
-#include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
@@ -8145,10 +8144,14 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
 }
 
 void UnifiedWindowEngine::link_again() {
+    sync_again();
+    if (terminal_link_) terminal_link_->link_up();
+}
+
+void UnifiedWindowEngine::sync_again() {
     link_error_.reset();
     if (win_sync_) win_sync_->on_link_reconnected();
     if (secrets_) secrets_->link_lost();    // half a frame of the old link is never joined to the new one's
-    if (terminal_link_) terminal_link_->link_up();
 }
 
 // A command goes once the file has it, so that the next window knows its number and whether it was answered. Where the
@@ -8221,15 +8224,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     gate_commands();
     say_window_notices();
     if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
-        // The link came back as a new connection: what the old one had not answered is asked again.
+        // The link came back as a new connection: what the old one had not answered is asked again. The terminals have
+        // seen it above.
         sync_link_id_ = link;
-        win_sync_->on_link_reconnected();
-        // Half a frame of the old link is never joined to the new one's, here as there.
-        if (secrets_) secrets_->link_lost();
-    }
-    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
-        sync_link_id_ = link;       // a new connection: what the old one had not answered is asked again
-        link_again();
+        sync_again();
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).

@@ -146,14 +146,16 @@ void open_vendor_session(DriverSessionManager& mgr, MockProcessHost& host, const
     if (h != Harness::Grok && h != Harness::Antigravity && h != Harness::Muse) return;
     CHECK(mgr.start_driver(id).is_ok());
     if (h == Harness::Muse) {
-        // Its start asks one thing after another (muse_host.cpp), with the request ids 1 to 6.
+        // Its start asks one thing after another (muse_host.cpp), with the request ids 1 to 7: the second
+        // is for its models, whose answer it does not wait for (model_catalog.cpp).
         int req = 0;
         for (const std::string& body : std::vector<std::string>{
                  "{}", R"({"state":"accountLogin","credentialRequired":true})", R"({"subscriptionActive":true})",
                  R"({"session":{"sessionId":")" + vendor_sid +
                      R"(","approvalMode":{"mode":"promptUnmatched"}},"viewCursor":"v:1"})",
                  "{}", R"({"subagents":[]})"}) {
-            host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(++req) + R"(,"result":)" + body + "}");
+            if (++req == 2) ++req;
+            host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(req) + R"(,"result":)" + body + "}");
             CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
         }
         CHECK(mgr.session(id)->vendor_session_id == vendor_sid);

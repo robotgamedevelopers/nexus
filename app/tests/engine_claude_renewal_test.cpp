@@ -494,6 +494,24 @@ void usage_of_an_idle_account_is_renewed_and_shown() {
     CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
 }
 
+// The same from the window's picker, /account, while a turn still runs on the account before.
+void the_pickers_switch_asks_too() {
+    Rig r(true, record_of(1, kStart));
+    r.move_to("spare");
+    CHECK(r.look() == 0);
+    CHECK(r.eng->store().transact([&](nexus::app::store::Transaction& tx) {
+        nexus::app::sync::SyncCommand cmd;
+        cmd.client_id = "a-window";
+        cmd.client_epoch = 1;
+        cmd.cmd_seq = 1;
+        cmd.name = nexus::app::sync::kCmdSessionSetAccount;
+        std::string request;
+        return nexus::app::sync::enqueue_action_in_tx(tx, cmd, "7", "work", request);
+    }).is_ok());
+    CHECK(r.look() >= 1);
+    CHECK(r.snap().shown_account() == "work" && r.looked.size() == 1);
+}
+
 // The person's switch to such an account asks as /usage does, and shows nothing by itself.
 void a_switch_to_an_idle_account_renews_it() {
     Rig r(true, record_of(1, kStart));
@@ -811,6 +829,7 @@ int main() {
     the_usage_answer_is_read_as_v1_did();
     one_look_in_five_minutes_but_for_a_reset();
     usage_of_an_idle_account_is_renewed_and_shown();
+    the_pickers_switch_asks_too();
     a_switch_to_an_idle_account_renews_it();
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();

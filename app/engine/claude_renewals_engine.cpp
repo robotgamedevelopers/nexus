@@ -313,13 +313,15 @@ bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_
 
 void UnifiedServerEngine::account_chosen(const std::string& sid) {
     const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-    // Only a verified subscription has a lookup (v1 Server::usageCommand).
-    if (snap == nullptr || !claude_desk_ || snap->config.harness != drivers::Harness::Claude || snap->config.api_billed ||
-        roster_account_emails_.count(snap->config.account) == 0) {
+    // Only a verified subscription has a lookup (v1 Server::usageCommand). The account is the one shown: a turn may still run
+    // on the one before.
+    const bool billed = snap != nullptr && (snap->next_account ? snap->next_account->api_billed : snap->config.api_billed);
+    if (snap == nullptr || !claude_desk_ || snap->shown_harness() != drivers::Harness::Claude || billed ||
+        roster_account_emails_.count(snap->shown_account()) == 0) {
         return;
     }
     const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-    const std::string account = snap->config.account;
+    const std::string account = snap->shown_account();
     if (!claude_desk_->asks.ask(account, now_ms)) return;
     begin_claude_usage(account, now_ms);
 }

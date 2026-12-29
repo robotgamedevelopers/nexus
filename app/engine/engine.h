@@ -1068,7 +1068,8 @@ public:
     void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
     // The server's wire and this window's cannot be read by each other: the window says which end to update, and asks no more.
     bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
-    void link_again();      // there is a new link: the window's sync says hello on it
+    void link_again();      // there is a new link: the window's sync and its terminals say hello on it
+    void sync_again();      // the sync's part of it
     void route_input(const core::interface::Input& input);
 
     // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only

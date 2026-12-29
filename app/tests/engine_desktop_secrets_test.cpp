@@ -207,7 +207,7 @@ int run(const std::string& repo_root) {
             require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "never an account's login");
             other.kind = signin::PrivateActionKind::VaultSet;
             other.secret = signin::SecretValue("fake-other-value");
-            require(!server.secrets()->vault_page(other, reply).empty() && vault_value(server, "alpha", entry) == kValue, "nor over one");
+            require(!server.secrets()->vault_page(other, reply).empty() && vault_value(server, "server", entry) == kValue, "nor over one");
         }
 
         // A request left open when its window goes is shown by the next one.
