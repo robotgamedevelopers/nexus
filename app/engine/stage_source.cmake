@@ -2,7 +2,10 @@
 # -P stage_source.cmake`. The checkout's tracked files that are there, and NEXUS-SOURCE with the commit, as v1's setup and
 # deploy stage it (v1.0.80 src/server/setup.cpp stageSource, tools/nexus-deploy-main stage_source): nexus_source reads it to
 # the AIs, and docs/rough-edges-fixed.txt in it says which rough edges this build has mended (app/broker/house.cpp).
-# Left out: the locked crates' archive, 29 MB that nobody reads there.
+# Left out, and counted in NEXUS-SOURCE: what is no source text of ours. Pictures, sounds and other binary files, which
+# nexus_source does not read out anyway; recorded fixtures; the tables generated for tests alone; the locked crates' archive.
+set(binary "\\.(png|jpe?g|gif|webp|icns|ico|m4a|wav|mp3|ttf|otf|woff2?|pdf|gz|tgz|zip|tar|bin|snapshot|corpus)$")
+set(recorded "(^|/)(fixtures|testdata|golden|v1_recorded)/|^(tests/wire/next|core/tests/record_next)/gen/")
 foreach(v SOURCE DEST)
     if("${${v}}" STREQUAL "")
         message(FATAL_ERROR "stage source: ${v} is not set")
@@ -22,6 +25,7 @@ file(REMOVE_RECURSE "${DEST}")
 string(REPLACE ";" "\\;" tracked "${tracked}")
 string(REPLACE "\n" ";" tracked "${tracked}")
 set(count 0)
+set(left_out 0)
 set(folder "")
 set(files "")
 # Git lists them folder by folder: one copy for each folder.
@@ -31,8 +35,11 @@ macro(copy_folder)
     endif()
 endmacro()
 foreach(path IN LISTS tracked)
-    if(path STREQUAL "vendor/crates/crates.tar" OR path MATCHES "^[\"/]" OR
-            NOT (EXISTS "${SOURCE}/${path}" OR IS_SYMLINK "${SOURCE}/${path}"))
+    if(path MATCHES "^[\"/]" OR NOT (EXISTS "${SOURCE}/${path}" OR IS_SYMLINK "${SOURCE}/${path}"))
+        continue()
+    endif()
+    if(path MATCHES "${binary}" OR path MATCHES "${recorded}")
+        math(EXPR left_out "${left_out} + 1")
         continue()
     endif()
     get_filename_component(in "${path}" DIRECTORY)
@@ -50,5 +57,6 @@ if(changes STREQUAL "")
 else()
     set(changes uncommitted)
 endif()
-file(WRITE "${DEST}/NEXUS-SOURCE" "commit ${commit}\nchanges ${changes}\nversion ${VERSION}\nfiles ${count}\n")
+file(WRITE "${DEST}/NEXUS-SOURCE" "commit ${commit}\nchanges ${changes}\nversion ${VERSION}\nfiles ${count}\n"
+    "left-out ${left_out} binary files, recorded fixtures and tables generated for tests\n")
 message(STATUS "stage source: ${count} files of ${commit} (changes ${changes}) in ${DEST}")

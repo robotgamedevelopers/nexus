@@ -1,4 +1,5 @@
-# engine/stage_source.cmake on this checkout: what it stages is what git tracks there, and NEXUS-SOURCE says which commit.
+# engine/stage_source.cmake on this checkout: what it stages is the source text git tracks there, and NEXUS-SOURCE says which
+# commit, how many files, and how many are left out.
 # cmake -DREPO=<checkout> -DWORK=<directory of its own> -P package_source_check.cmake
 set(source "${WORK}/drivers/source")
 # What an earlier build left goes.
@@ -10,7 +11,7 @@ if(NOT code EQUAL 0)
 endif()
 file(READ "${source}/NEXUS-SOURCE" facts)
 execute_process(COMMAND git -C "${REPO}" rev-parse HEAD OUTPUT_VARIABLE head OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(NOT facts MATCHES "^commit ${head}\nchanges (none|uncommitted)\nversion 2.0.0\nfiles ([0-9]+)\n$")
+if(NOT facts MATCHES "^commit ${head}\nchanges (none|uncommitted)\nversion 2.0.0\nfiles ([0-9]+)\nleft-out [1-9][0-9]* [^\n]+\n$")
     message(FATAL_ERROR "NEXUS-SOURCE does not say it: ${facts}")
 endif()
 set(said "${CMAKE_MATCH_2}")
@@ -31,5 +32,10 @@ endforeach()
 if(EXISTS "${source}/left" OR EXISTS "${source}/.git" OR EXISTS "${source}/vendor/crates/crates.tar")
     message(FATAL_ERROR "something is staged that is no source of this build")
 endif()
+foreach(path IN LISTS all)
+    if(path MATCHES "\\.(png|icns)$" OR path MATCHES "/fixtures/")
+        message(FATAL_ERROR "${path} is staged, and is no source text")
+    endif()
+endforeach()
 file(REMOVE_RECURSE "${WORK}")
 message(STATUS "${said} files staged")
