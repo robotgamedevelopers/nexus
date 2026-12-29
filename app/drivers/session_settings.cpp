@@ -182,6 +182,10 @@ bool DriverSessionManager::acp_settings_wait(const Runtime& rt) {
            !rt.settings.asked.empty();
 }
 
+bool DriverSessionManager::opener_waits(const Runtime& rt) {
+    return rt.muse_model_req != 0 || acp_settings_wait(rt);
+}
+
 bool DriverSessionManager::acp_model_waiting(const Runtime& rt) {
     for (const auto& kv : rt.settings.asked) {
         if (kv.second.model) return true;
@@ -312,10 +316,14 @@ Status DriverSessionManager::settings_answered(Runtime& rt, std::string_view lin
         }
         if (asked.empty()) {
             rt.settings.since_ms.reset();
-            // Stopped while the setting was unanswered: the prompt is gone, and the answer ends the open turn.
-            if (rt.unsent_prompt.empty() && rt.snap.open_turn != 0) {
+            if (rt.snap.open_turn == 0) return Status::ok();
+            if (rt.unsent_prompt.empty()) {
+                // Stopped while the setting was unanswered: the prompt is gone, and the answer ends the open turn.
                 return end_unbegun_acp_turn(rt, "", now_ms);
             }
+            // Nothing is asked any more and the prompt waits with an open turn: it leaves at once, as the
+            // Muse model's answer sends it (muse_host.cpp). Else it would sit until a later line.
+            return push_pending_steers(rt, now_ms);
         }
         return Status::ok();
     }
@@ -350,33 +358,77 @@ Status DriverSessionManager::settings_answered(Runtime& rt, std::string_view lin
     return Status::ok();
 }
 
+// The open turn ends with its prompt never written: failed (why), or stopped before its setting answered.
+// Stella's shape, as end_unbegun_muse_turn's: the unwritten prompt is taken out and given back with the terminal
+// message, so a 45 s timeout or a failure returns it to the FRONT of the queue with its owner, shown already.
 Status DriverSessionManager::end_unbegun_acp_turn(Runtime& rt, std::string why, std::uint64_t now_ms) {
-    // TODO(acp-settings): a prompt never written is not lost: on driver death, server restart, failed handover or
-    // the 45 s limit it returns to the FRONT of the queue with its owner, shown already, no "go on" owed. Use
-    // Stella's shape (stella/v2-stop-second 9126a500e, end_unbegun_muse_turn's unwritten restore), not a second one;
-    // it cannot be used before it is in v2 (deferred prompts, QueuedPrompt::give/replay_order and the unwritten
-    // apply_driver_message are not in v2 at this head).
+    const auto pending = rt.settings.asked;
     rt.settings.asked.clear();
+    const auto waiting_since = rt.settings.since_ms;
     rt.settings.since_ms.reset();
     const bool stopped = rt.unsent_prompt.empty();
-    rt.unsent_prompt.clear();
-    rt.unsent_peer_text.clear();
     const std::uint64_t turn = rt.snap.open_turn;
+    std::optional<SessionSnapshot::QueuedPrompt> unwritten;
+    if (!stopped && turn != 0) {
+        // The prompt never reached the session. Keep it in the session queue, and preserve
+        // a mail prompt's original attempt so the bus does not give it again.
+        if (!rt.unsent_peer_text.empty()) {
+            unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true};
+            unwritten->give = rt.unsent_peer_give;
+            unwritten->replay_order = rt.unsent_peer_replay_order;
+        } else if (rt.snap.deferred_bus_prompt) {
+            unwritten = rt.snap.deferred_bus_prompt;
+        } else {
+            unwritten = rt.snap.deferred_person_prompt;
+        }
+    }
+    auto prompt = std::exchange(rt.unsent_prompt, {});
+    auto peer_text = std::exchange(rt.unsent_peer_text, {});
+    const auto peer_give = std::exchange(rt.unsent_peer_give, 0);
+    const auto replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
+    auto person_prompt = std::exchange(rt.snap.deferred_person_prompt, std::nullopt);
+    auto bus_prompt = std::exchange(rt.snap.deferred_bus_prompt, std::nullopt);
     if (turn == 0) return Status::ok();
     // The instructions the prompt carried go with the next one, and the notice of ended work.
+    const auto ended_turn = rt.snap.ended.turn;
+    const bool instructions_owed = rt.snap.instructions_owed;
+    const bool instructions_carried = rt.snap.instructions_carried;
     take_back_ended_notice(rt);
     rt.snap.owe_cut_instructions();
+    const bool retry_after_timeout = unwritten.has_value();
+    const bool was_down = rt.snap.driver_down;
+    if (retry_after_timeout) rt.snap.driver_down = true;  // keep the queue from draining before recovery is due
+    Status result;
     if (stopped) {
         proto::Done done;
         done.turn = turn;
         done.outcome = proto::Outcome::Stopped;
-        return apply_driver_message(rt, done, now_ms);
+        result = apply_driver_message(rt, done, now_ms);
+    } else {
+        proto::Error failed;
+        failed.turn = turn;
+        failed.code = proto::ErrorCode::Harness;
+        failed.cause = std::move(why);
+        result = apply_driver_message(rt, failed, now_ms, unwritten ? &*unwritten : nullptr);
     }
-    proto::Error failed;
-    failed.turn = turn;
-    failed.code = proto::ErrorCode::Harness;
-    failed.cause = std::move(why);
-    return apply_driver_message(rt, failed, now_ms);
+    if (!result.is_ok() && rt.snap.open_turn == turn) {
+        // The terminal write did not take. Restore what was changed before its undo snapshot.
+        rt.settings.asked = pending;
+        rt.settings.since_ms = waiting_since;
+        rt.unsent_prompt = std::move(prompt);
+        rt.unsent_peer_text = std::move(peer_text);
+        rt.unsent_peer_give = peer_give;
+        rt.unsent_peer_replay_order = replay_order;
+        rt.snap.deferred_person_prompt = std::move(person_prompt);
+        rt.snap.deferred_bus_prompt = std::move(bus_prompt);
+        rt.snap.ended.turn = ended_turn;
+        rt.snap.instructions_owed = instructions_owed;
+        rt.snap.instructions_carried = instructions_carried;
+        rt.snap.driver_down = was_down;
+    } else if (result.is_ok() && retry_after_timeout && mark_go_on(rt, false)) {
+        owe_recovery(rt, false, now_ms);
+    }
+    return result;
 }
 
 void DriverSessionManager::refuse_unanswered_acp_settings(Runtime& rt, const std::string& message) {

@@ -8,10 +8,13 @@ M == INSTANCE AppDeferredPerson WITH Fault <- "none"
 Path == CASE Scenario = 1 -> <<"intent", "cold", "cold">>
           [] Scenario = 2 -> <<"hold", "cold", "cold">>
           [] Scenario = 3 -> <<"hold", "intent", "write", "cold", "cold">>
+          [] Scenario = 4 -> <<"hold", "cold", "cold">>
 
+\* Scenario 4 is the ACP wait: the prompt is held for the setting's answer
+\* while Grok answers nothing, then the server loses power twice.
 Init ==
     /\ i = 1
-    /\ owner = "muse"
+    /\ owner = IF Scenario = 4 THEN "acp" ELSE "muse"
     /\ IF Scenario = 1
        THEN /\ phase = "intent" /\ disk = M!Empty /\ shown = 1
        ELSE M!Init

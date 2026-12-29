@@ -69,6 +69,9 @@ endforeach()
 add_executable(app_drivers_deferred_person_walk deferred_person_walk.cpp)
 target_link_libraries(app_drivers_deferred_person_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_deferred_person_walk PRIVATE ${app_drivers_test_warnings})
+add_executable(app_drivers_deferred_person_acp_walk deferred_person_acp_walk.cpp)
+target_link_libraries(app_drivers_deferred_person_acp_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_deferred_person_acp_walk PRIVATE ${app_drivers_test_warnings})
 
 # The person's empty Enter with prompts queued: its trace walk (models/AppTakeQueueTrace.tla).
 add_executable(app_drivers_driver_ending_walk driver_ending_walk.cpp)

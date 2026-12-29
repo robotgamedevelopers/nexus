@@ -974,7 +974,7 @@ bool DriverSessionManager::driver_not_ready(const std::string& session_id) const
     if (it == sessions_.end()) return false;
     if (waits_to_start(it->second)) return true;
     if (!it->second.proc) return it->second.start_owed;
-    return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.muse_model_req != 0 ||
+    return it->second.codex_boot != Runtime::CodexBoot::Ready || opener_waits(it->second) ||
            it->second.closing_since_ms.has_value() || login_changes(it->second) || turn_waits_for_network(it->second);
 }
 
@@ -2044,6 +2044,8 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     if (rt.codex_boot != Runtime::CodexBoot::Ready)
         return Status::refused("Codex driver is starting; retry handover after its thread is ready");
     if (rt.muse_model_req != 0) return Status::refused("the driver changes its model; retry handover after its answer");
+    if (acp_settings_wait(rt))
+        return Status::refused("the driver changes its setting; retry handover after its answer");
     if (rt.restart || rt.start_owed || rt.closing_since_ms.has_value())
         return Status::refused("cannot detach while the driver is closing or restarting");
     // Custom streams can depend on the predecessor's lifetime. Never flush a
@@ -3506,12 +3508,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
                                !prompt.empty() && !(queued && queued->bus_shown);
     // The open commit is also the immediate write intent. A cold open cannot
     // distinguish a cut before the write from one after the driver took it.
-    rt.snap.deferred_write_turn = person_prompt && !adopt && !prompt_waits && !model_waits ? turn : 0;
+    rt.snap.deferred_write_turn = person_prompt && !adopt && !prompt_waits && !model_waits && !acp_waits ? turn : 0;
     rt.snap.deferred_write_is_self_timer = false;
     // Imported mail and standalone delivery notices have no bus attempt to replay.
     // Their display has already been recorded above. Keep only the pending write.
     const bool queue_owned_peer = is_peer && !is_wake && !timer_only && attempt == 0 && !prompt.empty();
-    if ((prompt_waits || model_waits) && (timer_only || queue_owned_peer)) {
+    if ((prompt_waits || model_waits || acp_waits) && (timer_only || queue_owned_peer)) {
         rt.snap.deferred_bus_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), is_peer, is_wake, true};
         rt.snap.deferred_bus_prompt->timer_only = timer_only;
         rt.snap.deferred_bus_prompt->restored_opener = queue_owned_peer && !timer_only;
@@ -3519,7 +3521,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             restore_in_memory();
             return Status::refused(std::string(kPromptLineTooLarge));
         }
-    } else if ((prompt_waits || model_waits) && person_prompt) {
+    } else if ((prompt_waits || model_waits || acp_waits) && person_prompt) {
         rt.snap.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
         rt.snap.deferred_person_prompt->command = queued && queued->command;
         rt.snap.deferred_person_prompt->restored_opener = true;
@@ -3575,10 +3577,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
         } else if (acp_waits) {
             // The setting's answer is still owed: the prompt waits in unsent_prompt, and the answer or the 45 s
-            // limit releases or ends the turn (session_settings.cpp).
+            // limit releases or ends the turn (session_settings.cpp). A peer's words are kept by the deferred
+            // prompt above, not here too, or mail would replay twice.
             rt.unsent_prompt = line;
-            if (is_peer) rt.unsent_peer_text = scrub_text(prompt);
-            rt.settings.since_ms = now_ms;
         } else if (!adopt) {
             const auto written = rt.proc->write_line_with_evidence(line);
             ws = written.status;
@@ -3587,6 +3588,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
                 uncertain_write = "The driver reported a write failure: " + ws.message();
             }
         }
+        // A harness's own turn running too does not lift the setting's 45 s limit.
+        if (acp_waits) rt.settings.since_ms = now_ms;
         if (ws.is_ok() && !rt.unsent_prompt.empty()) {
             if (!rt.snap.deferred_bus_prompt && (is_peer || attempt != 0)) {
                 rt.unsent_peer_text = scrub_text(prompt);
@@ -4156,9 +4159,9 @@ Status DriverSessionManager::recover_muse_model_write(Runtime& rt) {
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms, std::uint64_t* uncertain_steer) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
-    if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
+    if (opener_waits(rt)) return Status::ok();  // the turn has not begun: Muse's model (muse_host.cpp) or the
+                                                // Grok/Antigravity setting (session_settings.cpp) is unanswered
     if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
-    if (acp_settings_wait(rt)) return Status::ok();   // or for Grok/Antigravity (session_settings.cpp)
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
@@ -4419,7 +4422,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     }
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     const bool preempt = person && harness_queues(rt.snap.config.harness) && mcp_busy;
-    const bool waits = !rt.snap.pending_steers.empty() || !rt.unsent_prompt.empty() || rt.muse_model_req != 0 ||
+    const bool waits = !rt.snap.pending_steers.empty() || !rt.unsent_prompt.empty() || opener_waits(rt) ||
                        (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy && !preempt) ||
                        !rt.adapter->can_dispatch_queued_steer(now_ms > 0 ? now_ms : last_now_ms_, rt.snap.open_turn);
     if (queued_person_parts != 0 && (waits || queued_person_parts > rt.snap.queue.size())) {
@@ -4735,7 +4738,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
     if (!ps.is_ok()) return ps;  // restart_driver ends it directly and reports the original failure
     // The open turn has not begun in Muse: a turn that runs there is Muse's own, dropped and stopped as on any stopped AI.
     if (rt.muse_model_req != 0) rt.adapter->quell_own_turn();
-    if (rt.snap.child_count == 0 && (rt.muse_model_req != 0 || acp_settings_wait(rt)) && !own_turn) {
+    if (rt.snap.child_count == 0 && opener_waits(rt) && !own_turn) {
         rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt), or for the ACP setting either
     } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
@@ -5036,15 +5039,13 @@ void DriverSessionManager::give_back_unsent_peer(std::string text, std::uint64_t
 void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     rt.snap.deferred_person_prompt.reset();
     rt.snap.deferred_bus_prompt.reset();
-    const bool acp_wait = acp_settings_wait(rt);
     rt.unsent_peer_text.clear();
     rt.unsent_peer_give = 0;
     rt.unsent_peer_replay_order = 0;
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
     take_back_ended_notice(rt);
-    if (rt.muse_model_req != 0) return;  // no turn of Muse's runs: the answer it waits for ends the open one
-    if (acp_wait) return;                // no turn of theirs runs yet: the setting's answer ends the open one
+    if (opener_waits(rt)) return;  // no turn of theirs runs yet: the waited-for answer ends the open one
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
 }
 
