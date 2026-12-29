@@ -64,6 +64,7 @@ void eventsAreRouted() {
     CHECK(route_page_event(text, false, false) == PageRoute::Page);
     text.modifiers = kCmd;
     CHECK(route_page_event(text, false, false) == PageRoute::Window);
+    CHECK(route_page_event(pointer(PrAppEventKind_Paste), false, false) == PageRoute::Page);
     CHECK(route_page_event(pointer(PrAppEventKind_PointerMove), false, false) == PageRoute::Both);
     CHECK(route_page_event(pointer(PrAppEventKind_PointerDown), true, false) == PageRoute::Page);
     CHECK(route_page_event(pointer(PrAppEventKind_PointerDown), false, false) == PageRoute::Window);
