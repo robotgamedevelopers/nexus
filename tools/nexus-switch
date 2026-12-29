@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """The switch from nexus v1 to v2, and the way back.
 
-  nexus-switch go        --v1 DIR --home DIR --client DIR --to DIR --bin DIR --work DIR [--profile DIR] [--push-guard DIR] [--start-v2 'CMD'] [--accept NAME]...
-  nexus-switch lift      --work DIR                    the person's word: the AIs may start
-  nexus-switch back      --work DIR [--stop-v2 'CMD'] [--start-v1 'CMD'] [--restore]
-  nexus-switch status    --work DIR
+  nexus-switch go        [--accept NAME]...            the whole switch; v2 then runs with every AI held
+  nexus-switch lift                                    the person's word: the AIs may start
+  nexus-switch back      [--restore]                   the whole way back
+  nexus-switch status
+        each also with --work DIR; go with --v1 DIR --home DIR --client DIR --to DIR --bin DIR --app APP --installed APP
+        --profile DIR --push-guard DIR --start-v2 'CMD', back with --stop-v2 'CMD' --start-v1 'CMD', where they are not the
+        login's own: ~/.nexus/server, ~, ~/.nexus/client, ~/.nexus-v2, build-v2 beside this file, its Nexus.app,
+        ~/Applications/nexus.app, ~/.nexus/switch
   nexus-switch rehearse  --bin DIR --work DIR [--v1 DIR --home DIR --client DIR] [--profile DIR] [--push-guard DIR]
                       [--keep]
                       [--work-root DIR]
 
-go: the steps below, in order. A step whose check fails ends it with exit 1 and says why; nothing after it is done. Run again,
+go: with v1 still up it looks at what `before` looks at, and that v2's app is signed as v1's; then v1's window is quit and its
+server stopped (each by its own way, nothing is killed), and the steps below follow, in order. A step whose check fails ends it with exit 1 and says why; nothing after it is done. Run again,
 it goes on where it was: what is done and still true is not done twice, what was cut is put aside and made anew.
   before     v1 is stopped (nobody holds its store, none of its processes is left), room on the disk, the push guard, the
              roster has nothing v2 refuses
@@ -21,10 +26,11 @@ it goes on where it was: what is done and still true is not done twice, what was
   guard      v2's push-guard is a link to --push-guard DIR (default: v1's own), once nobody else can write that
   open       v2's first open (self-check): no driver is started by it
   after      counted again: every AI, tab, message, timer, note and account is there
-  start      --start-v2, when given. v2 starts with every AI held: no driver, no mail, no timer, no login used, until `lift`.
+  app        v2's app in the place of v1's, which is kept in WORK (nexus-update-client, one exchange)
+  start      that app opened, or --start-v2. v2 starts with every AI held: no driver, no mail, no timer, no login used, until `lift`.
              Up to there the way back costs nothing.
-back: from wherever `go` stopped. v1's directory is compared with the backup before v1 is started; when it differs it stops
-and names the files, and with --restore puts the backup in its place (the changed one is kept in WORK).
+back: from wherever `go` stopped. v2 is ended by its app's own process, never killed. v1's directory is compared with the backup before v1 is started; when it differs it stops
+and names the files, and with --restore puts the backup in its place (the changed one is kept in WORK). v2's state and app are put aside in WORK, v1's app is put back, v1's server and window start.
 rehearse: go, back and go again on a COPY of v1's directory made in WORK, behind a wall of the kernel's (macOS): no network, no
 write outside WORK, no program but the two of v2 and this Python, no read of the live directory, of the secrets, of ssh keys or
 the keychain. The wall is tried first, and nothing runs unless it holds. What would stop the real switch is listed, not obeyed.
@@ -41,9 +47,11 @@ way back puts aside have secrets in them.
 app_engine_import_accept, engine_import_accept.py, all of one build. Prints counts, names of AIs and accounts, and v2's own
 notices, never a secret; a notice may name a goal, so a rehearsal counts them, but for those that would stop the switch (--notices: all).
 """
-import argparse, fcntl, hashlib, json, os, re, shlex, shutil, signal, socket, stat, subprocess, sys, time
+import argparse, fcntl, hashlib, json, os, plistlib, re, shlex, shutil, signal, socket, stat, subprocess, sys, time
 
-STEPS = ["before", "backup", "import", "receipt", "counts", "release", "guard", "open", "after", "start"]
+STEPS = ["before", "backup", "import", "receipt", "counts", "release", "guard", "open", "after", "app", "start"]
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+APP_ID = "com.robotgamedevelopers.nexus"
 # A notice of the import with one of these in it stops the switch, unless its name is given to --accept.
 STOPS = {"no-definition": "NO DEFINITION", "no-server-config": "NO SERVER CONFIG", "no-mas-bandwidth": "NO mas-bandwidth",
          "v1-running": "v1 is running", "not-stopped": "cannot be confirmed stopped", "no-home": "without --home",
@@ -144,6 +152,38 @@ def others():
     return "\n".join("%s %s" % (r[0], r[2]) for p, r in rows.items() if p not in mine)
 
 
+def program(bin_dir, name):
+    """One of the build's programs: in `bin_dir`, or where a build tree of this checkout has it."""
+    for p in (os.path.join(bin_dir, name), os.path.join(bin_dir, "app", name), os.path.join(ROOT, "app/tests", name)):
+        if os.path.isfile(p):
+            return p
+    raise Stop("%s is not in %s" % (name, bin_dir))
+
+
+def locked(path):
+    """Whether something holds the lock on `path` (a file or a directory); one that is not there is held by nobody."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def until(seconds, done):
+    end = time.time() + seconds
+    while not done():
+        if time.time() > end:
+            return False
+        time.sleep(0.2)
+    return True
+
+
 class Run:
     def __init__(self, work, given=None):
         os.makedirs(work, mode=0o700, exist_ok=True)
@@ -171,6 +211,12 @@ class Run:
         self.rehearsal, self.quiet = False, False
         self.accept = set()
         self.profile = self.push_guard = None
+        self.app = self.installed = None
+        self.ways = {}
+
+    def way(self, name, default):
+        """A command of the system's, or what a test puts in its place (--way NAME=COMMAND)."""
+        return shlex.split(self.ways[name]) if name in self.ways else default
 
     def save(self):
         write_json(self.at, self.s)
@@ -179,10 +225,13 @@ class Run:
         return os.path.join(self.work, *p)
 
     def scripts(self):
-        return ["--repo-root", self.bin] if os.path.isdir(os.path.join(self.bin, "scripts")) else []
+        for d in (self.bin, ROOT):
+            if os.path.isdir(os.path.join(d, "scripts/prelude")):
+                return ["--repo-root", d]
+        return []
 
     def tool(self, name, *args, out=None, ok=(0,)):
-        r = subprocess.run([os.path.join(self.bin, name), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        r = subprocess.run([program(self.bin, name), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, text=True, env=self.env())
         if out:
             with open(self.path(out), "w") as f:
@@ -197,7 +246,7 @@ class Run:
         return {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR", "USER", "LOGNAME")}
 
     def count_v1(self):
-        r = subprocess.run([sys.executable, "-I", os.path.join(self.bin, "engine_import_accept.py"), self.v1, self.home, self.client],
+        r = subprocess.run([sys.executable, "-I", program(self.bin, "engine_import_accept.py"), self.v1, self.home, self.client],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env())
         if r.returncode:
             lines = r.stderr.strip().splitlines() or ["(it said nothing)"]
@@ -247,12 +296,52 @@ class Run:
             return "%d processes of v1 are left (they can still write): pids %s" % (len(left), " ".join(l.split()[0] for l in left[:12]))
         return None
 
-    def before(self):
-        found = {}
-        why = self.running()
+    def app_faults(self):
+        """What would keep v2's app from taking the place of v1's, or its window's quit from reaching the right one."""
+        found, name = {}, os.path.join("Contents", "MacOS")
+        if not os.path.isdir(self.app):
+            return {"app": "%s is not there" % self.app}
+        if os.path.isdir(self.installed):
+            said = subprocess.run(self.way("codesign", ["/usr/bin/codesign"]) + ["-d", "-r-", self.installed], stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True).stdout
+            rule = next((l.partition(" => ")[2] for l in said.splitlines() if l.startswith("designated => ")), "")
+            if not rule or subprocess.run(self.way("codesign", ["/usr/bin/codesign"]) + ["--verify", "-R", "=" + rule, self.app],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                found["signer"] = "%s is not signed as %s: macOS would ask for every permission again" % (self.app, self.installed)
+        if os.stat(self.work).st_dev != os.stat(os.path.dirname(self.installed)).st_dev:
+            found["kept-app"] = "%s is on another disk than %s, so v1's app cannot be kept there in one step" % (self.work, self.installed)
+        own = (os.path.join(self.installed, name) + "/").lower(), (self.v1 + "/").lower()
+        other = [l.split()[0] for l in others().splitlines() if re.search(r"/Contents/MacOS/[Nn]exus(\s|$)", l)
+                 and not any(o in l.lower() for o in own)]
+        if other:
+            found["other-app"] = "another nexus runs (pids %s), which the quit of v1's window could reach: end it" % " ".join(other[:6])
+        return found
+
+    def end_v1(self):
+        """v1's window, then its server, each by its own way; nothing is killed."""
+        self.s["installed"] = self.installed
+        self.save()
+        if locked(self.client):
+            say("v1's window: quit")
+            subprocess.run(self.way("quit-window", ["/usr/bin/osascript", "-e", 'quit app id "%s"' % APP_ID]), stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+            if not until(15, lambda: not locked(self.client)):
+                raise Stop("v1's window did not end: quit it, and run this again")
+        if self.running():
+            say("v1's server: stop")
+            self.s["v1_ended"] = True
+            self.save()
+            r = subprocess.run(self.way("stop-v1", [self.v1 + "/current/bin/nexus-server", "stop", "--dir", self.v1]))
+            if not until(60, lambda: not self.running()):
+                raise Stop("v1 did not stop (its stop exited %d): %s" % (r.returncode, self.running()))
+
+    def before(self, looking=False):
+        """`looking`: v1 is up still, and is ended after this look."""
+        found = self.app_faults() if self.app else {}
+        why = None if looking else self.running()
         if why:
             found["stopped"] = why
-        if not self.rehearsal:
+        if not self.rehearsal and not looking:
             ps = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
             window = [l.split()[0] for l in ps.splitlines() if re.search(r"/[Nn]exus\.app/Contents/MacOS/", l)]
             if window:
@@ -545,7 +634,74 @@ class Run:
         except OSError as e:
             raise Stop("%s does not run: %s" % (line, e))
 
+    def version(self, app):
+        try:
+            with open(os.path.join(app, "Contents/Info.plist"), "rb") as f:
+                return str(plistlib.load(f).get("CFBundleShortVersionString", ""))
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            return ""
+
+    def exchange(self, keep, app):
+        """`app` in the installed one's place, and that one at `keep`: one step, which can be run again after a cut."""
+        tool = self.way("update-client", [sys.executable, "-I", os.path.join(ROOT, "tools/nexus-update-client")])
+        r = subprocess.run(tool + ["--keep", keep, app, self.installed], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode:
+            raise Stop("the app was not exchanged: " + r.stdout.strip()[-600:])
+        say("  %s is version %s; the other is kept: %s" % (self.installed, self.version(self.installed) or "unknown", keep))
+
+    def app_(self):
+        if not self.app:
+            say("  no --app: the installed one stays as it is")
+            return
+        if "kept" not in self.s:
+            self.s.update(kept=self.path("app-v1-%d.app" % time.time()), v1_app=self.version(self.installed), installed=self.installed)
+            self.save()
+        self.exchange(self.s["kept"], self.app)
+
+    def app_back(self):
+        """v1's app in its place again. Nothing to do when v2's never took it."""
+        kept, self.installed = self.s.get("kept"), self.s.get("installed")
+        if not kept or not os.path.isdir(kept) or self.version(self.installed) == self.s["v1_app"]:
+            return
+        if self.version(kept) != self.s["v1_app"]:
+            raise Stop("%s is not the app v1 had (%s): put that in %s by hand" % (kept, self.s["v1_app"], self.installed))
+        if "kept_v2" not in self.s:
+            self.s["kept_v2"] = self.path("app-v2-%d.app" % time.time())
+            self.save()
+        self.exchange(self.s["kept_v2"], kept)
+
+    def end_v2(self):
+        """The app's own process is named in its lock, and ends its server and its window in order. Never killed."""
+        at = os.path.join(self.to, "client.sock.lock")
+        if not locked(at):
+            return
+        pid = re.search(r"\d+", open(at).read())
+        if not pid:
+            raise Stop("v2 runs, and %s does not say as which process: end it, and run this again" % at)
+        say("  v2: end (pid %s)" % pid[0])
+        try:
+            os.kill(int(pid[0]), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        if not until(60, lambda: not locked(at)):
+            raise Stop("v2 (pid %s) did not end in 60 s: nothing was changed; look at it, and run this again" % pid[0])
+
+    def start_v1(self):
+        """v1's server, by the only way that takes away the mark its stop left, and its window."""
+        with open(self.v1 + "/server.log", "a") as log:
+            subprocess.Popen(self.way("start-v1", [self.v1 + "/current/bin/nexus-server", "supervise", "--start", "--dir", self.v1]),
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        if not until(60, lambda: locked(self.v1 + "/store")):
+            raise Stop("v1's server did not start in 60 s: %s/server.log says why" % self.v1)
+        say("  v1's server runs")
+        self.s.pop("v1_ended", None)
+        self.save()
+        if self.s.get("installed") or self.installed:
+            subprocess.run(self.way("open-app", ["/usr/bin/open"]) + [self.s.get("installed") or self.installed])
+
     def start(self, cmd):
+        if not cmd and self.app:
+            cmd = shlex.join(self.way("open-app", ["/usr/bin/open"]) + [self.installed])
         if not cmd:
             say("  not started: no --start-v2")
             return
@@ -562,7 +718,8 @@ class Run:
             self.s.pop("v2_ran")
             self.save()
             raise Stop("v2 does not run on %s after --start-v2 (it exited %d): look at its log, then run this again" % (self.to, r.returncode))
-        say("  every AI is held until `nexus-switch lift`")
+        say("  every AI is held. Look at v2; then let them go: %s lift%s" % (
+            os.path.realpath(__file__), "" if self.work == os.path.realpath(default_work()) else " --work " + self.work))
 
     def v2_processes(self):
         """The pids of what runs on v2's directory: by its name on their command line, and by the app's own lock."""
@@ -622,12 +779,16 @@ class Run:
                 raise Stop("v2 runs on %s (pids %s): its state is not touched under it. `back`, or `lift`" % (self.to, " ".join(left[:8])))
         if os.path.lexists(self.to) and not self.s.get("made"):
             raise Stop("%s is there already and this run did not make it: name another --to, or look at what it is" % self.to)
+        if self.app and not self.rehearsal and self.running():
+            say("look, with v1 still up:")
+            self.before(looking=True)
+            self.end_v1()
         self.s["made"] = True
         self.save()
         for name in STEPS:
             if name == "import" and "release" not in self.s["done"]:
                 self.s["done"].pop("import", None)  # it stopped before the release: what was mended since is read anew
-            done = name in self.s["done"] and name not in ("before", "backup", "start")
+            done = name in self.s["done"] and name not in ("before", "backup", "app", "start")
             if done and self.still(name):
                 say("%s: done already" % name)
                 continue
@@ -642,7 +803,7 @@ class Run:
                 if why:
                     raise Stop(why)
             {"before": self.before, "backup": self.backup, "import": self.import_, "receipt": self.receipt, "counts": self.counts,
-             "release": self.release, "guard": self.guard, "open": self.open_, "after": self.after, "start": lambda: self.start(start_v2)}[name]()
+             "release": self.release, "guard": self.guard, "open": self.open_, "after": self.after, "app": self.app_, "start": lambda: self.start(start_v2)}[name]()
             self.s["seconds"][name] = round(time.time() - t, 2)
             self.s["done"][name] = int(t)
             self.save()
@@ -667,10 +828,17 @@ class Run:
         return "nothing"
 
     def back(self, stop_v2=None, start_v1=None, restore=False):
+        if self.s.get("back") and not self.s["done"]:
+            say("there is nothing to go back from: the last `back` was finished" + ("" if self.rehearsal or locked(self.v1 + "/store") else ", and v1 does not run"))
+            return
+        if locked(self.v1 + "/store"):
+            raise Stop("v1 runs: nothing is put back under it")
         t = time.time()
         say("back, from after: %s" % ([s for s in STEPS if s in self.s["done"]] or ["nothing"])[-1])
         say("  it costs: " + self.cost())
-        if self.s.get("v2_ran"):
+        if not stop_v2:
+            self.end_v2()
+        if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
             if not stop_v2:
                 raise Stop("v2 was started: give --stop-v2")
             r = self.command(stop_v2)
@@ -679,7 +847,7 @@ class Run:
         lock = os.path.join(self.to, "store")
         if os.path.isdir(lock):
             # v2's store lock is held while it runs; its own check of the store takes it.
-            r = subprocess.run([os.path.join(self.bin, "app_engine_import_accept"), "counts", self.to], stdout=subprocess.DEVNULL,
+            r = subprocess.run([program(self.bin, "app_engine_import_accept"), "counts", self.to], stdout=subprocess.DEVNULL,
                                stderr=subprocess.PIPE, text=True, env=self.env())
             if r.returncode and "lock" in r.stderr.lower():
                 raise Stop("v2 is still running on " + self.to)
@@ -709,6 +877,7 @@ class Run:
             self.put_aside(p, "v2's state")
             if os.path.lexists(p):
                 raise Stop(p + " is still there: v1's AIs could read it")
+        self.app_back()
         if self.s.get("lifted"):
             self.due()
             say("  an account v2 renewed is signed in again in v1: look at each, Claude's first")
@@ -716,11 +885,16 @@ class Run:
         self.s.pop("v2_ran", None)
         self.s.pop("lifted", None)
         self.s.pop("made", None)
+        for k in ("kept", "kept_v2", "v1_app"):
+            self.s.pop(k, None)
         self.save()
         if start_v1:
             r = self.command(start_v1)
             if r.returncode:
                 raise Stop("--start-v1 exited %d" % r.returncode)
+        elif self.s.get("v1_ended") and not self.rehearsal:
+            self.start_v1()
+            start_v1 = True
         say("BACK on v1 in %.1f s%s" % (time.time() - t, "" if start_v1 else ": start it with `nexus-server supervise --start` (never launchctl alone: v1's stop left its marker)"))
 
 
@@ -738,7 +912,7 @@ def wall(work, bin_dir, live):
     lines = ["(version 1)", "(allow default)", "(deny network*)", "(deny file-write*)",
              "(allow file-write* (subpath %s))" % quoted(work), '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper"))',
              "(deny process-exec*)",
-             "(allow process-exec* (literal %s) (literal %s))" % (quoted(bin_dir + "/nexus-engine"), quoted(bin_dir + "/app_engine_import_accept")),
+             "(allow process-exec* (literal %s) (literal %s))" % (quoted(program(bin_dir, "nexus-engine")), quoted(program(bin_dir, "app_engine_import_accept"))),
              "(allow process-exec* %s)" % " ".join("(subpath %s)" % quoted(p) for p in sorted(python)),
              '(allow process-exec* (literal "/bin/cp"))',
              "(deny signal)", "(allow signal (target self) (target children))",
@@ -898,7 +1072,7 @@ def make_up_secrets(work, bin_dir, left):
     """Made-up ones where v1's were, in the forms v1's own tools leave. Then every file that could be one is looked at: each has
     the bytes written here, and nothing else."""
     v1, made = work + "/v1", work + "/made"
-    subprocess.run([bin_dir + "/app_engine_import_accept", "fixture", made], check=True, env=Run.env())
+    subprocess.run([program(bin_dir, "app_engine_import_accept"), "fixture", made], check=True, env=Run.env())
     shutil.copytree(made + "-home/.config/nova-secrets", work + "/home/.config/nova-secrets")
     slot = made + "/vault/birch/acct-north"
     emails = {}
@@ -1068,17 +1242,41 @@ def rehearse_inside(a):
     say("REHEARSED")
 
 
+def default_work():
+    return os.path.expanduser("~/.nexus/switch")
+
+
+def defaults(a):
+    """What `go` can find out by itself: a login's own nexus, and the build beside this file."""
+    h = os.path.expanduser("~")
+    if not any((a.v1, a.home, a.client, a.to)):
+        a.v1, a.home, a.client, a.to = h + "/.nexus/server", h, h + "/.nexus/client", h + "/.nexus-v2"
+        built = os.path.join(ROOT, "build-v2/Nexus.app")
+        if not a.app and not a.start_v2 and sys.platform == "darwin":
+            a.app = built
+    a.bin = a.bin or os.path.join(ROOT, "build-v2")
+    kept = a.v1 + "/../studio-recovery"
+    for name, at in (("profile", "profile"), ("push_guard", "push-guard")):
+        if not getattr(a, name) and os.path.isdir(os.path.join(kept, at)):
+            setattr(a, name, os.path.realpath(os.path.join(kept, at)))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["go", "lift", "back", "status", "rehearse", "rehearse-inside"])
-    for f in ("v1", "home", "client", "to", "bin", "work", "start-v2", "stop-v2", "start-v1", "outside", "person", "work-root", "profile", "push-guard"):
+    for f in ("v1", "home", "client", "to", "bin", "work", "start-v2", "stop-v2", "start-v1", "outside", "person", "work-root", "profile", "push-guard", "app", "installed"):
         p.add_argument("--" + f)
     p.add_argument("--port", type=int)
     p.add_argument("--accept", action="append", default=[])
+    p.add_argument("--way", action="append", default=[], help=argparse.SUPPRESS)
     for f in ("restore", "keep", "no-wall", "notices"):
         p.add_argument("--" + f, action="store_true")
     a = p.parse_args()
     os.umask(0o077)
+    if a.verb in ("go", "lift", "back", "status"):
+        a.work = a.work or default_work()
+    if a.verb == "go":
+        defaults(a)
     want = {"go": ("v1", "home", "client", "to", "bin", "work"), "rehearse": ("bin", "work")}.get(a.verb, ("work",))
     missing = [w for w in want if not getattr(a, w)]
     if missing:
@@ -1093,9 +1291,13 @@ def main():
             run.accept = set(a.accept)
             run.profile = a.profile
             run.push_guard = a.push_guard and os.path.realpath(a.push_guard)
+            run.app = a.app and os.path.realpath(a.app)
+            run.installed = os.path.abspath(a.installed or os.path.expanduser("~/Applications/nexus.app")) if a.app else None
+            run.ways = dict(w.split("=", 1) for w in a.way)
             run.go(a.start_v2)
         else:
             run = Run(a.work)
+            run.ways = dict(w.split("=", 1) for w in a.way)
             if a.verb == "lift":
                 run.lift()
             elif a.verb == "back":
