@@ -31,6 +31,7 @@ nightly core_load_bench_quick
 nightly app_edges_identity_diff_100k
 nightly ui_kit_bench
 nightly app_window_bench_test
+nightly app_engine_desktop_long_session_bench
 nightly a13_starlark_reload_bench
 nightly game_starlark_tests_time
 nightly game_fleet_reload_bench
