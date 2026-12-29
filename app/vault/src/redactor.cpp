@@ -110,17 +110,6 @@ void Redactor::set_secret_views(std::string_view name, const std::vector<std::st
 }
 
 void Redactor::put(std::vector<Candidate> added, const std::string& instead_of) {
-    add_rules(std::move(added));
-}
-
-void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
-    if (name.empty() || value.empty()) return;
-    std::vector<Candidate> added;
-    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">"});
-    add_rules(std::move(added));
-}
-
-void Redactor::add_rules(std::vector<Candidate> added) {
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
     next->rules.reserve(table_->rules.size() + added.size());  // never moved: a move of a short needle leaves its bytes
@@ -150,6 +139,13 @@ void Redactor::add_rules(std::vector<Candidate> added) {
         return a.needle < b.needle;
     });
     table_ = std::move(next);
+}
+
+void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
+    if (name.empty() || value.empty()) return;
+    std::vector<Candidate> added;
+    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">"});
+    put(std::move(added), {});
 }
 
 RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl); }
