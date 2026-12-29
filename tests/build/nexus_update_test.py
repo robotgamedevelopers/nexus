@@ -129,6 +129,24 @@ def main():
             update("back", ends="UP: ")
             assert version() == "2.0.2" and len(running()) == 3
             print("ok   and forward again")
+            # Its log cannot be written from the first word on: the update goes on all the same, and so does the way back.
+            deaf = scratch / "deaf"
+            deaf.mkdir()
+            os.mkfifo(deaf / "update.log")
+            for words, then in ((("go", str(old)), "2.0.1"), (("back",), "2.0.2")):
+                now = running()
+                ear = os.open(deaf / "update.log", os.O_RDONLY | os.O_NONBLOCK)
+                r = subprocess.run([sys.executable, "-I", str(TOOL), *words, *ours, "--dir", str(deaf), "--after", "2"], env=env,
+                                   capture_output=True, text=True)
+                os.close(ear)
+                assert r.returncode == 0, r
+                until = time.monotonic() + 120
+                while version() != then or len(running()) != 3 or running() & now:
+                    assert time.monotonic() < until, (version(), running(), now)
+                    time.sleep(0.2)
+                time.sleep(12)      # until it has said that nexus is up
+                assert version() == then and len(running()) == 3 and (deaf / "before.json").is_file(), (version(), running())
+            print("ok   an update and the way back whose log cannot be written")
             assert all(p.exists() for p in (old, new, server_fails, no_start)), "a source was moved"
         finally:
             for pid in running():

@@ -50,7 +50,11 @@ def client():
 
 
 def say(*words):
-    print(time.strftime("%H:%M:%S"), *words, flush=True)
+    """A word in the log. One that cannot be written, on a full disk, stops nothing: nexus may be down just then."""
+    try:
+        os.write(1, (" ".join([time.strftime("%H:%M:%S"), *map(str, words)]) + "\n").encode(errors="replace"))
+    except OSError:
+        pass
 
 
 def held(path):
@@ -162,13 +166,19 @@ class Update:
         say(f"nexus has ended (process {pid})")
 
     def start(self, log):
-        """One try to open it; what went wrong, if that is known."""
+        """One try to open it; what went wrong, if that is known. Without its log where there can be none: `open` starts nothing then."""
+        try:
+            log.touch(0o600)
+            with open(log, "ab"):
+                pass
+        except OSError:
+            log = None
         if self.open_with:
-            with open(log, "ab") as out:
+            with open(log or os.devnull, "ab") as out:
                 subprocess.Popen(self.open_with, env=clean_environment(), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                  start_new_session=True)
             return ""
-        r = subprocess.run(["/usr/bin/open", "-g", "--stdout", str(log), "--stderr", str(log), str(self.installed)],
+        r = subprocess.run(["/usr/bin/open", "-g", *(["--stdout", str(log), "--stderr", str(log)] if log else []), str(self.installed)],
                            env=clean_environment(), capture_output=True, text=True)
         return "" if r.returncode == 0 else r.stderr.strip() or f"open says {r.returncode}"
 
@@ -179,7 +189,6 @@ class Update:
         why = ""
         for _ in range(TRIES):
             try:
-                log.touch(0o600)
                 why = self.start(log)
             except OSError as e:
                 why = str(e)
@@ -244,7 +253,6 @@ class Update:
             if pid:
                 self.end(pid)
             self.exchange(kept)
-            say(f"{self.installed} is that app now; the one before is {kept}")
         except Exception as e:      # whatever it is, nexus was asked to end: it is opened again
             why = f"the two apps did not change places: {e}"
             say(why)
@@ -252,6 +260,7 @@ class Update:
             again = self.open()
             say(f"NOT UPDATED, and nexus is up as before: {why}" if not again else f"NEXUS IS NOT UP, and is as before: {why}. {again}")
             return 1
+        say(f"{self.installed} is that app now; the one before is {kept}")
         why = self.open()
         if not why:
             say("UP: nexus runs that app; its server has the store open, and its window is there")
@@ -287,15 +296,14 @@ class Update:
             say(f"(the note of the app from before was not put back: {e})")
 
 
-def apart(log):
-    """This goes on in a process of its own, which no end of the caller's reaches, with its words in `log`. True there."""
+def apart(out):
+    """This goes on in a process of its own, which no end of the caller's reaches, with its words in `out`. True there."""
     sys.stdout.flush()
     if os.fork():
         return False
     os.setsid()
     if os.fork():
         os._exit(0)
-    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     nothing = os.open(os.devnull, os.O_RDONLY)
     for given, at in ((nothing, 0), (out, 1), (out, 2)):
         os.dup2(given, at)
@@ -330,13 +338,14 @@ def main():
         u = Update(a)
         new = a.app.absolute() if a.app else u.before()
         u.look(new)
+        log = a.dir / "update.log"
+        out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     except subprocess.CalledProcessError as e:
         sys.exit("NOT UPDATED: " + (e.stderr or str(e)).strip())
     except (OSError, ValueError, Stop) as e:
         sys.exit(f"NOT UPDATED: {e}")
-    log = a.dir / "update.log"
     print(f"nexus ends in {a.after:g} s and comes back by itself. What happens is in {log}")
-    if not apart(log):
+    if not apart(out):
         return 0
     say(f"=== {a.verb} {new}")
     time.sleep(a.after)
