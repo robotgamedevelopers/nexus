@@ -539,6 +539,50 @@ void readdir_fails() {
     CHECK(names.empty());
 }
 
+
+void symlink_and_fifo_refusals() {
+    std::filesystem::remove_all("symlinks_fifos");
+    std::filesystem::create_directories("symlinks_fifos");
+    std::unique_ptr<Fs> fs = make_posix_fs();
+
+    const std::string target = "symlinks_fifos/target.bin";
+    const std::string payload = "UNCHANGED";
+    CHECK_OK(fs->write_new(target, std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size())));
+
+    const std::string sym = "symlinks_fifos/sym_link";
+    CHECK(::symlink("target.bin", sym.c_str()) == 0);
+    const std::uint8_t bad[4] = {'B', 'A', 'D', '!'};
+    std::unique_ptr<AppendFile> af;
+    CHECK(!fs->open_append(sym, af).is_ok() && af == nullptr);
+    af.reset();
+    CHECK(!fs->append(sym, bad).is_ok());
+    CHECK(!fs->truncate(sym, 0).is_ok());
+    CHECK(!fs->sync(sym).is_ok());
+    Bytes check_target;
+    CHECK_OK(fs->read_all(target, check_target));
+    CHECK(std::string(check_target.begin(), check_target.end()) == payload);
+
+    const std::string fifo = "symlinks_fifos/pipe.fifo";
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+    // 1) Closed FIFO (no reader): O_NONBLOCK prevents hanging in open_append/append/truncate/sync.
+    CHECK(!fs->open_append(fifo, af).is_ok() && af == nullptr);
+    af.reset();
+    CHECK(!fs->append(fifo, bad).is_ok());
+    CHECK(!fs->truncate(fifo, 0).is_ok());
+    CHECK(!fs->sync(fifo).is_ok());
+    // 2) Reader-held FIFO: openat succeeds non-blocking, then fstat S_ISREG refuses cleanly.
+    const int rfd = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    CHECK(rfd >= 0);
+    CHECK(!fs->open_append(fifo, af).is_ok() && af == nullptr);
+    af.reset();
+    CHECK(!fs->append(fifo, bad).is_ok());
+    CHECK(!fs->truncate(fifo, 0).is_ok());
+    CHECK(!fs->sync(fifo).is_ok());
+    if (rfd >= 0) ::close(rfd);
+    std::filesystem::remove_all("symlinks_fifos");
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "readdir_fails") {
         readdir_fails();
@@ -567,6 +611,7 @@ int main(int argc, char** argv) {
     kill_and_reopen();
     locks();
     adopt_lock();
+    symlink_and_fifo_refusals();
     if (failures != 0) {
         std::fprintf(stderr, "store_functional_test: %d check(s) failed\n", failures);
         return 1;
