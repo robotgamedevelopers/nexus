@@ -270,7 +270,7 @@ void test_a_resumed_hosts_start_logs_what_the_read_saw() {
     // Muse names the session it opened; the host ends; the next start resumes it, after the read.
     int req = 0;
     for (const std::string& body : std::vector<std::string>{
-             "{}", R"({"state":"accountLogin","credentialRequired":true})", R"({"subscriptionActive":true})",
+             "{}", R"({"models":[]})", R"({"state":"accountLogin","credentialRequired":true})", R"({"subscriptionActive":true})",
              R"({"session":{"sessionId":")" + kSid + R"(","approvalMode":{"mode":"promptUnmatched"}}})", "{}", "{}"}) {
         host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(++req) + R"(,"result":)" + body + "}");
         CHECK(mgr->poll_session("m1", 0, 1000).is_ok());

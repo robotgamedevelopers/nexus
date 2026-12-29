@@ -1,6 +1,8 @@
 #include "app/engine/roster_selection.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/tab_layout.h"
 #include "app/engine/tab_order.h"
+#include "app/engine/text_scale.h"
 #include "tests/check.h"
 
 #include <cstdio>
@@ -186,6 +188,65 @@ void keep_order() {
     CHECK(std::remove(order) == 0);
 }
 
+// The text scale across a restart, in the form of v1.0.80's own file (text-scale.txt).
+void keep_text_scale() {
+    constexpr char scale[] = "text-scale-test.txt";
+    (void)std::remove(scale);
+    std::optional<int> steps;
+    ae::TextScale kept(scale);
+    CHECK(kept.load(steps).ok() && !steps);
+    CHECK(kept.save(steps).ok());
+    std::string text;
+    CHECK(cp::read_file(scale, 4096, text).code == cp::Code::not_found);   // never chosen, nothing to keep
+    CHECK(kept.save(-3).ok());
+    CHECK(cp::read_file(scale, 4096, text).ok() && text == "nexus text scale 1\n-3\n");
+    ae::TextScale again(scale);
+    CHECK(again.load(steps).ok() && steps == -3);
+    for (const char* bad : {"nexus text scale 2\n1\n", "nexus text scale 1\n", "nexus text scale 1\n1.5\n",
+                            "nexus text scale 1\n1000000\n", "1\n", ""}) {
+        CHECK(cp::durable_replace(scale, bad, std::string_view(bad).size()).ok());
+        ae::TextScale damaged(scale);
+        CHECK(!damaged.load(steps).ok() && !steps);
+    }
+    CHECK(std::remove(scale) == 0);
+}
+
+// The groups the person put tabs in, across a restart: a terminal's is of this launch alone, and a file that is not one is
+// said and not used.
+void keep_layout() {
+    constexpr char layout[] = "tab-layout-test.json";
+    (void)std::remove(layout);
+    std::vector<aw::TabPlace> places;
+    std::string shown;
+    ae::TabLayoutFile kept(layout);
+    CHECK(kept.load(places, shown).ok() && places.empty());
+    CHECK(kept.save(places, "").ok());
+    std::string text;
+    CHECK(cp::read_file(layout, 4096, text).code == cp::Code::not_found);   // nothing placed, nothing to keep
+    places = {{"ai:cy", "boards"}, {"tab:7", "boards"}, {"dashboard:A \"b\"", ""}};
+    CHECK(kept.save(places, "dashboard:Fleet").ok());
+    CHECK(cp::read_file(layout, 4096, text).ok());
+    CHECK(text == "{\"version\":1,\"selected\":\"dashboard:Fleet\",\"tabs\":[[\"ai:cy\",\"boards\",\"\"],[\"dashboard:A \\\"b\\\"\",\"\",\"\"]]}\n");
+    ae::TabLayoutFile again(layout);
+    std::vector<aw::TabPlace> read;
+    CHECK(again.load(read, shown).ok());
+    places.erase(places.begin() + 1);
+    CHECK(read == places && shown == "dashboard:Fleet");
+    CHECK(again.save(read, "").ok() && ae::TabLayoutFile(layout).load(read, shown).ok() && read == places && shown.empty());
+    // v1.0.80's own file: its AIs stand where they stood, and what v2 has no such tab for is passed over.
+    const std::string v1 = R"({"version":1,"selected":"ai:bo","tabs":[["ai:bo","ais",""],["sprint","ais",""],["terminal:1","ais","/tmp"]]})";
+    CHECK(cp::durable_replace(layout, v1.data(), v1.size()).ok());
+    CHECK(ae::TabLayoutFile(layout).load(read, shown).ok() && read.size() == 2 && read[0].key == "ai:bo" && read[0].group == "ais" &&
+          read[1].key == "terminal:1" && shown.empty());     // no tab has that number: its place waits for none
+    for (const char* bad : {"", "{}", "[]", R"({"version":2,"tabs":[]})", R"({"version":1,"tabs":[["ai:a","g"]]})",
+                            R"({"version":1,"tabs":[["ai:a","g",""],["ai:a","h",""]]})", R"({"version":1,"tabs":[["ai:a",7,""]]})"}) {
+        CHECK(cp::durable_replace(layout, bad, std::string_view(bad).size()).ok());
+        std::vector<aw::TabPlace> none;
+        CHECK(!ae::TabLayoutFile(layout).load(none, shown).ok() && none.empty());
+    }
+    CHECK(std::remove(layout) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -199,6 +260,8 @@ int main() {
     restore_selection_with_pending_prompt();
     recover_missing_selection();
     keep_order();
+    keep_text_scale();
+    keep_layout();
 
     CHECK(cp::durable_replace(path, "truncated", 9).ok());
     ae::RosterSelection damaged(path);

@@ -72,11 +72,12 @@ public:
     bool follow(std::uint64_t key, sync::CursorLook look, unsigned agents, double now, const ScannerStyle& style);
     // The nudge: the strip flashes, goes dark, and sweeps from the left again.
     void nudge(std::uint64_t key, double now);
+    // Seconds since this AI began working, or since the restart after the last nudge, running on when it stops: the clock
+    // of the working light, which the prompt's caret goes by half a cycle off (v1.0.80: src/view.cpp scannerClock). `now`
+    // while it has no strip.
+    double clock(std::uint64_t key, double now) const;
     // The page of a new session becomes the session's: its strip goes on with nothing restarted.
     void adopt(std::uint64_t from, std::uint64_t to);
-    // The time a strip's sweep is at: the seconds since its AI began working, or since the restart after the last nudge,
-    // running on when it stops (v1: src/view.cpp scannerClock). For no strip, `now`.
-    double clock(std::uint64_t key, double now, bool still, const ScannerStyle& style) const;
     // Strips of keys not in `live` are dropped.
     void keep(const std::set<std::uint64_t>& live);
 
@@ -88,6 +89,7 @@ private:
         bool busy = false;
         double changed = -100, started = 0, time = 0;
         double nudged = -100;
+        double rest = 0;                // from a nudge to the sweep's restart, as last drawn
         float spread = 0;
         ScannerSpans spans;
         ScannerCount held;

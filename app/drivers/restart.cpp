@@ -33,6 +33,7 @@
 namespace nexus::app::drivers {
 
 bool DriverSessionManager::session_is_live(const std::string& session_id) const {
+    if (const auto it = sessions_.find(session_id); it != sessions_.end() && it->second.snap.closed) return false;
     if (!live_session_) return true;
     return live_session_(session_id);
 }
@@ -359,7 +360,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
     std::vector<std::string> sids;
     bool alive = false;
     for (const auto& [sid, rt] : sessions_) {
-        if (rt.snap.config.ai_name != name || !session_is_live(sid)) continue;
+        if (rt.snap.config.ai_name != name || rt.snap.closed || !session_is_live(sid)) continue;
         sids.push_back(sid);
         alive = alive || (rt.snap.driver_alive && rt.proc != nullptr);
     }
@@ -387,6 +388,12 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         // blank_slate ends a driver that would not take its stop line, and says so in the session.
         if (rt.proc == nullptr) cut.clear();
         end_driver_by_person(rt, now, cut);
+        // An account chosen and waiting for the old driver is the fresh one's.
+        rt.start_owed = false;
+        if (Status as = apply_next_account(rt, now); !as.is_ok()) {
+            say_failed(sid, as.message());
+            continue;
+        }
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;
@@ -401,6 +408,12 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         }
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             say_failed(sid, ps.message());
+            continue;
+        }
+        // The account chosen while the turn ran is the fresh driver's (session_account.cpp).
+        rt.start_owed = false;
+        if (Status as = apply_next_account(rt, now); !as.is_ok()) {
+            say_failed(sid, as.message());
             continue;
         }
         poll_reaps(now);

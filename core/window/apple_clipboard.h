@@ -79,27 +79,23 @@ inline WindowEvent make_clipboard_event(interface::InputKind kind, const MacClip
     WindowEvent event{};
     event.kind = kind;
     event.read_failed = held.failed;
-    // Half of what a frame of the interface holds, so that a paste of very many files is said to have failed, not lost.
-    constexpr std::size_t max_path_bytes = interface::kMaxFrameBytes / 2;
     std::size_t path_bytes = 0;
     for (NSString* path in held.files) {
         const char* utf8 = path.UTF8String;
         if (utf8 == nullptr) continue;
         event.files.emplace_back(utf8);
         path_bytes += event.files.back().size() + 16;  // and what the frame adds to each
-        if (path_bytes > max_path_bytes) {
+        if (path_bytes > interface::kMaxPasteBytes) {
             NSLog(@"nexus: paste refused. Too many files at once.");
             event.files.clear();
             event.read_failed = true;
             break;
         }
     }
-    // Leave room for the interface envelope and bound retained input queue memory.
-    constexpr std::size_t max_paste_bytes = 1u << 20;
     if (held.text.length != 0) {
         const NSUInteger size = [held.text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-        if (size == 0 || size > max_paste_bytes) {
-            NSLog(@"nexus: paste refused. Copy valid text of at most 1 MiB and try again.");
+        if (size == 0 || size > interface::kMaxPasteBytes) {
+            NSLog(@"nexus: paste refused. Copy valid text of at most 8 MiB and try again.");
             event.read_failed = true;
         } else if (const char* utf8 = held.text.UTF8String) {
             event.paste_text.assign(utf8, size);
