@@ -186,6 +186,24 @@ The percentage below counts fully closed milestone rows. A group such as core or
 | (a) Layer rework: nexus core, its nine layers (settled with Glenn, 2026-12-04; docs/design/nexus-2.md) | ❌ |
 | (a) Layer rework: the application layer, A1 to A13 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
 | (a) Layer rework: the scripting layer, S1 to S9 (proposed, to be settled with Glenn; docs/design/nexus-2-layers.md) | ❌ |
+| Hold L3 through a full review round with no medium or higher findings | ❌ |
+| Keep launch authority outside caller-writable storage (X1) | ❌ |
+| Bind caller identity to the authenticated transport (F1, F2, X2, X5) | ❌ |
+| Share Git execution policy across all callers | ❌ |
+| Use one Ed25519 verification implementation | ❌ |
+| Allow-list environment names for walled seats | ❌ |
+| Track the existing vault rollback task in #1627 | ❌ |
+| Finish the vault review branches and #1625 | ❌ |
+| Deny sockets under the core root on macOS | ❌ |
+| Consolidate overlapping changes before merging | ❌ |
+| Consolidate per-push macOS CI | ❌ |
+| Keep the s3_s9 reload threshold at 100 ms | ❌ |
+| Make descriptor lending checks deterministic | ❌ |
+| Verify the nightly model workflow in #1537 | ❌ |
+| Assign a merge owner and reconcile approved heads | ❌ |
+| Separate CI runner accounts by trust domain | ❌ |
+| Restore amd-2 disk headroom safely | ❌ |
+| Verify scheduled AWS spot runner teardown | ❌ |
 | (b) security secrets/pq-rekey and pqc/pq-rekey: the nexus vault seals to post-quantum recipients only (A3) | ✅ |
 | (b) security secrets/no-env-print: key shapes and environment dumps redacted from tool results before they are recorded (A3) | ❌ |
 | (b) security secrets/scanner: a secret scan on every bus message (A9) | ✅ |
