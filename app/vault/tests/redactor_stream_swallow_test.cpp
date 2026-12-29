@@ -80,7 +80,7 @@ int main() {
         const std::string tok = std::string(16399, 'C') + "p";
         const std::string out = stream(pw, {"Bearer " + tok, "\nnext\n"});
         CHECK(!contains(out, "p\n"));
-        CHECK(contains(out, "[REDACTED:TOKEN]"));
+        CHECK(contains(out, "[REDACTED:AUTH_TOKEN]"));
         CHECK(contains(out, "\nnext\n"));
     }
     // The same letter, when the secret really follows, stays hidden with it.
