@@ -204,7 +204,10 @@ TypeOK ==
 
 NothingLost == 1..n \subseteq (shown \cup held \cup dropped)
 ShownOnce == shown \cap (held \cup dropped) = {}
-\* Every completion is accounted for exactly once, including discarded results.
+\* A Codex /stop is a blank slate for pending work, even a finished agent's
+\* result still waiting for delivery. It preserves the conversation, including
+\* results already given. ResultsKept and StoppedResult together account for
+\* each completion exactly once as pending, given or deliberately cancelled.
 ResultsKept == /\ (1..ended) = (results \cup gave \cup (cancelled \cap (1..ended)))
                /\ results \cap gave = {}
 StoppedResult == /\ cancelled \cap (results \cup gave) = {}
