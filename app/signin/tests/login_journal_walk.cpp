@@ -91,7 +91,7 @@ struct Walk {
         if (const std::string raw = text(work / "record"); !raw.empty()) {
             std::vector<std::string> lines;
             for (std::size_t from = 0, nl; (nl = raw.find('\n', from)) != std::string::npos; from = nl + 1) lines.push_back(raw.substr(from, nl - from));
-            if (lines.size() != 7) fail("a record of another shape");
+            if (lines.size() != 8) fail("a record of another shape");
             rec = "[prior |-> " + std::to_string(of_stamp(lines[2])) + ", stamp |-> " + std::to_string(of_stamp(lines[3])) +
                   ", stage |-> " + std::to_string(stages.at(lines[4])) + ", conf |-> " + (lines[6] == "confirming" ? "TRUE" : "FALSE") + "]";
         }

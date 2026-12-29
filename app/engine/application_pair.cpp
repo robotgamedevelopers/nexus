@@ -557,6 +557,7 @@ cp::Status ApplicationPair::step(const ci::FrameTick& tick) {
             overlay_configured_ = true;
             presenter.configure_overlay({});
         }
+        if (overlay_configured_ && std::exchange(show_when_configured_, false)) presenter.show_overlay();
         for (cw::OverlayNotice notice{}; presenter.take_overlay_notice(notice);) to_window(oc::encode(notice));
     }
     take_input();
@@ -686,6 +687,7 @@ void ApplicationPair::leave_now() {
     } else {
         keeper_.quit_window(AwakeClock::seconds());
         overlay_configured_ = false;    // the next window's settings are a launch's
+        show_when_configured_ = false;
         if (native_window) native_window(false);
     }
     carry_out();
@@ -702,6 +704,7 @@ void ApplicationPair::open_window() {
     }
     if (keeper_.goal() == AppKeeper::Goal::quit) return;
     if (native_window) native_window(true);
+    show_when_configured_ = options_.overlay;
     keeper_.open_window(AwakeClock::seconds());
     carry_out();
 }

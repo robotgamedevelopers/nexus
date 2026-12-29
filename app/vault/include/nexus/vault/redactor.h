@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -69,6 +70,8 @@ private:
     };
     struct NeedleTable {
         std::vector<Candidate> rules;
+        // Index of needles of at least two bytes, by their first byte. Built with the rules, not on each feed.
+        std::array<std::vector<std::size_t>, 256> by_first{};
         ~NeedleTable();
     };
 
