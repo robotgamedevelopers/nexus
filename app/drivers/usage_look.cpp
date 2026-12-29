@@ -29,6 +29,7 @@ std::string DriverSessionManager::look_refusal(const std::string& session_id) co
 Status DriverSessionManager::look_launch(const std::string& session_id, LookLaunch& out) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    if (all_starts_held_) return Status::refused("no program starts before its person's word");
     SessionConfig cfg = it->second.snap.config;
     cfg.include_project_tools = false;
     const bool admin = seat_is_admin(cfg.ai_name);
