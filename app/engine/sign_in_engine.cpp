@@ -81,7 +81,8 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
                                         : session_home;
         };
         const bool claude = *harness == drivers::Harness::Claude;
-        const drivers::SessionConfig* found = nullptr;
+        // Each tab as it is shown: one that goes to this account when its turn ends is on it, in the home it will have there.
+        std::optional<drivers::SessionConfig> found;
         bool held = false;
         // A session whose home holds another account's login is no place for this one's (login_home_taken).
         const auto may = [&](const drivers::SessionConfig& tab) {
@@ -89,8 +90,8 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
                    (claude || login_home_taken(tab.ai_name, *harness, tab.account_home, account.name).empty());
         };
         const auto* pressed = drivers_->session(std::to_string(secrets_->hub().pressed_in(account.name)));
-        if (pressed != nullptr && may(pressed->config)) {
-            found = &pressed->config;
+        if (pressed != nullptr && may(pressed->shown_config())) {
+            found = pressed->shown_config();
             held = true;    // the person's own choice: no other is looked for
         } else if (const auto its = secrets_->given_to(account.name); pressed != nullptr && !claude &&
                    std::find(its.begin(), its.end(), pressed->config.ai_name) != its.end()) {
@@ -103,12 +104,12 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);
-            if (s == nullptr || (found != nullptr && (held || !s->sign_in_held)) || !may(s->config) || !drivers_->tab_is_open(sid)) continue;
-            found = &s->config;
+            if (s == nullptr || (found && (held || !s->sign_in_held)) || !may(s->shown_config()) || !drivers_->tab_is_open(sid)) continue;
+            found = s->shown_config();
             held = s->sign_in_held;
         }
         SignInRunner::Target out;
-        if (found != nullptr) {
+        if (found) {
             out.home = home_of(found->ai_name, found->account_home);
             out.ai = found->ai_name;
             out.binary = found->binary;
@@ -203,48 +204,27 @@ std::string UnifiedServerEngine::login_home_taken(const std::string& ai, drivers
     return other;
 }
 
-std::optional<drivers::SessionConfig> UnifiedServerEngine::on_account(const drivers::SessionConfig& cfg,
-                                                                      const std::string& account) const {
-    const auto provider = launch_roster_.provider_of.find(account);
-    if (provider == launch_roster_.provider_of.end()) return std::nullopt;
-    const auto harness = drivers::parse_harness(provider->second);
-    if (!harness || *harness == drivers::Harness::Mock) return std::nullopt;
-    drivers::SessionConfig next = cfg;
-    next.account = account;
-    next.harness = *harness;
-    next.api_billed = std::find(launch_roster_.subscriptions.begin(), launch_roster_.subscriptions.end(), account) ==
-                      launch_roster_.subscriptions.end();
-    if (const auto ai = launch_roster_.ais.find(cfg.ai_name); ai != launch_roster_.ais.end()) {
-        next.limited = roster_limited(ai->second.settings, launch_roster_.subscriptions, account);
-    }
-    next.account_home = home_of_account(launch_roster_.state_dir, launch_roster_, *harness,
-                                        cfg.ai_name, account);
-    if (*harness != cfg.harness) {
-        // Another harness takes no program, model or effort of the old one (settle_account).
-        const auto program = launch_roster_.programs.find(provider->second);
-        next.binary = program == launch_roster_.programs.end() ? std::string() : program->second;
-        next.model.clear();
-        next.effort.clear();
-        if (next.binary.empty()) return std::nullopt;
-    }
-    if (next.account_home.empty()) return std::nullopt;
-    if (const std::string why = tab_start_refusal(launch_roster_, next); !why.empty()) {
-        std::fprintf(stderr, "nexus engine: session %s cannot go to %s: %s\n", cfg.session_id.c_str(), account.c_str(), why.c_str());
-        return std::nullopt;
-    }
-    return next;
-}
-
-// Another of the session's AI's accounts, of any provider, as its person chose or its sign-in turned out. Each account's
-// login is in its own home, or in the vault (Claude's), so nothing of a login moves: the driver starts again there.
+// Another of the session's AI's accounts, of any provider, as its sign-in turned out: the same change the person makes with
+// /account (session_life.cpp choose_account), with nothing said of it here, since the sign-in's own card does. Each account's
+// login is in its own home, or in the vault (Claude's), so nothing of a login moves. A turn that runs is not cut: the tab
+// goes there when it has ended.
 bool UnifiedServerEngine::switch_session_account(const std::string& session_id, const std::string& account) {
     const auto* s = drivers_ ? drivers_->session(session_id) : nullptr;
-    const auto next = s != nullptr ? on_account(s->config, account) : std::nullopt;
-    if (!next) return false;
-    const auto moved = drivers_->create_or_update_session(*next);
-    if (!moved.is_ok()) {
-        std::fprintf(stderr, "nexus engine: session %s was not moved to %s: %s\n", session_id.c_str(), account.c_str(),
-                     moved.message().c_str());
+    if (s == nullptr || !account_linked(s->config.ai_name, account)) return false;
+    auto launch = account_launch(s->config.ai_name, account);
+    if (!launch) return false;
+    drivers::SessionConfig next = s->config;
+    next.account = account;
+    next.harness = launch->harness;
+    next.binary = launch->binary;
+    next.account_home = launch->account_home;
+    std::string why = tab_start_refusal(launch_roster_, next);
+    if (why.empty()) {
+        const auto moved = drivers_->set_account(session_id, {std::move(*launch), {}, {}, {}}, bus_clock_ ? bus_clock_->now_ms() : 0);
+        if (!moved.is_ok()) why = moved.message();
+    }
+    if (!why.empty()) {
+        std::fprintf(stderr, "nexus engine: session %s was not moved to %s: %s\n", session_id.c_str(), account.c_str(), why.c_str());
         return false;
     }
     account_chosen(session_id);  // the person's own switch asks what is left of it

@@ -59,14 +59,18 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/data_cards.h elements/data_cards.cpp
     elements/transcript.h elements/transcript.cpp
     elements/transcript_motion.h elements/transcript_motion.cpp
+    elements/prompt.h elements/prompt.cpp
+    elements/stamp.h elements/stamp.cpp
     elements/clip_pixels.h elements/clip_pixels.cpp
     elements/text_field.h elements/text_field.cpp
     elements/text_selection.h elements/text_selection.cpp
     elements/drop_menu.h elements/drop_menu.cpp
+    elements/selector.h elements/selector.cpp elements/pulse.h
     elements/card.h elements/card.cpp
     elements/help_plan.h elements/help_plan.cpp
     elements/help_sheet.h elements/help_sheet.cpp
     elements/html_page.h elements/html_page.cpp
+    elements/terminal.h elements/terminal.cpp
     elements/legacy.h elements/legacy.cpp
     elements/scanner.h elements/scanner.cpp
     elements/goal.h elements/goal.cpp
@@ -94,12 +98,22 @@ target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_D
     ${CMAKE_CURRENT_SOURCE_DIR}/../store)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
+if(APPLE)
+    # The frame on the GPU (gpu_frame.h): Prax's Metal renderer into the surface core shows.
+    target_sources(nexus_app_window_prax PRIVATE gpu_frame.h gpu_frame.mm)
+    # A field left out of a designated initializer is Prax's zero, as its headers mean it: some clangs warn of each.
+    set_source_files_properties(gpu_frame.mm tests/gpu_frame_test.mm PROPERTIES LANGUAGE OBJCXX
+        COMPILE_OPTIONS "-fobjc-arc;-Wno-missing-field-initializers")
+    set_target_properties(nexus_app_window_prax PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF)
+    target_link_libraries(nexus_app_window_prax PRIVATE "-framework Metal" "-framework IOSurface")
+endif()
 # The transcript's moving parts that know no Prax (app/window): code, and nothing of the engine's.
 target_link_libraries(nexus_app_window_prax PUBLIC nexus_app_window_motion)
 # What a dashboard's page is made of (page/page_view.cpp): its document, its scripts, its network (v1: nexus_board).
 set(window_prax_page_libraries prax::html prax::html_quickjs prax::svg_quickjs prax::url_quickjs prax::fetch
     prax::fetch_select prax::http prax::http_select prax::tls prax::tls_select prax::net prax::net_select prax::url)
 target_link_libraries(nexus_app_window_prax PRIVATE
+    nexus_app_terminal_view prax::studio_terminal prax::process prax::vterm
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::texture prax::image prax::image_select
     prax::compress prax::compress_select prax::svg prax::markdown prax::unicode prax::color prax::core_cpp
@@ -133,13 +147,31 @@ set_tests_properties(app_window_prax_calls_prax_refuses PROPERTIES LABELS "unit;
 
 if(NEXUS_APP_TESTS)
     add_executable(app_window_prax_test tests/prax_window_test.cpp)
-    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_link_libraries(app_window_prax_test PRIVATE nexus_app_window_prax nexus_app_starlark prax::app)
     target_compile_options(app_window_prax_test PRIVATE ${window_prax_warnings})
     target_compile_definitions(app_window_prax_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    if(APPLE)
+        # functional: this Mac's Metal device.
+        add_executable(app_window_prax_gpu_test tests/gpu_frame_test.mm)
+        set_target_properties(app_window_prax_gpu_test PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(app_window_prax_gpu_test PRIVATE nexus_app_window_prax nexus_app_bridge
+            prax::draw prax::draw_select prax::gpu prax::gpu_select "-framework IOSurface")
+        target_compile_options(app_window_prax_gpu_test PRIVATE ${window_prax_warnings})
+        add_test(NAME app_window_prax_gpu_test COMMAND app_window_prax_gpu_test)
+        set_tests_properties(app_window_prax_gpu_test PROPERTIES LABELS functional TIMEOUT 60)
+        set_source_files_properties(tests/gpu_frame_bench.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+        add_executable(app_window_prax_gpu_bench tests/gpu_frame_bench.mm)
+        set_target_properties(app_window_prax_gpu_bench PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(app_window_prax_gpu_bench PRIVATE nexus_app_window_prax nexus_app_bridge)
+        target_compile_options(app_window_prax_gpu_bench PRIVATE ${window_prax_warnings})
+        add_test(NAME app_window_prax_gpu_bench COMMAND app_window_prax_gpu_bench)
+        # serial: it measures time.
+        set_tests_properties(app_window_prax_gpu_bench PROPERTIES LABELS "functional;nightly" TIMEOUT 120 RUN_SERIAL ON)
+    endif()
 
     # The knight rider bar (rows 4.6, 4.11).
     add_executable(app_window_prax_scanner_test tests/scanner_test.cpp)
@@ -163,6 +195,16 @@ if(NEXUS_APP_TESTS)
         NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     add_test(NAME app_window_prax_transcript_test COMMAND app_window_prax_transcript_test)
     set_tests_properties(app_window_prax_transcript_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The prompt's box, typed into: v1.0.80's own cases, and a run of its quotes deleted at random (#2378).
+    add_executable(app_window_prax_prompt_test tests/prompt_test.cpp)
+    target_link_libraries(app_window_prax_prompt_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    set_target_properties(app_window_prax_prompt_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(app_window_prax_prompt_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_prompt_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_prompt_test COMMAND app_window_prax_prompt_test)
+    set_tests_properties(app_window_prax_prompt_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
     # The transcript's moving part over a made-up column: the test has its own table of kinds in place of
     # elements/registry.cpp's, with one more kind, its column.
@@ -189,7 +231,6 @@ if(NEXUS_APP_TESTS)
         add_test(NAME ${target} COMMAND ${target} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${target})
         set_tests_properties(${target} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
     endforeach()
-
 
     # The window against v1.0.80's own pictures (tools/window-reference/README.md): on Linux, where they were drawn, and in
     # the same fonts, whose files are checked first.
@@ -227,6 +268,16 @@ if(NEXUS_APP_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_session_menu_test)
     set_tests_properties(app_window_prax_session_menu_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
+    # The pickers (elements/selector.cpp, scripts/views/window_pickers.star).
+    add_executable(app_window_prax_picker_test tests/picker_test.cpp)
+    target_link_libraries(app_window_prax_picker_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_picker_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_picker_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_picker_test)
+    add_test(NAME app_window_prax_picker_test COMMAND app_window_prax_picker_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_picker_test)
+    set_tests_properties(app_window_prax_picker_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
     # The cards: the secret's, the question's and the lock's, by the game's own scripts.
     add_executable(app_window_prax_card_test tests/card_test.cpp)
     target_link_libraries(app_window_prax_card_test PRIVATE nexus_app_window_prax nexus_app_starlark)
@@ -234,6 +285,15 @@ if(NEXUS_APP_TESTS)
     target_compile_definitions(app_window_prax_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
     add_test(NAME app_window_prax_card_test COMMAND app_window_prax_card_test)
     set_tests_properties(app_window_prax_card_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    # Every value v1 took for a setting, drawn; in six parts side by side.
+    add_executable(app_window_prax_settings_test tests/settings_test.cpp)
+    target_link_libraries(app_window_prax_settings_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_settings_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_settings_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    foreach(part RANGE 0 5)
+        add_test(NAME app_window_prax_settings_test_${part} COMMAND app_window_prax_settings_test ${part} 6)
+        set_tests_properties(app_window_prax_settings_test_${part} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    endforeach()
 
     # A dashboard's page: its rules alone, and the page over Prax's null network with a made-up clock (v1.0.80's own
     # cases, carried).

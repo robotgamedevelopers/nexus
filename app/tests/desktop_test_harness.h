@@ -18,6 +18,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -263,6 +264,15 @@ public:
 
     sync::MemoryChannelPair& link() { return link_; }
 
+    // A dashboard's tab with no server's list behind it, for a test that needs a tab that is no AI's.
+    void open_board() {
+        window::TabState board;
+        board.tab_id = 1;
+        board.group = window::TabGroup::Dashboard;
+        board.title = "Dashboard";
+        require(window_.shell().open_tab(board).is_ok(), "open a dashboard's tab");
+    }
+
     void render_once() {
         require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                             "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true)
@@ -271,18 +281,22 @@ public:
     }
 
     void pump(unsigned rounds = 8) {
-        for (unsigned round = 0; round < rounds; ++round) {
-            server_.pump_sync();
-            render_once();
-        }
+        for (unsigned round = 0; round < rounds; ++round) turn();
+    }
+    // As the server's loop goes round: what its jobs have done is taken in too.
+    void turn() {
+        server_.pump_sync();
+        (void)server_.drain_async_completions();
+        render_once();
     }
 
     template <class Pred>
     bool pump_until(Pred&& pred, unsigned max_rounds = 48) {
         for (unsigned i = 0; i < max_rounds; ++i) {
             if (pred()) return true;
-            server_.pump_sync();
-            render_once();
+            turn();
+            // What a job does on its own thread (a look at a login, before a driver starts) needs time of its own.
+            if (i >= 8) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         return pred();
     }

@@ -22,7 +22,7 @@ struct VendorLookup {
 
 void UnifiedServerEngine::begin_vendor_usage(const std::string& sid, std::uint64_t now_ms) {
     ClaudeRenewalDesk& desk = *claude_desk_;
-    const drivers::SessionConfig config = drivers_->session(sid)->config;
+    const drivers::SessionConfig config = drivers_->session(sid)->shown_config();
     const std::string account = config.account;
     const auto over = [&](const std::string& why) {
         log_usage(account, "not run: " + why);
@@ -99,7 +99,7 @@ void UnifiedServerEngine::vendor_usage_ended(const std::string& sid, const std::
     if (same && got.renew && !claude_desk_->stopping.load()) {
         lookup->look.launch = std::make_shared<drivers::LookLaunch>();
         const auto* now = drivers_->session(sid);
-        const auto st = now != nullptr && now->config.account == account ? drivers_->look_launch(sid, *lookup->look.launch)
+        const auto st = now != nullptr && now->shown_account() == account ? drivers_->look_launch(sid, *lookup->look.launch)
                                                                         : drivers::Status::refused("its conversation has left it");
         if (st.is_ok()) return run_vendor_usage(sid, lookup);
         got.why += ", and not renewed: " + st.message();

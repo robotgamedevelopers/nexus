@@ -51,13 +51,6 @@ void apply_dashboard_tabs(window::TabStrip& strip, const std::vector<sync::Dashb
         tab.closable = false;
         tabs.push_back(std::move(tab));
     }
-    if (tabs.empty()) {
-        window::TabState tab;
-        tab.tab_id = kBuiltinDashboardTab;
-        tab.group = window::TabGroup::Dashboard;
-        tab.title = kBuiltinDashboardName;
-        tabs.push_back(std::move(tab));
-    }
     strip.reconcile_dashboard_tabs(tabs);
 }
 

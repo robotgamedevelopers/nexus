@@ -6,6 +6,8 @@
 #include "app/engine/engine.h"
 #include "app/engine/secret_service.h"
 #include "app/outbound/tests/check.h"
+#include "app/sync/session_action.h"
+#include "app/sync/sync.h"
 #include "claude_token_fixture.h"
 
 #include <algorithm>
@@ -204,17 +206,67 @@ void between_two_of_one_kind() {
     s.logins_stay();
 }
 
-// A turn that runs is not cut for it, and nothing of the choice is half done.
+// A turn that runs is not cut for it: the tab goes there once it has ended, and its driver starts in the new account's home.
 void a_turn_is_not_cut() {
     Server s("turn");
     const std::string id = s.tab_of("bo");
     s.prompt(id, "first-words");
     const auto turn = s.snap(id).open_turn;
-    (void)s.choose(id, "two");
+    CHECK(s.choose(id, "two").empty());
     s.run();
     CHECK(s.snap(id).open_turn == turn && s.snap(id).config.account == "one" && s.snap(id).config.account_home == s.home("one"));
+    CHECK(s.snap(id).shown_account() == "two" && s.snap(id).shown_config().account_home == s.home("two"));
     s.answer(id);
+    CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two") && !s.snap(id).next_account);
+    s.prompt(id, "second-words");
+    CHECK(s.host.home() == s.home("two") && s.host.line_with("second-words").find("The person: first-words") != std::string::npos);
     s.logins_stay();
+}
+
+// The person's /account, as the window sends it (session.set_account), on the AI's main tab: by name and by the step, between
+// two accounts of one harness and to another harness. The driver that is left is asked to end and not cut.
+void the_windows_account_command() {
+    Server s("window");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");
+    s.answer(id);
+    sync::MemoryChannelPair link;
+    CHECK(s.eng->start_sync_channel(link.server_side()).ok());
+    {
+        sync::WindowSync window(link.window_side());
+        const auto pump = [&] {
+            for (int n = 0; n < 8; ++n) {
+                s.eng->pump_sync();
+                CHECK(window.tick().is_ok());
+            }
+        };
+        pump();
+        const auto command = [&](const char* account) {
+            CHECK(window.send_command(sync::kCmdSessionSetAccount, sync::encode_session_action_payload({id, account})).is_ok());
+            pump();
+            (void)s.eng->tick_bus();
+        };
+        const struct { const char* choice; const char* account; } steps[] = {
+            {"two", "two"}, {"+previous", "one"}, {"+next", "two"}, {"+next", "sun"}, {"one", "one"}};
+        for (const auto& step : steps) {
+            const std::size_t lines = s.host.lines.size();
+            command(step.choice);
+            CHECK_MSG(s.snap(id).config.account == step.account, s.snap(id).config.account);
+            CHECK_MSG(s.snap(id).config.account_home == s.home(step.account), s.snap(id).config.account_home);
+            CHECK_MSG(s.host.running() >= 1, "the driver it leaves is cut");
+            s.run();
+            CHECK_MSG(s.host.home() == s.home(step.account), s.host.home());
+            bool told = false;
+            for (std::size_t i = lines; i < s.host.lines.size(); ++i) told = told || s.host.lines[i].find("The person: first-words") != std::string::npos;
+            CHECK_MSG(told, std::string(step.choice) + ": its new conversation is not told of the one before");
+            CHECK(s.snap(id).open_turn != 0);       // the AI is asked to go on
+            s.answer(id);
+        }
+        command("others");
+        CHECK(s.snap(id).config.account == "one" && !s.snap(id).next_account);
+        s.logins_stay();
+    }
+    s.eng->stop_sync_channel();
 }
 
 // Two tabs of one AI on two accounts of one kind work beside each other, each in its own account's home.
@@ -368,6 +420,7 @@ void a_stopped_ai_stays_stopped() {
 int main() {
     between_two_of_one_kind();
     a_turn_is_not_cut();
+    the_windows_account_command();
     two_tabs_beside_each_other();
     between_kinds();
     a_stopped_ai_stays_stopped();
