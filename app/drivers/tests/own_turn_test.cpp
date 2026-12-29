@@ -368,6 +368,25 @@ void antigravitys_cut_prompt_fails_the_turn_after_its_steer() {
         CHECK((r.snap().last_error_message.find("before completion (max_tokens)") != std::string::npos) == cut);
         CHECK(r.count("MAIL-FROM-BO") == 1 && r.snap().queue.empty());
     }
+    // The message is refused instead, before the prompt's end or after it: the cut is told all the same, and the message
+    // is the next turn's.
+    for (const bool cut_first : {true, false}) {
+        Rig r(Harness::Antigravity);
+        const std::uint64_t first = r.person("work");
+        const std::string parent = r.last("session/prompt").get("id")->dump();
+        CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+        r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+        r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+        r.poll();
+        const std::string steer = r.last("session/prompt").get("id")->dump();
+        const std::string cut = R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":"max_tokens"}})";
+        const std::string refused = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":"no"}})";
+        r.out(cut_first ? cut : refused);
+        CHECK(r.snap().open_turn == first);
+        r.out(cut_first ? refused : cut);
+        CHECK(r.snap().last_turn_errored && r.snap().last_error_message.find("before completion (max_tokens)") != std::string::npos);
+        CHECK(r.snap().open_turn == first + 1 && r.snap().opening_give == 42 && r.count("MAIL-FROM-BO") == 2);
+    }
 }
 
 // The old answer neither delivers anything to the fresh turn nor opens its gate for another steer.
