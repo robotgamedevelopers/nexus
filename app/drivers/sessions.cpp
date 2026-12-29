@@ -4790,7 +4790,8 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         if (Status ps = hold_wake(); !ps.is_ok()) return ps;
         return Status::refused("OutOfCredits hold active before reset_at; refusing automated wake");
     }
-    if (rt.snap.open_turn != 0 || turn_waits_for_network(rt) || rt.snap.limit.waits != SessionSnapshot::Limit::Waits::No) return hold_wake();
+    if (rt.snap.open_turn != 0 || turn_waits_for_network(rt) ||
+        (rt.snap.limit.waits != SessionSnapshot::Limit::Waits::No && !faults_.wake_while_throttled)) return hold_wake();
     // The wake lifts the down mark with its open, in one commit; an open that fails before or at its commit puts it
     // back, as the store still has it. The out itself stays until a turn answers.
     const bool prev_driver_down = rt.snap.driver_down;

@@ -55,7 +55,7 @@ VARIABLES
     durableLive,        \* [s -> BOOLEAN]: A2 durable driver-started mark (SessionSnapshot::durable_live)
     openTurns,          \* [s -> 0..2]: active open turn (SessionSnapshot::open_turn != 0)
     turnSeq,            \* [s -> Nat]: last turn seq assigned
-    queueLen,           \* [s -> 0..2]: queued human prompts (SessionSnapshot::queue.size())
+    queueLen,           \* [s -> 0..5]: queued prompts, a request that a limit refused included (SessionSnapshot::queue.size())
     children,           \* [s -> 0..2]: background child agents (SessionSnapshot::child_count)
     stoppedChildren,    \* [s -> BOOLEAN]: cancellation survives the session stop until the child group ends
     creditsOut,         \* [s -> BOOLEAN]: out of credits (SessionCredits::exhausted)
@@ -126,7 +126,7 @@ TypeOK ==
     /\ durableLive \in [Sessions -> BOOLEAN]
     /\ openTurns \in [Sessions -> 0..2]
     /\ turnSeq \in [Sessions -> 0..MaxTurns]
-    /\ queueLen \in [Sessions -> 0..2]
+    /\ queueLen \in [Sessions -> 0..5]
     /\ children \in [Sessions -> 0..2]
     /\ stoppedChildren \in [Sessions -> BOOLEAN]
     /\ \A s \in Sessions : stoppedChildren[s] => children[s] > 0
@@ -222,6 +222,9 @@ Init ==
 \* prompt goes to the account then; with no reset time (resetAt = 0) nothing is held. Fallback credits play no part:
 \* v1 reads them only for the admin start's 0% check (src/sync/hub.cpp:5490-5506).
 IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock
+\* A request that a limit refused waits first (SessionSnapshot::Limit, limit_moves.cpp; AppLimitMoves.tla has its whole
+\* story): nothing opens by itself, and a wake is kept.
+AtLimit(s) == creditsOut[s] /\ openTurns[s] = 0 /\ queueLen[s] > 0
 QuietAll == \A s \in Sessions: openTurns[s] = 0
 
 \* The session's record as the action leaves it is committed (persist_session) before anything of it is sent or
@@ -276,7 +279,8 @@ SetFallback(s, val) ==
 
 \* The person's own prompt: never held or refused for credits or a 0% window, held or not, fallback or not; it is
 \* the check, and it lifts nothing (v1 supervisor.cpp:867 and 927-932). Only a sign-in hold refuses it.
-\* It takes the owed wake with it: the limit's "go on" goes no more (v1 supervisor.cpp:933-938, 2441-2444).
+\* It takes the owed wake with it: the limit's "go on" goes no more (v1 supervisor.cpp:933-938, 2441-2444). Behind a
+\* request that waits it lets that one go and takes its place in the queue, which so stays as long.
 OpenHumanTurn(s) ==
     /\ openWake' = [openWake EXCEPT ![s] = FALSE]
     /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
@@ -311,7 +315,7 @@ OpenHumanTurn(s) ==
 \* them. One whose line could never be sent (big) is refused at once, never queued (queued_prompt_fits).
 QueuePrompt(s, big) ==
     /\ openTurns[s] = 1 \/ (OpenFailures /\ queueLen[s] > 0)
-    /\ queueLen[s] < 2
+    /\ queueLen[s] < 4
     /\ queuedTotal[s] < MaxTurns
     /\ big => OpenFailures
     /\ IF big /\ Fault # "noencodedcheck"
@@ -360,9 +364,9 @@ FinishChild(s) ==
     /\ children[s] > 0
     /\ children' = [children EXCEPT ![s] = @ - 1]
     /\ LET wake  == children[s] = 1 /\ openTurns[s] = 0 /\ ~stoppedChildren[s]
-           drop  == queueLen[s] > 0 \/ signInHeld[s] \/ (stopped[s] /\ Fault # "wakeonstopped")
-           kept  == wake /\ ~drop /\ IsHeld(s)
-           opens == wake /\ ~drop /\ ~IsHeld(s) /\ ~driverDown[s]
+           drop  == (queueLen[s] > 0 /\ ~AtLimit(s)) \/ signInHeld[s] \/ (stopped[s] /\ Fault # "wakeonstopped")
+           kept  == wake /\ ~drop /\ (IsHeld(s) \/ AtLimit(s))
+           opens == wake /\ ~drop /\ ~IsHeld(s) /\ ~AtLimit(s) /\ ~driverDown[s]
        IN /\ opens => turnsTotal < MaxTurns
           /\ wakePending' = [wakePending EXCEPT ![s] = IF opens THEN FALSE ELSE IF kept THEN TRUE ELSE @]
           /\ openWake' = [openWake EXCEPT ![s] = opens \/ @]
@@ -422,8 +426,8 @@ CompleteTurnOk(s) ==
 
 \* The open turn's usage limit, with a reset time ahead (timed) or none: out of credits, fallback credits or not. A
 \* report with no time keeps the time already known (v1 Credits::limitReported, ResetKept). With the reset ahead the
-\* start is held (driverDown, v1 held_) and the limit's own wake is owed for the reset; with none nothing is held and
-\* no wake is owed that no reset would send (v1 Supervisor::rotationExhausted, supervisor.cpp:549-552).
+\* start is held (driverDown, v1 held_). Its request goes back to the front of the queue in the same commit: that is
+\* what goes on, and no wake of the limit's own is owed (limit_moves.cpp).
 HitQuotaLimit(s, timed) ==
     /\ openTurns[s] = 1
     /\ clock < MaxTime
@@ -431,15 +435,20 @@ HitQuotaLimit(s, timed) ==
     /\ creditsOut' = [creditsOut EXCEPT ![s] = TRUE]
     /\ UNCHANGED quotaZero
     /\ resetAt' = [resetAt EXCEPT ![s] = IF timed THEN clock + 1 ELSE @]
-    /\ wakePending' = [wakePending EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ driverDown' = [driverDown EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
+    /\ queueLen' = [queueLen EXCEPT ![s] = @ + 1]
+    /\ queuedTotal' = [queuedTotal EXCEPT ![s] = @ + 1]
+    /\ q' = IF OpenFailures THEN [q EXCEPT ![s] = <<[id |-> openedId[s], big |-> FALSE, grown |-> FALSE]>> \o @] ELSE q
+    /\ openedId' = [openedId EXCEPT ![s] = IF OpenFailures /\ @ > 0 THEN @ - 1 ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
-    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen,
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, wakePending,
                  children, hasFallback, signInHeld, returnOwed, cliActive, cliPrev,
                  cliVerified, cliCanaryOk, cliUpdating>>
-    /\ TurnEndsSteers(s)
+    /\ ackAwait' = [ackAwait EXCEPT ![s] = FALSE]
+    /\ steerLive' = [steerLive EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<fromQueue, steerKept, steerKeptHist, peerSteered, nextId, tooLargeKept, noticed, wakeVars>>
     /\ Commit(s)
     /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
@@ -486,16 +495,27 @@ LiftCreditHoldWake(s) ==
     /\ SendTurn(s)
     /\ UNCHANGED steerAfterCommit
 
+\* The oldest that waits leaves the queue as its turn opens, in a step that has other ways to end too.
+FromQueue(s, takes) ==
+    /\ queueLen' = [queueLen EXCEPT ![s] = IF takes THEN @ - 1 ELSE @]
+    /\ fromQueue' = [fromQueue EXCEPT ![s] = IF takes THEN @ + 1 ELSE @]
+    /\ q' = IF OpenFailures /\ takes THEN [q EXCEPT ![s] = Tail(@)] ELSE q
+    /\ openedId' = IF OpenFailures /\ takes THEN [openedId EXCEPT ![s] = Head(q[s]).id] ELSE openedId
+    /\ UNCHANGED <<queuedTotal, nextId, tooLargeKept, noticed, wakeVars>>
+
 \* The engine's tick for a session out of credits (check_session_credit_reset): once its reset time has passed,
-\* the hold is lifted and the driver is no longer down; a wake owed opens its turn. The out stays until a turn answers. Committed
+\* the hold is lifted and the driver is no longer down; the request the limit refused opens its turn, else a wake owed. The out stays until a turn answers. Committed
 \* (the open's commit, or the session's) before the wake's line is sent.
 CreditReset(s) ==
     /\ creditsOut[s]
     /\ resetAt[s] > 0 /\ resetAt[s] <= clock
     /\ UNCHANGED <<creditsOut, resetAt>>
-    /\ LET wake == wakePending[s] /\ openTurns[s] = 0 /\ ~signInHeld[s] /\ ~stopped[s] /\ turnsTotal < MaxTurns IN
+    /\ LET may  == openTurns[s] = 0 /\ ~signInHeld[s] /\ ~stopped[s] /\ turnsTotal < MaxTurns
+           cut  == may /\ queueLen[s] > 0
+           wake == may /\ (cut \/ wakePending[s]) IN
        /\ driverDown' = [driverDown EXCEPT ![s] = IF signInHeld[s] THEN @ ELSE FALSE]
-       /\ openWake' = [openWake EXCEPT ![s] = wake \/ @]
+       /\ openWake' = [openWake EXCEPT ![s] = IF cut THEN FALSE ELSE wake \/ @]
+       /\ FromQueue(s, cut)
        /\ IF wake
           THEN /\ openTurns' = [openTurns EXCEPT ![s] = 1]
                /\ turnsTotal' = turnsTotal + 1
@@ -509,9 +529,8 @@ CreditReset(s) ==
                /\ SendTurn(s)
           ELSE /\ UNCHANGED <<openTurns, turnsTotal, turnSeq, wakePending, driverAlive, durableLive, returnCarried,
                              inFlightSteers, steerKept, steerKeptHist, ackAwait, steerLive, peerSteered, sentSeq>>
-    /\ UNCHANGED <<clock, crashes, queueLen, children, quotaZero, hasFallback, signInHeld, returnOwed, cliActive,
-                 cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait, queuedTotal, fromQueue>>
-    /\ UNCHANGED qVars
+    /\ UNCHANGED <<clock, crashes, children, quotaZero, hasFallback, signInHeld, returnOwed, cliActive,
+                 cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait>>
     /\ Commit(s)
     /\ UNCHANGED steerAfterCommit
 
@@ -809,9 +828,9 @@ PersonStop(s) ==
 \* 2.7) is refused by WakeNeverQueued; wakeonstopped (opened on a stopped AI, audit F-M2) by StoppedOpensNothing.
 DriverWake(s) ==
     /\ driverAlive[s]
-    /\ LET drop   == openTurns[s] = 1 \/ queueLen[s] > 0 \/ (signInHeld[s] /\ Fault # "wakesignedout") \/ (stopped[s] /\ Fault # "wakeonstopped")
-           kept   == ~drop /\ IsHeld(s)
-           opens  == ~drop /\ ~IsHeld(s) /\ (~driverDown[s] \/ (signInHeld[s] /\ Fault = "wakesignedout"))
+    /\ LET drop   == openTurns[s] = 1 \/ (queueLen[s] > 0 /\ ~AtLimit(s)) \/ (signInHeld[s] /\ Fault # "wakesignedout") \/ (stopped[s] /\ Fault # "wakeonstopped")
+           kept   == ~drop /\ (IsHeld(s) \/ AtLimit(s))
+           opens  == ~drop /\ ~IsHeld(s) /\ ~AtLimit(s) /\ (~driverDown[s] \/ (signInHeld[s] /\ Fault = "wakesignedout"))
            queues == Fault = "queuewake" /\ openTurns[s] = 1
        IN /\ opens => turnsTotal < MaxTurns
           /\ wakesQueued' = [wakesQueued EXCEPT ![s] = IF queues THEN @ + 1 ELSE @]
@@ -852,17 +871,19 @@ SignOut(s) ==
     /\ Commit(s)
     /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
-\* The person signs in (resume_after_sign_in): the hold lifts and the driver is up unless the credits hold it; with
-\* nothing queued, a wake pending from a usage limit opens its turn (row 2.8's), never a driver's wake (dropped on
+\* The person signs in (resume_after_sign_in): the hold lifts and the driver is up unless the credits hold it; what
+\* waits first opens its turn, else a wake pending from a usage limit (row 2.8's), never a driver's wake (dropped on
 \* arrival, DriverWake).
 SignIn(s) ==
     /\ signInHeld[s]
-    /\ queueLen[s] = 0
     /\ signInHeld' = [signInHeld EXCEPT ![s] = FALSE]
     /\ LET up    == ~IsHeld(s)
-           opens == up /\ openTurns[s] = 0 /\ ~stopped[s] /\ wakePending[s] /\ turnsTotal < MaxTurns
+           may   == up /\ openTurns[s] = 0 /\ ~stopped[s] /\ turnsTotal < MaxTurns
+           waits == may /\ queueLen[s] > 0
+           opens == may /\ (waits \/ wakePending[s])
        IN /\ driverDown' = [driverDown EXCEPT ![s] = IF up THEN FALSE ELSE @]
-          /\ openWake' = [openWake EXCEPT ![s] = opens \/ @]
+          /\ openWake' = [openWake EXCEPT ![s] = IF waits THEN FALSE ELSE opens \/ @]
+          /\ FromQueue(s, waits)
           /\ IF opens
              THEN /\ turnsTotal' = turnsTotal + 1
                   /\ openTurns' = [openTurns EXCEPT ![s] = 1]
@@ -876,10 +897,8 @@ SignIn(s) ==
              ELSE /\ UNCHANGED <<turnsTotal, openTurns, turnSeq, wakePending, durableLive, returnCarried,
                                  inFlightSteers>>
                   /\ UNCHANGED <<steerKept, steerKeptHist, ackAwait, steerLive, peerSteered, sentSeq>>
-    /\ UNCHANGED <<clock, crashes, driverAlive, queueLen, children, creditsOut, quotaZero, hasFallback, resetAt,
+    /\ UNCHANGED <<clock, crashes, driverAlive, children, creditsOut, quotaZero, hasFallback, resetAt,
                  returnOwed, cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait>>
-    /\ UNCHANGED <<queuedTotal, fromQueue>>
-    /\ UNCHANGED qVars
     /\ Commit(s)
     /\ UNCHANGED steerAfterCommit
 
@@ -1018,7 +1037,7 @@ QueueMatches == OpenFailures => \A s \in Sessions: Len(q[s]) = queueLen[s]
 QueuedOnlyIfItFits == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].big => q[s][i].grown
 TooLargeNeverKept == \A s \in Sessions: ~tooLargeKept[s]
 \* Gap (b): a prompt never opens ahead of one queued before it.
-OldestFirst == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].id > openedId[s]
+OldestFirst == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].id > openedId[s] \/ q[s][i].id = 0      \* 0: a refused wake
 SteerRecordsKept == \A s \in Sessions: steerKept[s] = steerKeptHist[s]
 NoPhantomSteer == \A s \in Sessions: ackAwait[s] => steerLive[s]
 \* Row 3.8: a turn's line reaches a driver only once its open is stored (DRV-1, and the wake of DRV-3); a steer's only
