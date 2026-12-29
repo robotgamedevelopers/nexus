@@ -94,8 +94,9 @@ public:
     void close();
 
     // Loop: what `ai`'s git is given at a start. `home_only`: Claude's reach (git_routes.h). Not ok, with why, when the push guard is one somebody else could change.
+    // `look`: its rules are asked and nothing is made or read anew, so there is no way to a git host in it.
     [[nodiscard]] core::platform::Status settings(const std::string& ai, bool admin, bool home_only,
-                                                  drivers::GitSettings& out);
+                                                  drivers::GitSettings& out, bool look = false);
 
     // Loop: what the registry answered for an AI's start, so that the start's git has that row's name.
     void learn(const std::string& answer) { rows_->learn(answer); }

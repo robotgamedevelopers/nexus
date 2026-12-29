@@ -2151,7 +2151,7 @@ Status DriverSessionManager::check_wall(const std::string& session_id) const {
     HarnessLaunchOptions lopts = launch_options(config, {}, admin);
     lopts.look_only = true;
     if (git_settings_source_) {
-        if (Status gs = git_settings_source_(config, admin, lopts.wall.git); !gs.is_ok()) return gs;
+        if (Status gs = git_settings_source_(config, admin, true, lopts.wall.git); !gs.is_ok()) return gs;
     }
     HarnessLaunchSpec spec;
     if (Status ls = build_launch_spec(lopts, spec); !ls.is_ok()) return ls;
@@ -2227,7 +2227,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
     HarnessLaunchOptions lopts = launch_options(rt.snap.config, rt.snap.vendor_session_id, admin);
     if (git_settings_source_) {
-        if (Status gs = git_settings_source_(rt.snap.config, admin, lopts.wall.git); !gs.is_ok()) return gs;
+        if (Status gs = git_settings_source_(rt.snap.config, admin, false, lopts.wall.git); !gs.is_ok()) return gs;
     }
     release_runtime_seat_mcp(rt);
 
