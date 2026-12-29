@@ -308,7 +308,7 @@ int main(int argc, char** argv) {
             const auto at = cut ? rng.below(images.size()) : images.size();
             // The stage each cut stands at: nothing yet, copied and noted, past, emptied.
             const auto stage = [&](const Disk& d) {
-                return d.snap != now.snap ? (d.log.empty() ? 3 : 2) : d.notes != now.notes ? 1 : 0;
+                return d.snap != now.snap ? (d.log.empty() && d.floor != -1 ? 3 : 2) : d.notes != now.notes ? 1 : 0;
             };
             const Disk* noted_disk = nullptr;
             const Disk* past_disk = nullptr;

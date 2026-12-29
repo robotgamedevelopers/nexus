@@ -39,7 +39,10 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS Bug, MaxSeq, MaxCrash, MaxHurt, UnsureGap
+CONSTANTS
+    Bug, MaxSaves, MaxCrash, MaxHurt,
+    UnsureGap   \* past more numbers than could be lost with nothing to tell of them: at least MaxSaves here, and in the store
+                \* more than a log holds before it is emptied
 
 VARIABLES
     log,        \* the durable log: a sequence of [seq, ok]
@@ -79,7 +82,7 @@ Init ==
 (* ---- The open store ---- *)
 
 Write ==
-    /\ pc = "open" /\ tail = 0 /\ Cur < MaxSeq
+    /\ pc = "open" /\ tail = 0 /\ Cardinality(acked) < MaxSaves
     /\ tail' = Cur + 1
     /\ log' = Append(log, [seq |-> Cur + 1, ok |-> TRUE])
     /\ UNCHANGED <<snap, floor, acked, notes, nnotes, held, told, aside, gone, pc, next, crashes, hurts>>
@@ -135,7 +138,9 @@ Hurt == Hurting /\ (\/ \E i \in 1..Len(log) : HurtBatch(i)
 Later == \E i \in (P + 1)..Len(log) : log[i].ok
 Named == IF floor > snap.seq THEN floor ELSE 0
 Damaged == Later \/ Apart \/ (Bug # "nofloor" /\ (floor = -1 \/ Named > Kept))
-Highest == Max({Named, Cur} \cup Seqs(log))
+\* Of the batches past the break the whole ones count, and the broken one itself, whose header is read: a torn one further on
+\* was never acknowledged, or the floor names it.
+Highest == Max({Named, Cur} \cup {log[i].seq : i \in {j \in 1..Len(log) : log[j].ok \/ j = P + 1}})
 Unsure == floor = -1
 \* What a note names. One that says that changes saved last may be missing names all past what is left.
 Lost == {n \in acked : n > Cur /\ (Unsure \/ n <= Highest)}
