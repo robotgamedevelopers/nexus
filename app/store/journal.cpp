@@ -585,7 +585,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
                                   "restore the store directory " + dir_ + " from a backup");
         }
         // The highest number a saved change is known to have had. A header that was read tells of its own.
-        const std::uint64_t highest = std::max({kept_seq, later_max, break_seq, floor_seq});
+        const std::uint64_t highest = std::max({goes_on, kept_seq, later_max, break_seq, floor_seq});
         const std::string after = ", and the store goes on from seq " + std::to_string(goes_on);
         const ByteSpan cut_off(log.data() + keep, log.size() - keep);
         // The floor counts the bytes otherwise, though its change is there: a log put back by hand, say, and what was saved

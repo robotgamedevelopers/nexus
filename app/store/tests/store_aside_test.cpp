@@ -304,6 +304,13 @@ void test_no_saved_change_is_lost_silently() {
             CHECK(m.sync_dir(kDir).is_ok());
         }, true});
         damages.push_back({"the floor", [](MemFs& m) { m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au); }, false});
+        if (in_snapshot != 0) {
+            // All that is left is the snapshot: its number counts too.
+            damages.push_back({"the floor and all of the log", [](MemFs& m) {
+                m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au);
+                CHECK(m.truncate_and_sync(kDir + "/log", 0).is_ok());
+            }, false});
+        }
         damages.push_back({"the floor and the end", [&](MemFs& m) {
             m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au);
             m.corrupt_durable(kDir + "/log", ends[4] - 1, 0x5Au);

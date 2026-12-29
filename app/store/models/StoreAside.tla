@@ -135,7 +135,7 @@ Hurt == Hurting /\ (\/ \E i \in 1..Len(log) : HurtBatch(i)
 Later == \E i \in (P + 1)..Len(log) : log[i].ok
 Named == IF floor > snap.seq THEN floor ELSE 0
 Damaged == Later \/ Apart \/ (Bug # "nofloor" /\ (floor = -1 \/ Named > Kept))
-Highest == Max({Named} \cup Seqs(log))
+Highest == Max({Named, Cur} \cup Seqs(log))
 Unsure == floor = -1
 \* What a note names. One that says that changes saved last may be missing names all past what is left.
 Lost == {n \in acked : n > Cur /\ (Unsure \/ n <= Highest)}
