@@ -486,7 +486,10 @@ void run(const std::string& self, const std::string& root) {
         return taken();
     }, "the AI's prompt takes what is typed again");
     command("/quit");
-    nexus.until([&] { return nexus.life(Child::window) == Life::none && nexus.life(Child::next) == Life::none; }, "the window ends");
+    // The window has only just come: an Enter before its composer is there is not pressed for him, so he presses it again.
+    nexus.until([&, turns = 0]() mutable {
+        if (nexus.life(Child::window) == Life::up && ++turns % 100 == 0) nexus.key(kEnter);
+        return nexus.life(Child::window) == Life::none && nexus.life(Child::next) == Life::none; }, "the window ends");
     require(!nexus.there(), "the native window goes with it");
     require(!nexus.pair().window_ready(), "there is no window to show");
     for (int i = 0; i < 100; ++i) nexus.turn();

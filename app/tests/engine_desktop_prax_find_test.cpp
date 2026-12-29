@@ -206,6 +206,16 @@ void test_moving(const char* repo_root) {
         key(8);
         require(desktop.shell().transcript_control().query == "needle" && waiting.quoted_images.size() == 1,
                 "Backspace in the find bar is the find bar's");
+        // Nor does a file pasted there go to the prompt; one dropped on the window does (v1.0.80 src/view.cpp:9942).
+        ci::Input file;
+        file.kind = ci::InputKind::paste;
+        file.files = {state.path.string()};
+        send(file);
+        require(waiting.quoted_images.size() == 1, "a paste of a file is not the prompt's while the find bar has the keyboard");
+        file.kind = ci::InputKind::drop;
+        send(file);
+        require(waiting.quoted_images.size() == 2 && waiting.quoted_images[1].path == state.path.filename().string(),
+                "a drop is");
 #if defined(__linux__)
         key(0xFF52);
         require(waiting.text.empty(), "and so is Up");

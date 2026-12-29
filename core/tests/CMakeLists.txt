@@ -92,7 +92,7 @@ target_link_libraries(core_daemon_drain_test PRIVATE nexus_core_boot nexus_core_
                       nexus_core_supervisor nexus_core_daemon)
 target_include_directories(core_daemon_drain_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(core_daemon_drain_test PRIVATE ${core_warnings})
-foreach(drain_case IN ITEMS withdrawn refused-wait)
+foreach(drain_case IN ITEMS withdrawn refused-wait window-holds)
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_drain_${drain_case})
     file(MAKE_DIRECTORY ${dir})
     add_test(NAME core_daemon_drain_${drain_case} COMMAND core_daemon_drain_test ${drain_case} WORKING_DIRECTORY ${dir})

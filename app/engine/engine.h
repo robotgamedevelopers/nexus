@@ -12,6 +12,7 @@
 #include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
 #include "app/engine/tab_layout.h"
+#include "app/engine/prompt_file.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/animation_clock.h"
@@ -245,6 +246,9 @@ struct EngineConfig {
     std::string project_shell_path;
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
+    // Paste and drop readers stay live even when the frame clock is held. Tests that hold the clock and leave this
+    // unset keep the queued path.
+    bool prompt_file_threaded_reads = false;
     AsyncMcpToolPlanner async_mcp_planner;
     // Forces live Unix socket / Linux dial_fd seat endpoints even when driver_process_host_override is set.
     bool seat_endpoints_live_transport = false;
@@ -1082,7 +1086,30 @@ public:
     bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
     void link_again();      // there is a new link: the window's sync and its terminals say hello on it
     void sync_again();      // the sync's part of it
+    // What is typed while the prompt it is for is only coming goes into that tab's draft (take_early).
     void route_input(const core::interface::Input& input);
+    // What is typed goes into a secret's card, or would: a window is not replaced meanwhile (nexus.runtime.drain).
+    bool card_takes_keys() const { return shell_.secret_dialog_covers(); }
+    // A paste or a drop, files then an image then text (prompt_file.h). `image` is closed when its read ends.
+    void take_clipboard(const core::interface::Input& input, core::platform::Handle image);
+    // A paste of files or a picture reaches the prompt only while the prompt has the keyboard.
+    // A drop reaches it while that prompt is showing and no card covers it.
+    bool prompt_accepts_attachments(const core::interface::Input& input) const;
+    // Runs reads a test queued. `now` is the test's clock. The frame path only applies an inbox.
+    void finish_prompt_files(AnimationClock::Clock::time_point now);
+    // A stat the test invents. `size` is the admission, not the file on disk.
+    void deliver_prompt_file_stat_for_test(std::uint64_t load, std::uint64_t size);
+    bool prompt_file_reserved_for_test(std::uint64_t load, std::uint64_t& size) const;
+    // The four readers. Empty until a file is queued on that path. A test may hold this across the engine's end.
+    std::shared_ptr<PromptFilePool> prompt_file_readers();
+    // A long paste, as pasted.txt above the prompt; past the 128 MiB, as a file that failed for it.
+    void attach_pasted_text(std::uint64_t session, const std::string& text);
+    // Whether what is attached is more than the next window would be given, or still loads: an update waits for it.
+    bool holds_an_update() const;
+    // What core is told of that, once for each change (core/interface/interface.h kWindowHoldsChannel).
+    std::optional<core::interface::Channel> take_update_hold();
+    // Drops the newest chip and tells a reader not to start it.
+    void dismiss_newest_prompt_file(std::uint64_t session);
 
     // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only
     // there. The caller's, and read and written by each frame until set again.
@@ -1129,7 +1156,7 @@ private:
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     bool start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer, bool start);
-    core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
+    core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, std::size_t most_image_bytes, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
@@ -1232,7 +1259,7 @@ private:
     struct DraftUploadFile {
         std::string marker;
         std::string name;
-        std::vector<std::uint8_t> bytes;
+        std::shared_ptr<const std::vector<std::uint8_t>> bytes;     // of a pasted or dropped file, the prompt's own
         std::shared_ptr<const std::string> shown;   // the same bytes, as the message's picture has them
         std::uint32_t width_px = 0, height_px = 0;
     };
@@ -1248,6 +1275,27 @@ private:
         std::uint64_t upload_id = 0;
     };
     std::map<std::uint64_t, DraftUpload> draft_uploads_;
+    // Clipboard and drop files, read off the frame (prompt_file.cpp). A load's reservation ends when the read does.
+    PromptFileSlot& prompt_file_slot();
+    void apply_prompt_file_inbox();
+    void drop_loading_prompt_files();
+    void prompt_file_note(std::uint64_t session, const std::string& text);
+    std::uint64_t staged_attachment_bytes() const;
+    void each_attached(const std::function<void(std::uint64_t, const std::vector<window::QuotedImageRef>&)>& with) const;
+    void drop_text(const core::interface::Input& input);
+    bool update_hold_told_ = false;
+    void queue_prompt_file(PromptFileJob job);
+    void fail_prompt_file_job(const PromptFileJob& job);
+    bool prompt_files_are_manual() const;
+    std::uint64_t session_loading(std::uint64_t load) const;    // whose prompt has that file, still loading; 0: none
+    void admit_prompt_file(PromptFileNote note, bool read_now);
+    void hold_prompt_file_stat(PromptFileNote note, bool read_now);
+    void release_held_prompt_file_stats(bool read_now);
+    void forget_prompt_file_load(std::uint64_t load);
+    double prompt_file_now_sec() const;
+    void apply_prompt_file_read(PromptFileNote note);
+    std::unique_ptr<PromptFileSlot> prompt_files_;
+    std::shared_ptr<PromptFilePool> prompt_file_pool_;
     // A command pressed while an earlier message's files are on their way: sent after it, in the order pressed.
     struct AfterUpload {
         std::string text;
@@ -1321,6 +1369,20 @@ private:
     WindowHost::Target* frame_target_ = nullptr;
     std::string window_host_error_;       // why the last frame was not the Prax window's, empty when it was
     std::uint64_t script_changes_ = 0;    // one more each time the scripts in force change
+    bool prompt_is_coming() const;
+    std::uint64_t early_target() const;
+    bool take_early(const core::interface::Input& input, double now_sec);
+    void settle_early(double now_sec);
+    double input_now() const;           // the clock input is stamped with
+    std::string open_secret() const;    // the secret card over the tab, by what it asks; empty for none
+    void route_now(const core::interface::Input& input, double now_sec);
+    std::uint64_t early_line_ = 0;      // the session whose early Enter was not pressed: more words begin a line
+    static constexpr std::uint64_t kNoTabYet = ~std::uint64_t{0};
+    window::DraftState early_;          // what was typed before any tab is known, until early_until_ (settle_early)
+    double early_until_ = 0;
+    std::string secret_drawn_;          // the secret card the last frame had over the tab
+    std::optional<double> secret_went_; // when a card went by itself, not by his key
+    bool roster_came_ = false;      // the tabs of the server's roster are in the strip
     std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time
 };
 
