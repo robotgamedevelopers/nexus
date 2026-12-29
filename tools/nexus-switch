@@ -1242,9 +1242,15 @@ class Run:
             os.kill(int(pid[0]), signal.SIGTERM)
         except ProcessLookupError:
             pass
-        if not until(75, lambda: not locked(at)):
-            raise Stop("v2 (pid %s) did not end in 75 s. It was asked to and may end yet; nothing else was changed: run this again" % pid[0])
-        until(10, lambda: not self.v2_processes())  # the lock is free a moment before the process is gone
+        if not until(self.patience(75), lambda: not locked(at)):
+            raise Stop("v2 did not end in %d s (pids %s). It was asked to and may end yet; nothing else was changed: run this again" % (
+                self.patience(75), " ".join(sorted({pid[0], *self.v2_processes()}, key=int))))
+        # The lock is free a moment before the process is gone, and its file names nobody then.
+        until(self.patience(15), lambda: not any(l.split()[0] == pid[0] for l in others().splitlines()) and not self.v2_processes())
+
+    def patience(self, seconds):
+        """How long something is waited for; a test waits less (--way patience=SECONDS)."""
+        return min(seconds, int(self.ways["patience"])) if "patience" in self.ways else seconds
 
     def start_v1_by(self, command):
         r = self.command(command)
@@ -1297,16 +1303,11 @@ class Run:
                     break
                 time.sleep(2)
                 r = self.command(cmd, env)
-        for _ in range(100):  # `open` says nothing of whether the app runs
-            if r.returncode == 0 and self.v2_processes():
-                break
-            if r.returncode:
-                break
-            time.sleep(0.2)
-        if not self.v2_processes():
-            self.s.pop("v2_ran")
-            self.save()
-            raise Stop("v2 does not run on %s after --start-v2 (it exited %d): %s, then run this again" % (
+        if not r.returncode:  # `open` says nothing of whether the app runs, and macOS may look a new one over first
+            until(self.patience(60), self.v2_up)
+        if not self.v2_up():
+            # It may come yet: that it was asked for stays noted, and `go` or `lift` goes on with one that is up by then.
+            raise Stop("v2 does not run on %s (its start exited %d): %s, then run this again" % (
                 self.to, r.returncode, "look at " + log if log else "it has no log, look at what the screen says"))
         if log:
             say("  what v2 says goes to " + log)
@@ -1334,6 +1335,10 @@ class Run:
         if "ais=held" not in said.splitlines()[0]:
             raise Stop("the server ended the hold with no word")
         say("  v2's server ran %d s on it with every AI held: no AI started, nothing given, sent or fired; counts as before, held still" % seconds)
+
+    def v2_up(self):
+        """Whether a v2 runs: its app or its server holds what it holds. A process that only names its directory is none."""
+        return locked(os.path.join(self.to, "client.sock.lock")) or locked(os.path.join(self.to, "store"))
 
     def v2_processes(self):
         """The pids of what runs on v2's directory: by its name on their command line, and by the app's own lock."""
@@ -1365,7 +1370,22 @@ class Run:
         said = self.tool("nexus-engine", "import", "--check-homes", "--from", self.v1, "--to", self.to).strip()
         say("  %s, %.1f s" % (said, time.time() - t))
 
+    def late_start(self):
+        """Whether v2 is up, and only what follows its start is left: this was cut there, or v2 came later than it was waited for."""
+        return bool(self.s.get("v2_ran") and "homes" not in self.s["done"] and "after" in self.s["done"] and not self.s.get("lifted")
+                    and self.v2_up())
+
+    def finish(self):
+        say("homes:")
+        t = time.time()
+        self.s["done"].setdefault("start", int(t))
+        self.homes()
+        self.s["done"]["homes"], self.s["seconds"]["homes"] = int(t), round(time.time() - t, 2)
+        self.save()
+
     def lift(self):
+        if self.late_start():
+            self.finish()
         if "homes" not in self.s["done"]:
             raise Stop("the switch is not done: `go` first" if "after" not in self.s["done"] else
                        "the conversations are not saved and compared yet: `go` does it, and may be run again")
@@ -1397,17 +1417,12 @@ class Run:
     def go(self, start_v2=None):
         if self.s.get("restoring"):
             raise Stop("a `back --restore` was cut: `back` goes on with it first")
-        if (self.s.get("v2_ran") and "homes" not in self.s["done"] and "start" in self.s["done"] and not self.s.get("lifted")
-                and self.v2_processes()):
-            say("homes:")  # v2 is up, and this was cut or failed: it is all that is left
-            t = time.time()
-            self.homes()
-            self.s["done"]["homes"], self.s["seconds"]["homes"] = int(t), round(time.time() - t, 2)
-            self.save()
+        if self.late_start():
+            self.finish()
             say("SWITCHED: `lift` lets the AIs go")
             return
         if self.s.get("v2_ran") or self.s.get("lifted"):
-            if self.v2_processes():
+            if self.v2_up():
                 say("v2 has been started on %s: nothing to do. Next: `lift`, or `back`." % self.to)
                 return
             if self.s.get("lifted"):
@@ -1554,11 +1569,13 @@ class Run:
         if not stop_v2:
             self.end_v2()
         if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
-            if not stop_v2:
-                raise Stop("v2 was started: give --stop-v2")
-            r = self.command(stop_v2)
-            if r.returncode:
-                raise Stop("--stop-v2 exited %d: v1 is not started beside a v2 that may run" % r.returncode)
+            if stop_v2:
+                r = self.command(stop_v2)
+                if r.returncode:
+                    raise Stop("--stop-v2 exited %d: v1 is not started beside a v2 that may run" % r.returncode)
+                until(self.patience(15), lambda: not self.v2_processes())
+            elif locked(os.path.join(self.to, "store")):
+                raise Stop("v2 runs (pids %s), and not by its app: say with --stop-v2 how it is ended" % " ".join(self.v2_processes()))
         lock = os.path.join(self.to, "store")
         if os.path.isdir(lock):
             # v2's store lock is held while it runs; its own check of the store takes it.
@@ -1569,7 +1586,8 @@ class Run:
         if not self.rehearsal and os.path.lexists(self.to):
             left = self.v2_processes()
             if left:
-                raise Stop("%d processes of v2 are left, which could use a login: pids %s" % (len(left), " ".join(left[:12])))
+                raise Stop("v2 has ended, and %d processes that name its directory are left, which could use a login: pids %s. Look at each (ps -o "
+                           "pid,etime,command -p PID), end it (kill PID), and run this again" % (len(left), " ".join(left[:12])))
         for n in list(self.s.get("restoring", {})):
             say("  a --restore was cut: going on with it")
             self.restore(n)
@@ -2112,9 +2130,13 @@ def main():
                 run.back(a.stop_v2, a.start_v1, a.restore)
             else:
                 say("done: %s\nback costs: %s" % (", ".join(s for s in STEPS if s in run.s["done"]) or "nothing", run.cost()))
-    except Stop as e:
+    except (Stop, OSError) as e:
+        if isinstance(e, OSError):
+            if e.errno not in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG):
+                raise
+            e = "the disk is full (%s): free some room, and run this again" % e
         say("STOPPED: %s" % e)
-        if run and run.s.get("v1_ended") and not run.s.get("v2_ran"):
+        if run and run.s.get("v1_ended") and not (run.s.get("v2_ran") and run.v2_up()):
             say("NO NEXUS RUNS NOW. Mend it and type `go` again, or `back` brings v1 up as it was.")
         return 1
     return 0

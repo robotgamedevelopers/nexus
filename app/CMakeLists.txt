@@ -1094,6 +1094,15 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
+        # process left over, a v2 that hangs or comes late, and a full disk.
+        if(NOT WIN32)
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            add_test(NAME app_engine_nexus_switch_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
+                             $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(app_engine_nexus_switch_test PROPERTIES LABELS "functional" TIMEOUT 400)
+        endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
         target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
