@@ -283,6 +283,7 @@ private:
             snap.config.ai_name = s.info.ai_name;
             snap.config.harness = *drivers::parse_harness(s.info.harness);
             snap.config.account = s.info.account;
+            snap.account_pinned = !s.info.auto_account;     // at its limit it stays where the person put it
             snap.config.model = s.info.model;
             snap.config.effort = s.info.effort;
             if (elsewhere != nullptr) snap.config.instance = elsewhere->name;
