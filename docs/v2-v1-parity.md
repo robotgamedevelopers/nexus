@@ -207,6 +207,7 @@ v2 looks up a Claude, a Codex and an Antigravity account's usage by v1.0.82's ru
 
 | What | v1 | v2 |
 |---|---|---|
+| When the card comes | once the lookup has read, 20 seconds at most (v1.0.82) | at once with what is known, and the same card takes the new figures where it stands (Glenn, 2026-12-28) |
 | A paid Personal workspace of Codex (`personal_chatgpt_accounts`) | checked at the sign-in and again at each look | checked at the sign-in alone |
 | A Codex look beside a Codex driver of the same home | nothing keeps them apart. Codex may renew a login that is old while it is asked for its limits (not read in Codex's own code): then two programs renew at once, or the look is ended at its time limit before the new login is saved, and the account may ask for a sign-in | the same, as with two Codex tabs of one AI |
 | A look's program that starts a child in a session of its own | its process group is ended, the child is not | the same: a look's children are not followed as a driver's are (`app/drivers/ended_work.h`). It opens no turn, so none is known |
