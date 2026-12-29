@@ -69,6 +69,7 @@ struct Process {
     std::uint64_t asked_ms = 0;
     bool gone = false;
     std::vector<std::string> says;
+    std::string turn;       // the one it runs, by its own name
     void store() {
         if (!renewed.empty()) put(fs::path(home) / kLogin, std::exchange(renewed, {}));
     }
@@ -107,7 +108,7 @@ private:
             if (method == "account/read") result = R"({"account":{"type":"chatgpt","planType":"plus"}})";
             else if (method == "thread/start") result = "{\"thread\":{\"id\":\"th-" + std::to_string(++host_.threads) + "\"}}";
             else if (method == "thread/resume") result = "{\"thread\":{\"id\":\"" + (doc.get("params") ? doc.get("params")->get_str("threadId").value_or("") : "") + "\"}}";
-            else if (method == "turn/start") result = R"({"turn":{"id":"t"}})";
+            else if (method == "turn/start") result = "{\"turn\":{\"id\":\"" + (p_->turn = "turn-" + std::to_string(++host_.threads)) + "\"}}";
             else if (method != "initialize") return drv::Status::ok();
             p_->says.push_back("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}");
             return drv::Status::ok();
@@ -319,7 +320,7 @@ int main(int argc, char** argv) {
                 if (!turn) break;
                 if (!live) fail("a turn with no driver");
                 live->says.push_back(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + snap(t).vendor_session_id +
-                                     R"(","turn":{"id":"t","status":"completed"}}})");
+                                     "\",\"turn\":{\"id\":\"" + live->turn + "\",\"status\":\"completed\"}}}");
                 for (int i = 0; i < 40 && snap(t).open_turn != 0; ++i) tick(1);
                 if (snap(t).open_turn != 0) fail("the turn did not end: record " + std::to_string(records.size()) + ", last " + records.back());
                 record("answer", t, "");
