@@ -292,6 +292,43 @@ void the_queue_is_taken_once_its_pictures_are_read() {
     std::printf("  PASS the_queue_is_taken_once_its_pictures_are_read\n");
 }
 
+// A goal goes into Claude's turn by itself, ahead of what is queued; never ahead of a message on its way there, whose picture
+// is being read. It goes in after it, once, and what was sent after the goal stays behind it.
+void a_goal_goes_after_the_picture_before_it() {
+    Room room;
+    const std::string goal = "/goal win";
+    const auto at = [](const Rig& r, const std::string& words) {
+        for (std::size_t i = 0; i < r.written.size(); ++i)
+            if (r.written[i].find(words) != std::string::npos) return static_cast<int>(i);
+        return -1;
+    };
+    const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
+    for (const bool ends : {false, true}) {
+        Rig r(Harness::Claude, room.path.string());
+        Waiting w;
+        w.on(r);
+        CHECK(r.ok && r.submit("work") && r.submit(with) && r.mgr->take_queue("s", "\n\n", r.now += 10).is_ok());
+        CHECK(r.mgr->set_goal("s", "win", 1000, r.now += 10).is_ok() && r.submit("AFTER"));
+        CHECK(r.poll() && r.wrote(goal) == 0 && r.wrote("ONE") == 0 && w.jobs.size() == 1);
+        if (ends) CHECK(r.answer(kEnd) && r.wrote(goal) == 0 && w.jobs.size() == 1);
+        w.read(0);
+        CHECK(r.poll() && r.wrote("ONE") == 1 && r.wrote("AFTER") == 0 && r.wrote("interrupt") == 0);
+        if (ends) CHECK(r.wrote(goal) == 0 && r.answer(kEnd));      // each is a turn of its own then
+        CHECK(r.wrote(goal) == 1 && at(r, "ONE") < at(r, goal));
+        CHECK(r.answer(kEnd) && r.wrote(goal) == 1 && r.wrote("AFTER") == 1 && at(r, goal) < at(r, "AFTER"));
+    }
+    // Another AI's message whose picture is being read stands before it the same way.
+    Rig r(Harness::Claude, room.path.string());
+    Waiting w;
+    w.on(r);
+    CHECK(r.ok && r.submit("work") && r.mgr->steer_open_turn("s", with, false).is_ok());
+    CHECK(r.mgr->set_goal("s", "win", 1000, r.now += 10).is_ok() && r.poll() && r.wrote(goal) == 0);
+    w.read(0);
+    CHECK(r.poll() && r.wrote("ONE") == 1 && r.wrote(goal) == 1 && at(r, "ONE") < at(r, goal) && r.snap().queue.empty());
+    CHECK(r.answer(kEnd) && r.wrote(goal) == 1);
+    std::printf("  PASS a_goal_goes_after_the_picture_before_it\n");
+}
+
 void a_steer_that_waits_outlives_the_server() {
     Room room;
     Rig r(Harness::Claude, room.path.string());
@@ -356,6 +393,7 @@ int main() {
     a_prompt_waits_for_its_pictures_and_keeps_its_place();
     a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere();
     the_queue_is_taken_once_its_pictures_are_read();
+    a_goal_goes_after_the_picture_before_it();
     a_steer_that_waits_outlives_the_server();
 #if !defined(_WIN32)
     any_number_of_folders_takes_one_descriptor();
