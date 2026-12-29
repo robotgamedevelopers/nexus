@@ -159,12 +159,15 @@ private:
             return record("peer");
         case 3:
             if (!open_turn) return;
-            say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
-            return record(stopped ? "stopends" : "answer");
+            {
+                const bool doomed = snap().stopped_open_turn == snap().open_turn;
+                say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
+                return record(doomed ? "stopends" : "answer");
+            }
         case 4:
         case 5:
         case 6: {
-            if (!open_turn || stopped) return;
+            if (!open_turn || snap().stopped_open_turn == snap().open_turn) return;
             const bool reset = below(3) != 0 && !peers_wait();
             if (held && !reset) return;     // the time that is known stays
             const std::uint64_t at = now_ / 1000 + 5000;

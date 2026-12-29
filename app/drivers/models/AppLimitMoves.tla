@@ -16,6 +16,8 @@
 (*           nothing)                                                       *)
 (*   tried   the accounts that refused this request since it was last let   *)
 (*           go on                                                          *)
+(*   doomed  the open turn is one the person stopped: it ends as the stop *)
+(*           does, whatever it says, also when they have prompted again    *)
 (*   held    the account's reset is known, and ahead                        *)
 (*   goes    ghost: turns opened for the refused request since then         *)
 (*   due     ghost: things that may have changed, less the times it was let *)
@@ -32,11 +34,11 @@
 EXTENDS Naturals, Integers, Sequences, FiniteSets
 
 CONSTANTS Accounts, MaxSent, Fault
-VARIABLES acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, goes, due
-vars == <<acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, goes, due>>
+VARIABLES acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, due
+vars == <<acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, due>>
 
 Init == /\ acct \in Accounts /\ sent = 0 /\ peer = {} /\ open = 0 /\ cut = 0 /\ q = <<>> /\ ended = {} /\ waits = "no"
-        /\ tried = {} /\ held = FALSE /\ stopped = FALSE /\ goes = 0 /\ due = 0
+        /\ tried = {} /\ held = FALSE /\ stopped = FALSE /\ doomed = FALSE /\ goes = 0 /\ due = 0
 
 InQ(s) == {s[k] : k \in 1..Len(s)}
 
@@ -55,59 +57,59 @@ Send(isPeer) ==
     /\ sent' = id /\ peer' = (IF isPeer THEN peer \cup {id} ELSE peer)
     /\ stopped' = (stopped /\ isPeer) /\ waits' = (IF lets THEN "no" ELSE waits)
     /\ due' = due       \* it may have changed, and the request goes on for it at once
-    /\ UNCHANGED <<acct, ended, held, tried>>
+    /\ UNCHANGED <<acct, ended, held, tried, doomed>>
     /\ IF open # 0 THEN q' = s /\ UNCHANGED <<open, cut, goes>>
        ELSE Drain(cut, s, IF lets THEN 0 ELSE goes, ~stopped' /\ (waits' = "no" \/ (Fault = "early" /\ waits' = "account")))
 
 Answer ==
-    /\ open # 0 /\ ~stopped /\ ended' = ended \cup {open} /\ tried' = {} /\ held' = FALSE
-    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, waits, stopped, due>>
+    /\ open # 0 /\ ~doomed /\ ended' = ended \cup {open} /\ tried' = {} /\ held' = FALSE
+    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, waits, stopped, doomed, due>>
 
 \* With a reset said, only where nothing of another AI's waits: what the hold does to those is AppDrivers.tla's.
 Refused(reset) ==
-    /\ open # 0 /\ ~stopped /\ (reset => (InQ(q) \cup {open}) \cap peer = {})
+    /\ open # 0 /\ ~doomed /\ (reset => (InQ(q) \cup {open}) \cap peer = {})
     /\ open' = 0 /\ waits' = "account" /\ held' = (held \/ reset)
     /\ cut' = (IF Fault = "split" THEN 0 ELSE open)
     /\ tried' = (IF Fault = "forget" THEN {acct} ELSE tried \cup {acct})
-    /\ UNCHANGED <<acct, sent, peer, q, ended, stopped, goes, due>>
+    /\ UNCHANGED <<acct, sent, peer, q, ended, stopped, doomed, goes, due>>
 
 \* The server's choice, and that there is none.
 Move(a) ==
     /\ waits = "account" /\ a # acct /\ a \notin tried /\ acct' = a /\ waits' = "no" /\ held' = FALSE
-    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<sent, peer, ended, tried, stopped, due>>
+    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<sent, peer, ended, tried, stopped, doomed, due>>
 Leave ==
     /\ waits = "account" /\ waits' = "left" /\ tried' = {}
-    /\ UNCHANGED <<acct, sent, peer, open, cut, q, ended, held, stopped, goes, due>>
+    /\ UNCHANGED <<acct, sent, peer, open, cut, q, ended, held, stopped, doomed, goes, due>>
 
 \* The person's choice of an account, and the reset.
 Choose(a) ==
     /\ open = 0 /\ ~stopped /\ a # acct /\ acct' = a /\ waits' = "no" /\ tried' = {} /\ held' = FALSE
-    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<sent, peer, ended, stopped, due>>
+    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<sent, peer, ended, stopped, doomed, due>>
 Reset ==
     /\ held /\ waits = "left" /\ held' = FALSE /\ waits' = "no"
-    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, tried, stopped, due>>
+    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, tried, stopped, doomed, due>>
 Again ==
     /\ Fault = "again" /\ waits = "left" /\ ~held /\ InQ(q) \cap peer # {} /\ waits' = "no" /\ due' = due - 1
-    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, tried, held, stopped>>
+    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, tried, held, stopped, doomed>>
 
 Stop ==
     LET kept == SelectSeq(q, LAMBDA id : id \in peer) IN
-    /\ ~stopped /\ stopped' = TRUE /\ waits' = "no" /\ tried' = {} /\ goes' = 0 /\ q' = kept
+    /\ ~stopped /\ stopped' = TRUE /\ doomed' = (open # 0) /\ waits' = "no" /\ tried' = {} /\ goes' = 0 /\ q' = kept
     /\ cut' = (IF Fault = "stopkeeps" THEN cut ELSE 0)
     /\ ended' = ended \cup ((InQ(q) \cup {cut}) \ (InQ(kept) \cup {0}))
     /\ UNCHANGED <<acct, sent, peer, open, held, due>>
 StopEnds ==
-    /\ stopped /\ open # 0 /\ open' = 0 /\ ended' = ended \cup {open}
-    /\ UNCHANGED <<acct, sent, peer, cut, q, waits, tried, held, stopped, goes, due>>
+    /\ doomed /\ doomed' = FALSE /\ ended' = ended \cup {open}
+    /\ Drain(cut, q, goes, ~stopped) /\ UNCHANGED <<acct, sent, peer, waits, tried, held, stopped, due>>
 
 \* The server dies, and the next one opens. The AI of a turn that was open is told to go on with it.
 Crash ==
-    /\ open' = 0 /\ UNCHANGED <<acct, sent, peer, cut, waits, tried, held, stopped, goes, due>>
-    /\ q' = (IF open # 0 /\ ~stopped THEN <<open>> \o q ELSE q)
-    /\ ended' = (IF open # 0 /\ stopped THEN ended \cup {open} ELSE ended)
+    /\ open' = 0 /\ doomed' = FALSE /\ UNCHANGED <<acct, sent, peer, cut, waits, tried, held, stopped, goes, due>>
+    /\ q' = (IF open # 0 /\ ~doomed THEN <<open>> \o q ELSE q)
+    /\ ended' = (IF doomed THEN ended \cup {open} ELSE ended)
 Poll ==
     /\ open = 0 /\ ~stopped /\ waits = "no" /\ (cut # 0 \/ q # <<>>)
-    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, waits, tried, held, stopped, due>>
+    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, waits, tried, held, stopped, doomed, due>>
 
 Next == \/ Send(TRUE) \/ Send(FALSE) \/ Answer \/ Refused(TRUE) \/ Refused(FALSE) \/ Leave \/ Reset \/ Again
         \/ Stop \/ StopEnds \/ Crash \/ Poll \/ \E a \in Accounts : Move(a) \/ Choose(a)
@@ -115,7 +117,7 @@ Spec == Init /\ [][Next]_vars
 
 TypeOK == /\ acct \in Accounts /\ sent \in 0..MaxSent /\ peer \subseteq 1..sent /\ open \in 0..sent /\ cut \in 0..sent
           /\ InQ(q) \subseteq 1..sent /\ ended \subseteq 1..sent /\ waits \in {"no", "account", "left"} /\ tried \subseteq Accounts
-          /\ held \in BOOLEAN /\ stopped \in BOOLEAN
+          /\ held \in BOOLEAN /\ stopped \in BOOLEAN /\ doomed \in BOOLEAN /\ (doomed => open # 0) /\ (stopped /\ open # 0 => doomed)
 Places(id) == (IF open = id THEN 1 ELSE 0) + (IF cut = id THEN 1 ELSE 0) + Cardinality({k \in 1..Len(q) : q[k] = id})
               + (IF id \in ended THEN 1 ELSE 0)
 \* Every request is somewhere: at work, waiting, answered or let go by the person.
