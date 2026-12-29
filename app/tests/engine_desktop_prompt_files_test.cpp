@@ -256,9 +256,9 @@ void update_while_pasting(const char* root) {
     fs::remove(source); // Later windows have only what the first one read.
     const auto update = [&] {
         std::vector<std::uint8_t> window_blob, server_blob;
-        require(desk->window().save_handover(window_blob).ok(), "window drains");
         const auto drain = server->drain_for_upgrade(server_blob);
         if (!drain.ok()) throw std::runtime_error("update drain: " + drain.what);
+        require(desk->window().save_handover(window_blob).ok(), "window drains after server");
         desk.reset();
         server->close();
         server.reset();
