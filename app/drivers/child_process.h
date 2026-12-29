@@ -24,9 +24,22 @@ struct ProcessWriteResult {
     Status status;
     // Only on failure, when no byte of this line reached stdin and none of it remains queued for writing.
     bool definitely_unwritten = false;
+    // Nonzero on success if part of the frame still waits in the transport's buffer.
+    std::uint64_t buffered_end = 0;
 };
 
 class ProcessHandle;
+
+// A program ready to be started for a look at an account (DriverSessionManager::look_launch), and the descriptors its
+// wall needs, closed when this goes.
+struct LookLaunch {
+    HarnessLaunchSpec spec;
+    std::vector<int> fds;
+    LookLaunch() = default;
+    ~LookLaunch();
+    LookLaunch(const LookLaunch&) = delete;
+    LookLaunch& operator=(const LookLaunch&) = delete;
+};
 
 struct HandoverProcessState {
     std::int64_t pid = -1;
@@ -46,7 +59,8 @@ class ProcessHandle {
 public:
     virtual ~ProcessHandle() = default;
 
-    // A zero-timeout read yields between slices when a driver keeps producing output.
+    // A read yields between slices when a program keeps producing output, whatever its timeout: one that writes without
+    // end holds no caller.
     static constexpr unsigned kReadChunksPerTick = 4;
     virtual bool read_slice_full() const { return false; }
 
@@ -54,6 +68,8 @@ public:
     virtual ProcessWriteResult write_line_with_evidence(std::string_view line) {
         return {write_line(line), false};
     }
+    // A buffered frame is written only when its entire byte range has drained through the pipe.
+    virtual bool stdin_written_through(std::uint64_t end) const { return end == 0; }
     virtual Status close_stdin() = 0;
     virtual Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) = 0;
     virtual ProcessExit poll_exit() = 0;

@@ -334,8 +334,7 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
         } else {
             watchers_copy.clear();
         }
-        need_compact = store_.opts_.auto_compact_bytes > 0 &&
-                       store_.journal_.log_bytes() >= store_.opts_.auto_compact_bytes;
+        need_compact = store_.auto_compact_due_unlocked();
     }
 
     if (!watchers_copy.empty() && !watch_events.empty()) {
@@ -344,7 +343,7 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
 
     if (need_compact) {
         // Optional post-commit auto-compaction failure never invalidates an already-durable transaction commit.
-        (void)store_.compact();
+        (void)store_.compact_internal(/*automatic=*/true);
     }
     return Status::ok();
 }
@@ -422,8 +421,10 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         return by_build(mr);
     }
 
-    for (const auto& b : rec.batches) {
+    for (auto& b : rec.batches) {
         Status ab = s->apply_batch_bytes(b.seq, b.payload, nullptr);
+        // Records and history own their values now. Keep the batch count for the report.
+        Bytes{}.swap(b.payload);
         if (!ab.is_ok()) {
             return by_build(ab);
         }
@@ -640,8 +641,21 @@ void Store::unwatch(WatcherId id) {
         watchers_.end());
 }
 
+bool Store::auto_compact_due_unlocked() const {
+    const auto bytes = journal_.log_bytes();
+    const auto threshold = opts_.auto_compact_threshold(journal_.snapshot_bytes());
+    return threshold != 0 && bytes >= threshold && bytes >= refused_at_log_bytes_ &&
+           bytes - refused_at_log_bytes_ >= opts_.auto_compact_bytes;
+}
+
 Status Store::compact() {
+    return compact_internal(/*automatic=*/false);
+}
+
+Status Store::compact_internal(bool automatic) {
     std::lock_guard<std::mutex> g(mu_);
+    // Another commit or a watcher may have already compacted the log.
+    if (automatic && !auto_compact_due_unlocked()) return Status::ok();
     if (closed_) {
         return Status::refused("store " + dir_ + " is closed");
     }
@@ -683,12 +697,18 @@ Status Store::compact() {
         wide = true;
         measure();
     }
-    Status cs = journal_.compact_streamed(seq_, min_reader, payload_bytes, payload_crc, wide,
+    Status cs = journal_.compact_streamed(seq_, min_reader, payload_bytes, payload_crc, wide, automatic,
                                           [this, wide](const PieceSink& sink) {
                                               StreamWriter w(sink);
                                               write_snapshot_payload(w, wide);
                                               return w.finish();
                                           });
+    if (cs.is_ok()) {
+        refused_at_log_bytes_ = 0;
+    } else if (automatic) {
+        // A failed snapshot write can leave the journal healthy. Space those retries too.
+        refused_at_log_bytes_ = journal_.log_bytes();
+    }
     if (!cs.is_ok() && journal_.failed()) {
         failed_ = true;
     }

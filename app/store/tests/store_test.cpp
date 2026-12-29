@@ -47,7 +47,8 @@ std::string committed_tail_sentence(const std::string& dir, const std::string& a
                                     std::uint64_t seq) {
     return "nexus-server: store " + dir +
            ": DAMAGED: saved changes seq " + std::to_string(seq) +
-           " could not be read and are not in use, and the store goes on from seq " + std::to_string(seq - 1) + "; " +
+           " could not be read and are not in use, and the store goes on from seq " + std::to_string(seq - 1) +
+           ", numbered from " + std::to_string(seq + 1) + "; " +
            std::to_string(cut_bytes) + " bytes are kept in " + dir + "/" + aside;
 }
 
@@ -1404,6 +1405,228 @@ void test_bounded_history_and_point_in_time() {
     std::printf("  PASS test_bounded_history_and_point_in_time\n");
 }
 
+void test_auto_compaction_waits_for_the_snapshot_size() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 128;
+    opts.max_history_entries = 0;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(mem, "adaptive", opts, store).is_ok());
+    const Bytes original(1024, 'a');
+    CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "a", original); }).is_ok());
+    const auto snapshot_bytes = mem.durable_size("adaptive/snapshot");
+    CHECK(snapshot_bytes > opts.auto_compact_bytes && store->log_bytes() == 0);
+
+    const auto append = [&] {
+        const Bytes value(11, static_cast<std::uint8_t>(store->seq()));
+        CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "b", value); }).is_ok());
+    };
+    append();
+    const auto batch_bytes = store->log_bytes();
+    CHECK(batch_bytes > 0 && batch_bytes < opts.auto_compact_bytes &&
+          batch_bytes * 2 >= opts.auto_compact_bytes && batch_bytes * 2 < snapshot_bytes);
+    append();
+    CHECK(store->log_bytes() == batch_bytes * 2);
+    CHECK(mem.durable_size("adaptive/snapshot") == snapshot_bytes);
+
+    CHECK(store->close().is_ok());
+    store.reset();
+    CHECK(Store::open(mem, "adaptive", opts, store).is_ok());
+    const auto latest = store->get("k", "b");
+    CHECK(store->seq() == 3 && latest && latest->value == Bytes(11, 2));
+    CHECK(store->log_bytes() == batch_bytes * 2);
+
+    for (auto bytes = store->log_bytes(); bytes + batch_bytes < snapshot_bytes; bytes += batch_bytes) {
+        append();
+        CHECK(store->log_bytes() == bytes + batch_bytes);
+    }
+    const auto last_seq = store->seq();
+    append();
+    CHECK(store->log_bytes() == 0);
+    CHECK(store->close().is_ok());
+    store.reset();
+    CHECK(Store::open(mem, "adaptive", opts, store).is_ok());
+    const auto kept = store->get("k", "a");
+    const auto last = store->get("k", "b");
+    CHECK(store->seq() == last_seq + 1 && kept && kept->value == original);
+    CHECK(last && last->value == Bytes(11, static_cast<std::uint8_t>(last_seq)));
+}
+
+void test_auto_compaction_default_and_disabled() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_entries = 0;
+    const Bytes value(4u * 1024u * 1024u, 'a');
+    const auto put = [&](Store& store) {
+        CHECK(store.transact([&](Transaction& tx) { return tx.put("k", "a", value); }).is_ok());
+    };
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(mem, "default", opts, store).is_ok());
+    put(*store);
+    const auto snapshot_bytes = mem.durable_size("default/snapshot");
+    CHECK(snapshot_bytes > opts.auto_compact_bytes && store->log_bytes() == 0);
+    put(*store);
+    CHECK(store->log_bytes() >= opts.auto_compact_bytes && store->log_bytes() < snapshot_bytes);
+    CHECK(store->close().is_ok());
+    store.reset();
+
+    opts.auto_compact_bytes = 0;
+    CHECK(Store::open(mem, "manual", opts, store).is_ok());
+    put(*store);
+    CHECK(store->log_bytes() > value.size());
+    CHECK(mem.durable_size("manual/snapshot") == 0);
+    CHECK(store->compact().is_ok() && store->log_bytes() == 0);
+    CHECK(mem.durable_size("manual/snapshot") > 0);
+}
+
+void test_auto_compaction_rechecks_after_watch() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 1;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(mem, "watched", opts, store).is_ok());
+    int snapshots = 0;
+    mem.set_step_observer([&](const char* step, const std::string& path) {
+        if (std::strcmp(step, "rename") == 0 && path == "watched/snapshot.tmp -> watched/snapshot") ++snapshots;
+    });
+    store->watch({}, [&](const WatchBatch&) { CHECK(store->compact().is_ok()); });
+    CHECK(store->transact([](Transaction& tx) { return tx.put("k", "a", bytes_of("value")); }).is_ok());
+    CHECK(snapshots == 1 && store->log_bytes() == 0);
+    mem.set_step_observer({});
+}
+
+void test_auto_compaction_snapshot_floor_is_capped() {
+    constexpr std::uint64_t mib = 1024u * 1024u;
+    constexpr auto cap = 256 * mib;
+    OpenOptions options;
+    CHECK(options.auto_compact_threshold(0) == 4 * mib);
+    CHECK(options.auto_compact_threshold(16 * mib) == 16 * mib);
+    CHECK(options.auto_compact_threshold(cap - 1) == cap - 1);
+    CHECK(options.auto_compact_threshold(cap) == cap);
+    CHECK(options.auto_compact_threshold(cap + 1) == cap);
+    CHECK(options.auto_compact_threshold(UINT64_MAX) == cap);
+
+    options.auto_compact_bytes = 512 * mib;
+    CHECK(options.auto_compact_threshold(16 * mib) == 512 * mib);
+    CHECK(options.auto_compact_threshold(UINT64_MAX) == 512 * mib);
+    options.auto_compact_bytes = 0;
+    CHECK(options.auto_compact_threshold(UINT64_MAX) == 0);
+}
+
+void test_disk_headroom_can_skip_a_snapshot_but_not_a_commit() {
+    class LimitedFs final : public MemFs {
+        class LimitedLog final : public AppendFile {
+        public:
+            LimitedLog(std::unique_ptr<AppendFile> log, const std::uint64_t& available)
+                : log_(std::move(log)), available_(available) {}
+            static void check_boundaries() {
+                CHECK(check_disk_blocks("log", 2, 4096, 4096, 1).code() == Status::Code::Refused);
+                CHECK(check_disk_blocks("log", 3, 4096, 4096, 1).is_ok());
+                CHECK(check_disk_blocks("log", 3, 4096, 4097, 1).code() == Status::Code::Refused);
+                CHECK(check_disk_blocks("log", UINT64_MAX, 1, UINT64_MAX, 1).code() == Status::Code::Refused);
+            }
+            Status size(std::uint64_t& bytes) const override { return log_->size(bytes); }
+            Status append(ByteSpan data) override { return log_->append(data); }
+            Status sync() override { return log_->sync(); }
+            Status check_disk_headroom(std::uint64_t data, std::uint64_t scratch) const override {
+                // Only the amount available is synthetic. Use the real allocation and refusal rules.
+                return check_disk_blocks("headroom/log", available_ / 64, 64, data, scratch);
+            }
+        private:
+            std::unique_ptr<AppendFile> log_;
+            const std::uint64_t& available_;
+        };
+    public:
+        static void check_boundaries() { LimitedLog::check_boundaries(); }
+        Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
+                           std::uint64_t* size_out) override {
+            std::unique_ptr<AppendFile> log;
+            Status opened = MemFs::open_append(path, log, size_out);
+            if (opened.is_ok()) out = std::make_unique<LimitedLog>(std::move(log), available);
+            return opened;
+        }
+        std::uint64_t available = 1024 * 1024;
+    } fs;
+    OpenOptions opts;
+    LimitedFs::check_boundaries();
+    opts.auto_compact_bytes = 512;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const Bytes prior(512, 'a');
+    CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "a", prior); }).is_ok());
+    Bytes snapshot, floor, log, got;
+    CHECK(fs.read_whole("headroom/snapshot", snapshot).is_ok());
+    CHECK(fs.read_whole("headroom/log.floor", floor).is_ok());
+    CHECK(fs.read_whole("headroom/log", log).is_ok());
+    CHECK(log.empty() && store->seq() == 1);
+
+    int watches = 0;
+    store->watch({}, [&](const WatchBatch&) { ++watches; });
+    const Bytes value(snapshot.size(), 'b');
+    const auto put = [&](Transaction& tx) { return tx.put("k", "b", value); };
+    // The log fits but the disk fills halfway through the new floor. The
+    // failed commit must be rolled back and the store reopened before retry.
+    fs.fail_next_write_half();
+    std::uint64_t ack = 19;
+    const auto denied = store->transact(put, &ack);
+    CHECK(denied.code() == Status::Code::Failed && denied.message().find("no space left") != std::string::npos);
+    CHECK(store->failed() && !store->outcome_uncertain() && store->seq() == 1 && ack == 19 && watches == 0);
+    CHECK(!store->get("k", "b"));
+    CHECK(fs.read_whole("headroom/log", got).is_ok() && got == log);
+    CHECK(fs.read_whole("headroom/log.floor", got).is_ok() && got == floor);
+
+    CHECK(store->transact(put, &ack).code() == Status::Code::Failed);
+    CHECK(store->seq() == 1 && ack == 19 && watches == 0 && !store->get("k", "b"));
+    CHECK(fs.read_whole("headroom/log", got).is_ok() && got == log);
+    CHECK(fs.read_whole("headroom/log.floor", got).is_ok() && got == floor);
+    fs.crash(MemFs::CrashPlan{});
+    store.reset();
+
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const auto recovered = store->get("k", "a");
+    CHECK(!store->failed() && store->seq() == 1 && recovered && recovered->value == prior);
+    CHECK(!store->get("k", "b"));
+    store->watch({}, [&](const WatchBatch&) { ++watches; });
+
+    // The batch fits, but the post-commit snapshot must contain both large records.
+    fs.available = value.size() + 320;
+    CHECK(store->transact(put, &ack).is_ok());
+    CHECK(!store->failed() && ack == 2 && watches == 1 && store->log_bytes() > snapshot.size());
+    CHECK(fs.read_whole("headroom/snapshot", got).is_ok() && got == snapshot);
+    // Manual compaction bypasses the estimate but still reports an actual write failure.
+    fs.fail_next_write_half();
+    CHECK(store->compact().code() == Status::Code::Failed);
+    CHECK(!store->failed() && store->seq() == 2 && store->log_bytes() > snapshot.size());
+    CHECK(fs.read_whole("headroom/snapshot", got).is_ok() && got == snapshot);
+    CHECK(fs.read_whole("headroom/snapshot.tmp", got).code() == Status::Code::NotFound);
+    // A refused optional snapshot must not trigger another whole measurement on every small write.
+    fs.available = 1024 * 1024;
+    CHECK(store->transact([](Transaction& tx) { return tx.put("k", "c", bytes_of("after pressure")); }, &ack).is_ok());
+    CHECK(ack == 3 && store->log_bytes() > snapshot.size());
+    fs.crash(MemFs::CrashPlan{});
+    store.reset();
+
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const auto old = store->get("k", "a");
+    const auto replayed = store->get("k", "b");
+    CHECK(store->seq() == 3 && old && old->value == prior && replayed && replayed->value == value);
+    CHECK(store->get("k", "c") && store->get("k", "c")->value == bytes_of("after pressure"));
+    fs.available = 0;  // the estimate still refuses, but the simulated disk accepts writes
+    CHECK(store->compact().is_ok() && store->log_bytes() == 0);
+    // The same underestimate must not stop an ordinary durable write.
+    watches = 0;
+    store->watch({}, [&](const WatchBatch&) { ++watches; });
+    const auto last = bytes_of("fits despite the estimate");
+    CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "d", last); }, &ack).is_ok());
+    CHECK(!store->failed() && store->seq() == 4 && ack == 4 && watches == 1);
+    CHECK(fs.durable_size("headroom/log") > 0 && fs.durable_size("headroom/log.floor") > 0);
+    fs.crash(MemFs::CrashPlan{});
+    store.reset();
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const auto durable = store->get("k", "d");
+    CHECK(store->seq() == 4 && durable && durable->value == last);
+}
+
 void test_snapshot_compaction_and_crashes() {
     MemFs mem;
     OpenOptions opts;
@@ -1491,7 +1714,7 @@ void test_snapshot_compaction_and_crashes() {
         Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* sz) override {
             return inner_.open_append(p, o, sz);
         }
-        Status truncate_and_sync(const std::string& p, std::uint64_t b) override { return inner_.truncate_and_sync(p, b); }
+        Status truncate_and_sync(const std::string&, std::uint64_t) override { return Status::failed("crash before the log is cut"); }
         Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override { return inner_.lock(d, m, o); }
         Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override { return inner_.adopt_lock(d, fd, o); }
     private:
@@ -1507,7 +1730,7 @@ void test_snapshot_compaction_and_crashes() {
         CHECK(Store::open(hfs, "hc", ho, hs).is_ok());
         CHECK(hs->transact([](Transaction& tx) { return tx.put("k", "p", bytes_of("v1")); }).is_ok());
         CHECK(hs->transact([](Transaction& tx) { return tx.put("k", "p", bytes_of("v2")); }).is_ok());
-        CHECK(!hs->compact().is_ok()); // snapshot.tmp -> snapshot succeeded; log.new -> log stopped!
+        CHECK(!hs->compact().is_ok()); // the snapshot has its name; the log stopped as it was
         hs->abandon_lock_for_test();
     }
     half_mem.clean_reboot();
@@ -2266,6 +2489,32 @@ void test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base()
 }
 
 
+void test_failed_snapshot_waits_for_more_log_before_retry() {
+    struct SnapshotFs final : MemFs {
+        unsigned attempts = 0;
+        Status write_new(const std::string& path, ByteSpan data) override {
+            if (path == "retry/snapshot.tmp" && ++attempts == 1)
+                return Status::failed("ENOSPC writing snapshot.tmp");
+            return MemFs::write_new(path, data);
+        }
+    } fs;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 512;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(fs, "retry", opts, store).is_ok());
+    const auto put = [&](const Bytes& value) {
+        CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "a", value); }).is_ok());
+    };
+    put(Bytes(512, 'a'));
+    const auto failed_at = store->log_bytes();
+    CHECK(fs.attempts == 1 && !store->failed() && failed_at >= opts.auto_compact_bytes);
+    put(bytes_of("small"));
+    CHECK(fs.attempts == 1 && store->log_bytes() > failed_at && store->seq() == 2);
+    put(Bytes(512, 'b'));
+    CHECK(fs.attempts == 2 && store->log_bytes() == 0 && store->seq() == 3);
+    std::printf("  PASS test_failed_snapshot_waits_for_more_log_before_retry\n");
+}
+
 void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     // 1. Failed post-commit auto-compaction (e.g. ENOSPC on snapshot.tmp) must NOT poison the live Store:
     //    subsequent transactions must keep committing cleanly against the intact log.
@@ -2482,6 +2731,11 @@ int main(int argc, char** argv) {
         test_sync_and_write_io_failures();
         test_history_pages_keep_matching_transactions_whole();
         test_bounded_history_and_point_in_time();
+        test_auto_compaction_waits_for_the_snapshot_size();
+        test_auto_compaction_default_and_disabled();
+        test_auto_compaction_rechecks_after_watch();
+        test_auto_compaction_snapshot_floor_is_capped();
+        test_disk_headroom_can_skip_a_snapshot_but_not_a_commit();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
         test_filtered_watch_after_history_refills();
@@ -2490,6 +2744,7 @@ int main(int argc, char** argv) {
         test_mixed_schema_reader_floor();
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
+        test_failed_snapshot_waits_for_more_log_before_retry();
         test_history_byte_cap_and_non_poisoning_compaction_h5();
     }
     if (run_func) {

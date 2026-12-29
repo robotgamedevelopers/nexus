@@ -1659,6 +1659,7 @@ Status PlatformWallEnforcer::build_job_policy(const jobs::WallSpec& spec,
     }
     out_pspec.login_home = real_login_home_;
     out_pspec.core_root = core_root_;
+    out_pspec.state_dir = canonical_clean(state_dir_);
     if (!spec.rw_paths.empty()) {
         out_pspec.ai_home = spec.rw_paths[0];
     } else if (!directory.empty()) {
@@ -2186,14 +2187,15 @@ namespace {
 // a kept-out place inside its directory is denied). The wall reads only what it names, so a place that holds the AI's own
 // directories is not denied whole, which would refuse them: nothing else in it is granted, and a directory of the AI's
 // roster entry that is, is refused here by name.
-// `more`: another directory of its own. The seat runner's selected write roots may also sit inside a kept-out
-// ancestor. They do not exempt configured reads or override a keep-out that names a write root itself.
+// `more`: another directory of its own. The seat runner's selected write roots, and what the server names for
+// the run to read, may also sit inside a kept-out ancestor. They do not exempt configured reads or override a keep-out
+// that names one of them itself.
 Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicySpec& pspec,
                       const drivers::SessionConfig& scfg, const std::string& more = {},
                       const std::vector<std::string>& seat_writes = {}) {
     std::vector<std::string> own;
     if (!more.empty()) own.push_back(more);
-    for (const std::string& d : {pspec.ai_home, scfg.project_dir, scfg.account_home, scfg.memory_dir})
+    for (const std::string& d : {pspec.ai_home, scfg.project_dir, scfg.account_home, scfg.memory_dir, pspec.own_harness_home})
         if (!d.empty()) own.push_back(canonical_clean(d));
     std::vector<std::string> resolved_writes;
     for (const std::string& d : seat_writes)
@@ -2285,7 +2287,8 @@ Status claude_short_tmp(const std::string& tmp, std::string& out) {
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
                                                  const std::vector<std::string>& listed_siblings,
-                                                 wall::WallPolicySpec& pspec) const {
+                                                 wall::WallPolicySpec& pspec,
+                                                 const std::vector<std::string>& server_reads) const {
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
     pspec.seat_name = !scfg.ai_name.empty() ? scfg.ai_name : scfg.session_id;
@@ -2297,6 +2300,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     }
     pspec.login_home = real_login_home_;
     pspec.core_root = core_root_;
+    pspec.state_dir = canonical_clean(state_dir_);
     keep_out_listed_siblings(listed_siblings, pspec.sibling_homes);
 
     // Never grant account_home root as a write root: grant project_dir (or narrowed write_dirs[0] / state_dir/work/<ai>).
@@ -2368,7 +2372,14 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     if (!kept_out.empty()) {
         auto seat_writes = pspec.extra_write_dirs;
         seat_writes.push_back(pspec.tmp_dir);
+        seat_writes.insert(seat_writes.end(), server_reads.begin(), server_reads.end());
         if (Status ks = place_keep_out(kept_out, pspec, scfg, {}, seat_writes); !ks.ok()) return ks;
+    }
+    // After the kept-out places, which judge what the AI's configuration names; the floor and the rest judge these below.
+    for (const std::string& d : server_reads) {
+        if (std::find(pspec.extra_read_dirs.begin(), pspec.extra_read_dirs.end(), d) == pspec.extra_read_dirs.end()) {
+            pspec.extra_read_dirs.push_back(d);
+        }
     }
 
     auto add_home_cred_and_core_denies = [&](const std::string& raw_home) {
@@ -2442,13 +2453,14 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     wopts.net_tcp = req.net_tcp;
 
     wall::WallPolicySpec pspec;
+    std::vector<std::string> server_reads = req.server_ro_paths;
     if (!req.own_harness_reads.empty()) {
         // Folders of the seat's own harness home (an Antigravity AI's answers that agy wrote to a file): the home is
         // named so that the checks know them for the seat's own, and only these folders are granted.
-        pspec.own_harness_home = seat_harness_home(real_login_home_, drivers::Harness::Antigravity, req.seat_name);
-        wopts.read_dirs.insert(wopts.read_dirs.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
+        pspec.own_harness_home = canonical_clean(req.account_home);
+        server_reads.insert(server_reads.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
     }
-    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
+    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec, server_reads); !bs.ok()) {
         return bs;
     }
 #if defined(__APPLE__)
@@ -2722,9 +2734,10 @@ drivers::Status PlatformWallEnforcer::wrap_login(const LoginWall& login, std::ve
     pspec.seat_name = login.seat_name;
     pspec.login_home = real_login_home_;
     pspec.core_root = core_root_;
+    pspec.state_dir = canonical_clean(state_dir_);
     pspec.ai_home = stage;
     pspec.cwd = stage;
-    pspec.own_harness_home = seat_harness_home(pspec.login_home, login.harness, login.seat_name);
+    pspec.own_harness_home = home;
     pspec.own_account_home = home;
     pspec.sibling_homes = login.sibling_homes;
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_), home, pspec.caller_env,
@@ -2773,6 +2786,7 @@ Status PlatformWallEnforcer::wrap_broker_argv(const BrokerWallRequest& req,
     // cover the broker's own directory; the real login home's credential and core directories are denied below.
     pspec.login_home = state_dir_;
     pspec.core_root = core_root_;
+    pspec.state_dir = canonical_clean(state_dir_);
     pspec.ai_home = req.scratch_dir;
     pspec.tmp_dir = req.scratch_dir;
     pspec.cwd = req.scratch_dir;
@@ -2838,6 +2852,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     }
     pspec.login_home = real_login_home_;
     pspec.core_root = core_root_;
+    pspec.state_dir = canonical_clean(state_dir_);
     const bool room_only = drivers::uses_project_shell(scfg.harness);
     if (room_only) {
         if (scfg.account_home.empty() || lopts.wall.cwd.empty()) {
@@ -2886,8 +2901,8 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     }
     pspec.cwd = !lopts.wall.cwd.empty() ? lopts.wall.cwd
                                        : (!scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home);
-    // Never fall back to session_id for own_harness_home: empty ai_name leaves own_harness_home empty.
-    pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, scfg.ai_name);
+    // The home the request gives it, and an AI's only: a session with no AI has none of its own.
+    if (!scfg.ai_name.empty() && !scfg.account_home.empty()) pspec.own_harness_home = canonical_clean(scfg.account_home);
     populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);
     if (!room_only) {
         pspec.extra_read_dirs = scfg.read_dirs;
