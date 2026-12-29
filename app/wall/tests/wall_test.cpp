@@ -862,6 +862,32 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         CHECK(build_plan(s, mac).ok());
     }
 
+    // A resolver outside the fixed system roots also has an implicit Linux read grant.
+    {
+        HostCapabilities resolver_host = lin;
+        const std::string resolver_parent = "/run/nexus-wall-resolver-fixture";
+        const std::string resolver = resolver_parent + "/resolve";
+        resolver_host.resolver_dir = resolver;
+        for (const std::string& denied : {resolver_parent, resolver, resolver + "/private"}) {
+            for (const bool inner : {false, true}) {
+                WallPolicySpec s = spec();
+                (inner ? s.inner_deny_dirs : s.deny_dirs) = {denied};
+                const WallPlan p = build_plan(s, resolver_host);
+                CHECK(!p.ok());
+                CHECK(contains_code(p.refusals, "deny_inside"));
+                CHECK(build_plan(s, lin).ok());
+            }
+        }
+
+        WallPolicySpec s = spec();
+        s.deny_dirs = {resolver + "-sibling"};
+        const WallPlan p = build_plan(s, resolver_host);
+        CHECK(p.ok());
+        const auto* rule = rule_for(p, resolver);
+        const auto* system_rule = rule_for(p, "/usr");
+        CHECK(rule != nullptr && system_rule != nullptr && rule->access == system_rule->access);
+    }
+
     // The planner validates descriptor numbers without opening them.
     {
         WallPolicySpec s = spec();
