@@ -1850,7 +1850,7 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     p0_req_id_ = p0_req_id;
     grok_stop_said_ = false;
     agy_reply_.turn_opened();
-    agy_cut_.clear();
+    agy_end_.clear();
     grok_refusal_.reset();
     grok_completion_refusal_.reset();
     if (harness_ == Harness::Claude || harness_ == Harness::Grok) {
@@ -3750,13 +3750,15 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     clear_antigravity_turn_children(&events_out);
                     turn_active_ = false;
                     active_mcp_calls_.clear();
-                    if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty()) {
-                        events_out.push_back(ended_early(active_turn, cut));
+                    const std::string end = std::exchange(agy_end_, {});
+                    const bool stopping = claude_stopping_turn_ == active_turn;
+                    if (!stopping && !end.empty() && end != "end_turn" && end != "cancelled") {
+                        events_out.push_back(ended_early(active_turn, end));
                         return Status::ok();
                     }
                     proto::Done dn;
                     dn.turn = active_turn;
-                    dn.outcome = proto::Outcome::Ok;
+                    dn.outcome = !stopping && end == "cancelled" ? proto::Outcome::Stopped : proto::Outcome::Ok;
                     events_out.push_back(std::move(dn));
                 }
                 return Status::ok();
@@ -3767,6 +3769,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 // What a step kept back is told first: words, or the notice that explains it (v1 update.release()).
                 if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
                 ahead_ = false;
+                agy_end_ = "end_turn";
                 proto::Usage u;
                 const bool got_u = extract_error_usage(*error_obj, u);
                 if (!in_flight_steers_.empty()) {
@@ -4044,9 +4047,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
                     agy_last_prompt_end_ = *num_id;
                     ahead_ = false;
-                    // v1 waits for the messages it was given meanwhile, and then fails the turn for it (backends.py:2718,
-                    // 2738: steered_end before the prompt's own stopReason).
-                    if (*stop_reason != "end_turn" && *stop_reason != "cancelled") agy_cut_ = *stop_reason;
+                    // v1 waits for the messages it was given meanwhile, and then ends the turn as this says, whatever
+                    // their own answers say (backends.py:2718, 2738: steered_end before the prompt's own stopReason).
+                    agy_end_ = *stop_reason;
                     if (!in_flight_steers_.empty()) {
                         (void)seal_text_block(active_turn, events_out);
                         prompt_generating_ = true;
@@ -4075,7 +4078,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
             active_mcp_calls_.clear();
-            if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty() && *stop_reason != "cancelled") stop_reason = cut;
+            if (const std::string end = std::exchange(agy_end_, {}); !end.empty() && claude_stopping_turn_ != active_turn) stop_reason = end;
             if (*stop_reason != "end_turn" && *stop_reason != "cancelled") {
                 // Cut by a token or request limit, or refused: what was said stands, and the turn is no success (v1
                 // backends.py:2738-2739).

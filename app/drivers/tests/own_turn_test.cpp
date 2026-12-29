@@ -390,6 +390,39 @@ void antigravitys_cut_prompt_fails_the_turn_after_its_steer() {
     }
 }
 
+// The turn ends as its own prompt says, whichever answer comes last and whatever a message's own answer says; when the
+// person has stopped it, it ends as a stop.
+void antigravitys_turn_ends_as_its_prompt_says() {
+    for (const char* said : {"end_turn", "cancelled", "max_tokens"}) {
+        for (const bool cut : {false, true}) {
+            for (const bool prompt_first : {true, false}) {
+                for (const bool stopped : {false, true}) {
+                    if (stopped && (!prompt_first || std::string(said) != "cancelled")) continue;
+                    Rig r(Harness::Antigravity);
+                    const std::uint64_t first = r.person("work");
+                    const std::string parent = r.last("session/prompt").get("id")->dump();
+                    r.peer_steer("MAIL-FROM-BO");
+                    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+                    r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+                    r.poll();
+                    CHECK(r.count("MAIL-FROM-BO") == 1);
+                    const std::string steer = r.last("session/prompt").get("id")->dump();
+                    const std::string prompt_end = R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":")" + (cut ? "max_tokens" : "end_turn") + R"("}})";
+                    const std::string steer_end = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"result":{"stopReason":")" + said + R"("}})";
+                    r.out(prompt_first ? prompt_end : steer_end);
+                    CHECK(r.snap().open_turn == first);
+                    if (stopped) CHECK(r.mgr->stop_open_turn("s").is_ok());
+                    r.out(prompt_first ? steer_end : prompt_end);
+                    const bool fails = cut && !stopped;
+                    CHECK(r.snap().last_turn_errored == fails && r.snap().go_on_owed == fails);
+                    CHECK((r.notices().find("before completion (max_tokens)") != std::string::npos) == fails);
+                    CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 1);
+                }
+            }
+        }
+    }
+}
+
 // The old answer neither delivers anything to the fresh turn nor opens its gate for another steer.
 void antigravity_ignores_an_old_steer_success() {
     Rig r(Harness::Antigravity);
@@ -1120,6 +1153,7 @@ int main(int argc, char** argv) {
     RUN(a_failed_turn_gives_back_what_grok_never_answered());
     RUN(untaken_messages_keep_their_order());
     RUN(antigravitys_cut_prompt_fails_the_turn_after_its_steer());
+    RUN(antigravitys_turn_ends_as_its_prompt_says());
     RUN(antigravity_ignores_an_old_steer_success());
     RUN(antigravity_ignores_an_old_prompt_end());
     RUN(a_message_claude_never_took_stays_another_ais());
