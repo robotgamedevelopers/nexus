@@ -745,7 +745,8 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
                                "by nexus, finished, or unknown) is said just above this, when any ran.");
         hard = true;
     }
-    if (!facts.back.empty()) {
+    const bool back = !facts.back.empty();
+    if (back) {
         view.changed.push_back(std::move(facts.back));
         hard = true;
     }
@@ -759,6 +760,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
         view.changed.push_back("It has been " + (minutes < 120 ? std::to_string(minutes) + " minutes" : std::to_string(minutes / 60) + " hours") +
                                " since your last turn here.");
     }
+    hard = hard || !facts.due.empty();
     for (std::string& line : facts.due) view.changed.push_back(std::move(line));
 
     Presence p;
@@ -792,7 +794,8 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
         hard = true;
     }
     if (view.changed.empty() || (!hard && !view.in_flight() && view.unavailable.empty())) return {};
-    return render_ledger(view, "[nexus: since you were last here]", 3, 5);
+    const char* const head = "[nexus: since you were last here]";
+    return back ? render_ledger(view, head) : render_ledger(view, head, kReturnSentNamed, kReturnOthersNamed);
 }
 
 } // namespace nexus::app::bus

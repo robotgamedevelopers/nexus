@@ -14,6 +14,9 @@ namespace nexus::app::bus {
 
 // The most messages, or other conversations, each part names one by one; the rest are counted (v1 kMaxLedgerMail).
 inline constexpr std::size_t kMaxLedgerMail = 20;
+// In a return summary what the AI sent, and its other conversations not at work, are old: the newest few are named (v1's).
+inline constexpr std::size_t kReturnSentNamed = 3;
+inline constexpr std::size_t kReturnOthersNamed = 5;
 inline constexpr const char* kLedgerHead = "[nexus: your ledger]";
 
 struct LedgerView {
@@ -51,8 +54,7 @@ inline std::string owned_line(const std::string& id, const std::string& what, co
            ". Its state now: unknown to nexus, which cannot see it; check it before starting it again";
 }
 
-// `sent_named`, `others_named`: how many of those each names, the newest (v1 kReturnSentNamed 3 and kReturnOthersNamed 5 in
-// a return summary).
+// `sent_named`, `others_named`: how many of those it names, the newest.
 inline std::string render_ledger(const LedgerView& view, std::string_view head, std::size_t sent_named = kMaxLedgerMail,
                                  std::size_t others_named = kMaxLedgerMail) {
     std::string out(head);

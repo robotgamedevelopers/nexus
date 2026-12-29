@@ -188,9 +188,14 @@ void run_item05_parity_proof() {
     const std::string observed_person_turn2 = delivered_prompts["emma"][1];
     // v1.0.80 exact output (src/server/supervisor.cpp:2403, src/sync/hub.cpp:5875-5879, 6252-6297,
     // src/sync/ledger.cpp:239-317):
+    // The declaration's time is the jobs' clock's, which is not the test's.
+    const std::string before_time = "(declared ";
+    const auto time_at = observed_person_turn2.find(before_time);
+    const std::string declared_at = time_at == std::string::npos ? "" : observed_person_turn2.substr(time_at + before_time.size(), 20);
+    CHECK(declared_at.size() == 20 && declared_at[10] == 'T' && declared_at.back() == 'Z');
     const std::string expected_v1_running_section =
         "What you left running:\n"
-        "- own-1: soak run (declared 2026-12-29T08:00:00Z). To stop: kill 123. Its state now: unknown to nexus, which cannot see it; check it before starting it again";
+        "- own-1: soak run (declared " + declared_at + "). To stop: kill 123. Its state now: unknown to nexus, which cannot see it; check it before starting it again";
     const std::string expected_v1_person_turn2 =
         "[nexus: since you were last here]\n"
         "What changed while you were away:\n"

@@ -2325,7 +2325,7 @@ void test_board_cas_and_concurrency(bool legacy) {
 }
 
 
-// The return summary names at most 20 waiting and 20 sent messages, and says how many more there are (v1:
+// The way back from off duty names at most 20 waiting and 20 sent messages, and says how many more there are (v1:
 // src/sync/ledger.cpp:258-259 "- and N more"); it never cuts a list silently.
 void test_return_summary_says_how_many_more() {
     std::printf("-- return_summary_says_how_many_more\n");
@@ -2360,10 +2360,10 @@ void test_return_summary_says_how_many_more() {
         return n;
     };
     check(count("- and 5 more") == 1, "more: the waiting list says 5 more");
-    check(count("- 5 older, not named here") == 1, "more: the sent list counts its 5 oldest");
-    check(count(": to-rowan-") == 20 && count(": to-emma-") == 20, "more: 20 named in each list");
-    check(summary.find(": to-emma-24") != std::string::npos && summary.find(": to-emma-4\n") == std::string::npos &&
-              summary.find(": to-emma-5") != std::string::npos,
+    check(count("\nYou sent 25 messages not yet given to their recipients; the newest 20 named here, ") == 1, "more: the sent list counts them all");
+    check(count("\"to-rowan-") == 20 && count("\"to-emma-") == 20, "more: 20 named in each list");
+    check(summary.find("\"to-emma-24\"") != std::string::npos && summary.find("\"to-emma-4\"") == std::string::npos &&
+              summary.find("\"to-emma-5\"") != std::string::npos,
           "more: the sent list names the newest 20, as v1 names the newest");
 }
 
