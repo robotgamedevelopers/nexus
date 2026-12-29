@@ -442,7 +442,7 @@ void hurt(const std::string& self, const std::string& root) {
         return nexus.pid(Child::window) != window;
     }, "a window that hangs is given up", 12);
     const PaceVerdict pace = words_kept_pace(pace_words, pace_ns, said.data(), static_cast<int>(said.size()));
-    require(pace.kept, pace_failure(pace));
+    must(pace.kept, pace_failure(pace));
     must(nexus.pair().last_failure().find("window") != std::string::npos, "it is the window that failed: " + nexus.pair().last_failure());
     goes_on("after a window that hung");
 
