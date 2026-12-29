@@ -986,6 +986,41 @@ void test_acp_refused_billing_during_the_wait_ends_the_driver() {
     }
 }
 
+// Refused billing during the wait with a bus attempt that is NOT 0: the unbegun turn's prompt is handed
+// back from the held peer text, not from a deferred prompt, so the driver's end must not queue it again.
+// Mail is in the queue exactly once after the driver ends, and a second refusal adds no copy.
+void test_acp_refused_billing_during_the_wait_with_a_bus_attempt_queues_once() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    r.refuse_billing = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    // A bus attempt, not 0: the held mail never becomes a deferred prompt, so the hand-back copies the held
+    // peer text (sessions.cpp) while the driver's end would queue that same text again.
+    CHECK(r.mgr->submit_bus_prompt("1", "mail-one", BusGive{1, 42, true, 0, false}).is_ok());
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    for (int i = 0; i < 12 && r.snap().open_turn != 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // v1 checks billing before it sends anything
+    CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+    CHECK(r.snap().driver_down);                  // the driver ended on its failed check
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "mail-one" && r.snap().queue.front().shown);
+    CHECK(r.snap().queue.front().is_peer && !r.snap().queue.front().is_wake);
+    CHECK(r.snap().queue.front().give == 42);
+    // A second refusal: the setting is chosen again and new mail wakes the driver; the failed check hands the
+    // first mail back once more — still exactly one copy of it, ahead of the new mail.
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->submit_bus_prompt("1", "mail-two", BusGive{1, 43, true, 0, false}).is_ok());
+    for (int i = 0; i < 40 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 2);
+    for (int i = 0; i < 40 && r.snap().open_turn != 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().queue.size() == 2);
+    CHECK(r.snap().queue.front().text == "mail-one" && r.snap().queue.front().shown);
+    CHECK(r.snap().queue.back().text == "mail-two");
+}
+
 // A setting that arrives while Grok runs a turn of its own waits for that turn: nothing is told into it,
 // and the prompt the setting holds goes once the turn has ended and the setting has answered.
 void test_acp_setting_waits_out_groks_own_turn() {
@@ -1474,6 +1509,7 @@ int main(int argc, char** argv) {
     test_acp_unanswered_setting_gives_up();
     test_acp_unanswered_setting_goes_back_when_the_account_check_fails();
     test_acp_refused_billing_during_the_wait_ends_the_driver();
+    test_acp_refused_billing_during_the_wait_with_a_bus_attempt_queues_once();
     test_acp_setting_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();

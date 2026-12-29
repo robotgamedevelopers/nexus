@@ -5721,8 +5721,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // A failed billing check while the prompt still waited for a setting never began the turn: the teardown
         // below zeroes the turn the requeue needs, so hand the unbegun turn's prompt back with the error, as
         // end_unbegun_acp_turn does (it goes to the FRONT of the queue, exactly once). A begun turn is untouched.
-        // A copy: reset_dead_driver drops the held originals after its own requeue fails, and nothing is exchanged
-        // out, so a failed commit's undo leaves the whole state as it was.
+        // A copy: nothing is exchanged out, so a failed commit's undo leaves the whole state as it was. Once the
+        // commit below has succeeded the held originals are cleared, or reset_dead_driver would queue the same
+        // mail again beside the copy (give_back_unsent_peer).
         std::optional<SessionSnapshot::QueuedPrompt> unbegun_retry;
         if (failed_turn != 0 && retry_prompt == nullptr && !stopped_turn && rt.adapter->account_check_failed() &&
             !rt.unsent_prompt.empty()) {
@@ -5870,6 +5871,13 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             return ps;
         }
         if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
+        if (unbegun_retry) {
+            // The queue holds the hand-back copy now: drop the held originals, or end_unchecked_driver's
+            // reset_dead_driver would queue the same mail again (give_back_unsent_peer).
+            rt.unsent_peer_text.clear();
+            rt.unsent_peer_give = 0;
+            rt.unsent_peer_replay_order = 0;
+        }
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
         if (retry_or_unbegun) return Status::ok();  // the refused model must not cause immediate resubmission
         if (rt.adapter->take_host_spent() && rt.proc && !rt.closing_since_ms) {
