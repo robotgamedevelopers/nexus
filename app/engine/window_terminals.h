@@ -66,6 +66,10 @@ public:
     void number_past(std::uint64_t tab) { next_tab_ = tab < UINT64_MAX ? std::max(next_tab_, tab + 1) : next_tab_; }
     // Once more after the AIs' tabs came and one of them was selected: the restored tab that was selected.
     void show_restored(window::WindowShell& shell, double now_s);
+    // Whether the last window was on a terminal whose tab is still to come.
+    bool brings_selected() const {
+        return std::any_of(restored_.begin(), restored_.end(), [](const Kept& k) { return k.selected; });
+    }
     // The terminals now, in the strip's order; nothing before restore's were taken up.
     std::optional<std::vector<Kept>> kept(const window::WindowShell& shell) const;
 
