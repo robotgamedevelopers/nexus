@@ -70,7 +70,7 @@ def run(binary, repo, engine, seed):
             print("HOMES", invoke(engine, "import", "--check-homes", *args).strip()[:160], flush=True)
             codes = []
             archive = env.get("MORNING_ARCHIVE")
-            if archive and archive not in ("held", "live", "settled", "bare"):
+            if archive and archive not in ("held", "live", "settled", "bare", "twice", "stale", "later", "running", "listed", "again", "change"):
                 raise ValueError(archive)
             for phase in ("morning", "after"):
                 r = subprocess.run([binary, repo, v2, seed, phase], cwd=work, env=env)
