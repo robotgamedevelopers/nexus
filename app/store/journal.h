@@ -34,7 +34,7 @@ namespace nexus::app::store {
 //   aside-log-<offset>   the bytes from that offset on of a log that was found damaged, kept when the log was cut there.
 //   aside-note-<offset>  what was lost with them, in words, written before the log is cut. aside-told-<offset> once a
 //                        person has been told (notice_told). ".1", ".2" when the name is taken.
-//   snapshot.tmp, log.new, log.floor.tmp   temporaries cleaned on writable open.
+//   aside.tmp, snapshot.tmp, log.new, log.floor.tmp   temporaries cleaned on writable open.
 class Journal {
 public:
     static constexpr std::uint32_t kBatchHeaderBytes = 32;
@@ -77,6 +77,9 @@ public:
         bool recovered_from_covered_snapshot = false;
         // What this open and earlier ones kept aside of a damaged log and nobody was told of yet, one line each.
         std::string notice;
+        // Not 0: saved changes were lost. The caller snapshots what it has under this number, which is past every number a
+        // lost change had: no number means two changes, and who has seen a lost one is told by it (Store::poll_watches).
+        std::uint64_t restart_seq = 0;
     };
 
     // A snapshot's header, SNA2 or SNA3 (above).
@@ -103,6 +106,9 @@ public:
 
     Status open(std::uint16_t reader_major, bool read_only, Recovery& out);
     // Called after Store has validated and replayed all recovered records.
+    bool has_snapshot() const { return has_snapshot_; }
+    // After a loss: numbers go on past `seq`, and the caller compacts at it before anything else is written.
+    void restart_at(std::uint64_t seq);
     // The notice has reached the person, and that is stored: later opens say it no more.
     Status notice_told();
     Status protect_recovered_log();
@@ -128,10 +134,13 @@ private:
     Status fail_unsynced(Status cause);
     Status check_writable() const;
     Status check_log_size() const;
-    Status lower_floor(std::uint64_t seq, std::uint64_t bytes);
+    Status write_whole(const std::string& name, ByteSpan bytes);
+    Status newer_build(const char* file) const;
     Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
     Status keep_aside(const std::vector<std::string>& names, std::uint64_t offset, ByteSpan bytes, const std::string& what);
     Status read_notes(Recovery& out);
+    bool has_snapshot_ = false;
+    bool floor_bad_ = false;            // log.floor is there and cannot be read
     std::vector<std::string> notes_;    // the note files behind Recovery::notice
     bool needs_floor_ = false;
     bool has_floor_ = false;

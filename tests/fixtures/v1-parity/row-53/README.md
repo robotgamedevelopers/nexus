@@ -67,5 +67,5 @@ cannot be discovered from a shorter valid legacy log alone. Compaction retires t
 ## What v2 does otherwise, on purpose
 
 `overrides.tsv` holds it, case by case. A write to an open store whose log has lost committed bytes is refused, as in v1.
-An open is not: v2's store is the whole server, and one lost change must not leave a person without it. The open keeps what
+An open is not, when a snapshot is there to go on from (with none it is, and nothing is written): v2's store is the whole server, and one lost change must not leave a person without it. The open keeps what
 is damaged aside, writes down which changes are lost, and says so until a person has read it (app/store/journal.h).

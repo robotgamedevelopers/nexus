@@ -59,6 +59,8 @@ bool plant_damaged_log(store::MemFs& mem, const std::string& dir, std::string& s
         std::fprintf(stderr, "plant open: %s\n", opened.message().c_str());
         return false;
     }
+    CHECK(s->transact([](store::Transaction& tx) { return tx.put("made", "base", bytes_of("zero")); }).is_ok());
+    CHECK(s->first_snapshot().is_ok());
     CHECK(s->transact([](store::Transaction& tx) { return tx.put("made", "alpha", bytes_of("one")); }).is_ok());
     const std::uint64_t first_end = mem.durable_size(dir + "/log");
     CHECK(s->transact([](store::Transaction& tx) { return tx.put("made", "beta", bytes_of("two")); }).is_ok());
@@ -76,8 +78,8 @@ bool plant_damaged_log(store::MemFs& mem, const std::string& dir, std::string& s
     CHECK(mem.read_whole(dir + "/log", damaged).is_ok());
     CHECK(!whole_batch_at(damaged, 0));
     CHECK(whole_batch_at(damaged, static_cast<std::size_t>(first_end)));
-    sentence = "nexus-server: store " + dir + ": DAMAGED: saved changes seq 1 to seq 2 could not be read and are not in use, and the store "
-               "goes on from seq 0; " + std::to_string(damaged.size()) + " bytes are kept in " + dir + "/aside-log-0";
+    sentence = "nexus-server: store " + dir + ": DAMAGED: saved changes seq 2 to seq 3 could not be read and are not in use, and the store "
+               "goes on from seq 1; " + std::to_string(damaged.size()) + " bytes are kept in " + dir + "/aside-log-0";
     return true;
 }
 

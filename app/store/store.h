@@ -107,6 +107,8 @@ struct RecoveryReport {
     std::uint64_t replayed_batches = 0;
     std::uint64_t truncated_tail_bytes = 0;
     bool recovered_from_covered_snapshot = false;
+    // Set when an open fails because this build cannot read what is whole on the disk: a newer build's, or its own fault.
+    bool build_cannot_read = false;
     // What was kept aside of a damaged log, one line each, until Store::notice_told. Empty when there is nothing to tell.
     std::string notice;
 };
@@ -187,6 +189,9 @@ public:
     Store& operator=(const Store&) = delete;
 
     Status close();
+    // A snapshot, when there is none yet. Until there is one, damage to the first change in the log leaves nothing to go on
+    // from; the server takes it at the end of its first open.
+    Status first_snapshot();
     // RecoveryReport::notice has reached the person, and that is stored: later opens say it no more.
     Status notice_told();
 

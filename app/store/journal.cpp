@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 
 namespace nexus::app::store {
 
@@ -13,8 +14,11 @@ constexpr std::uint32_t kSnapshot3Magic = 0x33414E53u; // "SNA3"
 constexpr std::size_t kSnapshotPieceBytes = 1u << 20;   // what is held of a snapshot at once, reading or writing
 constexpr std::uint32_t kFloorMagic = 0x31464C4Au;     // "JLF1"
 constexpr std::size_t kFloorBytes = 24;
+// Past this many numbers when it is not known how many were lost.
+constexpr std::uint64_t kUnsureGap = std::uint64_t{1} << 20;
 constexpr const char* kAsideNote = "aside-note-";   // not told to anybody yet
 constexpr const char* kAsideTold = "aside-told-";
+constexpr const char* kAsideTmp = "aside.tmp";
 
 bool has_name(const std::vector<std::string>& names, const char* target) {
     return std::find(names.begin(), names.end(), target) != names.end();
@@ -47,6 +51,23 @@ ParsedHeader parse_header(const std::uint8_t* p, std::uint32_t expected_magic) {
                   (h.min_reader_major >= 1) &&
                   (crc32c(ByteSpan(p, 28)) == h.header_crc);
     return h;
+}
+
+// Written by a later build in a form this one does not know, and not a damaged one of ours: with our own digit in its magic
+// ('TXB2', 'JLF1') its checksum would be right if only that digit had been hit.
+bool newer_magic(ByteSpan head, const char* ours, std::size_t summed) {
+    if (head.size() < summed + 4 || !std::equal(ours, ours + 3, head.begin())) return false;
+    const char digit = static_cast<char>(head[3]);
+    if (digit <= ours[3] || digit >= 0x7F) return false;
+    Bytes as_ours(head.begin(), head.begin() + static_cast<std::ptrdiff_t>(summed));
+    as_ours[3] = static_cast<std::uint8_t>(ours[3]);
+    return crc32c(as_ours) != get_u32(head.data() + summed);
+}
+
+// A whole header of ours that says a later build's format, or that a later one is needed to read it.
+bool newer_header(const std::uint8_t* p, std::uint16_t reader_major) {
+    return get_u32(p) == kBatchMagic && crc32c(ByteSpan(p, 28)) == get_u32(p + 28) &&
+           (get_u16(p + 4) > Journal::kFormatMajor || get_u16(p + 6) > reader_major);
 }
 
 void encode_batch_into(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
@@ -82,10 +103,12 @@ Status read_exact(ReadFile& file, std::uint64_t offset, std::uint8_t* buf, std::
 // Scans past `from` to see whether any intact TXB2 batch with seq > min_seq follows a corrupt point,
 // whether or not trailing garbage appears after it (never silently truncate valid committed frames).
 void scan_whole_after(const Bytes& log, std::size_t from, std::uint64_t min_seq,
-                      std::size_t& whole_count, std::uint64_t& max_seq, std::uint64_t& min_found) {
+                      std::uint16_t reader_major, std::size_t& whole_count, std::uint64_t& max_seq, bool& newer) {
     whole_count = 0;
-    max_seq = min_found = 0;
+    max_seq = 0;
+    newer = false;
     for (std::size_t at = from; at <= log.size() && log.size() - at >= Journal::kBatchHeaderBytes; ++at) {
+        if (newer_header(log.data() + at, reader_major)) newer = true;
         const ParsedHeader h = parse_header(log.data() + at, kBatchMagic);
         if (!h.header_ok || h.seq <= min_seq) {
             continue;
@@ -99,7 +122,6 @@ void scan_whole_after(const Bytes& log, std::size_t from, std::uint64_t min_seq,
         }
         ++whole_count;
         max_seq = std::max(max_seq, h.seq);
-        if (min_found == 0) min_found = h.seq;
         at += Journal::kBatchHeaderBytes + h.payload_bytes - 1;
     }
 }
@@ -239,11 +261,25 @@ Status Journal::fail_unsynced(Status cause) {
     return cause;
 }
 
+Status Journal::newer_build(const char* file) const {
+    return Status::refused("journal " + dir_ + ": " + path(file) + " was written by a newer build; nothing was changed: roll forward "
+                           "to a build that reads it, and do not restore an old backup");
+}
+
 Status Journal::damaged_snapshot(const std::string& dir, const std::string& detail) {
     // No earlier snapshot is kept under another name this journal writes (there is no snapshot.prev).
     return Status::failed("journal " + dir + ": the snapshot is damaged (" + detail +
                           "; this is the data, not the build); restore the store directory " + dir +
                           " from a backup");
+}
+
+// The name is there only once the file is whole: a full disk or a power cut leaves no half copy under it, and what the disk
+// had room for is given back, or each try would take what a person frees.
+Status Journal::write_whole(const std::string& name, ByteSpan bytes) {
+    Status done = fs_.write_new(path(kAsideTmp), bytes);
+    if (done.is_ok()) done = fs_.rename(path(kAsideTmp), path(name.c_str()));
+    if (!done.is_ok()) (void)fs_.remove(path(kAsideTmp));
+    return done;
 }
 
 // Both files are whole and named on the disk before this returns: only then may the caller cut the log. The note is what
@@ -260,13 +296,14 @@ Status Journal::keep_aside(const std::vector<std::string>& names, std::uint64_t 
     bool there = false;
     if (!bytes.empty()) {
         Status named = name_for(fs_, dir_, names, "aside-log-" + std::to_string(offset), bytes, name, there);
-        if (named.is_ok() && !there) named = fs_.write_new(path(name.c_str()), bytes);
+        if (named.is_ok() && !there) named = write_whole(name, bytes);
         if (!named.is_ok()) return left(named);
         sentence += "; " + std::to_string(bytes.size()) + " bytes are kept in " + path(name.c_str());
     }
+    if (what.empty()) return bytes.empty() ? Status::ok() : fs_.sync_dir(dir_);
     const ByteSpan said(reinterpret_cast<const std::uint8_t*>(sentence.data()), sentence.size());
     Status noted = name_for(fs_, dir_, names, kAsideNote + std::to_string(offset), said, name, there);
-    if (noted.is_ok() && !there) noted = fs_.write_new(path(name.c_str()), said);
+    if (noted.is_ok() && !there) noted = write_whole(name, said);
     if (noted.is_ok()) noted = fs_.sync_dir(dir_);
     return noted.is_ok() ? noted : left(noted);
 }
@@ -283,7 +320,7 @@ Status Journal::read_notes(Recovery& out) {
         // A note that cannot be read is still said: what it told of happened.
         std::string line = rs.is_ok() ? std::string(said.begin(), said.end())
                                       : "nexus-server: store " + dir_ + ": DAMAGED: see " + path(name.c_str());
-        out.notice += (out.notice.empty() ? "" : "\n") + line;
+        if (!line.empty()) out.notice += (out.notice.empty() ? "" : "\n") + line;
         notes_.push_back(name);
     }
     return Status::ok();
@@ -311,6 +348,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     read_only_ = read_only;
     failed_ = false;
     notes_.clear();
+    has_snapshot_ = floor_bad_ = false;
     last_seq_ = durable_seq_ = log_bytes_ = durable_bytes_ = 0;
 
     std::vector<std::string> names;
@@ -321,7 +359,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
 
     if (!read_only_) {
         bool removed_tmp = false;
-        for (const char* tmp : {"snapshot.tmp", "log.new", "log.floor.tmp"}) {
+        for (const char* tmp : {"snapshot.tmp", "log.new", "log.floor.tmp", kAsideTmp}) {
             if (has_name(names, tmp)) {
                 Status rm = fs_.remove(path(tmp));
                 if (!rm.is_ok()) {
@@ -415,6 +453,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         out.snapshot_payload_crc = sh.payload_crc;
         out.snapshot_wide = sh.sna3;
         out.snapshot_file = std::move(file);
+        has_snapshot_ = true;
     }
 
     // A durable snapshot replaces all history through its sequence, even if
@@ -427,6 +466,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         Bytes floor;
         Status rf = fs_.read_whole(floor_path_, floor);
         if (!rf.is_ok()) return rf;
+        if (newer_magic(floor, "JLF1", 20)) return newer_build("log.floor");
         if (floor.size() != kFloorBytes || get_u32(floor.data()) != kFloorMagic ||
             get_u32(floor.data() + 20) != crc32c(ByteSpan(floor.data(), 20)) ||
             get_u64(floor.data() + 4) == 0 || get_u64(floor.data() + 12) < kBatchHeaderBytes) {
@@ -437,6 +477,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
             floor_bytes = get_u64(floor.data() + 12);
         }
     }
+
+    floor_bad_ = floor_unreadable;
 
     // 2. Scan and verify TXB2 transaction batches in `log`.
     Bytes log;
@@ -461,22 +503,19 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     bool seq_gap_error = false;
     bool mid_payload_trailing_bytes = false;
     bool torn_tail_frame = false;
-    std::uint64_t first_seen = 0;   // of the first batch, when its header is whole
     std::uint64_t break_seq = 0;    // of the batch the scan stopped at, when its header is whole
     std::size_t scan_after_pos = 0;
 
     while (log.size() - pos >= kBatchHeaderBytes) {
-        const ParsedHeader bh = parse_header(log.data() + pos, kBatchMagic);
+        const std::uint8_t* at = log.data() + pos;
+        if (newer_magic(ByteSpan(at, kBatchHeaderBytes), "TXB2", 28) || (newer_header(at, reader_major) && fault_ != Fault::AcceptBadMajor)) {
+            return newer_build("log");
+        }
+        const ParsedHeader bh = parse_header(at, kBatchMagic);
         if (!bh.header_ok) {
             break_reason = "corrupt batch header/CRC";
             break;
         }
-        if (bh.min_reader_major > reader_major && fault_ != Fault::AcceptBadMajor) {
-            return Status::refused("journal batch seq " + std::to_string(bh.seq) + " in " + dir_ +
-                                   " requires reader major " + std::to_string(bh.min_reader_major) +
-                                   ", build supports major " + std::to_string(reader_major));
-        }
-        if (pos == 0) first_seen = bh.seq;
         break_seq = bh.seq;
         if (bh.seq == 0 || (expected_seq != 0 && bh.seq != expected_seq + 1)) {
             break_reason = "sequence gap (expected seq " +
@@ -518,18 +557,16 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     const std::uint64_t kept_seq = expected_seq;    // the last batch of the whole prefix; 0 when there is none
     std::size_t whole_later = 0;
     std::uint64_t later_max = 0;
-    std::uint64_t later_min = 0;
     if (cut < log.size() && !torn_tail_frame) {
-        scan_whole_after(log, std::max(scan_after_pos, cut), expected_seq, whole_later, later_max, later_min);
+        bool newer = false;
+        scan_whole_after(log, std::max(scan_after_pos, cut), expected_seq, reader_major, whole_later, later_max, newer);
+        if (newer && fault_ != Fault::AcceptBadMajor) return newer_build("log");
     }
     // A whole batch after the break is damage inside what was written, not a torn tail at EOF.
     const bool hole = cut < log.size() && !torn_tail_frame && (whole_later > 0 || seq_gap_error || mid_payload_trailing_bytes);
     const std::uint64_t first_kept = parsed_batches.empty() ? 0 : parsed_batches.front().seq;
     // The prefix does not reach the snapshot, or begins after what follows it: it is no continuation of the snapshot.
     const bool apart = first_kept != 0 && (kept_seq < out.snapshot_seq || first_kept > out.snapshot_seq + 1);
-    // All that was acknowledged is in the whole prefix, though the floor counts its bytes otherwise: a log put back by hand.
-    const bool floor_elsewhere = !verified_floor && floor_seq <= kept_seq;
-    if (floor_elsewhere) verified_floor = true;
     const bool damaged = !verified_floor || floor_unreadable || hole || apart;
     if (damaged && fault_ != Fault::IgnoreMidCorrupt) {
         if (read_only_) {
@@ -539,42 +576,44 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
                                   " intact batch(es) found later up to seq " + std::to_string(later_max) +
                                   "). Refusing destructive open; a server that opens the store keeps the damaged part aside");
         }
-        // With no snapshot a log begins at 1. One that begins later, or is gone, is the rest of a store that has lost
-        // everything: opening it would make an empty store of a full one.
-        const bool gone = log.empty() || first_seen > 1 || (first_seen == 0 && later_min > 2);
-        if (out.snapshot_seq == 0 && gone) {
-            return Status::failed("journal " + dir_ + ": the snapshot or the whole log is missing (seq " +
-                                  std::to_string(std::max({first_seen, later_min, floor_seq})) +
-                                  " was saved, and what comes before is not there; this is the data, not the build); restore the "
-                                  "store directory " + dir_ + " from a backup");
-        }
         const std::size_t keep = apart ? 0 : cut;
         const std::uint64_t goes_on = std::max(out.snapshot_seq, apart ? 0 : kept_seq);
+        // An empty store is never made of a full one: with nothing before the damage a person decides, and nothing is written.
+        if (goes_on == 0) {
+            return Status::failed("journal " + dir_ + ": nothing in " + path("log") + " can be read from its first change on, and " +
+                                  path("snapshot") + " is not there; nothing was changed (this is the data, not the build); "
+                                  "restore the store directory " + dir_ + " from a backup");
+        }
         // The highest number a saved change is known to have had. A header that was read tells of its own.
         const std::uint64_t highest = std::max({kept_seq, later_max, break_seq, floor_seq});
         const std::string after = ", and the store goes on from seq " + std::to_string(goes_on);
-        std::string what;
-        if (highest > goes_on) {
-            what = "saved changes " + seq_range(goes_on + 1, highest) + " could not be read and are not in use" + after +
-                   (keep < log.size() ? "" : "; the log is shorter than what was saved, so nothing is left of them");
-            if (floor_unreadable) what += "; changes saved after them may be missing too";
-        } else if (out.snapshot_seq == goes_on && goes_on > 0 && !floor_unreadable) {
-            what = "the log was damaged inside changes its snapshot already holds; nothing was lost" + after;
-            out.recovered_from_covered_snapshot = true;
+        const ByteSpan cut_off(log.data() + keep, log.size() - keep);
+        // The floor counts the bytes otherwise, though its change is there: a log put back by hand, say, and what was saved
+        // after it was copied is gone.
+        const bool unsure = floor_unreadable || (highest == goes_on && !verified_floor);
+        if (highest > goes_on || unsure) {
+            std::string what = "saved changes " + seq_range(goes_on + 1, highest) + " could not be read and are not in use" + after +
+                               (cut_off.empty() ? "; the log is shorter than what was saved, so nothing is left of them" : "");
+            if (highest <= goes_on) what = "the end of the log could not be checked, so changes saved last may be missing" + after;
+            else if (unsure) what += "; changes saved after them may be missing too";
+            // Aside and noted first. Then the store takes a snapshot past every number that was lost (Recovery::restart_seq),
+            // and only that lets the log go: a stop before it finds the damage again, and one after it needs none of the log.
+            Status saved = keep_aside(names, keep, cut_off, what);
+            if (!saved.is_ok()) return saved;
+            out.restart_seq = highest + (unsure ? kUnsureGap : 1);
         } else {
-            what = "the end of the log could not be checked, so changes saved last may be missing" + after;
+            // All of it is in the snapshot: kept, and nobody needs to be told.
+            Status saved = keep_aside(names, keep, cut_off, {});
+            if (!saved.is_ok()) return saved;
+            std::fprintf(stderr, "nexus-server: store %s: the log was damaged inside changes its snapshot already holds; nothing was lost\n",
+                         dir_.c_str());
+            out.recovered_from_covered_snapshot = true;
+            if (fault_ != Fault::NoTruncate && keep < log.size()) {
+                Status tr = fs_.truncate_and_sync(path("log"), keep);
+                if (!tr.is_ok()) return tr;
+            }
+            log.resize(keep);
         }
-        // Aside and noted first, then the floor, then the log: a stop between any two leaves either the damage as it was,
-        // found again, or the note.
-        Status saved = keep_aside(names, keep, ByteSpan(log.data() + keep, log.size() - keep), what);
-        if (!saved.is_ok()) return saved;
-        if (Status lowered = lower_floor(goes_on, keep); !lowered.is_ok()) return lowered;
-        floor_seq = goes_on;
-        if (fault_ != Fault::NoTruncate && keep < log.size()) {
-            Status tr = fs_.truncate_and_sync(path("log"), keep);
-            if (!tr.is_ok()) return tr;
-        }
-        log.resize(keep);
         if (apart) parsed_batches.clear();
     } else if (cut < log.size()) {
         // Torn tail at EOF (power loss during a write nobody was told of): truncate cleanly to `cut`.
@@ -628,7 +667,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         if (!noted.is_ok()) return noted;
     }
     needs_floor_ = !read_only_ && fault_ == Fault::None && !out.batches.empty() &&
-                   (last_seq_ > floor_seq || floor_elsewhere);
+                   last_seq_ > floor_seq && out.restart_seq == 0;
     open_ = true;
     return Status::ok();
 }
@@ -643,22 +682,7 @@ Status Journal::protect_recovered_log() {
     return published;
 }
 
-// To what is kept, in one step: were the floor taken away, damage to that before the store is open would not be seen.
-Status Journal::lower_floor(std::uint64_t seq, std::uint64_t bytes) {
-    if (seq == 0) {
-        if (!has_floor_) return Status::ok();
-        Status rm = fs_.remove(floor_path_);
-        if (!rm.is_ok()) return rm;
-    } else {
-        // One that names no byte of the log is the snapshot's (compact_streamed).
-        Status wn = fs_.write_new(floor_tmp_path_, encode_floor(seq, std::max<std::uint64_t>(bytes, kBatchHeaderBytes)));
-        if (!wn.is_ok()) return wn;
-        Status rn = fs_.rename(floor_tmp_path_, floor_path_);
-        if (!rn.is_ok()) return rn;
-    }
-    has_floor_ = seq != 0;
-    return fs_.sync_dir(dir_);
-}
+void Journal::restart_at(std::uint64_t seq) { last_seq_ = durable_seq_ = seq; }
 
 Status Journal::publish_floor(std::uint64_t seq, std::uint64_t bytes) {
     // Flush both files before publishing the floor. If publication may
@@ -793,6 +817,15 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
         return sd1;
     }
 
+    has_snapshot_ = true;
+    // One that could not be read says nothing, and would be found damaged again.
+    if (floor_bad_) {
+        Status wf = fs_.write_new(floor_tmp_path_, encode_floor(seq, kBatchHeaderBytes));
+        if (wf.is_ok()) wf = fs_.rename(floor_tmp_path_, floor_path_);
+        if (!wf.is_ok()) return wf;
+        has_floor_ = true;
+        floor_bad_ = false;
+    }
     // The floor stays: the snapshot supersedes it, and should the snapshot ever be gone, it is what tells this store, whose
     // log is empty now, from a new one.
     Status ln = fs_.write_new(path("log.new"), {});

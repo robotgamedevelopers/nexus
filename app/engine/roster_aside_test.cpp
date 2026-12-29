@@ -1149,7 +1149,58 @@ void test_a_prompt_to_a_set_aside_ai_waits() {
     fs::remove_all(w.root);
 }
 
+// The line about a damaged store goes to a tab that is open, and is not taken for told in one nobody sees.
+void test_store_damage_is_told_in_an_open_tab() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const Written w = write_roster(accounts,
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true},{"name":"bee","accounts":["pat"]}]})");
+    write_launch(w.root);
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    std::string ada, bee;
+    {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        CHECK(fs::exists(w.root / "store" / "snapshot"));       // the first open leaves one to go on from
+        (void)transcript_text(eng, "ada", &ada);
+        (void)transcript_text(eng, "bee", &bee);
+        CHECK(!ada.empty() && !bee.empty());
+        CHECK(eng.bus().archive_session(std::stoull(ada)).ok);
+        CHECK(!eng.drivers().tab_is_open(ada));
+        CHECK(eng.store().transact([](nexus::app::store::Transaction& tx) {
+            return tx.put("made", "last", nexus::app::store::Bytes{1, 2, 3});
+        }).is_ok());
+        eng.close();
+    }
+    {
+        std::fstream log(w.root / "store" / "log", std::ios::in | std::ios::out | std::ios::binary);
+        log.seekp(-1, std::ios::end);
+        log.put('\x7f');
+    }
+    for (int opens = 0; opens < 2; ++opens) {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        (void)eng.tick_bus();
+        int open_tabs = 0;
+        for (const auto& sid : eng.drivers().session_ids()) {
+            const auto* snap = eng.drivers().session(sid);
+            int n = 0;
+            for (const auto& item : snap->transcript) n += item.text.find("could not be read and are not in use") != std::string::npos;
+            if (sid == ada) CHECK(n == 0);
+            else if (eng.drivers().tab_is_open(sid)) open_tabs += n;
+        }
+        CHECK(open_tabs == 1);
+        CHECK(!eng.store().get("made", "last"));
+        eng.close();
+    }
+    fs::remove_all(w.root);
+}
+
 int main() {
+    test_store_damage_is_told_in_an_open_tab();
     test_a_prompt_to_a_set_aside_ai_waits();
     test_a_mistake_goes_back_to_the_last_files();
     test_names_never_stop_the_open();

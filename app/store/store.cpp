@@ -387,8 +387,13 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
     std::unique_ptr<Store> s(new Store(fs, std::move(dir), std::move(opts), std::move(lock)));
     Journal::Recovery rec;
     Status jo = s->journal_.open(s->opts_.manifest.store_major, s->opts_.read_only, rec);
+    // What a whole file holds and this build cannot read is the build's to answer for, not the data's.
+    const auto by_build = [report](Status why) {
+        if (report != nullptr) report->build_cannot_read = true;
+        return why;
+    };
     if (!jo.is_ok()) {
-        return jo;
+        return jo.code() == Status::Code::Refused ? by_build(jo) : jo;
     }
 
     if (rec.snapshot_file != nullptr && rec.snapshot_payload_bytes > 0) {
@@ -404,7 +409,7 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
             rec.snapshot_payload_bytes);
         Status ds = s->read_snapshot_payload(r, rec.snapshot_wide);
         if (!ds.is_ok()) {
-            return r.status().is_ok() ? ds : r.status();
+            return r.status().is_ok() ? by_build(ds) : r.status();
         }
         if (r.crc() != rec.snapshot_payload_crc) {
             return Journal::damaged_snapshot(s->dir_, "payload CRC mismatch");
@@ -414,20 +419,26 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
     s->seq_ = rec.snapshot_seq;
     Status mr = s->opts_.manifest.check_readable(rec.snapshot_min_reader_major, s->disk_kinds_);
     if (!mr.is_ok()) {
-        return mr;
+        return by_build(mr);
     }
 
     for (const auto& b : rec.batches) {
         Status ab = s->apply_batch_bytes(b.seq, b.payload, nullptr);
         if (!ab.is_ok()) {
-            return ab;
+            return by_build(ab);
         }
         Status kr = s->opts_.manifest.check_readable(b.min_reader_major, s->disk_kinds_);
         if (!kr.is_ok()) {
-            return kr;
+            return by_build(kr);
         }
     }
 
+    if (rec.restart_seq != 0) {
+        s->seq_ = rec.restart_seq;
+        s->journal_.restart_at(rec.restart_seq);
+        Status past = s->compact();
+        if (!past.is_ok()) return past;
+    }
     Status protected_log = s->journal_.protect_recovered_log();
     if (!protected_log.is_ok()) return protected_log;
 
@@ -445,6 +456,14 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
 
     out = std::move(s);
     return Status::ok();
+}
+
+Status Store::first_snapshot() {
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (closed_ || opts_.read_only || seq_ == 0 || journal_.has_snapshot()) return Status::ok();
+    }
+    return compact();
 }
 
 Status Store::notice_told() {
@@ -591,6 +610,11 @@ Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& 
     // the entire acknowledged group instead of rescanning retained history.
     const auto first = std::upper_bound(history_.begin(), history_.end(), after_tx_seq,
         [](std::uint64_t seq, const HistoryEntry& h) { return seq < h.tx_seq; });
+    // Every number has its entries. A next one that is not there was lost with the end of a log (Recovery::restart_seq): what
+    // the asker has up to its own number is not what this store has.
+    if (first == history_.end() ? after_tx_seq < seq_ : first->tx_seq != after_tx_seq + 1) {
+        return Status::not_found("changes after seq " + std::to_string(after_tx_seq) + " are not in this store; resync from get()");
+    }
     for (auto it = first; it != history_.end(); ++it) {
         const auto& h = *it;
         WatchEvent e{h.tx_seq, h.op, h.kind, h.key, h.record_version, h.schema, h.value};

@@ -23,6 +23,11 @@ target_compile_definitions(app_store_walk PRIVATE ${test_defs})
 target_link_libraries(app_store_walk PRIVATE nexus_app_store)
 target_compile_options(app_store_walk PRIVATE ${app_store_warnings})
 
+add_executable(app_store_aside_walk store_aside_walk.cpp)
+target_compile_definitions(app_store_aside_walk PRIVATE ${test_defs})
+target_link_libraries(app_store_aside_walk PRIVATE nexus_app_store)
+target_compile_options(app_store_aside_walk PRIVATE ${app_store_warnings})
+
 add_executable(app_store_fuzz_corpus_test fuzz_corpus_test.cpp)
 target_link_libraries(app_store_fuzz_corpus_test PRIVATE nexus_app_store)
 target_include_directories(app_store_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)

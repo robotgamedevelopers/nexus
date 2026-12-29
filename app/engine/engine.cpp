@@ -1751,7 +1751,6 @@ Status UnifiedServerEngine::open_components(
     roster_aside_shown_.clear();
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return refuse(rs);
-    keep_last_roster(cfg_.state_dir, loaded);
     DriverBinaries binaries;
     if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) {
         // With no program named here every session keeps the one it has.
@@ -1792,9 +1791,11 @@ Status UnifiedServerEngine::open_components(
     const store::Status st_open =
         store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_, &report);
     if (!st_open.is_ok()) {
-        // Always the data, the disk or a lock, never the build: the store of last_good was opened by last_good before.
-        return refuse(Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()});
+        // The data, the disk or a lock, which no other build opens either; or what this build cannot read, which one may.
+        const Status why{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
+        return report.build_cannot_read ? why : refuse(why);
     }
+    keep_last_roster(cfg_.state_dir, loaded);   // under the store's lock: a server that is refused it changes nothing
     // Store::open already wrote this sentence to stderr when it is set. Do not print it again.
     store_log_damage_notice_ = std::move(report.notice);
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return refuse(gs);
@@ -2999,6 +3000,8 @@ Status UnifiedServerEngine::open_components(
 
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
+    if (const auto first = store_->first_snapshot(); !first.is_ok())
+        std::fprintf(stderr, "nexus-server: the store's first snapshot was not taken: %s\n", first.message().c_str());
     note_roster_aside(loaded.notices);
     announce_roster_aside();
     open_ = true;
@@ -3408,9 +3411,10 @@ std::string UnifiedServerEngine::roster_aside_target() const {
     const auto kept = [&](const std::string& ai) {
         return std::find(roster_ais_.begin(), roster_ais_.end(), ai) != roster_ais_.end();
     };
+    // A closed tab is nobody's to read.
     const auto session_of = [&](const std::string& sid, const std::string& ai) {
         const auto* snap = drivers_->session(sid);
-        return snap != nullptr && snap->config.ai_name == ai;
+        return snap != nullptr && snap->config.ai_name == ai && drivers_->tab_is_open(sid);
     };
     const auto primary_sid = [&](const std::string& ai) -> std::string {
         if (!store_) return {};
@@ -3479,7 +3483,7 @@ std::string UnifiedServerEngine::roster_aside_target() const {
     const std::string first = roster_ais_.empty() ? std::string() : roster_ais_.front();
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* snap = drivers_->session(sid);
-        if (snap == nullptr) continue;
+        if (snap == nullptr || !drivers_->tab_is_open(sid)) continue;
         const std::string& ai = snap->config.ai_name;
         if (any_admin) {
             if (seat_is_admin(ai)) return sid;
@@ -3544,17 +3548,7 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 
 void UnifiedServerEngine::announce_store_log_damage() {
     if (store_log_damage_told_ || store_log_damage_notice_.empty() || !drivers_) return;
-    const std::string first_ai = roster_ais_.empty() ? std::string() : roster_ais_.front();
-    std::string admin_sid;
-    std::string first_sid;
-    for (const std::string& sid : drivers_->session_ids()) {
-        const drivers::SessionSnapshot* snap = drivers_->session(sid);
-        if (snap == nullptr) continue;
-        const std::string& ai = snap->config.ai_name;
-        if (admin_sid.empty() && seat_is_admin(ai)) admin_sid = sid;
-        if (first_sid.empty() && !first_ai.empty() && ai == first_ai) first_sid = sid;
-    }
-    const std::string& sid = !admin_sid.empty() ? admin_sid : first_sid;
+    const std::string sid = roster_aside_target();     // an open tab, the one the window shows first
     if (sid.empty()) return;
     if (!drivers_->append_mid_turn_notice(sid, store_log_damage_notice_).is_ok()) return;
     store_log_damage_told_ = true;

@@ -58,12 +58,14 @@ void expect_log_notice(const RecoveryReport& rep, const std::string& path, std::
     CHECK(rep.notice.find(seq_range) != std::string::npos);
 }
 
-// Two good batches, then the first payload CRC is flipped. The second frame stays whole.
-// Open keeps the prefix (here empty) and the unapplied bytes, and does not apply the hole.
+// A snapshot, then two batches, and the first payload CRC is flipped. The second frame stays whole.
+// Open keeps the snapshot and the unapplied bytes, and does not apply the hole.
 void test_damaged_batch_is_set_aside_and_open_succeeds() {
     MemFs mem;
     std::unique_ptr<Store> s;
     CHECK(Store::open(mem, "aside", OpenOptions{}, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("made", "base", bytes_of("zero")); }).is_ok());
+    CHECK(s->first_snapshot().is_ok());
     CHECK(s->transact([](Transaction& tx) { return tx.put("made", "alpha", bytes_of("one")); }).is_ok());
     const std::uint64_t first_end = mem.durable_size("aside/log");
     CHECK(s->transact([](Transaction& tx) { return tx.put("made", "beta", bytes_of("two")); }).is_ok());
@@ -94,10 +96,12 @@ void test_damaged_batch_is_set_aside_and_open_succeeds() {
     }
     CHECK(st.is_ok());
     CHECK(s != nullptr);
+    CHECK(s->get("made", "base").has_value());
     CHECK(!s->get("made", "alpha").has_value());
     CHECK(!s->get("made", "beta").has_value());
     CHECK(rep.replayed_batches == 0);
-    expect_log_notice(rep, "aside/aside-log-0", damaged.size(), "seq 1 to seq 2");
+    CHECK(s->seq() == 4);
+    expect_log_notice(rep, "aside/aside-log-0", damaged.size(), "seq 2 to seq 3");
 
     Bytes kept;
     CHECK(mem.read_whole("aside/aside-log-0", kept).is_ok());
@@ -166,7 +170,7 @@ void test_good_prefix_is_applied_and_the_hole_is_not() {
 
     Bytes live;
     CHECK(mem.read_whole("pref/log", live).is_ok());
-    CHECK(live == Bytes(damaged.begin(), damaged.begin() + static_cast<std::ptrdiff_t>(b1)));
+    CHECK(live.empty() && s->seq() == 4);      // what is left of it is in the snapshot, past every lost number
     Bytes kept;
     CHECK(mem.read_whole(aside, kept).is_ok());
     CHECK(kept == Bytes(damaged.begin() + static_cast<std::ptrdiff_t>(b1), damaged.end()));
@@ -231,6 +235,7 @@ void test_damaged_snapshot_is_refused() {
 struct Damage {
     const char* name;
     std::function<void(MemFs&)> strike;
+    bool first = false;     // the log's first change is hit: with no snapshot nothing comes before it
 };
 
 const std::string kDir = "all";
@@ -252,7 +257,8 @@ MemFs four_changes(int in_snapshot, std::vector<std::uint64_t>& ends) {
     return mem;
 }
 
-// Every saved change is there, or the notice names it; and none that follows a missing one is applied.
+// Every saved change is there, or the notice names it; and none that follows a missing one is applied. Whoever has seen a
+// lost one can tell: no number is given again, and what is asked for past it is refused.
 void expect_told(Store& s, const RecoveryReport& rep, const std::string& what) {
     int missing = 0;
     for (int i = 1; i <= 4; ++i) {
@@ -263,8 +269,10 @@ void expect_told(Store& s, const RecoveryReport& rep, const std::string& what) {
             missing = i;
         }
     }
-    CHECK(s.seq() == static_cast<std::uint64_t>(missing == 0 ? 4 : missing - 1));
     if (missing == 0) return;
+    CHECK(s.seq() > 4);
+    std::vector<WatchEvent> since;
+    for (int seen = missing; seen <= 4; ++seen) CHECK(!s.poll_watches(static_cast<std::uint64_t>(seen), since).is_ok());
     const std::string from = "saved changes seq " + std::to_string(missing);
     const std::string range = missing == 4 ? from + " could not" : from + " to seq 4 could not";
     const bool said = rep.notice.find(range) != std::string::npos ||
@@ -283,16 +291,23 @@ void test_no_saved_change_is_lost_silently() {
         for (std::size_t i = 1; i < ends.size(); ++i) {
             if (ends[i] == 0 || static_cast<int>(i) <= in_snapshot) continue;
             const std::uint64_t at = static_cast<int>(i) == in_snapshot + 1 ? 0 : ends[i - 1];
-            damages.push_back({"a header", [at](MemFs& m) { m.corrupt_durable(kDir + "/log", at + 9, 0x5Au); }});
-            damages.push_back({"a payload", [at](MemFs& m) { m.corrupt_durable(kDir + "/log", at + 33, 0x5Au); }});
-            damages.push_back({"cut inside", [at](MemFs& m) { CHECK(m.truncate_and_sync(kDir + "/log", at + 40).is_ok()); }});
-            if (at != 0) damages.push_back({"cut before", [at](MemFs& m) { CHECK(m.truncate_and_sync(kDir + "/log", at).is_ok()); }});
+            const bool first = at == 0;
+            damages.push_back({"a header", [at](MemFs& m) { m.corrupt_durable(kDir + "/log", at + 9, 0x5Au); }, first});
+            damages.push_back({"a magic", [at](MemFs& m) { m.corrupt_durable(kDir + "/log", at + 3, 0x01u); }, first});
+            damages.push_back({"a payload", [at](MemFs& m) { m.corrupt_durable(kDir + "/log", at + 33, 0x5Au); }, first});
+            damages.push_back({"cut inside", [at](MemFs& m) { CHECK(m.truncate_and_sync(kDir + "/log", at + 40).is_ok()); }, first});
+            damages.push_back({"cut in a header", [at](MemFs& m) { CHECK(m.truncate_and_sync(kDir + "/log", at + 9).is_ok()); }, first});
+            damages.push_back({"cut before", [at](MemFs& m) { CHECK(m.truncate_and_sync(kDir + "/log", at).is_ok()); }, first});
         }
-        damages.push_back({"the floor", [](MemFs& m) { m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au); }});
+        damages.push_back({"all zero", [&](MemFs& m) {
+            CHECK(m.write_new(kDir + "/log", Bytes(static_cast<std::size_t>(ends[4]), 0)).is_ok());
+            CHECK(m.sync_dir(kDir).is_ok());
+        }, true});
+        damages.push_back({"the floor", [](MemFs& m) { m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au); }, false});
         damages.push_back({"the floor and the end", [&](MemFs& m) {
             m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au);
             m.corrupt_durable(kDir + "/log", ends[4] - 1, 0x5Au);
-        }});
+        }, false});
         for (const Damage& d : damages) {
             for (const int how : {0, 1, 2}) {
                 for (int step = 0;; ++step) {
@@ -324,6 +339,21 @@ void test_no_saved_change_is_lost_silently() {
                     RecoveryReport second;
                     const Status again = Store::open(mem, kDir, opts, s, &second);
                     if (!again.is_ok()) std::fprintf(stderr, "%s; second: %s\n", what.c_str(), again.message().c_str());
+                    if (d.first && in_snapshot == 0) {
+                        // Never an empty store of a full one: refused, and every byte is as it was.
+                        CHECK(!st.is_ok() && !again.is_ok());
+                        CHECK(again.message().find("nothing was changed") != std::string::npos);
+                        MemFs hurt = whole;
+                        d.strike(hurt);
+                        for (const char* file : {"/log", "/log.floor"}) {
+                            Bytes was, is;
+                            CHECK(hurt.read_whole(kDir + file, was).is_ok() && mem.read_whole(kDir + file, is).is_ok());
+                            CHECK(was == is);
+                        }
+                        ++runs;
+                        if (!struck) break;
+                        continue;
+                    }
                     CHECK(again.is_ok());
                     expect_told(*s, second, what + ", second");
                     // It is a store as any other: it saves, and holds it.
@@ -370,6 +400,101 @@ void test_a_retried_open_keeps_one_copy() {
     std::printf("  PASS test_a_retried_open_keeps_one_copy\n");
 }
 
+// A full disk: the copy does not fit. What was written of it is given back, however often it is tried, and nothing is cut.
+void test_a_full_disk_keeps_no_half_copy() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(1, ends);
+    mem.corrupt_durable(kDir + "/log", ends[2] + 33, 0x5Au);
+    Bytes was, is;
+    CHECK(mem.read_whole(kDir + "/log", was).is_ok());
+    std::unique_ptr<Store> s;
+    std::vector<std::string> names;
+    for (int i = 0; i < 5; ++i) {
+        mem.fail_next_write_half();
+        CHECK(!Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+        CHECK(mem.list(kDir, names).is_ok());
+        for (const auto& n : names) CHECK(n.rfind("aside", 0) != 0);
+        CHECK(mem.read_whole(kDir + "/log", is).is_ok() && is == was);
+    }
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s, &rep).is_ok());
+    expect_told(*s, rep, "after a full disk");
+    std::printf("  PASS test_a_full_disk_keeps_no_half_copy\n");
+}
+
+// What a later build wrote is not damage: refused, said to be the build's, and nothing is written.
+void test_a_newer_builds_files_are_refused() {
+    std::vector<std::uint64_t> ends;
+    const MemFs whole = four_changes(1, ends);
+    const auto sum = [](Bytes& b, std::size_t from, std::size_t n) { put_u32(b.data() + from + n, crc32c(ByteSpan(b.data() + from, n))); };
+    const std::size_t third = static_cast<std::size_t>(ends[2]), last = static_cast<std::size_t>(ends[3]);
+    const std::vector<std::pair<const char*, std::function<void(MemFs&)>>> newer = {
+        {"a batch of a later format", [&](MemFs& m) {
+            Bytes log;
+            CHECK(m.read_whole(kDir + "/log", log).is_ok());
+            put_u16(log.data() + last + 4, Journal::kFormatMajor + 1);
+            sum(log, last, 28);
+            CHECK(m.write_new(kDir + "/log", log).is_ok());
+        }},
+        {"another magic", [&](MemFs& m) {
+            Bytes log;
+            CHECK(m.read_whole(kDir + "/log", log).is_ok());
+            log[third + 3] = '3';
+            log[third + 21] ^= 0x7F;
+            CHECK(m.write_new(kDir + "/log", log).is_ok());
+        }},
+        {"one that needs a later reader, behind damage", [&](MemFs& m) {
+            Bytes log;
+            CHECK(m.read_whole(kDir + "/log", log).is_ok());
+            put_u16(log.data() + last + 6, 99);
+            sum(log, last, 28);
+            log[third + 33] ^= 0x5A;
+            CHECK(m.write_new(kDir + "/log", log).is_ok());
+        }},
+        {"another floor", [&](MemFs& m) {
+            const std::string text = "JLF2 and whatever a later build keeps";
+            CHECK(m.write_new(kDir + "/log.floor", bytes_of(text)).is_ok());
+        }},
+    };
+    for (const auto& [what, strike] : newer) {
+        MemFs mem = whole;
+        strike(mem);
+        CHECK(mem.sync_dir(kDir).is_ok());
+        std::vector<std::string> before, after;
+        Bytes was, is;
+        CHECK(mem.list(kDir, before).is_ok() && mem.read_whole(kDir + "/log", was).is_ok());
+        std::unique_ptr<Store> s;
+        RecoveryReport rep;
+        const Status st = Store::open(mem, kDir, OpenOptions{}, s, &rep);
+        if (st.is_ok() || !rep.build_cannot_read) std::fprintf(stderr, "%s: %s\n", what, st.message().c_str());
+        CHECK(st.code() == Status::Code::Refused && rep.build_cannot_read);
+        CHECK(st.message().find("newer build") != std::string::npos);
+        CHECK(mem.list(kDir, after).is_ok() && mem.read_whole(kDir + "/log", is).is_ok());
+        CHECK(before == after && was == is);
+    }
+    std::printf("  PASS test_a_newer_builds_files_are_refused\n");
+}
+
+// A log put back from a copy, over one that was written on after it: what came after is gone, and that is said.
+void test_a_log_put_back_by_hand_is_told() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(1, ends);
+    Bytes copy;
+    CHECK(mem.read_whole(kDir + "/log", copy).is_ok());
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("made", "5", bytes_of("change")); }).is_ok());
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(mem.write_new(kDir + "/log", copy).is_ok());
+    CHECK(mem.sync_dir(kDir).is_ok());
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s, &rep).is_ok());
+    CHECK(rep.notice.find("saved changes seq 5 could not") != std::string::npos);
+    CHECK(s->seq() == 6 && s->get("made", "4") && !s->get("made", "5"));
+    std::printf("  PASS test_a_log_put_back_by_hand_is_told\n");
+}
+
 // A log that begins past 1 beside no snapshot: a full store would open empty.
 void test_a_missing_snapshot_is_refused() {
     std::vector<std::uint64_t> ends;
@@ -380,7 +505,7 @@ void test_a_missing_snapshot_is_refused() {
     CHECK(mem.read_whole(kDir + "/log", before).is_ok());
     std::unique_ptr<Store> s;
     const Status st = Store::open(mem, kDir, OpenOptions{}, s);
-    CHECK(!st.is_ok() && st.message().find("snapshot") != std::string::npos && st.message().find("missing") != std::string::npos);
+    CHECK(!st.is_ok() && st.message().find("nothing was changed") != std::string::npos);
     CHECK(mem.read_whole(kDir + "/log", after).is_ok() && after == before);
     std::printf("  PASS test_a_missing_snapshot_is_refused\n");
 }
@@ -411,7 +536,7 @@ void test_a_list_that_leaves_the_snapshot_out() {
     CHECK(mem.remove(kDir + "/snapshot").is_ok());
     CHECK(mem.sync_dir(kDir).is_ok());
     const Status st = Store::open(mem, kDir, OpenOptions{}, s);
-    CHECK(!st.is_ok() && st.message().find("missing") != std::string::npos);
+    CHECK(!st.is_ok() && st.message().find("nothing was changed") != std::string::npos);
     std::printf("  PASS test_a_list_that_leaves_the_snapshot_out\n");
 }
 
@@ -423,6 +548,9 @@ int main() {
     test_damaged_snapshot_is_refused();
     test_no_saved_change_is_lost_silently();
     test_a_retried_open_keeps_one_copy();
+    test_a_full_disk_keeps_no_half_copy();
+    test_a_newer_builds_files_are_refused();
+    test_a_log_put_back_by_hand_is_told();
     test_a_missing_snapshot_is_refused();
     test_a_list_that_leaves_the_snapshot_out();
     std::printf("store_aside: ALL PASSED (%d assertions)\n", g_checks);

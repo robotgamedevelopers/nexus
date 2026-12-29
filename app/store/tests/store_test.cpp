@@ -606,8 +606,8 @@ void test_torn_tail_with_embedded_valid_frame_h4() {
         run_case("corrupt-crc-at-eof-with-embedded-TXB2", std::move(torn));
     }
 
-    // Case C: corrupt batch #1 header, two later whole frames, and trailing garbage. The hole is kept
-    // aside and open applies only the intact prefix (here empty). The later frames are not applied.
+    // Case C: corrupt batch #1 header, two later whole frames, and trailing garbage. Nothing comes before the damage and there
+    // is no snapshot: refused, and every byte stays.
     {
         MemFs mem;
         {
@@ -630,23 +630,11 @@ void test_torn_tail_with_embedded_valid_frame_h4() {
         std::unique_ptr<Store> reopened;
         RecoveryReport rep;
         Status st = Store::open(test_mem, "s_mid_tail", OpenOptions{}, reopened, &rep);
-        if (!st.is_ok()) {
-            std::fprintf(stderr, "H4 Case C open failed: %s\n", st.message().c_str());
-        }
-        CHECK(st.is_ok());
-        CHECK(reopened != nullptr);
-        CHECK(!reopened->get("t", "k1").has_value());
-        CHECK(!reopened->get("t", "k2").has_value());
-        CHECK(!reopened->get("t", "k3").has_value());
-        CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
-        CHECK(rep.notice.find("s_mid_tail/aside-log-0") != std::string::npos);
-        Bytes kept;
-        CHECK(test_mem.read_whole("s_mid_tail/aside-log-0", kept).is_ok());
-        CHECK(kept == log);
+        CHECK(st.code() == Status::Code::Failed);
+        CHECK(reopened == nullptr);
+        CHECK(st.message().find("nothing was changed") != std::string::npos);
         Bytes live;
-        CHECK(test_mem.read_whole("s_mid_tail/log", live).is_ok());
-        CHECK(live.empty());
-        CHECK(reopened->close().is_ok());
+        CHECK(test_mem.read_whole("s_mid_tail/log", live).is_ok() && live == log);
     }
 
     std::printf("  PASS test_torn_tail_with_embedded_valid_frame_h4\n");
@@ -664,58 +652,17 @@ void test_mid_log_corruption_fails_loudly() {
     Bytes original;
     CHECK(mem.read_whole("store/log", original).is_ok());
 
-    // Payload CRC of batch #1 flipped, batch #2 left whole: open the empty prefix and keep the cut bytes.
-    {
+    // Batch #1 hit in its payload or its header, batch #2 left whole, and no snapshot: an open would be of an empty store.
+    for (const std::size_t at : {std::size_t{33}, std::size_t{2}}) {
         MemFs damaged = mem;
-        damaged.corrupt_durable("store/log", 33, 0xFFu);
-        Bytes cut;
-        CHECK(damaged.read_whole("store/log", cut).is_ok());
+        damaged.corrupt_durable("store/log", at, 0x11u);
+        Bytes was, is;
+        CHECK(damaged.read_whole("store/log", was).is_ok() && was != original);
         std::unique_ptr<Store> reopened;
-        RecoveryReport rep;
-        Status st = Store::open(damaged, "store", OpenOptions{}, reopened, &rep);
-        if (!st.is_ok()) {
-            std::fprintf(stderr, "mid-log payload open failed: %s\n", st.message().c_str());
-        }
-        CHECK(st.is_ok());
-        CHECK(reopened != nullptr);
-        CHECK(!reopened->get("t", "k1").has_value());
-        CHECK(!reopened->get("t", "k2").has_value());
-        CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
-        CHECK(rep.notice.find("seq 1 to seq 2") != std::string::npos);
-        CHECK(rep.notice.find(std::to_string(cut.size()) + " bytes") != std::string::npos);
-        Bytes kept;
-        CHECK(damaged.read_whole("store/aside-log-0", kept).is_ok());
-        CHECK(kept == cut);
-        Bytes live;
-        CHECK(damaged.read_whole("store/log", live).is_ok());
-        CHECK(live.empty());
-        CHECK(reopened->close().is_ok());
-    }
-
-    // Header of batch #1 corrupted, batch #2 left whole: same keep-aside open, prefix empty.
-    {
-        MemFs damaged = mem;
-        Bytes log;
-        CHECK(damaged.read_whole("store/log", log).is_ok());
-        CHECK(log == original);
-        log[2] ^= 0x11u;
-        CHECK(damaged.write_new("store/log", log).is_ok());
-        CHECK(damaged.sync_dir("store").is_ok());
-        std::unique_ptr<Store> reopened;
-        RecoveryReport rep;
-        Status st = Store::open(damaged, "store", OpenOptions{}, reopened, &rep);
-        if (!st.is_ok()) {
-            std::fprintf(stderr, "mid-log header open failed: %s\n", st.message().c_str());
-        }
-        CHECK(st.is_ok());
-        CHECK(!reopened->get("t", "k1").has_value());
-        CHECK(!reopened->get("t", "k2").has_value());
-        CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
-        CHECK(rep.notice.find("store/aside-log-0") != std::string::npos);
-        Bytes kept;
-        CHECK(damaged.read_whole("store/aside-log-0", kept).is_ok());
-        CHECK(kept == log);
-        CHECK(reopened->close().is_ok());
+        const Status st = Store::open(damaged, "store", OpenOptions{}, reopened);
+        CHECK(st.code() == Status::Code::Failed && reopened == nullptr);
+        CHECK(st.message().find("nothing was changed") != std::string::npos);
+        CHECK(damaged.read_whole("store/log", is).is_ok() && is == was);
     }
 
     // A damaged snapshot is the data, not the build: open fails and the file stays.
@@ -862,7 +809,7 @@ void test_committed_log_floor_and_restore() {
         RecoveryReport told;
         CHECK(Store::open(shorter, "floor", opts, s, &told).is_ok());
         const std::uint64_t kept = bytes == 0 ? 1 : bytes == boundary ? 2 : 3;
-        CHECK(s->seq() == kept);
+        CHECK(s->seq() == 5);
         CHECK(told.notice.find("saved changes seq " + std::to_string(kept + 1)) != std::string::npos);
         CHECK(s->close().is_ok());
         s.reset();
@@ -903,7 +850,7 @@ void test_committed_log_floor_and_restore() {
     RecoveryReport report;
     const Status opened = Store::open(mem, "floor", opts, s, &report);
     CHECK(opened.is_ok());
-    CHECK(s->seq() == 3);
+    CHECK(s->seq() == 5);
     CHECK(s->get("fleet_machine", "one") && s->get("fleet_history", "one"));
     CHECK(s->get("fleet_machine", "two") && s->get("fleet_history", "two"));
     CHECK(s->get("fleet_machine", "three") && s->get("fleet_history", "three"));
@@ -916,16 +863,13 @@ void test_committed_log_floor_and_restore() {
     Bytes tail(full.begin() + static_cast<std::ptrdiff_t>(prefix.size()), full.end());
     tail.back() ^= 0x5Au;
     CHECK(kept == tail);
-    CHECK(mem.read_whole("floor/log", actual).is_ok() && actual == prefix);
-    CHECK(mem.read_whole("floor/log.floor", actual).is_ok());
-    CHECK(actual.size() == 24);
-    CHECK(get_u64(actual.data() + 4) == 3);
-    CHECK(get_u64(actual.data() + 12) == prefix.size());
-    CHECK(mem.read_whole("floor/snapshot", actual).is_ok() && actual == snapshot);
+    CHECK(mem.read_whole("floor/log", actual).is_ok() && actual.empty());
+    CHECK(mem.read_whole("floor/snapshot", actual).is_ok() && get_u64(actual.data() + 8) == 5);
     CHECK(s->close().is_ok());
     s.reset();
     CHECK(mem.write_new("floor/log", full).is_ok());
     CHECK(mem.write_new("floor/log.floor", floor).is_ok());
+    CHECK(mem.write_new("floor/snapshot", snapshot).is_ok());
     CHECK(mem.sync_dir("floor").is_ok());
     CHECK(Store::open(mem, "floor", opts, s).is_ok());
     CHECK(s->seq() == 4 && s->get("fleet_machine", "four") && s->get("fleet_history", "four"));
@@ -1116,18 +1060,15 @@ void test_committed_damaged_tail_aside_stops() {
         RecoveryReport rep;
         CHECK(Store::open(mem, "kept", opts, s, &rep).is_ok());
         CHECK(rep.notice == committed_tail_sentence("kept", aside_base, cut_bytes, 4));
-        CHECK(s->seq() == 3);
+        CHECK(s->seq() == 5);
         CHECK(s->get("fleet_machine", "one") && s->get("fleet_machine", "three"));
         CHECK(!s->get("fleet_machine", "four") && !s->get("fleet_history", "four"));
-        CHECK(mem.read_whole("kept/log", got).is_ok() && got == src.prefix);
-        CHECK(mem.read_whole("kept/log.floor", got).is_ok());
-        CHECK(get_u64(got.data() + 4) == 3);
-        CHECK(get_u64(got.data() + 12) == src.prefix.size());
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got.empty());
+        CHECK(mem.read_whole("kept/snapshot", got).is_ok() && get_u64(got.data() + 8) == 5);
         CHECK(s->close().is_ok());
     }
 
-    // The lowered floor is durable, and the log is still the old length. The next open cuts it.
-    // Cutting first would leave the log shorter than the floor, and that open would keep refusing.
+    // The snapshot past the lost number is durable, and the log is still the old one. The next open needs none of it.
     {
         MemFs mem;
         load(mem);
@@ -1146,18 +1087,17 @@ void test_committed_damaged_tail_aside_stops() {
         Bytes got;
         CHECK(mem.read_whole("kept/log", got).is_ok() && got == damaged);
         CHECK(mem.durable_size("kept/log") == damaged.size());
-        CHECK(mem.read_whole("kept/log.floor", got).is_ok() && get_u64(got.data() + 4) == 3);
+        CHECK(mem.read_whole("kept/log.floor", got).is_ok() && got == src.floor);
+        CHECK(mem.read_whole("kept/snapshot", got).is_ok() && get_u64(got.data() + 8) == 5);
         Bytes kept_aside;
         CHECK(mem.read_whole("kept/" + aside_base, kept_aside).is_ok() && kept_aside == tail);
         RecoveryReport rep;
         CHECK(Store::open(mem, "kept", opts, s, &rep).is_ok());
         CHECK(rep.notice == committed_tail_sentence("kept", aside_base, cut_bytes, 4));
-        CHECK(s->seq() == 3);
+        CHECK(s->seq() == 5);
         CHECK(s->get("fleet_machine", "three") && !s->get("fleet_machine", "four"));
-        CHECK(mem.read_whole("kept/log", got).is_ok() && got == src.prefix);
-        CHECK(mem.read_whole("kept/log.floor", got).is_ok());
-        CHECK(get_u64(got.data() + 4) == 3);
-        CHECK(get_u64(got.data() + 12) == src.prefix.size());
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got.empty());
+        CHECK(mem.read_whole("kept/snapshot", got).is_ok() && get_u64(got.data() + 8) == 5);
         CHECK(s->close().is_ok());
     }
 
