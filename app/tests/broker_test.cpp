@@ -1323,8 +1323,8 @@ void test_secrets_exec_env_cwd_and_audit() {
                             is_err);
     };
     // Its own temporary directory, which is in the server's state; not another AI's beside it, nor the state's own.
-    fs::create_directories(temps + "emma/work");
-    fs::create_directories(temps + "stella");
+    std::filesystem::create_directories(temps + "emma/work");
+    std::filesystem::create_directories(temps + "stella");
     for (const std::string& cwd : {temps + "emma", temps + "emma/work"}) {
         const std::string words = exec(false, cwd, "/bin/echo");
         if (is_err) std::fprintf(stderr, "exec in its own temporary directory: %s\n", words.c_str());
