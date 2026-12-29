@@ -338,12 +338,13 @@ void lost_by_claude() {
     };
     CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, now).is_ok());
     CHECK(mgr->steer_open_turn("7", "And the kale.", false, nullptr, now).is_ok());
+    CHECK(mgr->set_goal("7", "Keep the garden.", 0, now).is_ok());
     const std::size_t to_the_lost_one = writes.size();
     host.enqueue_stderr_bytes_all("No conversation found with session ID: 0a51aaaa-1111-4aaa-8aaa-000000000001\n");
     host.exit_all(1);
     pump();
     CHECK(host.spawned_specs().size() == 2 && !mgr->session("7")->driver_down);
-    for (int turn = 0; turn < 3; ++turn) {
+    for (int turn = 0; turn < 5; ++turn) {
         host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"new-one"})");
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"new-one"})");
         pump();
@@ -359,6 +360,7 @@ void lost_by_claude() {
     CHECK(times("Water them.") == 1 && times("And the kale.") == 1 && times("fresh harness session") == 1);
     CHECK(after.find("fresh harness session") < after.find("Water them.") &&
           after.find("Water them.") < after.find("And the kale."));
+    CHECK(times(R"("content":"/goal Keep the garden.")") == 1 && times("Keep the garden.") == 1);  // as Claude's command, alone
     CHECK(mgr->session("7")->queue.empty() && mgr->session("7")->return_owed == 0);
 }
 
