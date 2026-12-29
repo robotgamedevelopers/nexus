@@ -102,6 +102,9 @@ def main(engine, accept, source, scratch):
         (root / "source").symlink_to(source.resolve())
         (root / "guard/git-hooks/pre-push").write_text("#!/bin/sh\n")
         subprocess.run([root / "bin/app_engine_import_accept", "fixture-live", root / "v1"], check=True, stdout=subprocess.DEVNULL)
+        (root / "v1/by-hand").mkdir()       # what somebody put there: only the backup knows it
+        for n in range(500):
+            (root / f"v1/by-hand/{n}").write_text(f"{n}\n")
         installed = root / "home/Applications/nexus.app"
         for app, version in ((installed, "1.0.80"), (root / "built/Nexus.app", "2.0.0")):
             (app / "Contents/MacOS").mkdir(parents=True)
@@ -256,7 +259,10 @@ def main(engine, accept, source, scratch):
             for program in (root / "work/bin").iterdir():   # there is nothing to copy of them, which would stop it with v1 up
                 (root / "bin" / program.name).unlink()
                 (root / "bin" / program.name).symlink_to(program)
-            stops(switch("go", room=60000), "v1's server: stop", "NO NEXUS RUNS NOW")
+            # Room for what is noted of the steps, and none for the list of what is in the backup, which is made once v1 has ended.
+            noted, listed = ((root / "work" / name).stat().st_size for name in ("state.json", "manifest.v1"))
+            assert listed > 4 * noted, (noted, listed)
+            stops(switch("go", room=listed // 2), "v1's server: stop", "the disk is full", "NO NEXUS RUNS NOW")
             right(switch("back"), "BACK on v1")
             back_on_v1()
             print("ok   back on a full disk, and back after a go that a full disk stopped with v1 ended", flush=True)
