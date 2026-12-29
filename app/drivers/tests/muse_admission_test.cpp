@@ -893,6 +893,9 @@ void decide_steady_refusals_keep_earliest_due() {
     m.line(busy_error(m.sent[1].get("id")->dump(), busy_full()), 500);
     // The second refusal would push the retry to 2.5 s; the first due (2 s) stands.
     m.tick(2000);
+    if (m.count("approval/listPending") != 1)
+        std::fprintf(stderr, "steady: listPending=%zu waits=%llu\n", m.count("approval/listPending"),
+                     (unsigned long long)m.a.muse_approvals().admission_waits());
     CHECK(m.count("approval/listPending") == 1);
 }
 
