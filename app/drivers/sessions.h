@@ -570,6 +570,17 @@ public:
     using LiveSession = std::function<bool(const std::string& session_id)>;
     void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
 
+    // The return summary the person's prompt opens a turn with ("" for none), as v1 Supervisor::Config::returnSummary; and
+    // that `given`, what of it the prompt had, was written to the driver ("" when there was none to give): one whose line
+    // waited and came back unwritten is owed still. A turn of another AI's message has its own
+    // from the bus. Never the person's transcript's.
+    using ReturnSummary = std::function<std::string(const std::string& session_id)>;
+    using ReturnGiven = std::function<void(const std::string& session_id, const std::string& given)>;
+    void set_return_summary(ReturnSummary fn, ReturnGiven given) {
+        return_summary_ = std::move(fn);
+        return_given_ = std::move(given);
+    }
+
     // Whether the person has this AI stopped, as the bus holds it for the whole AI. Unset: each session's own mark is
     // all there is. What a restart left owed is not started while it says so.
     using AiStopped = std::function<bool(const std::string& ai_name)>;
@@ -1180,6 +1191,7 @@ private:
         std::uint64_t stderr_seen_ms = 0;
         // What the running driver started, as far as the looks have seen (driver_jobs.cpp).
         DriverJobs jobs;
+        std::optional<std::string> return_unwritten;  // the return summary in the open turn's line, until that is written
         // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
         bool ended_by_nexus = false;
         // nexus itself ended this driver after a failed turn that it still ran something for (HarnessAdapter::take_host_spent):
@@ -1427,6 +1439,7 @@ private:
         "outcome is uncertain. Do not repeat completed work.]\n\n";
     struct TurnWords {
         bool ended_work = false, returned = false, summary = false, unfinished = false;
+        std::string away;  // the return summary (set_return_summary), empty for none
     };
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
     HarnessLaunchOptions launch_options(const SessionConfig& config, const std::string& resume, bool admin) const;
@@ -1653,6 +1666,12 @@ private:
     std::vector<std::string> walled_codex_sdk_reach_;
     LiveSession live_session_;
     AiStopped ai_stopped_;
+    ReturnSummary return_summary_;
+    ReturnGiven return_given_;
+    void return_written(Runtime& rt) {
+        if (const auto text = std::exchange(rt.return_unwritten, std::nullopt); text && return_given_)
+            return_given_(rt.snap.config.session_id, *text);
+    }
     std::vector<ReapingDriver> reaping_;
     std::vector<JobSweep> job_sweeps_;
     std::uint64_t jobs_looked_ms_ = 0;

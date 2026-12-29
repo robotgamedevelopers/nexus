@@ -228,6 +228,8 @@ struct CommandOutput {
     int exit_code = -1;
     bool timed_out = false;
     bool truncated = false;  // the runner kept less than the program wrote
+    // The program had started and the server ended the run (the AI was stopped, the call cancelled): its words are in spawn_error.
+    bool interrupted = false;
     std::string stdout_text, stderr_text, spawn_error;
 };
 

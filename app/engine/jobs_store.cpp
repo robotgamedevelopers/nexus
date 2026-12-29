@@ -21,6 +21,7 @@ constexpr const char* kKindRecord = "jobs_record";
 constexpr const char* kKindTimer = "jobs_timer";
 constexpr const char* kKindOwned = "jobs_owned";
 constexpr const char* kKindReserve = "jobs_reserve";
+constexpr const char* kKindSshEnded = "jobs_ssh_ended";
 
 Status from_store_status(const store::Status& st) {
     if (st.is_ok()) return Status{};
@@ -429,6 +430,30 @@ Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>&
     return store_put(store_, kKindReserve, "state", jl::json_dump(jl::JsonValue(std::move(o))));
 }
 
+std::map<std::string, std::vector<std::string>> load_ended_ssh_jobs(store::Store& store) {
+    std::map<std::string, std::vector<std::string>> out;
+    for (const auto& rec : store.list(kKindSshEnded)) {
+        jl::JsonObject o;
+        if (!parse_record_obj(rec, o)) continue;
+        const auto it = o.find("lines");
+        if (it == o.end() || !it->second.as_array()) continue;
+        std::vector<std::string>& lines = out[rec.key];
+        for (const auto& item : *it->second.as_array()) {
+            if (const auto* line = item.as_string()) lines.push_back(*line);
+        }
+    }
+    return out;
+}
+
+Status save_ended_ssh_jobs(store::Store& store, const std::string& ai, const std::vector<std::string>& lines) {
+    if (lines.empty()) return store_erase(store, kKindSshEnded, ai);
+    jl::JsonArray arr;
+    for (const std::string& line : lines) arr.emplace_back(line);
+    jl::JsonObject o;
+    o["lines"] = jl::JsonValue(std::move(arr));
+    return store_put(store, kKindSshEnded, ai, jl::json_dump(jl::JsonValue(std::move(o))));
+}
+
 // ---- StoredOwnedWork ----
 
 namespace {
@@ -462,6 +487,20 @@ bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& wha
     jobs::OwnedEntry made;
     // `made` is filled once the store has it: what fails after that is the audit's line, not the declaration.
     if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made); !st.ok() && made.id.empty()) {
+        why = "It was not kept: " + st.what;
+        return false;
+    }
+    out_id = made.id;
+    return true;
+}
+
+bool StoredOwnedWork::declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
+                                      const std::string& host, const std::string& job, std::string& out_id, std::string& why) {
+    (void)how_to_stop;  // the ledger's own words for a job are the same
+    const std::string bare = "nexus_ssh job " + job + " on " + host + ": ";
+    jobs::OwnedEntry made;
+    const Status st = ledger_.note_ssh_job_started(ai_name, host, job, what.size() > bare.size() ? what.substr(bare.size()) : std::string(), made);
+    if (!st.ok() && made.id.empty()) {
         why = "It was not kept: " + st.what;
         return false;
     }

@@ -473,6 +473,52 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
     return dump_json(resp);
 }
 
+bool McpServer::take_fleet(FleetSnapshot snap, std::string& why) {
+    if (!snap.ok) {
+        why = std::move(snap.why);
+        return false;
+    }
+    std::map<std::string, std::string> os_by_name;
+    std::map<std::string, SshHostEntry> hosts = ssh_hosts_from_rows(snap.rows, &os_by_name);
+    if (find_ssh_host(hosts, snap.host) != nullptr && snap.here) {
+        why = this_machine_words(snap.host);
+        return false;
+    }
+    config_.directory.ssh_hosts = hosts;
+    config_.directory.ssh_host_os = std::move(os_by_name);
+    default_policy_.set_ssh_hosts(std::move(hosts));
+    if (!snap.key_types.empty()) config_.directory.supported_ssh_key_algorithms = std::move(snap.key_types);
+    return true;
+}
+
+bool McpServer::look_at_ssh_job(const CallerContext& caller, const std::string& host, const std::string& job,
+                                std::function<void(const CommandOutput*)> done) {
+    if (!config_.broker_run || !config_.ssh_fleet_read || !done) return false;
+    auto shared = std::make_shared<std::function<void(const CommandOutput*)>>(std::move(done));
+    auto on_fleet = [this, caller, host, job, shared](FleetSnapshot snap) {
+        std::string why;
+        if (take_fleet(std::move(snap), why)) {
+            JsonValue args = JsonValue::make_object();
+            args.set("action", JsonValue::make_string("wait"));
+            args.set("host", JsonValue::make_string(host));
+            args.set("job", JsonValue::make_string(job));
+            args.set("timeoutSeconds", JsonValue::make_int(0));
+            const PolicyEvaluator& policy = config_.policy_override != nullptr
+                                                ? *config_.policy_override
+                                                : static_cast<const PolicyEvaluator&>(default_policy_);
+            const BrokerRunPlan plan = plan_ssh(caller, args, policy, config_.directory, config_.inherited_env,
+                                                config_.directory.supported_ssh_key_algorithms, /*copy_in_scratch=*/true);
+            if (plan.ready &&
+                config_.broker_run(caller, plan, [shared](const CommandOutput& out) { (*shared)(&out); }, why)) {
+                return;
+            }
+        }
+        (*shared)(nullptr);
+    };
+    std::string why;
+    return config_.ssh_fleet_read(caller, host, std::move(on_fleet), why);
+}
+
 std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,
                                                 const JsonValue& tool_args, const JsonValue& request_id,
                                                 std::uint64_t start_ms, std::shared_ptr<Reply> shared_reply) {
@@ -813,25 +859,13 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             BrokerConfig::FleetReadDone on_fleet = [this, caller, tool_name, tool_args, request_id = *id, start_ms,
                                                     shared_reply](FleetSnapshot snap) {
                 std::string now;
-                if (!snap.ok) {
-                    const BrokerInfraResult refused{false, true, snap.why, "ssh", snap.host, "", caller.access_domain(),
-                                                    {}};
-                    now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
+                std::string why;
+                const std::string asked = snap.host;
+                if (take_fleet(std::move(snap), why)) {
+                    now = plan_and_run_broker_call(caller, tool_name, tool_args, request_id, start_ms, shared_reply);
                 } else {
-                    std::map<std::string, std::string> os_by_name;
-                    std::map<std::string, SshHostEntry> hosts = ssh_hosts_from_rows(snap.rows, &os_by_name);
-                    const SshHostEntry* entry = find_ssh_host(hosts, snap.host);
-                    if (entry != nullptr && snap.here) {
-                        const BrokerInfraResult refused{false, true, this_machine_words(snap.host), "ssh", snap.host,
-                                                        "", caller.access_domain(), {}};
-                        now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
-                    } else {
-                        config_.directory.ssh_hosts = hosts;
-                        config_.directory.ssh_host_os = std::move(os_by_name);
-                        default_policy_.set_ssh_hosts(std::move(hosts));
-                        if (!snap.key_types.empty()) config_.directory.supported_ssh_key_algorithms = snap.key_types;
-                        now = plan_and_run_broker_call(caller, tool_name, tool_args, request_id, start_ms, shared_reply);
-                    }
+                    const BrokerInfraResult refused{false, true, why, "ssh", asked, "", caller.access_domain(), {}};
+                    now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
                 }
                 if (!now.empty() && *shared_reply) {
                     auto fn = std::move(*shared_reply);

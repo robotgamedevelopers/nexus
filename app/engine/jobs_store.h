@@ -4,6 +4,10 @@
 #include "app/jobs/jobs.h"
 #include "app/store/store.h"
 
+#include <map>
+#include <string>
+#include <vector>
+
 namespace nexus::app::engine {
 
 // Five thin A2 Store-backed persistence adapters for Layer A6 (app/jobs).
@@ -55,6 +59,10 @@ private:
     store::Store& store_;
 };
 
+// The lines that name the nexus_ssh jobs that ended and no summary has told yet, by AI (job_sweeps.h Untold).
+[[nodiscard]] std::map<std::string, std::vector<std::string>> load_ended_ssh_jobs(store::Store& store);
+core::platform::Status save_ended_ssh_jobs(store::Store& store, const std::string& ai, const std::vector<std::string>& lines);
+
 // nexus_own on the server's stored ledger, which the importer fills with what the AIs had declared in v1. On the engine's
 // loop, as every broker call. A sprint claim (OwnedEntry::origin) is listed, and only the sprint takes it back.
 class StoredOwnedWork final : public broker::OwnedWorkHost {
@@ -62,6 +70,8 @@ public:
     StoredOwnedWork(jobs::OwnedLedger& ledger, jobs::Clock& clock) noexcept : ledger_(ledger), clock_(clock) {}
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until, const std::string& how_to_stop,
                  std::string& out_id, std::string& why) override;
+    bool declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
+                         const std::string& host, const std::string& job, std::string& out_id, std::string& why) override;
     bool release(const std::string& ai_name, const std::string& id, std::string& why) override;
     std::vector<broker::OwnedWorkItem> list(const std::string& ai_name) override;
 

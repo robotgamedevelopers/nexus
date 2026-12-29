@@ -1799,7 +1799,8 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    std::vector<std::string> named;
+    const Status done = mutate_writable([&](BusState& st) {
         const auto* ai = find_ai(st, ai_name);
         if (!ai || ai->removed) {
             return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
@@ -1830,8 +1831,7 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
                     const auto relies = [&](const std::string& r, const std::string& c) {
                         return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
                     };
-                    *return_summary_out = build_return_summary(st, caller_session, friend_notes_.last(),
-                                                               avail_, drivers_, relies, true, now_ms);
+                    *return_summary_out = return_summary_locked(st, caller_session, relies, true, now_ms, named);
                 } else {
                     woke_from_off_.insert(caller_session);
                 }
@@ -1839,6 +1839,8 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
         }
         return Status::Ok();
     });
+    if (done.ok) told_running_locked(caller_session, std::string(ai_name), named);
+    return done;
 }
 
 Presence BusEngine::presence(std::string_view ai_name) const {
@@ -2047,8 +2049,9 @@ void BusEngine::on_driver_poll(std::uint64_t session_id, DriverSessionState st) 
     auto& previous = drivers_[session_id];
     if (st.last_turn_at_ms == 0) {
         st.last_turn_at_ms = previous.last_turn_at_ms;
-        st.restarted_since_last_turn = previous.restarted_since_last_turn;
     }
+    // Owed until a turn was given the summary that says it (return_summary_given, and each delivery's).
+    st.restarted_since_last_turn = st.restarted_since_last_turn || previous.restarted_since_last_turn;
     previous = st;
 }
 
@@ -2060,6 +2063,74 @@ void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
 void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
     std::lock_guard<std::mutex> lock(mu_);
     relies_on_fn_ = std::move(fn);
+}
+
+void BusEngine::set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told) {
+    std::lock_guard<std::mutex> lock(mu_);
+    left_running_fn_ = std::move(fn);
+    left_running_told_fn_ = std::move(told);
+}
+
+std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
+                                             bool woke_from_off_duty, std::uint64_t now_ms,
+                                             std::vector<std::string>& lines) const {
+    const auto* sess = find_session(st, session_id);
+    lines = left_running_fn_ && sess != nullptr ? left_running_fn_(sess->ai_name) : std::vector<std::string>{};
+    const auto told = told_running_.find(session_id);
+    std::vector<std::string> fresh;
+    for (const std::string& line : lines) {
+        if (told == told_running_.end() || told->second.count(line) == 0) fresh.push_back(line);
+    }
+    std::string text = build_return_summary(st, session_id, friend_notes_.last(), avail_, drivers_, relies,
+                                            woke_from_off_duty, now_ms, fresh, lines.size() - fresh.size());
+    if (text.empty()) lines.clear();
+    return text;
+}
+
+void BusEngine::told_running_locked(std::uint64_t session_id, const std::string& ai, const std::vector<std::string>& lines) {
+    if (lines.empty()) return;
+    told_running_[session_id] = std::set<std::string>(lines.begin(), lines.end());
+    if (left_running_told_fn_) left_running_told_fn_(ai, lines);
+}
+
+void BusEngine::set_summary_waits_fn(SummaryWaitsFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    summary_waits_fn_ = std::move(fn);
+}
+
+std::string BusEngine::return_summary(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return {};
+    const auto relies = [&](const std::string& r, const std::string& c) {
+        return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
+    };
+    std::vector<std::string> named;
+    std::string text = return_summary_locked(st, session_id, relies, woke_from_off_.count(session_id) != 0, clock_.now_ms(), named);
+    return text.empty() ? text : text + "\n\n";
+}
+
+Status BusEngine::return_summary_given(std::uint64_t session_id, std::string_view given) {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
+    woke_from_off_.erase(session_id);
+    if (const auto dit = drivers_.find(session_id); dit != drivers_.end()) dit->second.restarted_since_last_turn = false;
+    if (const auto* sess = find_session(st, session_id); sess != nullptr && !given.empty() && left_running_fn_) {
+        // What it named then: a line that came since, while the prompt's own line waited, is still to be told.
+        std::set<std::string>& told = told_running_[session_id];
+        std::vector<std::string> named;
+        for (std::string& line : left_running_fn_(sess->ai_name)) {
+            if (given.find(line) != std::string_view::npos) named.push_back(std::move(line));
+        }
+        told.insert(named.begin(), named.end());
+        if (!named.empty() && left_running_told_fn_) left_running_told_fn_(sess->ai_name, named);
+    }
+    if (st.interrupted_turns.count(session_id) == 0) return Status::Ok();
+    return mutate_writable([&](BusState& now) {
+        now.interrupted_turns.erase(session_id);
+        return Status::Ok();
+    });
 }
 
 void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
@@ -2289,6 +2360,18 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 }
             }
         }
+        if (summary_waits_fn_ && fault_ == BusFault::None && !retry.order &&
+            !(drivers_.count(session_id) != 0 && drivers_.at(session_id).turn_open)) {
+            const auto relies = [](const std::string&, const std::string&) { return true; };
+            std::vector<std::string> named;
+            const auto* sess = find_session(scratch.st, session_id);
+            if (sess != nullptr &&
+                !return_summary_locked(scratch.st, session_id, relies, woke_from_off_.count(session_id) != 0, now_ms, named).empty() &&
+                summary_waits_fn_(sess->ai_name, session_id)) {
+                rep.status = Status::Ok();
+                return rep;
+            }
+        }
         take_st = mutate([&](BusState& st) {
             // A CAS retry must only retain notices reserved by the committed take.
             included_unknown.reset();
@@ -2418,8 +2501,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             scratch.combined.clear();
             if (!drv.turn_open) {
                 if (!retry.order) {
-                    retry.summary = build_return_summary(st, session_id, friend_notes_.last(),
-                                                         avail_, drivers_, relies, woke_off, now_ms);
+                    retry.summary = return_summary_locked(st, session_id, relies, woke_off, now_ms, retry.named);
                 }
                 if (!retry.summary.empty()) {
                     scratch.combined += retry.summary;
@@ -2563,6 +2645,10 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
     }
 
     std::lock_guard<std::mutex> lock(mu_);
+    if (!scratch.req.is_turn_open_steer && outcome.kind != WakeDeliveryOutcome::Kind::BusyRetryLater &&
+        outcome.kind != WakeDeliveryOutcome::Kind::FailedStart) {
+        told_running_locked(session_id, scratch.req.recipient_ai, retry.named);  // else nobody saw the summary
+    }
     UnrecordedFinish fin{attempt_id, std::move(outcome), clock_.now_ms(), std::move(included_unknown)};
     const Status finish_st = record_finish_locked(session_id, fin, rep);
 
