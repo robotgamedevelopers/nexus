@@ -3375,7 +3375,7 @@ void test_antigravity_canceled_parent_tool_settle_behaviour() {
         CHECK(agy.feed_vendor_line(upd, 1, events).is_ok());
         CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
         CHECK(agy.feed_vendor_line(usage, 1, events).is_ok());
-        CHECK(agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1));
+        CHECK(agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1, 1));
     }
     // A tool still running holds the gate: nothing has settled it.
     {
@@ -3386,7 +3386,7 @@ void test_antigravity_canceled_parent_tool_settle_behaviour() {
                   R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"running"}}})",
                   1, events)
                   .is_ok());
-        CHECK(!agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1));
+        CHECK(!agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1, 1));
     }
     std::printf("  PASS test_antigravity_canceled_parent_tool_settle_behaviour\n");
 }
