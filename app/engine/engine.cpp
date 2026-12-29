@@ -1,3 +1,4 @@
+#include "app/drivers/rooms.h"
 #include "app/engine/engine.h"
 #include "app/engine/claude_renewer.h"
 #include "core/boot/login_save_notice.h"
