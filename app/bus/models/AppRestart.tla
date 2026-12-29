@@ -170,6 +170,7 @@ TabState == [proc : {"live", "none"}, need : {"none", "def", "login"}, boot : {"
              wr : {"ok", "closed", "full"}, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
              bh : SUBSET Ids, bq : SUBSET Ids, w : SUBSET Ids,
              fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids, refused : BOOLEAN, retryHeld : BOOLEAN,
+             error : BOOLEAN, holdFed : BOOLEAN,
              rec : [kind : {"none", "quiet", "work"}, left : 0..120000, runs : 0..3, window : 0..600000]]
 
 Answers == {"none", "ready", "starting", "failed", "waiting", "started"}
@@ -222,7 +223,7 @@ Write(C, t, S) ==
 \* start_driver: a fresh process; a Codex one starts its boot.
 Spawn(C, t) ==
     [C EXCEPT !.s[t].proc = "live", !.s[t].boot = IF Codex(t) THEN "init" ELSE "ready",
-              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE, !.s[t].fin = FALSE, !.s[t].refused = FALSE,
+              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE, !.s[t].fin = FALSE,
               !.o.spawned[t] = @ + 1]
 
 \* start_driver with no driver running (pass_start_gate): a start with needs waits for the first; asked again while it
@@ -245,7 +246,7 @@ OpenTurn(C, t, S) ==
          IF C1.s[t].boot # "ready" \/ C1.s[t].need # "none"
            THEN [c |-> [C1 EXCEPT !.s[t].q = Append(@, S)], r |-> "queued"]
          ELSE IF C1.s[t].wr # "ok" THEN [c |-> C1, r |-> "fail"]
-         ELSE [c |-> Write([C1 EXCEPT !.s[t].turn = IF S = {} THEN "person" ELSE "peer",
+         ELSE [c |-> Write([C1 EXCEPT !.s[t].turn = IF S = {} THEN "person" ELSE "peer", !.s[t].error = FALSE,
                                      !.s[t].rec.kind = "none", !.s[t].rec.left = 0], t, S),
                r |-> "open"]
 
@@ -255,7 +256,8 @@ Drain(C, t) ==
     LET x == C.s[t] IN
     IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.sh \/ x.stopped THEN [c |-> C, ok |-> TRUE]
     ELSE IF x.awaitP /\ Head(x.q) # {} THEN [c |-> C, ok |-> TRUE]
-    ELSE LET C1 == IF Pre(t) /\ x.proc # "live" THEN Start(C, t) ELSE C IN
+    ELSE LET C1 == IF Pre(t) /\ (x.proc # "live" \/ x.boot # "ready")
+                   THEN [Start(C, t) EXCEPT !.s[t].refused = FALSE] ELSE C IN
          IF C1.s[t].boot # "ready" \/ C1.s[t].need # "none" THEN [c |-> C1, ok |-> TRUE]
          ELSE LET S == Head(x.q)
                   R == OpenTurn([C1 EXCEPT !.s[t].q = Tail(@)], t, S)
@@ -275,8 +277,9 @@ SubmitPerson(C00, t) ==
         Clear(D) == [D EXCEPT !.s[t].stopped = FALSE, !.s[t].awaitP = FALSE]
     IN
     IF x.turn # "none" \/ x.closing THEN
-        IF first THEN [c |-> [Clear(C) EXCEPT !.s[t].q = <<{}>> \o @], ok |-> TRUE, wrote |-> FALSE]
-        ELSE [c |-> [C EXCEPT !.s[t].q = Append(@, {})], ok |-> TRUE, wrote |-> FALSE]
+        LET Q == [C EXCEPT !.s[t].refused = C00.s[t].refused] IN
+        IF first THEN [c |-> [Clear(Q) EXCEPT !.s[t].q = <<{}>> \o @], ok |-> TRUE, wrote |-> FALSE]
+        ELSE [c |-> [Q EXCEPT !.s[t].q = Append(@, {})], ok |-> TRUE, wrote |-> FALSE]
     ELSE
         LET C1 == [C EXCEPT !.s[t].down = FALSE] IN
         IF x.q # <<>> /\ (~first \/ Pre(t)) THEN
@@ -296,7 +299,8 @@ SubmitPerson(C00, t) ==
 \* end_stop_by_person: the person prompted the AI in another tab; what this tab held goes now.
 EndStop(C, t) ==
     IF ~C.s[t].stopped /\ ~C.s[t].awaitP THEN [c |-> C, ok |-> TRUE]
-    ELSE Drain([C EXCEPT !.s[t].stopped = FALSE, !.s[t].awaitP = FALSE], t)
+    ELSE Drain([C EXCEPT !.s[t].stopped = FALSE, !.s[t].awaitP = FALSE,
+                         !.s[t].refused = IF C.s[t].q # <<>> THEN FALSE ELSE @], t)
 
 EndStopC(C, t) == EndStop(C, t).c
 
@@ -327,6 +331,7 @@ ClearPending(C, a) == EachTab(UnPend, C, a)
 
 \* fail_pending_restart_group (#2144): the restart failed; every tab of the AI stays stopped.
 FailedTab(x) == [x EXCEPT !.pending = FALSE, !.seen = FALSE, !.stopped = TRUE, !.awaitP = FALSE,
+                          !.error = TRUE,
                           !.need = IF Fault = "SiblingWaits" THEN @ ELSE "none"]
 FailGroup(C, a) == EachTab(FailedTab, C, a)
 
@@ -376,7 +381,7 @@ RecoverDue(C, t) ==
           x.need # "none" \/ x.turn # "none" \/ x.boot # "ready" \/ x.closing \/ C.busStop[AiOf[t]]
        THEN C
        ELSE LET D == IF r.kind = "work" THEN Kill(C, t) ELSE C
-                R == [D EXCEPT !.s[t].down = FALSE, !.s[t].rec.kind = "none", !.s[t].rec.left = 0,
+                R == [D EXCEPT !.s[t].down = FALSE, !.s[t].error = FALSE, !.s[t].rec.kind = "none", !.s[t].rec.left = 0,
                                !.s[t].rec.runs = @ + 1, !.s[t].rec.window = IF r.runs = 0 THEN 600000 ELSE @,
                                !.s[t].q = IF r.kind = "work" THEN <<{}>> \o @ ELSE @]
             IN DrainOwed(R, t)
@@ -385,7 +390,7 @@ RecoverDue(C, t) ==
 \* by the rule the same for any fresh driver not seen alive in time. By the rule a restart that waits on this
 \* driver has failed (LatchOverrides: #2144 returns before observe_pending_restart, so the flag stays).
 BootFail(C, t) ==
-    LET K == [Kill(C, t) EXCEPT !.s[t].down = TRUE, !.s[t].fs = FailedStarts(C.s[t]),
+    LET K == [Kill(C, t) EXCEPT !.s[t].down = TRUE, !.s[t].error = TRUE, !.s[t].fs = FailedStarts(C.s[t]),
                                 !.s[t].sh = @ \/ FailedStarts(C.s[t]) = 3]
         R == OweRecovery(K, t, "quiet") IN
     IF C.s[t].pending /\ ~Is("LatchOverrides") THEN FailGroup(R, AiOf[t])
@@ -437,7 +442,8 @@ BusDispatch(C, t, k) ==
             \* A driver that is not running is started for it (peer start), unless nexus stopped starting it and none
             \* of S is new.
             ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN
-                 IF (x.sh \/ x.refused) /\ S \subseteq x.tr THEN C1
+                 IF (x.sh \/ (x.refused /\ x.proc = "none" /\ ~x.closing)) /\ S \subseteq x.tr
+                 THEN [C1 EXCEPT !.s[t].retryHeld = TrackTimedRecovery]
                  \* One that boots is started, and the message stays the bus's until it takes a prompt.
                  ELSE IF Pre(t) /\ ~Is("QueuedIsBusy") THEN Start([Retry(C1, t) EXCEPT !.s[t].down = FALSE], t)
                  ELSE LET C2 == [Retry(C1, t) EXCEPT !.s[t].down = FALSE] IN
@@ -472,16 +478,21 @@ BusDispatch(C, t, k) ==
 ExitReset(C, t) ==
     LET x == C.s[t]
         n == FailedStarts(x)
-        K == [Kill(C, t) EXCEPT !.s[t].down = x.down \/ x.turn # "none", !.s[t].fs = n,
+        K == [Kill(C, t) EXCEPT !.s[t].down = x.down \/ x.turn # "none", !.s[t].error = x.error \/ x.turn # "none",
+                                !.s[t].fs = n,
                                 !.s[t].sh = @ \/ n = 3]
-        R == IF K.s[t].down THEN OweRecovery(K, t, IF x.turn # "none" /\ x.intr = "no" THEN "work" ELSE "quiet") ELSE K
+        R == IF K.s[t].down \/ K.s[t].error
+             THEN OweRecovery(K, t, IF x.turn # "none" /\ x.intr = "no" THEN "work" ELSE "quiet") ELSE K
     IN DrainOwed(R, t)
 
 \* poll_session with nothing to read: a Codex restart's fresh driver whose boot is done is seen alive (#2144); a
 \* restart that waited for its stopped turn ends the old driver once the turn is over (v2 restart_step); a waiting
 \* queue is tried again. A session a #2144 restart still waits on is left alone.
 PollTab(C, t) ==
-    LET R == RecoverDue(C, t)
+    LET x0 == C.s[t]
+        B == IF x0.need = "none" /\ x0.rec.kind = "none" /\ x0.rec.window = 0 /\ ~x0.down /\ ~x0.error
+             THEN [C EXCEPT !.s[t].rec.runs = 0] ELSE C
+        R == RecoverDue(B, t)
         C1 == IF Codex(t) /\ R.s[t].pending /\ R.s[t].proc = "live" /\ R.s[t].boot = "ready"
                 THEN Seen(R, t) ELSE R
         x == C1.s[t]
@@ -499,7 +510,13 @@ TickHold(C, t) ==
     IF C.s[t].awaitP /\ ~C.s[t].stopped /\ C.busStop[AiOf[t]] THEN HoldForPerson(C, AiOf[t]) ELSE C
 
 Dispatch2(C, t) == BusDispatch(C, t, 2)
-Round(C) == OverAll(Dispatch2, OverAll(TickHold, OverAll(PollTab, C)))
+Holds(x) == x.sh \/ (x.refused /\ x.proc = "none" /\ ~x.closing)
+FeedHolds(C) ==
+    LET changed == \E a \in AIs : Cardinality({u \in TabsOf(a) : Holds(C.s[u])}) #
+                                  Cardinality({u \in TabsOf(a) : C.s[u].holdFed})
+        Feed(D, t) == [D EXCEPT !.s[t].holdFed = Holds(C.s[t]), !.s[t].retryHeld = IF changed THEN FALSE ELSE @]
+    IN IF TrackTimedRecovery THEN OverAll(Feed, C) ELSE C
+Round(C) == OverAll(Dispatch2, FeedHolds(OverAll(TickHold, OverAll(PollTab, C))))
 
 RECURSIVE SettleN(_, _)
 SettleN(C, k) == LET N == Round(C) IN IF N = C \/ k <= 1 THEN N ELSE SettleN(N, k - 1)
@@ -633,11 +650,18 @@ DoExit(C, t) ==
 \* running has failed, and by the rule so has every fresh driver of a restart that has not been seen alive; a
 \* restart that waits for its stopped turn ends the old driver now.
 Unseen(C, t) == C.s[t].proc = "live" /\ (C.s[t].boot # "ready" \/ (C.s[t].pending /\ ~C.s[t].seen))
+\* A non-booting restart driver that never speaks counts as failed, but the group stays stopped. There is no
+\* quiet boot recovery to consume after this failure (restart.cpp observe_pending_restart).
+SilentRestart(C, t) ==
+    LET n == FailedStarts(C.s[t])
+        D == [Kill(C, t) EXCEPT !.s[t].down = TRUE, !.s[t].fs = n, !.s[t].sh = @ \/ n = 3]
+    IN FailGroup(D, AiOf[t])
 \* (Which tabs is asked of the state before: the one polled first fails the restart, and every other silent one ends too.)
 DoTimeout(C) ==
     LET Tab(D, t) ==
             LET R == RecoverDue(D, t) IN
-            IF R.s[t].wait THEN EndStart(R, t) ELSE IF Unseen(C, t) THEN BootFail(R, t)
+            IF R.s[t].wait THEN EndStart(R, t)
+            ELSE IF Unseen(C, t) THEN IF ~Codex(t) /\ C.s[t].boot = "ready" THEN SilentRestart(R, t) ELSE BootFail(R, t)
             ELSE IF R.s[t].proc = "live" /\ R.s[t].turn # "none" /\ R.s[t].intr = "sent"
                  THEN DrainOwed(Kill(R, t), t) ELSE R
     IN OverAll(Tab, C)
@@ -652,7 +676,7 @@ DoArrive(C, t) ==
 \* holds the accepted queue, still shown to the person, without counting a failed start or retrying by itself.
 DoRefuse(C, t) ==
     LET n == FailedStarts([C.s[t] EXCEPT !.fin = FALSE])
-        D == [C EXCEPT !.s[t].need = "none", !.s[t].down = TRUE,
+        D == [C EXCEPT !.s[t].need = "none", !.s[t].down = TRUE, !.s[t].error = TRUE,
                        !.s[t].q = IF Fault = "PromptDropped" THEN PeersOf(@) ELSE @]
     IN IF C.s[t].pending THEN FailGroup(D, AiOf[t])
        ELSE IF Fault = "RefusalCounts" THEN [D EXCEPT !.s[t].refused = TRUE, !.s[t].fin = FALSE,
@@ -830,7 +854,8 @@ Tab0(t) == [proc |-> IF Waits(t) THEN "none" ELSE "live", need |-> IF Waits(t) T
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
             seen |-> FALSE, wait |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0,
             said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {},
-            refused |-> FALSE, retryHeld |-> FALSE, rec |-> [kind |-> "none", left |-> 0, runs |-> 0, window |-> 0]]
+            refused |-> FALSE, retryHeld |-> FALSE, error |-> FALSE, holdFed |-> FALSE,
+            rec |-> [kind |-> "none", left |-> 0, runs |-> 0, window |-> 0]]
 
 Init ==
     /\ tab = [a1 |-> Tab0("a1"), a2 |-> Tab0("a2"), b1 |-> Tab0("b1")]
