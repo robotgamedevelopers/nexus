@@ -330,11 +330,16 @@ void board_bad_file() {
     Status st = import(v1, t.path + "/v2a", rep);
     check(st.ok() && said().find("seeds.txt is not the file v1 was given") != std::string::npos,
           "a file not the size its note gives is named, and the rest comes: " + st.message + said());
-    check(said().find(kTakenNoteId) == std::string::npos, "a taken note's file, which v1 removes, is not said to be missing: " + said());
     fs::remove(file);
     st = import(v1, t.path + "/v2b", rep);
     check(st.ok() && said().find("seeds.txt is missing in v1: the note comes without it") != std::string::npos,
           "and so is a missing one: " + st.message + said());
+    V1NotesState notes = fixture_notes();
+    for (V1BoardNote& n : notes.board) n.taken_by = "alder";
+    fixture_put(v1 + "/notes/notes", encode_v1_notes(notes));
+    st = import(v1, t.path + "/v2c", rep);
+    check(st.ok() && said().find("seeds.txt") == std::string::npos,
+          "but not that of a taken note: v1 removed it then: " + st.message + said());
     const auto os = store::make_os_fs();
     std::unique_ptr<store::Store> db;
     store::OpenOptions ro;
