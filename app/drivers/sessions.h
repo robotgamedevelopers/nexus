@@ -784,7 +784,7 @@ private:
             std::string failed_head;
         };
         std::optional<PendingRestart> restart;
-        // A /restart ended this session's driver and owes it a fresh one, started by the poll that sees the old one gone;
+        // A /restart or prompt owes a fresh driver, started by the poll that sees the old one gone;
         // since when. Apart from the pending restart: the person's prompt in another tab ends that, not what this tab
         // is owed. A /stop cancels both.
         bool start_owed = false;
@@ -1159,7 +1159,7 @@ private:
     void store_driver_end(Runtime& rt);
     void poll_reaps(std::uint64_t now_ms, bool ending_server = false);
     bool old_driver_ending(const std::string& session_id) const;
-    // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
+    // Ask for immediate termination. Only a subsequent reap confirms the driver has gone.
     void kill_old_drivers(const std::string& session_id);
     Status start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
     // The poll's part of a restart whose old driver was still ending: true when the poll is over.

@@ -881,7 +881,7 @@ struct DriverContinuation {
 bool DriverSessionManager::driver_not_ready(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return false;
-    if (!it->second.proc) return waits_to_start(it->second);
+    if (!it->second.proc) return it->second.start_owed || waits_to_start(it->second);
     return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.muse_model_req != 0 ||
            it->second.closing_since_ms.has_value();
 }
@@ -2175,6 +2175,21 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
                                "never runs unwalled");
     }
 
+    // A prompt can shorten the old driver's grace. Even an accepted force
+    // request can precede exit. Keep the prompt queued until a poll sees it gone.
+    if (old_driver_ending(session_id)) {
+        kill_old_drivers(session_id);
+        poll_reaps(last_now_ms_);
+        if (old_driver_ending(session_id)) {
+            // Descriptors belong to this call and cannot be borrowed by a later poll.
+            if (!preserve_fds.empty() || dial_fd)
+                return Status::refused("The driver is still stopping. Retry after it exits.");
+            if (!rt.start_owed) rt.start_owed_since_ms.reset();
+            rt.start_owed = true;
+            return Status::ok();
+        }
+    }
+    rt.start_owed = false;
     // What the start needs first, before anything is written or spawned: it may wait for it, or be refused (start_gate.cpp).
     bool ready = false;
     if (Status gs = pass_start_gate(rt, ready); !gs.is_ok() || !ready) return gs;
@@ -2378,7 +2393,6 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    kill_old_drivers(session_id);
     std::unique_ptr<ProcessHandle> proc;
     Status sp = host_.spawn(spec, preserve_fds, proc);
     if (!sp.is_ok()) {
@@ -2850,7 +2864,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const bool timer_only = give ? !give->contains_mail : queued && queued->timer_only;
     const std::uint64_t attempt = give ? (give->contains_mail ? give->attempt : 0) : (queued ? queued->give : 0);
     const auto replay_order = give ? give->replay_order : (queued ? queued->replay_order : 0);
-    if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
+    if (rt.start_owed || rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
         if (give && give->must_write_now) return Status::refused(std::string(kSplitBeforeQueue));
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
@@ -3232,7 +3246,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                 if (rt.start_refused) (void)say_refused_wait(rt, ss);
                 return ss;
             }
-            if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) return Status::ok();
+            if (rt.start_owed || rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) return Status::ok();
         }
         before_queued_open(rt);
         // Pop in memory BEFORE open_turn_internal's single persist_session() so open_turn and the
