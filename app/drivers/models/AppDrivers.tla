@@ -222,8 +222,8 @@ IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock
 \* Out with no reset ahead (SessionCredits::out_without_reset): the queue waits for a new prompt. A predicate over
 \* existing vars only — no new state: the pass a newly accepted explicit person prompt carries lives in the engine
 \* alone, so the model holds the queue strictly (an old queued prompt never opens while it stands; a new person
-\* prompt opens at once through OpenHumanTurn). The pass itself is not modeled: the model proves nothing about it;
-\* the engine tests carry that.
+\* prompt opens at once through OpenHumanTurn). This model proves nothing about the pass; AppOwedWork models
+\* the hold and the pass, and the engine tests carry the timing.
 NoResetWait(s) == creditsOut[s] /\ resetAt[s] = 0
 QuietAll == \A s \in Sessions: openTurns[s] = 0
 
