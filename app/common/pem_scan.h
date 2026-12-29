@@ -158,6 +158,15 @@ inline std::string_view strip_open_escape(std::string_view line) noexcept {
 // allow_trailing_blanks is for holdback: a finished span does not take a line whose trailing blanks are still open.
 inline bool could_continue_body(std::string_view partial, bool allow_trailing_blanks = false) noexcept {
     partial = strip_open_escape(partial);
+    // A numbered arrow cut after its first or second byte is still this line.
+    std::size_t b = 0;
+    while (b < partial.size() && (partial[b] == ' ' || partial[b] == '\t' || partial[b] == '>')) ++b;
+    std::size_t d = b;
+    while (d < partial.size() && partial[d] >= '0' && partial[d] <= '9') ++d;
+    if (d > b && d < partial.size() && static_cast<unsigned char>(partial[d]) == 0xE2) {
+        const std::size_t left = partial.size() - d;
+        if (left == 1 || (left == 2 && static_cast<unsigned char>(partial[d + 1]) == 0x86)) return true;
+    }
     const std::string_view rest = lead_view(partial);
     if (rest.empty() || is_base64_line(allow_trailing_blanks ? body_view(partial) : rest) || is_armor_header(rest)) {
         return true;
