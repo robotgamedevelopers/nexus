@@ -830,7 +830,6 @@ int main(int argc, char** argv) {
     for (const auto& [harness, name] : all) {
         if (only.empty() || only == name) test_harness(harness, name);
     }
-=======
     if (only.empty() || only == "path") test_path_folders();
     if (only.empty() || only == "files") test_files_as_they_are();
 #else
