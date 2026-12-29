@@ -82,6 +82,7 @@ private:
         for (const char* goal : {"g1", "g2", "clear"}) {
             if (text.find(std::string("/goal ") + goal) != std::string_view::npos) return goal;
         }
+        if (text.find("The session was interrupted. Please continue") != std::string_view::npos) return "go";
         return "p";
     }
 

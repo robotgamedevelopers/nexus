@@ -26,7 +26,7 @@ VARIABLES
     s,        \* what is stored: a record of
               \*   open, arch   the open and the archived sessions
               \*   listed       those the windows and the cursor have
-              \*   turn, down   those with a turn open, and those a crash left down until the person prompts
+              \*   turn, down   those with a turn open, and those a crash left down until the person prompts, their AI stopped
               \*   q            each session's queue, oldest first: "p" the person's prompt, "m" another AI's mail
               \*   said         how many prompts a notice lists
               \*   stopped      the person stopped the AI
@@ -169,9 +169,10 @@ LoadStep ==
     /\ job' = IF job.step = 2 THEN None ELSE [job EXCEPT !.step = 2]
     /\ UNCHANGED <<typed, mail, fresh, opens, lasts, crashes>>
 
-\* The server goes: no turn outlives it, a session cut in one is down until the person prompts, and the act it was in is
-\* begun again, judged by what is stored now.
-Restarted(x) == [x EXCEPT !.turn = {}, !.down = @ \cup x.turn]
+\* The server goes: no turn outlives it. A session cut in one is told to go on (recovery.h), which is a turn again, ahead of
+\* what waits; while the person has the AI stopped it is down until they prompt. The act the server was in is begun again,
+\* judged by what is stored now.
+Restarted(x) == IF x.stopped THEN [x EXCEPT !.turn = {}, !.down = @ \cup x.turn] ELSE x
 Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1

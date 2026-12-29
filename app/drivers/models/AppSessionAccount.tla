@@ -119,10 +119,11 @@ AgentEnds ==
     /\ Set(IF turn THEN [Now EXCEPT !.kids = @ - 1] ELSE Settle([Now EXCEPT !.kids = @ - 1]))
     /\ UNCHANGED <<want, hit, cuts>>
 
-\* The server goes and comes back: its driver, the turn and the child agents are gone, what is stored stays.
+\* The server goes and comes back: its driver, the turn and the child agents are gone, what is stored stays. A turn it cut is
+\* gone on with, by nexus's own "go on", on the account chosen by then; on one known to be out that waits.
 Restart ==
     /\ q = 0 /\ out = 0
-    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct,
+    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct, !.q = IF turn THEN 1 ELSE 0, !.own = turn,
                               !.next = IF Fault = "forget" THEN 0 ELSE @]))
     /\ UNCHANGED <<want, hit, cuts>>
 

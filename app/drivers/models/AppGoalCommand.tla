@@ -13,13 +13,15 @@
      "forget"  a restart of the server loses the clear that is owed
      "behind"  the owed clear goes behind the person's prompt
      "given"   the clear is owed no more once it was given, not carried out
-     "believe" a goal Claude speaks of after the stop is shown *)
+     "believe" a goal Claude speaks of after the stop is shown
+     "unasked" the "go on" goes ahead of the owed clear *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS MaxQueue, MaxStops, MaxExits, Fault
 
 VARIABLES
-    q,        \* the queue, oldest first: "p" a prompt, "g1", "g2" a goal set, "clear"
+    q,        \* the queue, oldest first: "p" a prompt, "g1", "g2" a goal set, "clear", "go" nexus's own "go on"
+    cutoff,   \* a turn its driver's end cut is to be gone on with (recovery.h), and nothing opened since
     turn,     \* what the open turn was opened with; "none"
     wait,     \* the commands given to the open turn that Claude has not carried out, in order
     told,     \* the command that opened the turn is carried out
@@ -31,26 +33,26 @@ VARIABLES
     dead,     \* ghost: a goal the person's stop ended and Claude still holds
     stops, exits  \* ghosts
 
-vars == <<q, turn, wait, told, cut, held, shown, stopped, owed, dead, stops, exits>>
+vars == <<q, cutoff, turn, wait, told, cut, held, shown, stopped, owed, dead, stops, exits>>
 Goals == {"g1", "g2"}
 Commands == Goals \cup {"clear"}
 Has(s, x) == \E k \in 1..Len(s) : s[k] = x
 
 Init ==
-    /\ q = <<>> /\ turn = "none" /\ wait = <<>> /\ told = FALSE /\ cut = FALSE /\ held = "" /\ shown = ""
+    /\ q = <<>> /\ cutoff = FALSE /\ turn = "none" /\ wait = <<>> /\ told = FALSE /\ cut = FALSE /\ held = "" /\ shown = ""
     /\ stopped = FALSE /\ owed = FALSE /\ dead = "" /\ stops = 0 /\ exits = 0
 
 \* The oldest opens its turn when none is open and the person has not stopped the AI; an owed clear goes before it.
 Drain(nq, was, st, ow) ==
     IF was = "none" /\ ~st /\ nq # <<>>
-    THEN LET first == ow /\ Head(nq) # "clear"
+    THEN LET first == ow /\ Head(nq) # "clear" /\ ~(Fault = "unasked" /\ Head(nq) = "go")
              x == IF first /\ Fault # "behind" THEN "clear" ELSE Head(nq)
          IN /\ turn' = x
             /\ q' = IF ~first THEN Tail(nq) ELSE IF Fault = "behind" THEN <<"clear">> \o Tail(nq) ELSE nq
             /\ wait' = IF x \in Commands THEN <<x>> ELSE <<>>
-            /\ cut' = FALSE /\ told' = FALSE
+            /\ cut' = FALSE /\ told' = FALSE /\ cutoff' = FALSE
             /\ owed' = (ow /\ ~(Fault \in {"given", "behind"} /\ first))
-    ELSE /\ turn' = was /\ q' = nq /\ owed' = ow
+    ELSE /\ turn' = was /\ q' = nq /\ owed' = ow /\ UNCHANGED cutoff
          /\ IF was = "none" THEN wait' = <<>> /\ cut' = FALSE /\ told' = FALSE ELSE UNCHANGED <<wait, cut, told>>
 
 \* The person's prompt or command. It ends the stop and goes ahead of what waited then. A command goes into the turn that
@@ -60,7 +62,7 @@ Give(x) ==
     /\ ~(x = "clear" /\ stopped)
     /\ IF x \in Commands /\ turn # "none" /\ ~stopped /\ ~cut
        THEN /\ wait' = wait \o (IF owed /\ x # "clear" /\ ~Has(wait, "clear") THEN <<"clear", x>> ELSE <<x>>)
-            /\ UNCHANGED <<q, turn, told, cut, owed>>
+            /\ UNCHANGED <<q, cutoff, turn, told, cut, owed>>
        ELSE Drain(IF stopped THEN <<x>> \o q ELSE Append(q, x), turn, FALSE, owed)
     /\ stopped' = FALSE
     /\ UNCHANGED <<held, shown, dead, stops, exits>>
@@ -75,7 +77,7 @@ Say ==
           ELSE IF late THEN shown' = "" /\ owed' = TRUE
           ELSE shown' = held' /\ owed' = FALSE
     /\ dead' = IF stopped \/ cut THEN held' ELSE ""
-    /\ UNCHANGED <<q, turn, cut, stopped, stops, exits>>
+    /\ UNCHANGED <<q, cutoff, turn, cut, stopped, stops, exits>>
 
 \* The turn ends: what opened it is carried out, unless the stop cut it. A command written into it later and not taken in
 \* comes back to the front of the queue, unless the stop cut the turn.
@@ -87,23 +89,26 @@ Done ==
 
 Stop ==
     /\ stops < MaxStops /\ stops' = stops + 1
-    /\ stopped' = TRUE /\ q' = <<>> /\ shown' = ""
+    /\ stopped' = TRUE /\ q' = <<>> /\ cutoff' = FALSE /\ shown' = ""
     /\ owed' = (owed \/ shown # "" \/ wait # <<>>)
     /\ dead' = held
     /\ cut' = (turn # "none")
     /\ UNCHANGED <<turn, wait, told, held, exits>>
 
-\* The driver goes, and the turn with it; what is queued waits for the person.
+\* The driver goes, and the turn with it; it is gone on with by itself in a while, or by the next server, unless the person
+\* prompts before.
 Exit ==
     /\ turn # "none" /\ exits < MaxExits /\ exits' = exits + 1
-    /\ turn' = "none" /\ wait' = <<>> /\ told' = FALSE /\ cut' = FALSE
+    /\ turn' = "none" /\ wait' = <<>> /\ told' = FALSE /\ cut' = FALSE /\ cutoff' = ~stopped
     /\ UNCHANGED <<q, held, shown, stopped, owed, dead, stops>>
 
-\* The server goes and comes back between turns; what is stored stays.
+\* The server goes and comes back between turns; what is stored stays, and what a cut turn is owed waits ahead of it.
 Restart ==
     /\ turn = "none"
     /\ owed' = (owed /\ Fault # "forget")
-    /\ UNCHANGED <<q, turn, wait, told, cut, held, shown, stopped, dead, stops, exits>>
+    /\ q' = IF cutoff THEN <<"go">> \o q ELSE q
+    /\ cutoff' = FALSE
+    /\ UNCHANGED <<turn, wait, told, cut, held, shown, stopped, dead, stops, exits>>
 
 Next == Say \/ Done \/ Stop \/ Exit \/ Restart \/ \E x \in {"p"} \cup Commands : Give(x)
 
@@ -113,14 +118,16 @@ Small == Len(wait) <= 3 /\ Len(q) <= 4
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-    /\ turn \in {"none", "p"} \cup Commands /\ held \in Goals \cup {""} /\ shown \in Goals \cup {""}
+    /\ cutoff \in BOOLEAN /\ (cutoff => turn = "none")
+    /\ turn \in {"none", "p", "go"} \cup Commands /\ held \in Goals \cup {""} /\ shown \in Goals \cup {""}
     /\ cut \in BOOLEAN /\ told \in BOOLEAN /\ stopped \in BOOLEAN /\ owed \in BOOLEAN /\ dead \in Goals \cup {""}
     /\ (turn = "none" => wait = <<>> /\ ~cut)
 
 \* No goal is shown that Claude does not hold.
 ShownIsHeld == shown # "" => shown = held
 
-\* A goal the person's stop ended shows nothing, and no prompt of theirs opens while Claude still works at it.
+\* A goal the person's stop ended shows nothing, and neither a prompt of theirs nor nexus's "go on" opens while Claude
+\* still works at it.
 StopEndsIt == /\ (stopped => shown = "")
-              /\ (turn = "p" /\ ~stopped /\ ~cut /\ dead # "" => held # dead)
+              /\ (turn \in {"p", "go"} /\ ~stopped /\ ~cut /\ dead # "" => held # dead)
 =============================================================================
