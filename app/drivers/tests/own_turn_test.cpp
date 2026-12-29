@@ -384,7 +384,8 @@ void antigravitys_cut_prompt_fails_the_turn_after_its_steer() {
         r.out(cut_first ? cut : refused);
         CHECK(r.snap().open_turn == first);
         r.out(cut_first ? refused : cut);
-        CHECK(r.snap().last_turn_errored && r.snap().last_error_message.find("before completion (max_tokens)") != std::string::npos);
+        // Told in the conversation: the next turn, open already, has cleared the red.
+        CHECK(r.notices().find("before completion (max_tokens)") != std::string::npos);
         CHECK(r.snap().open_turn == first + 1 && r.snap().opening_give == 42 && r.count("MAIL-FROM-BO") == 2);
     }
 }
