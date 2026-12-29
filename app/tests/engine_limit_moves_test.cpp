@@ -18,6 +18,7 @@ using namespace nexus::app;
 using Waits = drv::SessionSnapshot::Limit::Waits;
 
 constexpr std::uint64_t kStartMs = 1'800'000'000'000ULL;
+std::string g_repo;     // for scripts/
 constexpr std::string_view kUnfinished = "Continue the unfinished request below";
 
 class Host final : public drv::MockProcessHost {
@@ -87,6 +88,7 @@ struct Server {
         host = std::make_unique<Host>();
         engine::EngineConfig cfg;
         cfg.state_dir = base.string();
+        cfg.game_dir = g_repo;
         cfg.driver_process_host_override = host.get();
         cfg.clock_override = &clock;
         cfg.wall_exec_bin = (base / "bin/nexus-wall-exec").string();
@@ -230,7 +232,9 @@ void out_of_fable() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc < 2) return 2;
+    g_repo = argv[1];
     moves_and_is_left();
     known_out_without_a_reset();
     only_what_can_take_it();

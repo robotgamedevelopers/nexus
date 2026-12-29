@@ -2925,7 +2925,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_limit_moves_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_limit_moves_test PRIVATE ${app_warnings})
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_test)
-        add_test(NAME app_engine_limit_moves_test COMMAND app_engine_limit_moves_test
+        add_test(NAME app_engine_limit_moves_test COMMAND app_engine_limit_moves_test ${CMAKE_CURRENT_SOURCE_DIR}/..
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_limit_moves_test)
         set_tests_properties(app_engine_limit_moves_test PROPERTIES LABELS unit TIMEOUT 60)
 
