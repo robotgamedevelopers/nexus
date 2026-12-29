@@ -7,6 +7,7 @@
 
 #include "../bus/types.h"
 #include "../drivers/sessions.h"
+#include "../engine/import_hold.h"
 #include "../store/fs.h"
 #include "../store/schema.h"
 #include "../store/store.h"
@@ -622,7 +623,10 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     // work of v1's in it, or not all, and to call that released would lose it.
     std::string server;
     if (const Status s = v2_server_of(*st, server); !s.ok()) return s;
-    if (wrote.server.empty() || server != (wrote.server == "-" ? std::string() : wrote.server) || st->seq() < wrote.seq) {
+    // One with no conversation is given its server's id by v2's first open, which its hold outlives (import_hold.h).
+    const bool same = wrote.server == "-" ? server.empty() || st->get(engine::kImportHoldKind, engine::kImportHoldKey).has_value()
+                                          : server == wrote.server;
+    if (wrote.server.empty() || !same || st->seq() < wrote.seq) {
         return Status::Refused("release: the v2 store in " + opts.to + "/store is not the one this import wrote, or not all of it (the "
                                "receipt has sequence " + std::to_string(wrote.seq) + " of server " + wrote.server + ", the store " +
                                std::to_string(st->seq()) + " of " + (server.empty() ? std::string("none") : server) + ")", kImportAgain);
