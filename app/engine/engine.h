@@ -27,7 +27,6 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
-#include "app/engine/window_overlay.h"
 #include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_overlay.h"
