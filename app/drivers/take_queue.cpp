@@ -62,6 +62,8 @@ std::size_t DriverSessionManager::join_persons_prompts(const Runtime& rt, std::s
     std::size_t parts = 0;
     out.clear();
     for (const auto& p : rt.snap.queue) {
+        // A ranked replay separates an earlier prompt from later work.
+        if (p.replay_order != 0) break;
         if (!is_persons(p)) continue;
         if (entry == nullptr && p.shown) break;
         std::string next = out;
@@ -205,13 +207,13 @@ void DriverSessionManager::before_queued_open(Runtime& rt) {
         return;
     }
     if (!take.join_next || queue.front().shown) return;     // one shown already opens alone, with no second entry
-    if (std::any_of(queue.begin(), queue.end(), [](const auto& prompt) { return prompt.resumes_stopped_session; })) return;
     std::string text;
     std::size_t left = join_persons_prompts(rt, take.join, text);
     std::deque<SessionSnapshot::QueuedPrompt> rest;
     rest.push_back(SessionSnapshot::QueuedPrompt{std::move(text), false, false});
     for (auto& p : queue) {
         if (left != 0 && is_persons(p)) {
+            rest.front().resumes_stopped_session = rest.front().resumes_stopped_session || p.resumes_stopped_session;
             --left;
         } else {
             rest.push_back(std::move(p));
