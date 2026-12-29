@@ -1828,19 +1828,6 @@ std::string PlatformWallEnforcer::seat_harness_home(const std::string& login_hom
     return canonical_clean(login_home) + "/.nexus/server/harness/" + hname + "/" + seat_name;
 }
 
-namespace {
-// The v1 directory this state was imported from, as its receipt has it ("from\t<inode>\t<path>"); empty: it is no import.
-std::string imported_from(const std::string& state_dir) {
-    std::ifstream in(state_dir + "/import-receipt", std::ios::binary);
-    for (std::string line; std::getline(in, line);) {
-        if (line.rfind("from\t", 0) != 0) continue;
-        const auto at = line.find('\t', 5);
-        return at == std::string::npos ? std::string() : line.substr(at + 1);
-    }
-    return {};
-}
-}  // namespace
-
 void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
                                                    const std::string& login_home,
                                                    drivers::Harness harness,
@@ -1990,19 +1977,8 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
         }
     }
 
-    // F1: Never copy from <state_dir>/harness/... (which in v2 holds only live per-AI homes), and never copy from
-    // legacy v1 harness/<driver>/<account> if <account> matches another configured AI's name.
-    const std::string acc_low = ascii_lower(account);
-    const std::string target_low = ascii_lower(target_ai);
-    bool collides_other_ai = false;
-    for (const std::string& ai_name : all_configured_ais) {
-        const std::string low = ascii_lower(ai_name);
-        if (low == acc_low && low != target_low) {
-            collides_other_ai = true;
-            break;
-        }
-    }
-
+    // Never from <state_dir>/harness or harness-accounts, which hold the live homes of v2's own AIs.
+    (void)all_configured_ais;
     auto read_owned_regular_nofollow = [&](const std::string& src_root, std::string& out_bytes) -> bool {
         out_bytes.clear();
         if (src_root.empty() || src_root[0] != '/') return false;
@@ -2074,17 +2050,9 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     };
 
     std::vector<std::string> candidates;
+    // This server's own retired shared home alone. A v1 that still runs keeps its logins to itself: a token that is good once
+    // may not have two holders. Its import brings each of them, once v1 has stopped (app/migration/importer_roster.cpp).
     candidates.push_back(c_state + "/accounts/" + account);
-    const std::string from = imported_from(c_state);
-    if (!eff_lh.empty() && eff_lh != "/" && !from.empty() &&
-        fold_wall_path(canonical_clean(eff_lh + "/.nexus/server"), true) == fold_wall_path(canonical_clean(from), true)) {
-        const std::string v1_srv = canonical_clean(eff_lh + "/.nexus/server");
-        if (!collides_other_ai && fold_wall_path(v1_srv, true) != fold_wall_path(c_state, true)) {
-            candidates.push_back(v1_srv + "/harness/" + drv_name + "/" + account);
-        }
-        candidates.push_back(v1_srv + "/accounts/" + account);
-        candidates.push_back(canonical_clean(eff_lh + "/.nexus/accounts/" + account));
-    }
 
     std::string login_bytes;
     bool found_login = false;
@@ -2280,8 +2248,9 @@ namespace {
 // a kept-out place inside its directory is denied). The wall reads only what it names, so a place that holds the AI's own
 // directories is not denied whole, which would refuse them: nothing else in it is granted, and a directory of the AI's
 // roster entry that is, is refused here by name.
-// `more`: another directory of its own. The seat runner's selected write roots may also sit inside a kept-out
-// ancestor. They do not exempt configured reads or override a keep-out that names a write root itself.
+// `more`: another directory of its own. The seat runner's selected write roots, and what the server names for
+// the run to read, may also sit inside a kept-out ancestor. They do not exempt configured reads or override a keep-out
+// that names one of them itself.
 Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicySpec& pspec,
                       const drivers::SessionConfig& scfg, const std::string& more = {},
                       const std::vector<std::string>& seat_writes = {}) {
@@ -2384,7 +2353,8 @@ Status claude_short_tmp(const std::string& tmp, bool look_only, std::string& out
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
                                                  const std::vector<std::string>& listed_siblings,
-                                                 wall::WallPolicySpec& pspec) const {
+                                                 wall::WallPolicySpec& pspec,
+                                                 const std::vector<std::string>& server_reads) const {
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
     pspec.seat_name = !scfg.ai_name.empty() ? scfg.ai_name : scfg.session_id;
@@ -2464,7 +2434,14 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     if (!kept_out.empty()) {
         auto seat_writes = pspec.extra_write_dirs;
         seat_writes.push_back(pspec.tmp_dir);
+        seat_writes.insert(seat_writes.end(), server_reads.begin(), server_reads.end());
         if (Status ks = place_keep_out(kept_out, pspec, scfg, {}, seat_writes); !ks.ok()) return ks;
+    }
+    // After the kept-out places, which judge what the AI's configuration names; the floor and the rest judge these below.
+    for (const std::string& d : server_reads) {
+        if (std::find(pspec.extra_read_dirs.begin(), pspec.extra_read_dirs.end(), d) == pspec.extra_read_dirs.end()) {
+            pspec.extra_read_dirs.push_back(d);
+        }
     }
 
     auto add_home_cred_and_core_denies = [&](const std::string& raw_home) {
@@ -2538,13 +2515,14 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     wopts.net_tcp = req.net_tcp;
 
     wall::WallPolicySpec pspec;
+    std::vector<std::string> server_reads = req.server_ro_paths;
     if (!req.own_harness_reads.empty()) {
         // Folders of the seat's own harness home (an Antigravity AI's answers that agy wrote to a file): the home is
         // named so that the checks know them for the seat's own, and only these folders are granted.
         pspec.own_harness_home = canonical_clean(req.account_home);
-        wopts.read_dirs.insert(wopts.read_dirs.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
+        server_reads.insert(server_reads.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
     }
-    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
+    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec, server_reads); !bs.ok()) {
         return bs;
     }
 #if defined(__APPLE__)

@@ -20,6 +20,7 @@
 #include "transcript_list.h"
 #include "wall_spec.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -841,6 +842,7 @@ private:
         // Where a start that waits for something stands (start_gate.cpp).
         DefinitionWait definition = DefinitionWait::None;
         bool login_wait = false;
+        bool old_driver_wait = false;   // the driver of the account it left ends first (end_for_account_change)
         // Initialize, then ReadAccount (Codex and Muse: v1 backends.py:1736-1745, muse_account.py:444-457; sign_in.cpp),
         // then OpenThread, then for Muse Settle (muse_boot.h). models/CodexBoot.tla, models/MuseHost.tla.
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
@@ -948,7 +950,6 @@ private:
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
-        bool left_account = false;  // its last driver was asked to end for another account (end_for_account_change)
         std::uint32_t closing_polls = 0;
         // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
         // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
@@ -1085,7 +1086,7 @@ private:
                               const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
                               bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
-    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     bool requeue_deferred_person_prompt(Runtime& rt);
@@ -1128,9 +1129,11 @@ private:
     static void end_start_wait(Runtime& rt) {
         rt.definition = DefinitionWait::None;
         rt.login_wait = false;
+        rt.old_driver_wait = false;
     }
     static bool waits_to_start(const Runtime& rt) {
-        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait;
+        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait ||
+               rt.old_driver_wait;
     }
     bool needs_definition(const Runtime& rt) const;
     // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
@@ -1149,7 +1152,12 @@ private:
     // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
     // KILL: driver_ending.h), so that one storing a login it has just renewed is not cut: that token is good once.
     void end_for_account_change(Runtime& rt);
-    bool account_driver_ends(const Runtime& rt) const { return rt.left_account && old_driver_ending(rt.snap.config.session_id); }
+    // One it left before still ends, on the account the session is on again.
+    bool account_driver_ends(const Runtime& rt) const {
+        return std::any_of(reaping_.begin(), reaping_.end(), [&](const ReapingDriver& row) {
+            return row.session_id == rt.snap.config.session_id && !row.left_account.empty() && row.left_account == rt.snap.config.account;
+        });
+    }
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
@@ -1367,6 +1375,7 @@ private:
         std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
         bool force_stop_accepted = false;
         bool immediate_shutdown = false;  // this handle owns the closing session's live mark
+        std::string left_account;   // the account, when the session went to another (end_for_account_change)
     };
 
     struct JobSweep {

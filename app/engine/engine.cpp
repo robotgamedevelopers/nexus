@@ -3722,6 +3722,7 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     next.host_name = local_host_name();
     std::error_code whole;
     next.state_dir = std::filesystem::absolute(cfg_.state_dir, whole).lexically_normal().string();
+    while (next.state_dir.size() > 1 && next.state_dir.back() == '/') next.state_dir.pop_back();
     next.incomplete = loaded.incomplete;
     next.machine = server_machine(cfg_.machine_name, next.host_name);
     const bus::BusState state = bus_->snapshot();
@@ -4198,9 +4199,11 @@ void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_
         stop_claude_renewals();
         static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
         const auto left = claude_renewals_left_ms();
-        if (saving_login && left > kRenewalStopMs) saving_login(left);
+        if (saving_login) saving_login(left > kRenewalStopMs ? left : 0);    // 0: nothing is lost if it is killed now
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
+    } else if (saving_login) {
+        saving_login(0);    // it has handed over, or never opened
     }
     close();
 }

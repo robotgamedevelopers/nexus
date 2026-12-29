@@ -1672,10 +1672,11 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                 effective_ro.push_back(std::move(confined));
             }
         }
+        std::vector<std::string> server_ro;
         for (const std::string& extra_ro : extra_ro_dirs) {
             if (!extra_ro.empty() &&
                 std::find(effective_ro.begin(), effective_ro.end(), extra_ro) == effective_ro.end()) {
-                effective_ro.push_back(extra_ro);
+                server_ro.push_back(extra_ro);
             }
         }
 
@@ -1700,6 +1701,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.sibling_homes = seat.sibling_homes;
         wreq.own_command = req.own_command;
         wreq.stand_in_dir = req.stand_in_dir;
+        wreq.server_ro_paths = std::move(server_ro);
         wreq.own_harness_reads = req.own_harness_reads;
         wreq.wall_line = &out_prepared.wall_line;
         if (req.mode == WalledRunMode::PinnedHelper) {

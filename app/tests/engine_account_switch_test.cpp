@@ -256,6 +256,42 @@ void between_kinds() {
     s.logins_stay();
 }
 
+// There and straight back: the driver that left the account may still be storing the login it renewed, so nothing starts on
+// that login until it has gone, whoever asks for the start: another AI's message (bus_wake_sink.cpp), or the person.
+void back_before_the_old_driver_has_gone() {
+    for (const bool mail : {true, false}) {
+        Server s(mail ? "back-mail" : "back");
+        const std::string id = s.tab_of("bo");
+        s.prompt(id, "first-words");
+        s.answer(id);
+        const std::size_t started = s.host.spawned_specs().size();
+        CHECK(s.choose(id, "two").empty() && s.choose(id, "one").empty());
+        CHECK(s.host.running() == 1);
+        if (mail) CHECK(s.eng->drivers().start_for_message(id).is_ok());
+        else CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
+        s.run(3);
+        CHECK_MSG(s.host.spawned_specs().size() == started, "a second driver on a login the first may be renewing");
+        CHECK(s.host.running() == 1);
+        s.run();
+        CHECK(s.host.spawned_specs().size() == started + 1 && s.host.home() == s.home("one"));
+        if (!mail) CHECK(s.host.sent("second-words") == 1 && s.snap(id).open_turn != 0);
+    }
+}
+
+// The account is known to be out: the person's prompt goes all the same, as the check, also when it was given while the
+// driver of the account before still ended.
+void the_persons_prompt_is_the_check() {
+    Server s("check");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");
+    s.answer(id);
+    CHECK(drv::CreditsBook::record_out(s.eng->store(), "one", s.clock.now_ms() / 1000 + 86'400).is_ok());
+    CHECK(s.choose(id, "two").empty() && s.choose(id, "one").empty() && s.host.running() == 1);
+    CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.run();
+    CHECK_MSG(s.host.sent("second-words") == 1, "it waits for the reset");
+}
+
 // The first account is taken from the AI: its home is set aside once, with its login, and the conversation the AI has on its
 // second account, in the home beside it, goes on. Given back, it signs in again.
 void the_first_account_leaves() {
@@ -305,5 +341,7 @@ int main() {
     between_kinds();
     a_stopped_ai_stays_stopped();
     the_first_account_leaves();
+    back_before_the_old_driver_has_gone();
+    the_persons_prompt_is_the_check();
     return check::finish("engine_account_switch_test");
 }

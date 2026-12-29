@@ -6,9 +6,11 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/import_hold.h"
+#include "app/engine/claude_renewer.h"
 #include "app/engine/secret_service.h"
 #include "app/engine/window_secrets.h"
 #include "app/migration/handover.h"
+#include "app/signin/login_run.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -17,11 +19,13 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <thread>
@@ -76,7 +80,8 @@ struct Rig {
 
     // `accounts`: accounts.json's rows; alpha is on the first, and beta too when `both`.
     Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root,
-        const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false)
+        const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false,
+        std::function<signin::LoginEnd(const signin::LoginJob&)> made_up_run = {}, bool shared = false)
         : provider(std::move(provider_name)) {
         base = fs::canonical(fs::current_path()) / name;
         fs::remove_all(base);
@@ -94,7 +99,7 @@ struct Rig {
                             std::string(R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-one","acct-two")") +
                                 (runs_elsewhere ? R"(,"acct-main"],"default":"acct-main","admin":true},)"
                                                 : R"(],"default":"acct-one","admin":true},)") +
-                            R"({"name":"beta","accounts":["acct-one"]}]})");
+                            (shared ? R"({"name":"beta","accounts":["acct-one","acct-two"]}]})" : R"({"name":"beta","accounts":["acct-one"]}]})"));
         const fs::path program = base / "bin" / provider;
         // What the wall must refuse, tried first: another AI's home, the login that is there, the server's own files, the
         // person's, the network's other ports. A program that reaches any of them never signs in.
@@ -115,6 +120,7 @@ struct Rig {
         test::write_fixture(state / "nexus-config/driver-launch.json",
                             R"({"version":1,"binaries":{")" + provider + "\":\"" + program.string() + "\"" +
                                 (runs_elsewhere ? R"(,"claude":"/bin/true")" : "") + "}}");
+        config.sign_in_run_override = std::move(made_up_run);
         config.state_dir = state.string();
         config.game_dir = repo_root;
         config.day1_bridge_nova_clis = false;
@@ -356,7 +362,11 @@ void second_account(const std::string& root) {
     r.desktop->window().secrets()->sign_in(tab.session_id, "acct-two", "codex");
     r.until([&] { return !r.pages.empty(); }, "the page");
     (void)fetch(r.pages.back());
-    r.until([&] { return read(second) == kCodex; }, "the second account's login, in its own home");
+    r.until([&] { return read(second) == kCodex && !hub.sign_ins().live("acct-two"); }, "the second account's login, in its own home");
+    r.until([&] {   // the run itself has ended too
+        if (const auto jobs = r.server->shared_async_jobs()) (void)jobs->drain_completions();
+        return r.server->async_drain_refusal().empty();
+    }, "the end of its run");
     require(read(first) == "the first account's", "the first account's login stays");
     require((fs::status(second.parent_path().parent_path()).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
             "its home is private");
@@ -549,6 +559,27 @@ void restart_keeps_the_offer(const std::string& root) {
 
 // One home, two accounts: the login that is there is never replaced by another account's unsaid, not when no session of
 // its account is open, and not after a restart. A sign-in that left none keeps the home for nobody.
+// Two AIs have the second account. Signed in from beta's tab, which is on the first, the login is beta's: alpha, first in
+// ais.json and signed in to it already, keeps hers.
+void the_pressed_tabs_ai(const std::string& root) {
+    Rig r("engine-sign-in-pressed", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root, {}, false, false, {}, true);
+    const fs::path alphas = r.state / "harness-accounts/codex/alpha/acct-two/.codex/auth.json";
+    const fs::path betas = r.state / "harness-accounts/codex/beta/acct-two/.codex/auth.json";
+    fs::create_directories(alphas.parent_path());
+    test::write_fixture(alphas, "alpha's own");
+    auto& hub = r.server->secrets()->hub();
+    hub.report_signed_in("acct-two", false);
+    r.until([&] { return hub.sign_ins().live("acct-two") && r.offered(); }, "the offer");
+    const auto tab = r.desktop->tab("beta");
+    r.desktop->select(tab);
+    r.desktop->window().secrets()->sign_in(tab.session_id, "acct-two", "codex");
+    r.until([&] { return !r.pages.empty(); }, "the page");
+    (void)fetch(r.pages.back());
+    r.until([&] { return fs::exists(betas) || read(alphas) != "alpha's own"; }, "the login");
+    require(read(alphas) == "alpha's own", "alpha's login is not replaced");
+    require(read(betas) == kCodex, "the login is in the home of the AI whose tab it was asked in");
+}
+
 // The AI's default is another provider's. Each of its two Codex accounts signs in to a home of its own, before and after a
 // restart, and the other's login is never touched.
 void never_replaced(const std::string& root) {
@@ -772,6 +803,42 @@ void held_import(const std::string& root) {
     require(read(r.state / "harness/codex/alpha/.codex/auth.json") == kCodex, "the login");
 }
 
+// A Claude sign-in whose program ends well only once the server's stop has told it to end: the stop had said by then that a
+// login may still be saved, and it is. A run that is over is waited for no longer.
+void finished_during_the_stop(const std::string& root) {
+    const std::string login = "{\"version\":1,\"email\":\"pat@example.com\",\"credential\":{\"accessToken\":\"" + kSecret +
+                              "\",\"refreshToken\":\"r\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"]},\"obtainedAt\":1700000000000}";
+    std::atomic<bool> runs{false};
+    Rig r("engine-sign-in-at-stop", "claude", ":", root, "pat@example.com", false, false, [&](const signin::LoginJob& job) {
+        runs = true;
+        while (!job.inbox->stopped()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return signin::LoginEnd{signin::LoginEnd::Kind::ClaudeLogin, signin::SecretValue(login), "pat@example.com", {}};
+    });
+    require(r.server->claude_renewals_left_ms() == 0, "nothing to save");
+    r.refuse();
+    r.press();
+    r.until([&] { return runs.load(); }, "the program");
+    r.desktop.reset();
+    std::vector<std::uint64_t> told;
+    r.server->stop([&](std::uint64_t left) { told.push_back(left); });
+    require(told == std::vector<std::uint64_t>{engine::kRenewalWorstMs}, "the stop says that a login may be saved");
+    r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
+    require(r.server->open().ok(), "the next server");
+    require(r.vault("server", "acct-one", "verified-claude.json").find(kSecret) != std::string::npos, "it has the login");
+
+    // One that is over, before the loop has heard of it, is not counted.
+    std::atomic<bool> ran{false};
+    Rig over("engine-sign-in-over", "claude", ":", root, "pat@example.com", false, false, [&](const signin::LoginJob&) {
+        ran = true;
+        return signin::LoginEnd{signin::LoginEnd::Kind::Ended, {}, {}, "it exited 1"};
+    });
+    over.refuse();
+    over.press();
+    over.until([&] { return ran.load(); }, "its program");
+    for (int i = 0; i < 2000 && over.server->claude_renewals_left_ms() != 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(over.server->claude_renewals_left_ms() == 0, "nothing left to save");
+}
+
 // A tab on the account, closed since, that kept a home of its own: the login does not go there, but to the home a start of the
 // AI on that account reads. An open tab's own home is where it goes.
 void a_closed_tabs_home_gets_no_login(const std::string& root) {
@@ -850,6 +917,7 @@ int main(int argc, char** argv) {
     run("grok", [&] { grok(root); });
     run("antigravity", [&] { antigravity(root); });
     run("a second account", [&] { second_account(root); });
+    run("the pressed tab's AI", [&] { the_pressed_tabs_ai(root); });
     run("typed", [&] { typed(root); });
     run("muse", [&] { muse(root); });
     run("claude token", [&] { claude_token(root); });
@@ -865,6 +933,7 @@ int main(int argc, char** argv) {
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("an import that is held", [&] { held_import(root); });
     run("restart", [&] { restart(root); });
+    run("finished during the stop", [&] { finished_during_the_stop(root); });
     run("a closed tab's home", [&] { a_closed_tabs_home_gets_no_login(root); });
     run("a closed tab", [&] { a_closed_tab_asks_for_nobody(root); });
     return failed == 0 ? 0 : 1;

@@ -44,9 +44,9 @@ SignIn(a) ==
     /\ files' = [files EXCEPT ![Home(a)] = [a |-> a, n |-> seen[a] + 1]]
     /\ UNCHANGED <<acct, run, old, mem>>
 
-\* A prompt: a driver starts in the home of the tab's account, once the one before it has gone.
+\* A prompt: a driver starts in the home of the tab's account, once one it left there before has gone.
 Prompt(t) ==
-    /\ run[t] # "turn" /\ (run[t] = "none" => old[t] = "no" \/ Fault = "atonce")
+    /\ run[t] # "turn" /\ (run[t] = "none" => old[t] # acct[t] \/ Fault = "atonce")
     /\ files[Home(acct[t])] # None
     /\ run' = [run EXCEPT ![t] = "turn"] /\ UNCHANGED <<acct, old, files, seen, mem>>
 

@@ -3730,8 +3730,17 @@ done
                     CHECK(fs::exists(late_dst / ".grok/auth.json"));
                     CHECK(fs::exists(upg_state / "migration/login-seeded/grok-late"));
 
-                    // Antigravity seeded from v1 ~/.nexus/server/harness/antigravity/agy-shared without settings.json or brain/
+                    // A v1's own login (~/.nexus/server/harness/antigravity/agy-shared) is not taken: v1 may still run on
+                    // it. This state's own shared home is, without settings.json or brain/.
                     const fs::path emma_agy = upg_state / "harness/antigravity/emma";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
+                        emma_agy.string(), all_ais);
+                    CHECK(!fs::exists(emma_agy / ".gemini/antigravity-cli/antigravity-oauth-token"));
+                    CHECK(!fs::exists(upg_state / "migration/login-seeded/agy-shared"));
+                    fs::create_directories(upg_state / "accounts", ec);
+                    fs::copy(pat_home / ".nexus/server/harness/antigravity/agy-shared", upg_state / "accounts/agy-shared",
+                             fs::copy_options::recursive, ec);
                     engine::PlatformWallEnforcer::seed_harness_login_once(
                         upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
                         emma_agy.string(), all_ais);
