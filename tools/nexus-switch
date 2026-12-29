@@ -9,7 +9,7 @@
         each also with --work DIR; go with --v1 DIR --home DIR --client DIR --to DIR --bin DIR --app APP --installed APP
         --profile DIR --push-guard DIR --start-v2 'CMD', back with --stop-v2 'CMD' --start-v1 'CMD', where they are not the
         login's own: ~/.nexus/server, ~, ~/.nexus/client, ~/.nexus-v2, build-v2 beside this file, its Nexus.app,
-        ~/Applications/nexus.app, ~/.nexus/switch
+        the nexus.app in ~/Applications or /Applications, ~/.nexus/switch
   nexus-switch rehearse  --bin DIR --work DIR [--v1 DIR --home DIR --client DIR] [--profile DIR] [--push-guard DIR]
                       [--keep]
                       [--work-root DIR]
@@ -163,6 +163,13 @@ def entries(root, leave=nothing, left=None):
             yield rel, st
             if stat.S_ISDIR(st.st_mode):
                 todo.append(rel)
+
+
+def named(folder, kind):
+    """What is directly in `folder`, of that kind, but for what a system or an editor leaves there (.DS_Store)."""
+    if not os.path.isdir(folder):
+        return []
+    return [p for p in (os.path.join(folder, n) for n in sorted(os.listdir(folder)) if not n.startswith(".")) if kind(p)]
 
 
 def digest(path):
@@ -803,14 +810,14 @@ class Run:
         homes = {}
         for provider, rel in LOGINS.items():
             first, more = os.path.join(self.to, "harness", provider), os.path.join(self.to, "harness-accounts", provider)
-            tops = [os.path.join(first, ai) for ai in (sorted(os.listdir(first)) if os.path.isdir(first) else ())]
-            for ai in sorted(os.listdir(more)) if os.path.isdir(more) else ():
-                tops += [os.path.join(more, ai, account) for account in sorted(os.listdir(os.path.join(more, ai)))]
+            tops = named(first, os.path.isdir)
+            for ai in named(more, os.path.isdir):
+                tops += named(ai, os.path.isdir)
             for top in tops:
                 if os.path.isfile(os.path.join(top, rel)):
                     homes.setdefault(provider, []).append(digest(os.path.join(top, rel)))
         seeded = os.path.join(self.to, "migration/login-seeded")
-        marked = set(os.listdir(seeded)) if os.path.isdir(seeded) else set()
+        marked = {os.path.basename(p) for p in named(seeded, os.path.isfile)}
         none = sorted(set(held) - marked)
         say("  logins: %d accounts of v1 have one, %d came, %s" % (len(held), len(marked), ", ".join(
             "%s %d" % (p, len(h)) for p, h in sorted(homes.items())) or "none"))
@@ -1089,6 +1096,13 @@ class Run:
         if not until(60, lambda: not locked(at)):
             raise Stop("v2 (pid %s) did not end in 60 s: nothing was changed; look at it, and run this again" % pid[0])
 
+    def start_v1_by(self, command):
+        r = self.command(command)
+        if r.returncode:
+            raise Stop("--start-v1 exited %d: v1 is as it was, and `back` with it can be typed again" % r.returncode)
+        self.s.pop("v1_ended", None)
+        self.save()
+
     def start_v1(self):
         """v1's server, by the only way that takes away the mark its stop left, and its window."""
         if "start-v1" not in self.ways and not os.path.isfile(self.v1 + "/current/bin/nexus-server"):
@@ -1343,9 +1357,12 @@ class Run:
         say("  %s: put back from the backup; what was there is kept: %s" % (n, old))
 
     def back(self, stop_v2=None, start_v1=None, restore=False):
-        if self.s.get("back") and not self.s["done"] and self.s.get("v1_ended") and not start_v1 and not locked(self.v1 + "/store"):
+        if self.s.get("back") and not self.s["done"] and (start_v1 or self.s.get("v1_ended")) and not locked(self.v1 + "/store"):
             say("v1 is as it was, and does not run: started again")
-            self.start_v1()
+            if start_v1:
+                self.start_v1_by(start_v1)
+            else:
+                self.start_v1()
             say("BACK on v1")
             return
         if self.s.get("back") and not self.s["done"]:
@@ -1424,9 +1441,7 @@ class Run:
             self.s.pop(k, None)
         self.save()
         if start_v1:
-            r = self.command(start_v1)
-            if r.returncode:
-                raise Stop("--start-v1 exited %d" % r.returncode)
+            self.start_v1_by(start_v1)
         elif self.s.get("v1_ended") and not self.rehearsal:
             self.start_v1()
             start_v1 = True
@@ -1848,6 +1863,17 @@ def defaults(a):
             setattr(a, name, os.path.realpath(os.path.join(kept, at)))
 
 
+def installed_app():
+    """Where nexus is installed: in the login's Applications or the system's, however its name is written. Two that are not one: asked."""
+    found = []
+    for at in (os.path.join(d, n) for d in (os.path.expanduser("~/Applications"), "/Applications") for n in ("nexus.app", "Nexus.app")):
+        if os.path.isdir(at) and not any(os.path.samefile(at, f) for f in found):
+            found.append(at)
+    if len(found) > 1:
+        raise Stop("nexus is installed twice, %s: say with --installed which of them v2's takes the place of" % " and ".join(found))
+    return found[0] if found else os.path.expanduser("~/Applications/nexus.app")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["go", "lift", "back", "memories", "status", "rehearse", "rehearse-inside"])
@@ -1881,7 +1907,7 @@ def main():
             run.profile = a.profile
             run.push_guard = a.push_guard and os.path.realpath(a.push_guard)
             run.app = a.app and os.path.realpath(a.app)
-            run.installed = os.path.abspath(a.installed or os.path.expanduser("~/Applications/nexus.app")) if a.app else None
+            run.installed = os.path.abspath(a.installed or installed_app()) if a.app else None
             run.ways = dict(w.split("=", 1) for w in a.way)
             run.go(a.start_v2)
         else:
