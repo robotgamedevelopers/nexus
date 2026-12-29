@@ -248,6 +248,7 @@ public:
     }
     std::vector<std::string> take_own_turn_lines();
     const std::vector<std::string>& held_own_turn_lines() const { return claude_own_turn_lines_; }
+    const std::set<std::string>& stopped_result_ids() const { return stopped_result_ids_; }
     void stop_child_results(std::uint64_t open_turn);
     void quell_own_turn();
     // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
@@ -285,7 +286,7 @@ public:
     }
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
-    bool can_dispatch_queued_steer(std::uint64_t now_ms);
+    bool can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64_t open_turn);
     void note_mcp_preempted();
     void on_steer_dispatched(std::uint64_t steer_id, bool person);
     // A steer encode_steer recorded but whose line never reached the driver (refused or failed write):
@@ -371,6 +372,7 @@ private:
                             std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     bool take_codex_agent_line(std::string_view method, const JsonValue& params, std::uint64_t active_turn,
                                std::vector<proto::DriverMessage>& events_out);
+    const std::string& muse_interrupt_turn_id() const;
     void note_muse_result(std::uint64_t active_turn, const JsonValue& item);
     void close_harness_turn(const std::string& id);
     std::size_t steers_unanswered() const { return steer_texts_.size() + (codex_joining_ ? 1u : 0u); }
@@ -469,6 +471,7 @@ private:
     std::vector<std::string> child_order_;
     std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
     std::set<std::string> stopped_result_ids_; // Muse item ids or Grok child ids from a committed stop
+    std::set<std::string> stopped_muse_parent_ids_;
     std::set<std::string> grok_pending_results_; // completed children whose own prompts have not begun
     std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
     std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
@@ -566,6 +569,7 @@ private:
 
     // R249 / R250 Antigravity turn & steer FIFO state:
     std::uint64_t p0_req_id_ = 0;
+    std::uint64_t agy_last_prompt_end_ = 0;
     // Row 2.10: the ids of steer calls written and not yet answered (numeric JSON-RPC ids). An answer to one is that
     // steer's, not the turn's; an answer whose id is neither one of these nor the turn's own prompt is a stray (v1
     // drivers/rpc/nexus_rpc/driver.py:472-503 and :539-540).
@@ -591,6 +595,7 @@ private:
     std::uint64_t codex_stopped_turn_ = 0;
     // Muse: the results of sub-agents that ended with no turn open, by item, for the wake's words.
     std::vector<std::pair<std::string, std::string>> muse_results_;
+    std::set<std::string> muse_seen_result_ids_;
     void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
