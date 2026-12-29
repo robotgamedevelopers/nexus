@@ -1204,6 +1204,17 @@ void test_acp_model_that_clears_the_effort_waits_out_groks_own_turn() {
             CHECK(r.host.spawned_specs().size() == (child ? 1u : 2u));
             CHECK(r.acp_effort == (child ? "medium" : "high"));
             CHECK(r.shown().find("did not take") == std::string::npos);
+            if (!child) continue;
+            // The child agents have ended: the next turn has the fresh driver, on the default the session shows.
+            r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"subagent_finished","subagent_id":"w1","status":"completed","will_wake":false,"output":"done"}}})");
+            end_acp_turn(r);
+            CHECK(r.snap().child_count == 0);
+            r.acp_effort = "high";
+            r.send("three");
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 2; ++i)
+                CHECK(r.mgr->poll_session("1", 0, r.now += 1000).is_ok());
+            CHECK(r.count("\"session/prompt\"") == 3 && r.host.spawned_specs().size() == 2);
+            CHECK(r.acp_model == "grok-4.7" && r.acp_effort == "high" && r.snap().config.effort.empty());
         }
     }
 }
