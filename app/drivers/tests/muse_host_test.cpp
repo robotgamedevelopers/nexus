@@ -707,6 +707,43 @@ unsigned delivery_warnings(Rig& r, std::uint64_t turn) {
     return warnings;
 }
 
+void a_written_unanswered_prompt_warns_only_after_a_power_cut() {
+    constexpr auto prompt = "normally written before the server stops";
+    for (const bool power_cut : {true, false}) {
+        Rig r("model-a");
+        r.prompt(prompt);
+        r.polls();
+        const auto turn = r.snap().open_turn;
+        CHECK(turn != 0 && !r.snap().turn_answered && r.count("turn/start") == 1);
+
+        if (power_cut) {
+            r.mem.kill();
+        } else {
+            unsigned reports = 0;
+            r.mgr->set_driver_log([&](std::string_view line) {
+                if (line.find("stopped before the driver answered") != std::string_view::npos) {
+                    ++reports;
+                    CHECK(line.find(prompt) == std::string_view::npos);
+                }
+            });
+            r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+                r.now += static_cast<std::uint64_t>(ms);
+                r.host.exit_all(0);  // Muse closes cleanly without answering the turn.
+            });
+            r.mgr->shutdown();
+            CHECK(reports == 1);
+            r.mgr->set_driver_log({});
+        }
+        r.mgr.reset();
+        r.store.reset();
+        if (power_cut) r.mem.clean_reboot();
+        r.open(r.now);
+        CHECK(delivery_warnings(r, turn) == (power_cut ? 1u : 0u));
+        CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 1);
+        for (const auto& queued : r.snap().queue) CHECK(queued.text != prompt);
+    }
+}
+
 void a_cut_before_an_immediate_person_write_warns_once() {
     Rig r("model-a", false, true);
     r.prompt("one");
@@ -741,6 +778,43 @@ void a_cut_before_an_immediate_person_write_warns_once() {
         CHECK(shown == 1 && r.snap().open_turn == 0);
         for (const auto& queued : r.snap().queue) CHECK(queued.text != prompt);
     }
+}
+
+void a_tool_confirms_only_the_turn_that_started_it(bool current_turn) {
+    Rig r("model-a");
+    r.prompt("use a tool before replying");
+    r.polls();
+    const auto turn = r.snap().open_turn;
+    CHECK(turn != 0 && r.snap().deferred_write_turn == turn);
+    if (!current_turn) {
+        r.say(R"({"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"root","turnId":"older"}})");
+        r.say(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"turnId":"older","itemId":"tool1","kind":"toolCall","tool":"project_shell","status":"inProgress"}}})");
+    }
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    if (current_turn) {
+        r.say(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"turnId":"t1","itemId":"tool1","kind":"toolCall","tool":"project_shell","status":"inProgress"}}})");
+    }
+    CHECK(r.snap().open_turn == turn && r.snap().growing_text.empty());
+
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    r.open(r.now);
+    CHECK(r.snap().open_turn == 0 && delivery_warnings(r, turn) == (current_turn ? 0u : 1u));
+}
+
+void a_refused_answer_checkpoint_keeps_the_buffered_completion() {
+    Rig r("model-a");
+    r.prompt("use a tool and finish");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    CHECK(r.snap().open_turn != 0);
+    r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"turnId":"t1","itemId":"tool1","kind":"toolCall","tool":"project_shell","status":"inProgress"}}})");
+    r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.mem.refuse_next_commit = true;
+    CHECK(r.mgr->poll_session("s", 0, r.now += 10).is_ok());
+    CHECK(!r.mem.refuse_next_commit && r.snap().open_turn == 0);
 }
 
 void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
@@ -1174,7 +1248,11 @@ int main() {
     RUN(restart_keeps_the_prompt_waiting_for_the_model(false));
     RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
+    RUN(a_written_unanswered_prompt_warns_only_after_a_power_cut());
     RUN(a_cut_before_an_immediate_person_write_warns_once());
+    RUN(a_tool_confirms_only_the_turn_that_started_it(true));
+    RUN(a_tool_confirms_only_the_turn_that_started_it(false));
+    RUN(a_refused_answer_checkpoint_keeps_the_buffered_completion());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_retiring_host_gets_no_approval_reply());
     RUN(a_throw_after_the_deferred_prompt_write_retires_the_host());

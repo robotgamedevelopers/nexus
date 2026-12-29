@@ -444,6 +444,7 @@ private:
     std::string claude_message_id_;
     std::set<std::string> claude_reported_messages_;
     std::string codex_turn_id_;
+    std::string codex_reply_turn_id_;
     std::string codex_last_closed_id_;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;

@@ -806,6 +806,8 @@ private:
         std::string unsent_prompt;
         // Only a later batch can answer a deferred prompt written while processing this batch.
         std::uint64_t deferred_write_at_read = 0;
+        // A delivery-only observation leaves normal account bookkeeping to actual output.
+        std::uint64_t delivery_only_answer_turn = 0;
         // The live driver can still answer while it closes. A cold open has the durable write intent.
         std::uint64_t uncertain_person_turn = 0;
         bool read_predates_prompt() const {
