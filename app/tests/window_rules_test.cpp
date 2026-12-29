@@ -384,6 +384,16 @@ int main(int argc, char** argv) {
             R"([{"window":{"platform":"linux"},"tabs":{"tabs":[{"id":"1","kind":"ai"}],"selected":"1"},"session":{"id":"3"}},)"
             R"({"kind":"key","chord":"A","repeat":false},{}])");
         check(typed == "[]", "a typed letter is nobody's binding: " + typed);
+        const std::string backspace = rules.call(
+            kRules, "event",
+            R"([{"window":{"platform":"linux"},"tabs":{"tabs":[{"id":"1","kind":"ai"}],"selected":"1"},"session":{"id":"3"}},)"
+            R"({"kind":"key","chord":"Command+Backspace","repeat":false},{}])");
+        check(backspace == R"([{"do":"clear_composer"}])", "Command-Backspace clears the composer: " + backspace);
+        const std::string deleted = rules.call(
+            kRules, "event",
+            R"([{"window":{"platform":"linux"},"tabs":{"tabs":[{"id":"1","kind":"ai"}],"selected":"1"},"session":{"id":"3"}},)"
+            R"({"kind":"key","chord":"Command+Delete","repeat":false},{}])");
+        check(deleted == R"([{"do":"clear_composer"}])", "Command-Delete clears the composer: " + deleted);
         std::printf("a typed letter took %llu steps, %llu us\n", static_cast<unsigned long long>(rules.last().steps),
                     static_cast<unsigned long long>(rules.last().duration_us));
         // The one call that names every key, with a long map of a person's own.
