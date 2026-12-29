@@ -4531,13 +4531,15 @@ void test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium
     CHECK(read_text_file(agents / "spark.md").find("model: muse-spark-1.3") != std::string::npos);
     CHECK(!fs::exists(agents / "evil.md"));
     CHECK(!fs::exists(agents / ".md"));
-    // The room holds the three roles and 42 typed definitions (41 from the catalog matrix, one no-level plain).
+    // The room holds the three roles and 48 typed definitions: 41 from the catalog matrix, one no-level plain,
+    // and the six effort variants of the model named "spark" (its plain name is the role's and loses, but
+    // spark-<effort> are not the role's name, so v1 stages them).
     size_t md = 0;
     for (const auto& entry : fs::directory_iterator(agents)) {
         if (entry.path().extension() == ".md") ++md;
     }
     if (md != 45u) std::fprintf(stderr, "room md count=%zu typed=%zu\n", md, typed);
-    CHECK(md == 45u);
+    CHECK(md == 51u);
     // With the catalog read, a definition of a model or effort no longer offered is removed, as v1 does.
     write_text_file(agents / "muse-retired-9-9.md", "stale");
     write_text_file(agents / "someone-else.txt", "kept: no agent file suffix");
