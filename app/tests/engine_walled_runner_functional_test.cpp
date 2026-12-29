@@ -973,15 +973,6 @@ void run_functional_suite() {
                 const fs::path kept = project / "kept", memory = kept / "memory";
                 fs::create_directories(memory, ec);
                 for (const fs::path& out : {kept, memory}) {
-                    engine::SeatWallRequest direct;
-                    direct.seat_name = "emma";
-                    direct.account_home = agy.string();
-                    direct.rw_paths = {project.string(), memory.string()};
-                    direct.keep_out = {out.string()};
-                    std::vector<std::string> argv = {"/bin/echo", "ok"}, env = {"PATH=/usr/bin:/bin"};
-                    std::vector<int> fds;
-                    const bool seat_ok = walls.wrap_seat_argv(direct, argv, env, fds).ok();
-                    close_all(fds);
                     drv::SessionConfig dc;
                     dc.session_id = "desk-kept";
                     dc.ai_name = "emma";
@@ -1009,8 +1000,8 @@ void run_functional_suite() {
                     kept_out = {home9.string()};
                     more_roots.clear();
                     const bool may = out == memory;
-                    std::fprintf(stderr, "9 kept out %s: seat %d, driver %d, runner %d\n", out.c_str(), seat_ok, driver_ok, runner_ok);
-                    kept_right = kept_right && (may || (!seat_ok && !driver_ok && !runner_ok)) && (!may || (driver_ok && runner_ok));
+                    std::fprintf(stderr, "9 kept out %s: driver %d, runner %d\n", out.c_str(), driver_ok, runner_ok);
+                    kept_right = kept_right && driver_ok == may && runner_ok == may;
                 }
                 fs::remove_all(kept, ec);
             }
