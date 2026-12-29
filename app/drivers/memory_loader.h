@@ -84,6 +84,7 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
 // nexus_child_batch only with `child_batches`: when its endpoint serves the tool.
 std::string compose_startup_context(Harness harness, std::string_view committed_prompt,
                                     std::string_view memory_markdown, std::string_view project_dir,
-                                    bool include_project_tools, bool native_bus_sender, bool child_batches);
+                                    bool include_project_tools, bool native_bus_sender, bool child_batches,
+                                    const std::optional<std::vector<MuseChildModel>>& child_models = std::nullopt);
 
 } // namespace nexus::app::drivers

@@ -1444,10 +1444,42 @@ std::map<std::string, std::pair<std::string, std::string>> muse_typed_role_model
     return out;
 }
 
-std::string muse_subagent_instructions() {
+std::string muse_subagent_instructions(const std::optional<std::vector<MuseChildModel>>& child_models) {
+    // v1 muse_account.subagent_instructions: the types by model and effort the account's catalog offers, in v1's
+    // words, so the names listed match the room's staged definitions.
+    std::string typed;
+    if (child_models) {
+        std::vector<std::pair<std::string, std::vector<std::string>>> rows;
+        std::set<std::string> seen;
+        for (const auto& m : *child_models) {
+            if (!valid_muse_model_id(m.id) || !seen.insert(m.id).second) continue;
+            std::vector<std::string> non_medium;
+            for (const auto& e : muse_child_efforts(m)) {
+                if (e != "medium") non_medium.push_back(e);
+            }
+            rows.emplace_back(muse_model_slug(m.id), std::move(non_medium));
+        }
+        if (!rows.empty()) {
+            typed = " Or name a model as the agent type, at medium: ";
+            for (std::size_t i = 0; i < rows.size(); ++i) typed += (i == 0 ? "" : ", ") + rows[i].first;
+            std::vector<std::string> efforts;
+            for (const auto& row : rows) {
+                for (const auto& e : row.second) {
+                    if (std::find(efforts.begin(), efforts.end(), e) == efforts.end()) efforts.push_back(e);
+                }
+            }
+            if (efforts.empty()) {
+                typed += ".";
+            } else {
+                typed += "; add -<effort> (";
+                for (std::size_t i = 0; i < efforts.size(); ++i) typed += (i == 0 ? "" : ", ") + efforts[i];
+                typed += ") for another effort the model offers.";
+            }
+        }
+    }
     return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. " +
-           std::string(kChildChoice) +
+           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others." +
+           typed + std::string(" ") + std::string(kChildChoice) +
            " They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
            "begin every subagent_spawn objective with this note, word for word, then the task:\n" +

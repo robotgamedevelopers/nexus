@@ -4569,6 +4569,24 @@ void test_muse_typed_child_shows_its_own_model_and_effort() {
     std::printf("  PASS test_muse_typed_child_shows_its_own_model_and_effort\n");
 }
 
+void test_muse_instructions_name_the_staged_typed_models() {
+    // v1 test_muse_is_told_the_types_its_account_offers (drivers/rpc/test_child_model_effort.py): with the catalog,
+    // the instructions name every staged type and the non-medium efforts any of them offers, in v1's words, so the
+    // names listed match the room's staged definitions; with none read, none of it.
+    const std::vector<MuseChildModel> models = {
+        {"muse-wonder-1.0", {"minimal", "low", "medium", "high", "xhigh", "max"}, "max"},
+        {"muse-ember-1.1", {"minimal", "low", "medium", "high", "xhigh", "max"}, ""},
+        {"muse-spark-1.2", {"minimal", "low", "medium", "high", "xhigh"}, "xhigh"},
+    };
+    const std::string said = muse_subagent_instructions(models);
+    CHECK(said.find("Or name a model as the agent type, at medium: muse-wonder-1-0, muse-ember-1-1, muse-spark-1-2") !=
+          std::string::npos);
+    CHECK(said.find("add -<effort> (minimal, low, high, xhigh, max) for another effort the model offers.") !=
+          std::string::npos);
+    CHECK(muse_subagent_instructions().find("Or name a model") == std::string::npos);
+    std::printf("  PASS test_muse_instructions_name_the_staged_typed_models\n");
+}
+
 void test_empty_user_submit_never_opens_or_queues_a_turn() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -10757,6 +10775,7 @@ int main(int argc, char** argv) {
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium();
         test_muse_typed_child_shows_its_own_model_and_effort();
+        test_muse_instructions_name_the_staged_typed_models();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
         test_terminal_notice_order_and_no_prompt_replay();

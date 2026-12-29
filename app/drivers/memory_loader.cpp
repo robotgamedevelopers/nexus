@@ -688,7 +688,8 @@ Status open_memory_dir(const std::string& memory_dir, const std::string& server_
 
 std::string compose_startup_context(Harness harness, std::string_view committed_prompt,
                                     std::string_view memory_markdown, std::string_view project_dir,
-                                    bool include_project_tools, bool native_bus_sender, bool child_batches) {
+                                    bool include_project_tools, bool native_bus_sender, bool child_batches,
+                                    const std::optional<std::vector<MuseChildModel>>& child_models) {
     std::string out(committed_prompt);
     if (native_bus_sender) {
         out += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
@@ -706,7 +707,7 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
         if (harness == Harness::Muse) {
             out += "\nMuse's own shell and file tools are off here by design: your shell is the nexus MCP tool "
                    "mcp__nexus__project_shell.";
-            out += muse_subagent_instructions();
+            out += muse_subagent_instructions(child_models);
         } else if (harness == Harness::Grok) {
             out += "\nFind nexus_project tools with search_tool. Only use_tool with listed names. Board actions use "
                    "nexus_project__nexus_bus_status. A refused call can cancel all children. Tell workers too. Direct "
