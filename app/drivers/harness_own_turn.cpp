@@ -246,22 +246,26 @@ void HarnessAdapter::stop_child_results(std::uint64_t open_turn) {
 }
 
 void HarnessAdapter::note_muse_result(std::uint64_t active_turn, const JsonValue& item) {
-    if (active_turn != 0 || item.get_str("kind") != "subagent" || item.get_str("controlStatus") != "resultReady") return;
+    if (item.get_str("kind") != "subagent" || item.get_str("controlStatus") != "resultReady") return;
     const auto first_of = [](const JsonValue* from, std::initializer_list<const char*> keys) {
         for (const char* key : keys) {
             if (auto v = from ? from->get_str(key) : std::nullopt; v && !v->empty()) return *v;
         }
         return std::string();
     };
-    std::string name = first_of(&item, {"role", "subagentId"});
-    if (name.empty()) name = "sub-agent";
-    std::string said = first_of(item.get("result"), {"summary", "text", "errorKind"});
-    if (said.empty()) said = "no result text";
+    // Keep result identity even when the parent still runs. Only idle results add summary text.
+    std::string row;
+    if (active_turn == 0) {
+        std::string name = first_of(&item, {"role", "subagentId"});
+        if (name.empty()) name = "sub-agent";
+        std::string said = first_of(item.get("result"), {"summary", "text", "errorKind"});
+        if (said.empty()) said = "no result text";
+        row = name + ": " + said;
+    }
     const std::string key = item.get_str("itemId").value_or("");
-    std::string row = name + ": " + said;
     for (auto& [known, words] : muse_results_) {
         if (known == key) {
-            words = std::move(row);
+            if (!row.empty()) words = std::move(row);
             return;
         }
     }
@@ -277,10 +281,13 @@ void HarnessAdapter::wake_at_rest(std::vector<proto::DriverMessage>& events_out)
             return;
         }
         std::vector<std::string> lines;
+        bool eligible = false;
         for (const auto& [id, words] : muse_results_) {
-            if (!stopped_result_ids_.count(id)) lines.push_back(words);
+            if (stopped_result_ids_.count(id)) continue;
+            eligible = true;
+            if (!words.empty()) lines.push_back(words);
         }
-        const bool stopped = lines.empty() && !muse_results_.empty();
+        const bool stopped = !eligible && !muse_results_.empty();
         events_out.push_back(proto::Wake{wake_summary(lines, lines.size()), stopped});
     } else if (harness_ == Harness::Codex && live_children() == 0 && !codex_agents_.results().empty() &&
                !claude_own_turn_quelled_) {

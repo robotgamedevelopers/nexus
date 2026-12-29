@@ -2034,6 +2034,7 @@ std::vector<std::string> HarnessAdapter::take_own_turn_lines() {
     claude_own_result_held_ = false;
     claude_own_results_held_ = 0;
     own_turn_taken_ = true;
+    if (harness_ == Harness::Muse) muse_results_.clear();
     return std::exchange(claude_own_turn_lines_, {});
 }
 
