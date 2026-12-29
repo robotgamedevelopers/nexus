@@ -4645,7 +4645,7 @@ void test_muse_startup_text_names_the_staged_typed_models() {
     cfg.account = "muse-acct";
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
-    cfg.include_project_tools = false;
+    cfg.include_project_tools = true;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     open_vendor_session(*mgr, host, cfg.session_id, "muse-session", 1000);
 
@@ -4661,6 +4661,23 @@ void test_muse_startup_text_names_the_staged_typed_models() {
         }
     }
     CHECK(named);
+    // Without project tools the line is absent: v1's line stands inside the block that runs only when
+    // nexus serves tools, and without them Muse starts --preset empty with the room's definitions away.
+    CHECK(mgr->session(cfg.session_id) != nullptr);
+    {
+        SessionConfig bare = cfg;
+        bare.session_id = "muse-startup-bare";
+        bare.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(bare).is_ok());
+        written.clear();
+        std::uint64_t bturn = 0;
+        CHECK(mgr->submit_prompt(bare.session_id, "begin a turn", &bturn, false, 1200).is_ok());
+        bool bare_named = false;
+        for (const auto& line : written) {
+            if (line.find("Or name a model as the agent type") != std::string::npos) bare_named = true;
+        }
+        CHECK(!bare_named);
+    }
     std::printf("  PASS test_muse_startup_text_names_the_staged_typed_models\n");
 }
 
