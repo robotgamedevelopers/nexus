@@ -8,6 +8,7 @@
 //
 // Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
 //   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles), order, stale (altered observations).
+//   Seeds 8101..8107 with STEPS=1 emit AppCutMailMixedData for the split and recovery checks.
 //   --held-replay checks that fresh mail retries a replay after three failed starts.
 //   --order runs just the two cross-queue order checks.
 //   An odd seed walks Antigravity, which is written no steer while it answers, so that the session holds it; an even one
@@ -17,6 +18,7 @@
 #include "app/drivers/json.h"
 #include "app/drivers/child_process.h"
 #include "app/drivers/sessions.h"
+#include "app/drivers/tests/muse_answers.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
@@ -31,8 +33,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -58,9 +62,17 @@ struct WalkHost : drivers::MockProcessHost {
     }
 };
 
+struct MixedObservation {
+    bus::WakeDeliveryRequest request;
+    bus::WakeDeliveryOutcome outcome;
+    std::size_t before, after;
+};
+
 // Fail just the first singleton's session commit. Its bus take is already durable.
 struct WalkSink final : engine::EngineBusWakeSink {
     using engine::EngineBusWakeSink::EngineBusWakeSink;
+    std::vector<MixedObservation>* observations = nullptr;
+    const std::vector<std::string>* prompts = nullptr;
     store::MemFs* fail_stage = nullptr;
     std::uint64_t failed_attempt = 0;
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
@@ -69,16 +81,25 @@ struct WalkSink final : engine::EngineBusWakeSink {
             fail_stage->fail_next_write();
             fail_stage = nullptr;
         }
-        return engine::EngineBusWakeSink::deliver(req);
+        const auto before = prompts->size();
+        auto result = engine::EngineBusWakeSink::deliver(req);
+        if (observations) observations->push_back({req, result, before, prompts->size()});
+        return result;
     }
 };
 
 struct World {
     store::MemFs fs;
     std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
+    bool trace_mixed = false;
+    std::vector<std::size_t> wire_sizes;
+    std::vector<MixedObservation> observations;
+    std::string checkpoint;
+    std::function<std::vector<std::string>(std::string_view)> extra;
     bool antigravity = false;
     std::string prompt_id;             // the call Antigravity's open turn answers
     WalkHost host{[this](std::string_view line) {
+        if (extra) return extra(line);
         drivers::JsonValue call;
         if (antigravity && drivers::parse_json(std::string(line), call).is_ok() && call.get("id") != nullptr) {
             const std::string method = call.get_str("method").value_or("");
@@ -94,6 +115,8 @@ struct World {
         }
         proto::ServerMessage m;
         if (proto::decode_server_message(line, m).is_ok()) {
+            if (trace_mixed && (std::holds_alternative<proto::Send>(m) || std::holds_alternative<proto::Steer>(m)))
+                wire_sizes.push_back(line.size());
             if (const auto* send = std::get_if<proto::Send>(&m)) prompts.push_back(send->prompt);
             if (const auto* steer = std::get_if<proto::Steer>(&m)) prompts.push_back(steer->text);
         }
@@ -130,16 +153,20 @@ struct World {
             bus::BusEngine reader(*backend, clock, scanner, unused, bus::BusOptions{});
             bus::BusState state;
             if (!reader.snapshot_checked(state).ok) return false;
-            return std::any_of(state.messages.begin(), state.messages.end(), [&](const auto& msg) {
-                if (msg.attempt != attempt || attempt == 0 ||
-                    (msg.stage != bus::MessageStage::Delivered && msg.stage != bus::MessageStage::TakenPending))
+            bool found = false;
+            // A surviving peer cannot replace a timer in the same opener.
+            for (const auto& msg : state.messages) {
+                if (!attempt || msg.attempt != attempt) continue;
+                if (msg.stage != bus::MessageStage::Delivered && msg.stage != bus::MessageStage::TakenPending)
                     return false;
                 if (msg.from_timer && (!unwritten || bus::ascii_lower(msg.from_ai) == bus::ascii_lower(msg.to_ai)))
                     return false;
                 const auto* origin = bus::find_session(state, msg.origin_session);
                 const auto* recipient = bus::find_ai(state, msg.to_ai);
-                return origin && !origin->archived && recipient && !recipient->removed;
-            });
+                if (!origin || origin->archived || !recipient || recipient->removed) return false;
+                found = true;
+            }
+            return found;
         };
         if (!drivers::DriverSessionManager::open(*st, host, "srv-cut-mail", "/nx/home", mgr, faults,
                                                   clock.now_ms(), replays_opener).is_ok()) return false;
@@ -150,6 +177,8 @@ struct World {
         });
         mgr->set_admin_authority([](const std::string&) { return true; });
         sink = std::make_unique<WalkSink>(*mgr, clock);
+        sink->prompts = &prompts;
+        if (trace_mixed) sink->observations = &observations;
         bus::BusOptions opts;
         opts.auto_dispatch = true;
         bus = std::make_unique<bus::BusEngine>(*backend, clock, scanner, *sink, opts);
@@ -696,6 +725,8 @@ int bus_owned_held_replay_case(bool split) {
 
 const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 
+#include "cut_mail_mixed.inc"
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -727,6 +758,8 @@ int main(int argc, char** argv) {
     }
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::uint64_t steps = std::strtoull(argv[2], nullptr, 10);
+    if (seed >= 8101 && seed <= 8107 && steps == 1)
+        return mixed_trace(seed, argv[3], argc >= 5 ? argv[4] : "");
     World w;
     w.antigravity = seed % 2 == 1;
     bool reverse_order = false;
