@@ -20,7 +20,8 @@ extern const char* const kShellSystemPath;
 std::string shell_path_from(const std::string& said);
 
 // Runs `shell` for its PATH, started in /, with `home` as its HOME; empty when it gives none, or not in `timeout_ms`.
-// `login`: with -l, its startup files a login's, as a terminal's are.
+// `login`: with -l, its startup files a login's (.zprofile, .profile), as v1's window started nexus-server in one. It is not
+// an interactive shell: a PATH set only in .zshrc is not heard. csh and tcsh take no -l beside -c, and read .cshrc anyway.
 std::string login_shell_path(const std::string& shell, const std::string& home, const std::string& user,
                              const std::atomic<bool>& cancel, int timeout_ms = 10000, bool login = false);
 
