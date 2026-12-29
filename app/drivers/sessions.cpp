@@ -4639,17 +4639,10 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     }
     // An earlier line in this batch may just have unlocked the first write. Keep
     // the output and account effects, but it cannot confirm that frame's delivery.
-    if (!rt.snap.turn_answered && !rt.read_predates_prompt()) {
-        rt.snap.turn_answered = true;
-        if (rt.snap.open_turn != 0 && rt.snap.deferred_write_turn == rt.snap.open_turn) {
-            // The first response can be a tool with no transcript entry. Store its
-            // evidence before returning from this event, even with no credits to release.
-            if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
-                rt.snap.turn_answered = false;
-                return saved;
-            }
-        }
-    }
+    // An uncorrelated child roster report can release credits, but only
+    // current-turn output can confirm a turn with a recorded write intent.
+    if (!rt.read_predates_prompt() &&
+        (rt.snap.open_turn == 0 || rt.snap.deferred_write_turn != rt.snap.open_turn)) rt.snap.turn_answered = true;
     // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
     // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     const std::string& account = rt.snap.config.account;
@@ -4683,6 +4676,26 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                                                             std::uint64_t now_ms,
                                                             const SessionSnapshot::QueuedPrompt* retry_prompt) {
     ++rt.snap.revision;
+    const auto* tx = std::get_if<proto::Text>(&msg);
+    const auto* tl = std::get_if<proto::Tool>(&msg);
+    const auto turn = rt.snap.open_turn;
+    const bool speaks_for_turn = (tx && tx->turn == turn && !tx->delta.empty()) || (tl && tl->turn == turn);
+    const bool first_marked_answer = turn != 0 && rt.snap.deferred_write_turn == turn &&
+                                     !rt.snap.turn_answered && !rt.snap.turn_errored &&
+                                     speaks_for_turn && !rt.read_predates_prompt();
+    if (first_marked_answer) {
+        rt.snap.turn_answered = true;
+        if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+            if (store_.failed()) {
+                rt.snap.turn_answered = false;
+                return saved;
+            }
+            // Keep applying the batch on a recoverable refusal. Its next commit,
+            // or the output checkpoint, carries the same observed evidence.
+            rt.output_checkpoint_before = rt.snap.transcript.stored_as();
+        }
+    }
+    if (tl && tl->delivery_evidence_only) return Status::ok();
     if (rt.snap.ended.turn != 0 && !rt.read_predates_prompt()) {
         // The driver speaks of the turn that carried the notice of ended work: the AI has it. It leaves the store now.
         std::uint64_t said = 0;
@@ -4706,10 +4719,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         return drain_queue_internal(rt, now_ms);
     }
     if (const auto* said = std::get_if<proto::Goal>(&msg)) return goal_reported(rt, *said);
-    if (const auto* tx = std::get_if<proto::Text>(&msg)) {
+    if (tx) {
         if (rt.snap.open_turn == 0 || tx->turn != rt.snap.open_turn) return Status::ok();
         if (!tx->delta.empty() && !rt.snap.turn_errored) {
-            if (Status ms = mark_turn_answered(rt, now_ms); !ms.is_ok()) return ms;
+            if (Status ms = mark_turn_answered(rt, now_ms, first_marked_answer); !ms.is_ok()) return ms;
         }
         if (!rt.turn_redactor) rt.turn_redactor = make_turn_redactor();
         const std::string scrubbed = rt.turn_redactor->feed(tx->delta);
@@ -4724,10 +4737,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (had_tail || transcript.same() != transcript.size()) rt.output_checkpoint_before = transcript.stored_as();
         return Status::ok();
     }
-    if (const auto* tl = std::get_if<proto::Tool>(&msg)) {
+    if (tl) {
         if (rt.snap.open_turn == 0 || tl->turn != rt.snap.open_turn) return Status::ok();
         if (!rt.snap.turn_errored) {
-            if (Status ms = mark_turn_answered(rt, now_ms); !ms.is_ok()) return ms;
+            if (Status ms = mark_turn_answered(rt, now_ms, first_marked_answer); !ms.is_ok()) return ms;
         }
         if (harness_queues(rt.snap.config.harness) &&
             (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||

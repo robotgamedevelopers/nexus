@@ -3811,9 +3811,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (method == "item/started" || method == "item/completed") {
             const auto* item = params->get("item");
             const auto kind = item ? item->get_str("type").value_or("") : "";
-            if (!id.empty() && (kind == "commandExecution" || kind == "fileChange" || kind == "mcpToolCall" ||
-                                kind == "dynamicToolCall" || kind == "webSearch")) {
-                events_out.push_back(proto::Tool{active_turn, kind, ""});
+            if (!vendor_sid_.empty() && thread == vendor_sid_ && !codex_turn_id_.empty() && id == codex_turn_id_ &&
+                (kind == "commandExecution" || kind == "fileChange" || kind == "mcpToolCall" ||
+                 kind == "dynamicToolCall" || kind == "webSearch")) {
+                events_out.push_back(proto::Tool{active_turn, {}, {}, true});
             }
         }
         if (method == "error" && params->get_bool("willRetry") == false) {
@@ -4331,9 +4332,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const auto ikind = item->get_str("kind").value_or("");
             const auto session = params->get_str("sessionId");
             if (ikind == "toolCall" && active_turn != 0 && session &&
-                (vendor_sid_.empty() || *session == vendor_sid_) && !muse_turn_id_.empty() &&
-                item->get_str("turnId") == muse_turn_id_) {
-                events_out.push_back(proto::Tool{active_turn, item->get_str("tool").value_or("tool"), ""});
+                !vendor_sid_.empty() && *session == vendor_sid_ && !muse_reply_turn_id_.empty() &&
+                item->get_str("turnId") == muse_reply_turn_id_) {
+                events_out.push_back(proto::Tool{active_turn, {}, {}, true});
             }
             if (method == "item/completed" && ikind == "agentMessage") {
                 // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
