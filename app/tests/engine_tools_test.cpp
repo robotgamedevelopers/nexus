@@ -504,6 +504,28 @@ void test_a_closed_tab_is_no_choice() {
     eng.close();
 }
 
+// A message put into rowan's running turn, which Claude has not taken in: v1's receipt says WRITTEN, and rowan's own
+// pending counts it (v1.0.80 Hub::busDelivery and Hub::busStatus over Supervisor::held).
+void test_a_message_the_harness_has_not_taken() {
+    Rig rig;
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    CHECK(has(rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}}), "\nDELIVERED at "));
+    (void)eng.tick_bus();   // the bus hears that rowan's turn is open
+    const std::string sent = rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "more"}, {"body", "and?"}});
+    (void)eng.tick_bus();
+    const std::string id = sent.substr(0, sent.find('\n'));
+    const std::string where = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id}});
+    CHECK(where.rfind("WRITTEN at ", 0) == 0 &&
+          has(where, " into rowan's running turn, but rowan's harness has not taken it in (held by its driver for under a "
+                     "minute, 1 message(s) so held), so rowan has not read it."));
+    const std::string waits = rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}});
+    CHECK(waits.rfind("Waiting 1 (1 in driver, oldest ", 0) == 0 && has(waits, "\nNexus message from emma  more  (held in the driver, "));
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}), "\nBus: delivering; 1 message"));
+    eng.close();
+}
+
 // What nexus_own keeps is the stored ledger, the one the import fills: seen again after a restart, each AI's own.
 void test_what_an_ai_declared_is_there_after_a_restart() {
     Rig rig;
@@ -620,6 +642,7 @@ int main() {
     test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();
     test_tools_from_a_session();
+    test_a_message_the_harness_has_not_taken();
     test_a_fixed_rough_edge_is_told_once();
     test_a_build_that_stops_an_ai_is_asked_about();
     return check::finish("app_engine_tools_test");
