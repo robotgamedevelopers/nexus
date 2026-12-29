@@ -120,12 +120,14 @@ void carried() {
     CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, 2000).is_ok());
     CHECK(count("fresh harness session") == 1 && count("Beans by the wall.") == 1 && count("Water them.") == 1);
     const SessionSnapshot* s = mgr->session("7");
-    CHECK(!s->summary_owed && s->transcript.back().text == "Water them.");  // shown as the person wrote it
+    // Shown as the person wrote it; and owed until the driver speaks of the turn, for one that is cut before has not told it.
+    CHECK(s->summary_owed && s->summary_carried && s->transcript.back().text == "Water them.");
     proto::Done dn;
     dn.turn = s->open_turn;
     dn.outcome = proto::Outcome::Ok;
     host.enqueue_stdout_all(proto::encode_driver_message(dn));
     CHECK(mgr->poll_session("7", 0, 3000).is_ok());
+    CHECK(!mgr->session("7")->summary_owed && !mgr->session("7")->summary_carried);
     CHECK(mgr->submit_prompt("7", "And the peas.", nullptr, false, 4000).is_ok());
     CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1);
     st::Record rec;
@@ -168,7 +170,7 @@ void too_long_with_it() {
     dn.outcome = proto::Outcome::Ok;
     host.enqueue_stdout_all(proto::encode_driver_message(dn));
     CHECK(mgr->poll_session("7", 0, 3000).is_ok());
-    CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1 && !mgr->session("7")->summary_owed);
+    CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1 && mgr->session("7")->summary_carried);
 }
 
 // Two accounts of one harness: a conversation held on the first, then the person moves the session to the second.

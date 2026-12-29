@@ -3384,6 +3384,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_restart_stop_test COMMAND app_engine_restart_stop_test)
         set_tests_properties(app_engine_restart_stop_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET nexus_app_window_prax)
+            include(tests/days/tests.cmake)
+        endif()
+
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
         # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.
         get_property(app_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
