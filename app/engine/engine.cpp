@@ -5440,21 +5440,21 @@ std::size_t UnifiedServerEngine::tick_bus() {
             spec.deadline_ms = title_now_ms == 0 ? 0 : title_now_ms + 30000;
             spec.work = [req = std::move(job->request)](const std::atomic<bool>& cancel) -> std::string {
                 if (cancel.load(std::memory_order_relaxed)) {
-                    ClaudeTitleResult stopped;
-                    stopped.code = ClaudeTitleResult::Code::Failed;
-                    return encode_claude_title_result(stopped);
+                    drivers::ClaudeTitleResult stopped;
+                    stopped.code = drivers::ClaudeTitleResult::Code::Failed;
+                    return drivers::encode_claude_title_result(stopped);
                 }
-                return encode_claude_title_result(read_claude_session_title(req));
+                return drivers::encode_claude_title_result(drivers::read_claude_session_title(req));
             };
             spec.on_reply = [this, sid = sid_str, vendor, epoch](std::string reply) {
                 if (drivers_ == nullptr) return;
-                drivers_->finish_claude_title(sid, vendor, epoch, decode_claude_title_result(reply));
+                drivers_->finish_claude_title(sid, vendor, epoch, drivers::decode_claude_title_result(reply));
             };
-            const auto failed = [] { return encode_claude_title_result(ClaudeTitleResult{}); };
+            const auto failed = [] { return drivers::encode_claude_title_result(drivers::ClaudeTitleResult{}); };
             spec.make_timeout_reply = failed;
             spec.make_cancel_reply = failed;
             spec.make_stop_reply = failed;
-            spec.make_error_reply = [](const std::string&) { return encode_claude_title_result(ClaudeTitleResult{}); };
+            spec.make_error_reply = [](const std::string&) { return drivers::encode_claude_title_result(drivers::ClaudeTitleResult{}); };
             if (!jobs->submit(std::move(spec)).ok()) {
                 std::fprintf(stderr, "nexus engine: could not read a claude session title for %s\n", sid_str.c_str());
                 drivers_->drop_claude_title_read(sid_str, vendor, epoch);
@@ -5462,7 +5462,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         };
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
-            [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {
+            [this, now_ms, steady_ms, &local_routes, &submit_claude_title](const std::string& sid_str) {
                 // Drain replies before publishing turn state. This tick also runs while
                 // the window is disconnected. Never wait on one driver for another.
                 const auto* before = drivers_->session(sid_str);
