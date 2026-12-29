@@ -6231,11 +6231,6 @@ bool UnifiedWindowEngine::start_from_checkpoint(ComposerCheckpoint& checkpoint, 
     }
     if (!start) return usable;
     shell_.restore_composer_drafts(std::move(saved.drafts));
-    for (const auto& lost : saved.left_out) {
-        if (lost.session == 0 || lost.line.empty()) continue;
-        if (shell_.problem_lines().of(lost.session).empty()) shell_.problem_lines().say(lost.session, lost.line);
-        else shell_.problem_lines().say_too(lost.session, lost.line);
-    }
     // What could be read of a file set aside is written again, under its own name, by the first save.
     if (status.ok()) checkpoint_revision_ = shell_.composer_revision();
     if (synchronizer != nullptr && usable) {

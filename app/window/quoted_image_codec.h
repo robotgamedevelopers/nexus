@@ -6,54 +6,6 @@
 
 namespace nexus::app::window {
 
-// A loading or failed chip is not written. A restart would read it as ready and empty.
-inline std::string unsaved_chip_line(const QuotedImageRef& image) {
-    const std::string name = image.path.empty() ? std::string("A file") : image.path;
-    if (image.file_state == QuotedFileState::Loading) {
-        return name + " was still loading, so it was not saved with the draft.";
-    }
-    if (image.file_error.empty()) return name + " was not saved with the draft.";
-    return name + " was not saved with the draft. " + image.file_error;
-}
-
-struct SavedDraft {
-    DraftState draft;
-    std::vector<std::string> left_out;
-};
-
-inline SavedDraft draft_as_saved(const DraftState& in) {
-    SavedDraft saved;
-    saved.draft = in;
-    saved.draft.quoted_images.clear();
-    std::size_t seen = 0;
-    auto keep = [&](const QuotedImageRef& image) {
-        if (image.file_state == QuotedFileState::Ready) {
-            // A file's bytes stay in the live draft. Writing them would drop the text once they no longer fit.
-            if (image.file_bytes) return false;
-            saved.draft.quoted_images.push_back(image);
-            return true;
-        }
-        saved.left_out.push_back(unsaved_chip_line(image));
-        return false;
-    };
-    for (auto& message : saved.draft.returned) {
-        std::uint64_t kept = 0;
-        const auto owned = message.images;
-        for (std::uint64_t n = 0; n < owned && seen < in.quoted_images.size(); ++n, ++seen) {
-            if (keep(in.quoted_images[seen])) ++kept;
-        }
-        message.images = kept;
-    }
-    for (; seen < in.quoted_images.size(); ++seen) (void)keep(in.quoted_images[seen]);
-    std::vector<ReturnedMessage> messages;
-    for (const auto& message : saved.draft.returned) {
-        if (message.bytes == 0 && message.images == 0) continue;
-        messages.push_back(message);
-    }
-    saved.draft.returned = std::move(messages);
-    return saved;
-}
-
 inline void write_quoted_image(store::Writer& w, const QuotedImageRef& image) {
     w.str(image.path);
     w.str(image.blob_id);

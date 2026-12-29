@@ -16,7 +16,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 9u;
+inline constexpr std::uint16_t kHandoverVersion = 8u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -84,25 +84,13 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     // Version 8 has the text scale and the tabs' places, 7 the held text, 6 the quoted: each with all before it, and only
     // where there is some.
     const bool has_chosen = st.text_steps.has_value() || !st.tab_places.empty();
-    auto drafts = st.session_drafts;
-    std::vector<LostPromptFile> lost;
-    for (auto& kv : drafts) {
-        auto saved = draft_as_saved(kv.second);
-        for (auto& line : saved.left_out) lost.push_back(LostPromptFile{kv.first, std::move(line)});
-        kv.second = std::move(saved.draft);
-    }
-    const bool has_text_quotes = std::any_of(drafts.begin(), drafts.end(),
+    const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
-    const bool has_held = has_chosen || std::any_of(drafts.begin(), drafts.end(),
+    const bool has_held = has_chosen || std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
-    // Version 9 carries names left out of the draft, and writes the whole version 8 body. A handover with no such
-    // name stays on the oldest version an older window still reads.
-    const bool carry_names = !lost.empty();
-    const bool write_held = has_held || carry_names;
-    const bool write_quotes = has_text_quotes || write_held;
-    const std::uint16_t version = carry_names ? 9u : has_chosen ? 8u : has_held ? 7u : has_text_quotes ? 6u : 5u;
     w.u32(kHandoverMagic);
-    w.u16(version);
+    // The oldest version that holds it all, so that an older window takes it over.
+    w.u16(has_chosen ? kHandoverVersion : has_held ? 7u : has_text_quotes ? 6u : 5u);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -134,10 +122,10 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     for (const TabState& t : st.closed_tabs) write_tab(t);
 
     w.u32(static_cast<std::uint32_t>(st.session_drafts.size()));
-    for (const auto& kv : drafts) {
+    for (const auto& kv : st.session_drafts) {
         w.u64(kv.first);
         w.str(kv.second.text);
-        if (write_held) {
+        if (has_held) {
             w.str(kv.second.held_text);
             write_returned(w, kv.second);
         }
@@ -145,7 +133,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u64(kv.second.selection_anchor);
         w.u32(static_cast<std::uint32_t>(kv.second.quoted_images.size()));
         for (const QuotedImageRef& img : kv.second.quoted_images) write_quoted_image(w, img);
-        if (write_quotes) {
+        if (has_text_quotes || has_held) {
             w.u32(static_cast<std::uint32_t>(kv.second.quoted_text_blocks.size()));
             for (const auto& quote : kv.second.quoted_text_blocks) w.str(quote);
         }
@@ -227,20 +215,13 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.str(kv.second.account);
     }
 
-    if (version >= 8u) {
+    if (has_chosen) {
         w.u8(st.text_steps ? 1u : 0u);
         w.u32(static_cast<std::uint32_t>(st.text_steps.value_or(0)));
         w.u32(static_cast<std::uint32_t>(st.tab_places.size()));
         for (const TabPlace& place : st.tab_places) {
             w.str(place.key);
             w.str(place.group);
-        }
-    }
-    if (version >= 9u) {
-        w.u32(static_cast<std::uint32_t>(lost.size()));
-        for (const LostPromptFile& line : lost) {
-            w.u64(line.session);
-            w.str(line.line);
         }
     }
 
@@ -474,16 +455,6 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             for (std::uint32_t i = 0; i < places && r.ok(); ++i) {
                 std::string key = r.str();
                 st.tab_places.push_back({std::move(key), r.str()});
-            }
-        }
-        if (version >= 9u) {
-            const std::uint32_t lost_cnt = r.u32();
-            if (!r.ok() || lost_cnt > 4096u) return Status::refused("window handover invalid lost file count");
-            for (std::uint32_t i = 0; i < lost_cnt && r.ok(); ++i) {
-                LostPromptFile lost;
-                lost.session = r.u64();
-                lost.line = r.str();
-                st.lost_prompt_files.push_back(std::move(lost));
             }
         }
     }
@@ -2208,11 +2179,6 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
     if (!st.tab_places.empty()) tab_places_ = std::move(st.tab_places);
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
-    }
-    for (const auto& lost : st.lost_prompt_files) {
-        if (lost.session == 0 || lost.line.empty()) continue;
-        if (problem_lines_.of(lost.session).empty()) problem_lines_.say(lost.session, lost.line);
-        else problem_lines_.say_too(lost.session, lost.line);
     }
 }
 

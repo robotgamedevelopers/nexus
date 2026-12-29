@@ -4,8 +4,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
-#include <memory>
-#include <vector>
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -203,87 +201,6 @@ int check_replaced_but_unsynced(const std::filesystem::path& dir) {
     return 0;
 }
 
-
-static int check_unready_left_out(const std::string& path) {
-    window::DraftState draft;
-    draft.text = "keep";
-    draft.returned = {{7, 0, 2}};
-    window::QuotedImageRef ready;
-    ready.path = "ready.txt";
-    ready.original_bytes = {9};
-    window::QuotedImageRef loading;
-    loading.path = "loading.txt";
-    loading.file_state = window::QuotedFileState::Loading;
-    loading.file_load = 4;
-    window::QuotedImageRef failed;
-    failed.path = "notes";
-    failed.file_state = window::QuotedFileState::Failed;
-    failed.file_error = "Paste individual files up to 32 MiB each.";
-    draft.quoted_images = {ready, loading, failed};
-    const auto saved = window::draft_as_saved(draft);
-    CHECK(saved.draft.text == "keep");
-    CHECK(saved.draft.quoted_images.size() == 1);
-    CHECK(saved.draft.quoted_images[0].path == "ready.txt");
-    CHECK(saved.draft.quoted_images[0].original_bytes == (std::vector<std::uint8_t>{9}));
-    CHECK(saved.draft.returned.size() == 1 && saved.draft.returned[0].images == 1);
-    CHECK(saved.left_out.size() == 2);
-    CHECK(saved.left_out[0] == "loading.txt was still loading, so it was not saved with the draft.");
-    CHECK(saved.left_out[1] == "notes was not saved with the draft. Paste individual files up to 32 MiB each.");
-
-    ComposerCheckpoint checkpoint(path);
-    ComposerCheckpoint::Drafts drafts;
-    drafts.emplace(11, draft);
-    window::DraftState only_failed;
-    only_failed.quoted_images.push_back(failed);
-    drafts.emplace(12, std::move(only_failed));
-    checkpoint.save({std::move(drafts), {}, {}});
-    CHECK(checkpoint.flush().ok());
-    ComposerCheckpoint::Snapshot loaded;
-    CHECK(checkpoint.load(loaded).ok());
-    CHECK(loaded.drafts.count(12) == 0);
-    const auto& back = loaded.drafts.at(11);
-    CHECK(back.text == "keep");
-    CHECK(back.quoted_images.size() == 1);
-    CHECK(back.quoted_images[0].path == "ready.txt");
-    CHECK(back.quoted_images[0].original_bytes == (std::vector<std::uint8_t>{9}));
-    CHECK(back.quoted_images[0].file_state == window::QuotedFileState::Ready);
-    CHECK(back.returned.size() == 1 && back.returned[0].order == 7 && back.returned[0].images == 1);
-    return 0;
-}
-
-
-// A file's bytes are left out of the checkpoint, with no left-out line, and a picture is still written.
-static int check_file_bytes_stay_out(const std::string& path) {
-    window::DraftState draft;
-    draft.text = "keep";
-    window::QuotedImageRef picture;
-    picture.path = "pic.png";
-    picture.original_bytes = {9};
-    window::QuotedImageRef file;
-    file.path = "notes.txt";
-    file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(std::vector<std::uint8_t>{1, 2, 3});
-    draft.quoted_images = {picture, file};
-    const auto saved = window::draft_as_saved(draft);
-    CHECK(saved.draft.text == "keep");
-    CHECK(saved.left_out.empty());
-    CHECK(saved.draft.quoted_images.size() == 1);
-    CHECK(saved.draft.quoted_images[0].path == "pic.png");
-    CHECK(saved.draft.quoted_images[0].original_bytes == (std::vector<std::uint8_t>{9}));
-    ComposerCheckpoint checkpoint(path);
-    ComposerCheckpoint::Drafts drafts;
-    drafts.emplace(11, draft);
-    checkpoint.save({std::move(drafts), {}, {}});
-    CHECK(checkpoint.flush().ok());
-    ComposerCheckpoint::Snapshot loaded;
-    CHECK(checkpoint.load(loaded).ok());
-    const auto& back = loaded.drafts.at(11);
-    CHECK(back.text == "keep");
-    CHECK(back.quoted_images.size() == 1);
-    CHECK(back.quoted_images[0].original_bytes == (std::vector<std::uint8_t>{9}));
-    CHECK(!back.quoted_images[0].file_bytes);
-    return 0;
-}
-
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const auto dir = std::filesystem::path(argv[1]) /
@@ -300,8 +217,6 @@ int main(int argc, char** argv) {
     CHECK(check_legacy_drafts((dir / "legacy.bin").string()) == 0);
     CHECK(check_command_recovery((dir / "pending.bin").string()) == 0);
     CHECK(check_replaced_but_unsynced(dir / "unsynced") == 0);
-    CHECK(check_unready_left_out((dir / "unready.bin").string()) == 0);
-    CHECK(check_file_bytes_stay_out((dir / "file-bytes.bin").string()) == 0);
 
     const pid_t child = fork();
     CHECK(child >= 0);

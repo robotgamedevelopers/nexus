@@ -94,7 +94,7 @@ bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
     if (name == "remove_image") {
         auto& draft = shell_.draft_for_session(sid);
         if (draft.quoted_images.empty() || draft.caret != 0 || draft.selection_anchor != 0) return false;
-        if (!input.repeated) dismiss_newest_prompt_file(sid);
+        if (!input.repeated) composer::remove_newest_image(draft);
         return true;
     }
     if (input.repeated && prompt_repeats_.count(name) == 0) return shell_.browsing_prompts();
@@ -104,8 +104,6 @@ bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
 bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     const auto sid = shown_session();
     if (sid == 0 || !starlark_) return false;
-    // The line goes at the person's next key, before the key is handled, so what the key says still shows.
-    shell_.problem_lines().person_acted(sid);
     shell_.end_prompt_history();
     const auto& draft = shell_.draft_for_session(sid);
     const auto text = composer::body(draft);
@@ -130,7 +128,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     }
     // A full send counts what is still on its way too: the take goes after it.
     // One message's files are on their way at a time, whichever conversation it is in: any other waits, as in v1
-    // (src/frame_host.cpp:2222). A chip that is still loading is not that wait.
+    // (src/frame_host.cpp:2222).
     const bool uploading = !draft_uploads_.empty();
     if (key == "Command+Enter" && !sending_bubbles(sid).empty()) ++queued;
 

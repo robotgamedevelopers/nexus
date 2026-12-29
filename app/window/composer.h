@@ -65,12 +65,7 @@ inline std::string body(const DraftState& draft) {
 }
 
 // Whether something is held above the prompt: text, or an image that goes with the next message.
-inline bool holds(const DraftState& draft) noexcept {
-    if (!draft.held_text.empty()) return true;
-    for (const auto& image : draft.quoted_images)
-        if (image.file_state == QuotedFileState::Ready) return true;
-    return false;
-}
+inline bool holds(const DraftState& draft) noexcept { return !draft.held_text.empty() || !draft.quoted_images.empty(); }
 
 // Whether the prompt has anything of the person's that was not sent.
 inline bool unsent(const DraftState& draft) noexcept {
