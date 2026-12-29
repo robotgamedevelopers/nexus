@@ -30,6 +30,8 @@ nightly core_dst_torture
 nightly core_load_bench_quick
 nightly app_edges_identity_diff_100k
 nightly ui_kit_bench
+# A conversation of thousands of entries in the drawn window, timed (it came with the window).
+nightly app_engine_desktop_long_session_bench
 nightly app_window_bench_test
 nightly app_engine_desktop_long_session_bench
 nightly a13_starlark_reload_bench
