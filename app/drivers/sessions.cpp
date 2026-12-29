@@ -4257,9 +4257,12 @@ Status DriverSessionManager::recover_muse_model_write(Runtime& rt) {
 }
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms, std::uint64_t* uncertain_steer) {
-    if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    if (rt.snap.open_turn == 0 || !rt.proc) return Status::ok();
+    if (rt.closing_since_ms || (rt.adapter && rt.adapter->end_waits())) {
+        if (rt.adapter) sync_steer_tracking(rt);
+        return Status::ok();  // it is over in the harness: what comes now is the next turn's
+    }
     if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
-    if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();

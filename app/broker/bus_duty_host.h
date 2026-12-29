@@ -305,22 +305,42 @@ private:
                          std::uint64_t now) const {
         LedgerView view;
         if (fill_) fill_(ai, session, view);
+        std::map<std::uint64_t, std::vector<HeldByDriver>> held_cache;
+        const auto& held_for = [&](std::uint64_t sid) -> const std::vector<HeldByDriver>& {
+            auto it = held_cache.find(sid);
+            if (it == held_cache.end()) it = held_cache.emplace(sid, held_by(sid)).first;
+            return it->second;
+        };
         std::vector<const bus::BusMessage*> in, out_msgs;
         for (const auto& m : st.messages) {
-            if (!undelivered(m.stage)) continue;
-            if (same_ai(m.to_ai, ai) && !m.from_timer) in.push_back(&m);
-            else if (same_ai(m.from_ai, ai) && !m.from_timer) out_msgs.push_back(&m);
+            if (m.from_timer) continue;
+            const bool to_me = same_ai(m.to_ai, ai);
+            const bool from_me = !to_me && same_ai(m.from_ai, ai);
+            if (!to_me && !from_me) continue;
+            const HeldByDriver* h = m.stage == bus::MessageStage::Delivered ? held_delivery(held_for(m.to_session), m) : nullptr;
+            if (!undelivered(m.stage) && (h == nullptr || !h->queued)) continue;
+            if (to_me) in.push_back(&m);
+            else out_msgs.push_back(&m);
         }
         const auto by_time = [](const bus::BusMessage* a, const bus::BusMessage* b) {
             return a->sent_at_ms != b->sent_at_ms ? a->sent_at_ms < b->sent_at_ms : a->seq < b->seq;
         };
-        std::stable_sort(in.begin(), in.end(), by_time);
+        // v1 Hub::ledgerView (src/sync/hub.cpp:6178-6180, 6208-6211): mail in the driver's queue first, then mail nexus holds.
+        std::stable_sort(in.begin(), in.end(), [&](const bus::BusMessage* a, const bus::BusMessage* b) {
+            const bool a_in_driver = a->stage == bus::MessageStage::Delivered;
+            const bool b_in_driver = b->stage == bus::MessageStage::Delivered;
+            return a_in_driver != b_in_driver ? a_in_driver : by_time(a, b);
+        });
         std::stable_sort(out_msgs.begin(), out_msgs.end(), by_time);
         const std::string held_where = presence.duty == bus::Duty::Off ? "held by nexus until you are back on duty"
                                                                          : "held by nexus";
-        for (const auto* m : in) view.waiting.push_back({m->from_ai, m->subject, bus::utc_time(m->sent_at_ms), held_where});
+        for (const auto* m : in) {
+            const std::string where = m->stage == bus::MessageStage::Delivered ? "for this turn or the next" : held_where;
+            view.waiting.push_back({m->from_ai, m->subject, bus::utc_time(m->sent_at_ms), where});
+        }
         for (const auto* m : out_msgs) {
-            view.sent.push_back({m->to_ai, m->subject, bus::utc_time(m->sent_at_ms), bus_.delivery_status(ai, m->id), m->id});
+            view.sent.push_back({m->to_ai, m->subject, bus::utc_time(m->sent_at_ms),
+                                 v1_stage_line(st, *m, held_for(m->to_session), now), m->id});
         }
         view.presence = bus::presence_line(presence, now);
         return view;

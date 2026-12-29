@@ -2733,6 +2733,7 @@ void HarnessAdapter::muse_stuck_sent() {
     // Nexus's own line, no message of anybody's: never given back, and the turn's end does not wait for it.
     if (const auto call = steer_calls_.find(muse_last_steer_req_); call != steer_calls_.end()) {
         steer_texts_.erase(call->second);
+        in_flight_steers_.erase(call->second);
         steer_calls_.erase(call);
     }
     muse_stuck_tried_ = true;
