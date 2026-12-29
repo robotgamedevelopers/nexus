@@ -119,9 +119,6 @@ struct SeatWallRequest {
     // An AI's own shell command (WalledRunRequest::own_command).
     bool own_command = false;
     std::string stand_in_dir;
-    // What the server names for the run to read (a helper's folder, the toolchains and the way to its git): checked as every
-    // grant is, but not the AI's configuration, so a kept-out place that only holds one does not refuse it.
-    std::vector<std::string> server_ro_paths;
     std::vector<std::string> own_harness_reads;
     std::string* wall_line = nullptr;  // filled with the wall's own line of what it grants
 };

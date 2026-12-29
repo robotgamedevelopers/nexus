@@ -1,4 +1,5 @@
 #include "app/engine/walled_runner.h"
+#include "app/wall/kept_out.h"
 
 #include "app/engine/process_tree.h"
 
@@ -1541,22 +1542,14 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         }
 
         const std::vector<std::string> login_homes = detect_login_homes(seat.account_home);
-        // A kept-out place that holds the seat's own directories does not keep it from them (as for its harness:
-        // wall_enforcer.cpp place_keep_out). The wall reads only what it names, so the rest of the place stays closed; a
-        // read root that is in it, or holds it, is refused.
-        std::vector<std::string> own_roots;
-        for (const std::string& rw : seat.rw_roots) own_roots.push_back(canonical_or_weak(rw));
-        if (!seat.account_home.empty()) own_roots.push_back(canonical_or_weak(seat.account_home));
+        // As for its harness (wall_enforcer.cpp place_keep_out): a kept-out place that is or holds a directory of the AI's own
+        // is a mistake in ais.json, and nothing is run.
+        std::vector<wall::OwnDirectory> own = {{"project directory", seat.rw_roots.front()}, {"account's home", seat.account_home}};
+        for (std::size_t i = 1; i < seat.rw_roots.size(); ++i) own.emplace_back("directory to write in", seat.rw_roots[i]);
+        if (std::string why = wall::kept_out_refusal(seat.keep_out, own); !why.empty()) return Status{Code::invalid, 0, std::move(why)};
         std::vector<std::string> keep_out_clean;
-        std::vector<std::string> keep_out_around;
-        std::vector<std::string> keep_out_kept;  // as configured, for the wall
         for (const std::string& ko : seat.keep_out) {
-            const std::string c = canonical_or_weak(ko);
-            if (c.empty()) continue;
-            const bool around = std::any_of(own_roots.begin(), own_roots.end(),
-                                            [&](const std::string& o) { return !o.empty() && is_same_or_under(o, c); });
-            (around ? keep_out_around : keep_out_clean).push_back(c);
-            if (!around) keep_out_kept.push_back(ko);
+            if (const std::string c = canonical_or_weak(ko); !c.empty()) keep_out_clean.push_back(c);
         }
         std::vector<std::string> deny_write_clean;
         deny_write_clean.reserve(seat.deny_write.size());
@@ -1627,14 +1620,6 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                 !st.ok()) {
                 return st;
             }
-            const bool in_own = std::any_of(own_roots.begin(), own_roots.end(), [&](const std::string& o) {
-                return !o.empty() && is_same_or_under(canon_ro, o);
-            });
-            for (const std::string& ko : keep_out_around) {
-                if (!in_own && (is_same_or_under(canon_ro, ko) || is_same_or_under(ko, canon_ro))) {
-                    return Status{Code::invalid, 0, "wall refused: path lies inside seat keep_out floor"};
-                }
-            }
             rw_and_ro_verified.push_back(VerifiedRoot{fs::path(raw_ro).lexically_normal(), canon_ro});
             effective_ro.push_back(canon_ro);
         }
@@ -1673,11 +1658,10 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                 effective_ro.push_back(std::move(confined));
             }
         }
-        std::vector<std::string> server_ro;
         for (const std::string& extra_ro : extra_ro_dirs) {
             if (!extra_ro.empty() &&
                 std::find(effective_ro.begin(), effective_ro.end(), extra_ro) == effective_ro.end()) {
-                server_ro.push_back(extra_ro);
+                effective_ro.push_back(extra_ro);
             }
         }
 
@@ -1697,12 +1681,11 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.working_directory = confined_cwd;
         wreq.rw_paths = std::move(effective_rw);
         wreq.ro_paths = std::move(effective_ro);
-        wreq.keep_out = keep_out_kept;
+        wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
         wreq.sibling_homes = seat.sibling_homes;
         wreq.own_command = req.own_command;
         wreq.stand_in_dir = req.stand_in_dir;
-        wreq.server_ro_paths = std::move(server_ro);
         wreq.own_harness_reads = req.own_harness_reads;
         wreq.wall_line = &out_prepared.wall_line;
         if (req.mode == WalledRunMode::PinnedHelper) {
