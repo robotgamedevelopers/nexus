@@ -275,6 +275,20 @@ void the_queue_is_taken_once_its_pictures_are_read() {
         CHECK(r.poll() && r.wrote("ONE") == 1 && r.wrote("TWO") == 1 && r.wrote("ONE\\n\\nTWO") == 1 && r.wrote("media_type") == 1);
         CHECK(r.wrote("interrupt") == 0 && r.snap().queue.empty() && r.snap().open_turn != 0);
     }
+    // A message with a picture of its own meanwhile: both go, and nothing is stopped.
+    Rig r(Harness::Claude, room.path.string());
+    Waiting w;
+    w.on(r);
+    CHECK(r.ok && r.submit("work"));
+    CHECK(r.submit(room.put("a.png", picture("image/png", 10, 10)) + "ONE") && r.submit("TWO"));
+    CHECK(r.mgr->take_queue("s", "\n\n", r.now += 10).is_ok());
+    CHECK(r.mgr->steer_open_turn("s", room.put("b.png", picture("image/png", 9, 9)) + "THREE", true).is_ok() && w.jobs.size() == 2);
+    w.read(0);
+    CHECK(r.wrote("THREE") == 0 && r.wrote("ONE") == 0);    // the answer for what is not waited for now goes nowhere
+    w.read(1);
+    CHECK(r.wrote("THREE") == 1 && w.jobs.size() == 3);
+    w.read(2);
+    CHECK(r.poll() && r.wrote("ONE\\n\\nTWO") == 1 && r.wrote("interrupt") == 0 && r.snap().queue.empty());
     std::printf("  PASS the_queue_is_taken_once_its_pictures_are_read\n");
 }
 

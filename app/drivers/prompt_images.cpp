@@ -60,13 +60,11 @@ void DriverSessionManager::images_read(const std::string& session_id, std::uint6
     Runtime& rt = it->second;
     rt.images = std::make_shared<const PromptImages>(std::move(images));
     rt.images_job = 0;
-    Status sent = Status::ok();
-    if (rt.snap.open_turn == 0) {
-        sent = drain_queue_internal(rt, last_now_ms_);
-    } else if (std::exchange(rt.take.reads_pictures, false)) {
-        sent = take_queue(session_id, std::string(rt.take.join), last_now_ms_);     // what the person asked for, now that it can go
-    } else {
-        sent = push_pending_steers(rt, last_now_ms_);
+    const bool in_turn = rt.snap.open_turn != 0;
+    Status sent = in_turn ? push_pending_steers(rt, last_now_ms_) : drain_queue_internal(rt, last_now_ms_);
+    // The person asked for what is queued meanwhile: now it can go, behind the messages that were there (take_queue.cpp).
+    if (std::exchange(rt.take.reads_pictures, false) && in_turn && sent.is_ok() && !store_.failed()) {
+        sent = take_queue(session_id, std::string(rt.take.join), last_now_ms_);
     }
     if (!sent.is_ok()) log_line("nexus drivers[" + session_id + "]: a prompt with pictures was not sent: " + sent.message());
 }
