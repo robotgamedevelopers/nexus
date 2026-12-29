@@ -170,7 +170,9 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                     const auto* d = server.drivers().session(alpha_sid);
                     return "down " + std::to_string(d->driver_down) + " out " + std::to_string(d->credits.out()) + " queue " + std::to_string(d->queue.size()) +
                            " turn " + std::to_string(d->open_turn) + " held " + std::to_string(d->sign_in_held) + " pending " + std::to_string(d->wake_pending) +
-                           " alive " + std::to_string(d->driver_alive) + " err " + d->last_error_message + " spawns " + std::to_string(host.spawned_specs().size());
+                           " alive " + std::to_string(d->driver_alive) + " err " + d->last_error_message + " spawns " + std::to_string(host.spawned_specs().size()) +
+                           " reset " + std::to_string(d->credits.reset_at()) + " woke " + std::to_string(d->credits.last_woke_reset_at()) + " until " + std::to_string(d->credits.wait_until()) + " now " + std::to_string(clock.now_ms()) +
+                           " direct " + [&] { bool w = false; const auto s = server.drivers().check_session_credit_reset(alpha_sid, clock.now_ms(), w); return std::to_string(w) + s.message(); }();
                 }()).c_str());
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();

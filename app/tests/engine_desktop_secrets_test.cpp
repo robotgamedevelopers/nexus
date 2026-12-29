@@ -212,7 +212,7 @@ int run(const std::string& repo_root) {
             require(server.drivers().submit_prompt(std::to_string(beta_id), "a turn", nullptr, false, clock.now_ms()).is_ok() &&
                         desktop.pump_until([&] { return server.drivers().session(std::to_string(beta_id))->open_turn != 0; }), ("a turn runs: " + [&] {
                             const auto* d = server.drivers().session(std::to_string(beta_id));
-                            return "down " + std::to_string(d->driver_down) + " queue " + std::to_string(d->queue.size()) + " held " + std::to_string(d->sign_in_held) +
+                            return "direct " + server.drivers().submit_prompt(std::to_string(beta_id), "again", nullptr, false, clock.now_ms()).message() + " down " + std::to_string(d->driver_down) + " turns " + std::to_string(d->next_turn) + " said " + (d->transcript.empty() ? std::string() : d->transcript.back().text) + " queue " + std::to_string(d->queue.size()) + " held " + std::to_string(d->sign_in_held) +
                                    " alive " + std::to_string(d->driver_alive) + " err " + d->last_error_message;
                         }()).c_str());
             const auto was = server.drivers().session(std::to_string(beta_id))->config;
