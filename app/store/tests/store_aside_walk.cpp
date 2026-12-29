@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
                 }
                 std::uint64_t unused = 0;
                 const auto images = cuts([&](MemFs& on) { (void)save(on, unused); }, plan);
-                if (!Store::open(mem, kDir, options(), store).is_ok()) stop("an open of a whole store");
+                if (const Status st = Store::open(mem, kDir, options(), store); !st.is_ok()) stop("an open of a whole store: " + st.message());
                 put("write", nullptr, "open");
                 written.insert(store->seq() + 1);
                 // The last one is a save that ended: the model's own acknowledgement comes with it, so it is not a cut.
@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
                         std::unique_ptr<Store> s;
                         if (Store::open(on, kDir, options(), s).is_ok()) (void)s->compact();
                     }, {});
-                    if (!Store::open(mem, kDir, options(), store).is_ok()) stop("an open of a whole store");
+                    if (const Status st = Store::open(mem, kDir, options(), store); !st.is_ok()) stop("an open of a whole store: " + st.message());
                     const auto& [d, image] = images[rng.below(images.size())];
                     if (d.snap != was.snap) put("compact", nullptr, "compacted");
                     if (d.log.empty()) put("compacted", nullptr, "open");

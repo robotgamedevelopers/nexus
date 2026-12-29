@@ -69,7 +69,7 @@ Kept == IF P = 0 THEN 0 ELSE log[P].seq
 Apart == P > 0 /\ (Kept < snap.seq \/ First > snap.seq + 1)
 Prefix == IF Apart THEN {} ELSE {log[i].seq : i \in 1..P}
 Has == snap.has \cup {n \in Prefix : n > snap.seq}
-Seq == Max({snap.seq} \cup Prefix)
+Cur == Max({snap.seq} \cup Prefix)
 
 Init ==
     /\ log = <<>> /\ snap = [seq |-> 0, has |-> {}] /\ tail = 0 /\ floor = 0
@@ -79,9 +79,9 @@ Init ==
 (* ---- The open store ---- *)
 
 Write ==
-    /\ pc = "open" /\ tail = 0 /\ Seq < MaxSeq
-    /\ tail' = Seq + 1
-    /\ log' = Append(log, [seq |-> Seq + 1, ok |-> TRUE])
+    /\ pc = "open" /\ tail = 0 /\ Cur < MaxSeq
+    /\ tail' = Cur + 1
+    /\ log' = Append(log, [seq |-> Cur + 1, ok |-> TRUE])
     /\ UNCHANGED <<snap, floor, acked, notes, nnotes, held, told, aside, gone, pc, next, crashes, hurts>>
 \* The floor that names it is durable: only now is it acknowledged.
 Ack ==
@@ -90,8 +90,8 @@ Ack ==
     /\ UNCHANGED <<log, snap, notes, nnotes, held, told, aside, gone, pc, next, crashes, hurts>>
 \* An ordinary snapshot, and then the log is emptied. The floor stays.
 Compact ==
-    /\ pc = "open" /\ tail = 0 /\ Seq > snap.seq
-    /\ snap' = [seq |-> Seq, has |-> Has] /\ pc' = "compacted"
+    /\ pc = "open" /\ tail = 0 /\ Cur > snap.seq
+    /\ snap' = [seq |-> Cur, has |-> Has] /\ pc' = "compacted"
     /\ UNCHANGED <<log, tail, floor, acked, notes, nnotes, held, told, aside, gone, next, crashes, hurts>>
 Compacted ==
     /\ pc = "compacted" /\ pc' = "open" /\ log' = <<>>
@@ -138,7 +138,7 @@ Damaged == Later \/ Apart \/ (Bug # "nofloor" /\ (floor = -1 \/ Named > Kept))
 Highest == Max({Named} \cup Seqs(log))
 Unsure == floor = -1
 \* What a note names. One that says that changes saved last may be missing names all past what is left.
-Lost == {n \in acked : n > Seq /\ (Unsure \/ n <= Highest)}
+Lost == {n \in acked : n > Cur /\ (Unsure \/ n <= Highest)}
 CutOff == IF Apart THEN Seqs(log) ELSE {log[i].seq : i \in (P + 1)..Len(log)}
 
 \* A batch that was whole and never acknowledged is the store's now, and the floor names it (protect_recovered_log).
@@ -151,14 +151,14 @@ Find ==
     /\ IF ~Damaged
        THEN \* A torn end that was never acknowledged is cut in place.
             /\ pc' = "open" /\ log' = SubSeq(log, 1, P) /\ held' = notes /\ Recovered /\ UNCHANGED <<next, aside>>
-       ELSE IF Seq = 0 /\ Bug # "empties"
+       ELSE IF Cur = 0 /\ Bug # "empties"
        THEN pc' = "refused" /\ UNCHANGED <<log, floor, acked, held, next, aside>>
-       ELSE IF Highest <= Seq /\ ~Unsure
+       ELSE IF Highest <= Cur /\ ~Unsure
        THEN \* All of it is in the snapshot: copied, and nobody is told.
             /\ pc' = "open" /\ log' = (IF Apart THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes
             /\ aside' = aside \cup CutOff /\ Recovered /\ UNCHANGED next
        ELSE /\ pc' = IF Bug = "notelast" THEN "noted" ELSE "found"
-            /\ next' = IF Bug = "sameseq" THEN Seq ELSE Highest + (IF Unsure THEN UnsureGap ELSE 1)
+            /\ next' = IF Bug = "sameseq" THEN Cur ELSE Highest + (IF Unsure THEN UnsureGap ELSE 1)
             /\ UNCHANGED <<log, floor, acked, held, aside>>
     /\ UNCHANGED <<snap, tail, notes, nnotes, told, gone, crashes, hurts>>
 \* The copy and the note, durable together with their directory. A stop before that may leave either alone, and finds the
@@ -200,7 +200,7 @@ Missing == {n \in acked : n \notin Has}
 NeverSilent == pc = "open" => \A n \in Missing : n \in held \/ n \in told
 \* What was lost is below the snapshot's number, and what is written next is past every number there was.
 NoNumberTwice == pc = "open" => /\ \A n \in Missing : n < snap.seq
-                                /\ \A n \in acked : n <= Seq
+                                /\ \A n \in acked : n <= Cur
 KeptWhole == pc = "open" => \A n \in Missing : n \in aside \/ n \in gone
 NotEmptied == pc = "open" /\ acked # {} => Has # {}
 \* The open store is what the snapshot has and what follows it, without a gap.

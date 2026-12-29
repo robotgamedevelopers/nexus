@@ -1074,7 +1074,7 @@ void test_committed_damaged_tail_aside_stops() {
         load(mem);
         int syncdirs = 0;
         mem.set_step_observer([&](const char* what, const std::string& path) {
-            if (std::string(what) == "syncdir" && path == "kept" && ++syncdirs == 2) {
+            if (std::string(what) == "syncdir" && path == "kept" && ++syncdirs == 3) {
                 mem.kill();
             }
         });
