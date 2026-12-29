@@ -566,10 +566,11 @@ void send_while_loading_is_refused(const char* repo_root, ae::AnimationClock::Cl
     CHECK(shell.problem_lines().of(101).empty());
 
     (void)engine.prompt_key("Command+Enter", seconds_of(at));
+    // The words go without them; with no server here they are held again.
     const std::string said = shell.problem_lines().of(101);
     CHECK(said.find(kUploadingSentence) == std::string::npos);
     CHECK(said.find("has not loaded yet") == std::string::npos);
-    CHECK(draft.text == "keep");
+    CHECK(draft.text.empty() && draft.held_text == "keep");
     CHECK(draft.quoted_images.size() == 2);
     const auto* loading_chip = find_chip(draft.quoted_images, "nexus-pf-loading.txt");
     const auto* dir_chip = find_chip(draft.quoted_images, "nexus-pf-dir");
@@ -1048,7 +1049,7 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
     ae::EngineConfig config;
     arm(config, repo_root, at);
     config.composer_checkpoint_path = (tmp.path / "composers.bin").string();
-    std::vector<std::uint8_t> handover, too_much;
+    std::vector<std::uint8_t> handover, too_much, too_many;
     {
         ae::UnifiedWindowEngine engine(config);
         if (!open_prompt(engine)) return;
@@ -1070,6 +1071,11 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
         CHECK(find_chip(draft.quoted_images, "big.bin")->file_state == nexus::app::window::QuotedFileState::Ready);
         CHECK(engine.save_handover(too_much).ok());
         CHECK(draft.quoted_images.size() == 4);     // the window that goes on after all still has them
+        engine.dismiss_newest_prompt_file(101);
+        engine.route_input(file_drop(std::vector<std::string>(126, ready.string())));
+        engine.finish_prompt_files(at);
+        CHECK(draft.quoted_images.size() == 129);
+        CHECK(engine.save_handover(too_many).ok());
         CHECK(engine.flush_composer_checkpoint_for_test().ok());
     }
     CHECK(handover.size() > 6 && handover[4] <= 8 && handover[5] == 0);     // a layout the window branch reads
@@ -1080,7 +1086,11 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
         if (from == nullptr) again.composer_checkpoint_path = config.composer_checkpoint_path;
         ae::UnifiedWindowEngine engine(again);
         CHECK(engine.open().ok());
-        if (from != nullptr) CHECK(engine.restore_handover(*from).ok());
+        if (from != nullptr) {
+            const auto status = engine.restore_handover(*from);
+            if (!status.ok()) std::fprintf(stderr, "prompt file: the next window: %s\n", status.what.c_str());
+            CHECK(status.ok());
+        }
         const auto found = engine.shell().composer_drafts().find(101);
         CHECK(found != engine.shell().composer_drafts().end());
         if (found == engine.shell().composer_drafts().end()) return;
@@ -1094,6 +1104,7 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
     next(&handover, 1);
     CHECK(too_much.size() < (std::size_t(1) << 20));
     next(&too_much, 0);
+    next(&too_many, 0);
     next(nullptr, 0);
 }
 
@@ -1309,7 +1320,9 @@ void a_find_bar_takes_no_file(const char* repo_root, ae::AnimationClock::Clock::
     CHECK(draft.text == "keep");
 
     // A drop is the prompt's all the same (v1.0.80 src/view.cpp:9942), but not under the help.
+    engine.shell().set_painter_cards(true);
     engine.shell().set_help(true);
+    CHECK(engine.shell().help_open());
     engine.route_input(file_drop({notes.string()}));
     CHECK(draft.quoted_images.empty() && draft.text == "keep");
     engine.shell().set_help(false);

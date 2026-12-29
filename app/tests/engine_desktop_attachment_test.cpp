@@ -327,6 +327,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         type("read both");
         press_enter(desktop);
         require(desktop.window().draft_upload_pending(alpha) && stay(), "the ready ones are on their way");
+        desktop.window().take_queue();      // the AI works: it is woken to read it
         run_placement(desktop, server);
         run_placement(desktop, server);
         require(desktop.pump_until([&] { return given("read both") >= 0; }), "the message goes");
@@ -339,6 +340,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         // They hold nothing back: words alone go as words, and a goal is a goal.
         type("words alone");
         press_enter(desktop);
+        desktop.window().take_queue();
         require(desktop.pump_until([&] { return given("words alone") >= 0; }) && stay(), "words go by themselves");
         type("/goal finish it");
         press_enter(desktop);
