@@ -1494,7 +1494,7 @@ void test_auto_compaction_rechecks_after_watch() {
     mem.set_step_observer({});
 }
 
-void test_disk_headroom_refusal_keeps_the_store_writable() {
+void test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot() {
     class LimitedFs final : public MemFs {
         class LimitedLog final : public AppendFile {
         public:
@@ -1548,11 +1548,26 @@ void test_disk_headroom_refusal_keeps_the_store_writable() {
     fs.available = 0;
     std::uint64_t ack = 19;
     const auto denied = store->transact(put, &ack);
-    CHECK(denied.code() == Status::Code::Refused && denied.message().find("free disk space") != std::string::npos);
-    CHECK(!store->failed() && !store->outcome_uncertain() && store->seq() == 1 && ack == 19 && watches == 0);
+    CHECK(denied.code() == Status::Code::Failed && denied.message().find("free disk space") != std::string::npos);
+    CHECK(denied.message().find("reopen") != std::string::npos);
+    CHECK(store->failed() && !store->outcome_uncertain() && store->seq() == 1 && ack == 19 && watches == 0);
     CHECK(!store->get("k", "b"));
     CHECK(fs.read_whole("headroom/log", got).is_ok() && got == log);
     CHECK(fs.read_whole("headroom/log.floor", got).is_ok() && got == floor);
+
+    fs.available = 1024 * 1024;
+    CHECK(store->transact(put, &ack).code() == Status::Code::Failed);
+    CHECK(store->seq() == 1 && ack == 19 && watches == 0 && !store->get("k", "b"));
+    CHECK(fs.read_whole("headroom/log", got).is_ok() && got == log);
+    CHECK(fs.read_whole("headroom/log.floor", got).is_ok() && got == floor);
+    fs.crash(MemFs::CrashPlan{});
+    store.reset();
+
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const auto recovered = store->get("k", "a");
+    CHECK(!store->failed() && store->seq() == 1 && recovered && recovered->value == prior);
+    CHECK(!store->get("k", "b"));
+    store->watch({}, [&](const WatchBatch&) { ++watches; });
 
     // The batch fits, but the post-commit snapshot must contain both large records.
     fs.available = value.size() + 320;
@@ -2658,7 +2673,7 @@ int main(int argc, char** argv) {
         test_auto_compaction_waits_for_the_snapshot_size();
         test_auto_compaction_default_and_disabled();
         test_auto_compaction_rechecks_after_watch();
-        test_disk_headroom_refusal_keeps_the_store_writable();
+        test_disk_headroom_stops_wal_writes_and_can_skip_a_snapshot();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
         test_filtered_watch_after_history_refills();
