@@ -61,6 +61,12 @@ struct SpawnedEnginePeer {
     ci::Session core_sess{ci::Role::core};
 };
 
+void receive_engine_reply(SpawnedEnginePeer& peer, ci::Message& reply) {
+    do {
+        E2E_CHECK(peer.core_sess.recv(peer.core_conn, reply).ok());
+    } while (reply.kind == ci::MessageKind::channel && reply.channel.name == "app.pair.sync.private");
+}
+
 SpawnedEnginePeer spawn_supervised_engine(
     const std::string& engine_exe,
     const std::string& module_path,
@@ -138,7 +144,13 @@ SpawnedEnginePeer spawn_supervised_engine(
     }
 
     ci::Message rmsg{};
-    E2E_CHECK(peer.core_sess.recv(peer.core_conn, rmsg).ok());
+    bool opening = false;
+    do {
+        receive_engine_reply(peer, rmsg);
+        if (rmsg.kind != ci::MessageKind::channel || rmsg.channel.name != ci::kOpeningChannel) break;
+        opening = true;
+    } while (true);
+    E2E_CHECK(opening);
     E2E_CHECK(rmsg.kind == ci::MessageKind::ready);
     E2E_CHECK(rmsg.ready.side == ci::Side::server);
     return peer;
@@ -154,9 +166,9 @@ std::string l6_rpc(SpawnedEnginePeer& peer, std::uint64_t chan_id, const std::st
     E2E_CHECK(peer.core_sess.send(peer.core_conn, msg).ok());
 
     ci::Message reply{};
-    E2E_CHECK(peer.core_sess.recv(peer.core_conn, reply).ok());
+    receive_engine_reply(peer, reply);
     E2E_CHECK(reply.kind == ci::MessageKind::channel);
-    E2E_CHECK(reply.channel.name == "nexus.mcp");
+    E2E_CHECK(reply.channel.id == chan_id && reply.channel.name == "nexus.mcp");
     return std::string(reinterpret_cast<const char*>(reply.channel.payload.data()),
                        reply.channel.payload.size());
 }
@@ -372,7 +384,7 @@ void run_whole_stack_3tier_e2e(
         hb.heartbeat.round = 7;
         E2E_CHECK(eng1.core_sess.send(eng1.core_conn, hb).ok());
         ci::Message hbr{};
-        E2E_CHECK(eng1.core_sess.recv(eng1.core_conn, hbr).ok());
+        receive_engine_reply(eng1, hbr);
         E2E_CHECK(hbr.kind == ci::MessageKind::heartbeat && hbr.heartbeat.round == 7);
     }
     std::printf("[PASS] Phase 1: Kernel L1/L2/L3 boot + L5 held descriptor lent + L7/L6 nexus-engine ready\n");
@@ -561,7 +573,7 @@ void run_whole_stack_3tier_e2e(
         ping.channel.payload.assign(body.begin(), body.end());
         E2E_CHECK(eng1.core_sess.send(eng1.core_conn, ping).ok());
         ci::Message pong{};
-        E2E_CHECK(eng1.core_sess.recv(eng1.core_conn, pong).ok());
+        receive_engine_reply(eng1, pong);
         E2E_CHECK(pong.kind == ci::MessageKind::channel && pong.channel.name == "echo");
     }
     E2E_CHECK(eng1.proc.kill_group().ok());
@@ -634,7 +646,7 @@ void run_whole_stack_3tier_e2e(
         drain_msg.channel.name = "nexus.runtime.drain";
         E2E_CHECK(eng2.core_sess.send(eng2.core_conn, drain_msg).ok());
         ci::Message ho_reply{};
-        E2E_CHECK(eng2.core_sess.recv(eng2.core_conn, ho_reply).ok());
+        receive_engine_reply(eng2, ho_reply);
         E2E_CHECK(ho_reply.kind == ci::MessageKind::handover);
     }
     eng2.core_conn.reset();

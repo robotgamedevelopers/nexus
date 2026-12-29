@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -72,6 +73,26 @@ int run(interface::Side side, RunOptions* options) {
     platform::Status s = session.client_handshake(conn, hello, &reply);
     if (s.ok() && !reply.accepted) {
         s = platform::Status{platform::Code::invalid, 0, "core refused the hello: " + reply.reason};
+    }
+    // For core's tests: `stub_open` under the root has the server open slowly, saying so ("slow MS"), or refuse its open
+    // for a reason a person mends ("refuse WHY").
+    std::string open_as, stub_root;
+    if (s.ok() && side == interface::Side::server && platform::environment_value("NEXUS_APP_ROOT", stub_root) &&
+        platform::read_file(stub_root + "/stub_open", 256, open_as).ok()) {
+        if (open_as.rfind("refuse ", 0) == 0) {
+            std::snprintf(options->error_buf, sizeof options->error_buf, "%s", open_as.c_str() + 7);
+            return interface::kOpenRefusedExit;
+        }
+        if (open_as.rfind("slow ", 0) == 0) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::atoi(open_as.c_str() + 5));
+            while (s.ok() && std::chrono::steady_clock::now() < until) {
+                interface::Message opening;
+                opening.kind = interface::MessageKind::channel;
+                opening.channel = {interface::ChannelOp::data, 1, interface::kOpeningChannel, {}, {}};
+                s = session.send(conn, opening);
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+        }
     }
     if (s.ok()) {
         interface::Message ready;
@@ -166,6 +187,11 @@ int run(interface::Side side, RunOptions* options) {
         }
     }
     (void)conn.release();
+#if defined(NEXUS_STUB_SLOW_END_MS)
+    // Built only for core's tests: what an engine still has to do once core asked it to end, written down when it is done.
+    std::this_thread::sleep_for(std::chrono::milliseconds(NEXUS_STUB_SLOW_END_MS));
+    if (side == interface::Side::server && !app_root.empty()) std::ofstream(app_root + "/ended-in-order") << "yes\n";
+#endif
     // Core closing the connection is the stub's normal end.
     return s.code == platform::Code::closed ? 0 : fail(options, s);
 }

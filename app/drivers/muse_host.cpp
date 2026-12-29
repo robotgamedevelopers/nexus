@@ -6,6 +6,7 @@
 // The model is models/MuseHost.tla, bound to this code by tests/muse_host_walk.cpp.
 #include "sessions.h"
 
+#include "rooms.h"
 #include "startup_text.h"
 
 #include <cstdio>
@@ -54,7 +55,9 @@ Status DriverSessionManager::write_muse_boot_call(Runtime& rt, std::string_view 
         const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
         line = with_session_open_instructions(
             Harness::Muse,
-            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+            rt.adapter->encode_session_open(rt.codex_boot_req_id,
+                                            driver_working_dir(Harness::Muse, rt.snap.config.account_home, rt.snap.config.project_dir),
+                                            rt.snap.vendor_session_id,
                                             rt.snap.config.include_project_tools, rt.snap.config.model,
                                             rt.snap.config.effort, mcp_cmd),
             rt.startup_context);
@@ -162,7 +165,8 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
     rt.unsent_peer_text.clear();
     const std::uint64_t turn = rt.snap.open_turn;
     if (turn == 0) return Status::ok();
-    // The instructions the prompt carried go with the next one.
+    // The instructions the prompt carried go with the next one, and the notice of ended work.
+    take_back_ended_notice(rt);
     rt.snap.owe_cut_instructions();
     if (stopped) {
         proto::Done done;

@@ -7,6 +7,7 @@
 // Modes (argv[1]):
 //   (none)      every setting for every harness, over the mock host; and a reopen that keeps the session's model and
 //               effort while taking the roster's new settings
+//   api-billed  accounts.json's "billing" is what each session is told at every open
 //   acp-model   the part of the row still open, pinned exactly: Grok and Antigravity are not given the session's
 //               model (v1 sets it on the harness's session, session/set_model and session/set_config_option;
 //               drivers/rpc/nexus_rpc/backends.py:2084, 2342-2365, which needs the session id these harnesses do not
@@ -34,6 +35,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -344,7 +346,9 @@ void every_setting_every_harness() {
             // What provisioning set, from the roster.
             CHECK(snap->config.limited == seat.memory_on);
             CHECK(snap->config.max_subagents == (seat.memory_on ? 7u : 11u));
-            CHECK(snap->config.keep_out == std::vector<std::string>{s.kept.string()});
+            // For a limited AI only, as v1.
+            CHECK(snap->config.keep_out == (seat.memory_on ? std::vector<std::string>{s.kept.string()}
+                                                           : std::vector<std::string>{}));
             CHECK(snap->config.read_dirs == std::vector<std::string>{old_home(s, seat.name)});
             CHECK(snap->config.memory_off == !seat.memory_on);
             CHECK(snap->config.memory_dir == (seat.memory_on ? memory : std::string()));
@@ -384,12 +388,10 @@ void every_setting_every_harness() {
                 CHECK(has_arg(argv, "model=\"model-" + name + "\""));
                 CHECK(has_arg(argv, "model_reasoning_effort=\"high\""));
                 CHECK(has_arg(argv, "agents.max_concurrent_threads_per_session=" + max));
-                CHECK(has_arg(argv, seat.memory_on ? "sandbox_mode=\"workspace-write\""
-                                                   : "sandbox_mode=\"danger-full-access\""));
+                CHECK(has_arg(argv, "sandbox_mode=\"danger-full-access\""));  // limited or not: the wall is round it
                 CHECK(has_arg(argv, "features.memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.generate_memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.use_memories=false") == !seat.memory_on);
-                if (seat.memory_on) CHECK(any_arg_contains(argv, "writable_roots=") && any_arg_contains(argv, memory));
             } else if (provider == "grok") {
                 CHECK(env_of(l.spec, "GROK_MAX_CONCURRENT_SUBAGENTS") == max);
                 CHECK(env_of(l.spec, "GROK_MEMORY") == (seat.memory_on ? "<unset>" : "0"));
@@ -401,25 +403,33 @@ void every_setting_every_harness() {
                 CHECK(has_arg(argv, "agents.execution_capacity=" + std::string(seat.memory_on ? "8" : "12")));
             }
 
-            // The wall: the AI's home and memory written, its old home read, the done one and the keep-out not.
+            // Room harnesses use project tools to reach the AI's work, memory and old homes.
 #if defined(__linux__)
+            const bool room_only = drv::uses_project_shell(chosen.harness);
             CHECK(l.plan.has_value());
             if (l.plan) {
                 const auto* work = rule_for(*l.plan, snap->config.project_dir);
-                CHECK(work != nullptr && (work->access & kLandlockWriteFile) != 0);
                 const auto* old = rule_for(*l.plan, old_home(s, seat.name));
-                CHECK(old != nullptr && (old->access & kLandlockReadFile) != 0 &&
-                      (old->access & kLandlockWriteFile) == 0);
+                const auto* mem = rule_for(*l.plan, memory);
+                if (room_only) {
+                    CHECK(work == nullptr);
+                    CHECK(old == nullptr);
+                    CHECK(mem == nullptr);
+                } else {
+                    CHECK(work != nullptr && (work->access & kLandlockWriteFile) != 0);
+                    CHECK(old != nullptr && (old->access & kLandlockReadFile) != 0 &&
+                          (old->access & kLandlockWriteFile) == 0);
+                    CHECK(seat.memory_on ? (mem != nullptr && (mem->access & kLandlockWriteFile) != 0) : mem == nullptr);
+                }
                 CHECK(rule_for(*l.plan, done_home(s, seat.name)) == nullptr);
                 CHECK(!any_rule_under(*l.plan, s.kept));
-                const auto* mem = rule_for(*l.plan, memory);
-                CHECK(seat.memory_on ? (mem != nullptr && (mem->access & kLandlockWriteFile) != 0) : mem == nullptr);
             }
 #elif defined(__APPLE__)
-            CHECK(any_arg_contains(argv, old_home(s, seat.name)));
+            const bool room_only = drv::uses_project_shell(chosen.harness);
+            CHECK(any_arg_contains(argv, old_home(s, seat.name)) == !room_only);
             CHECK(!any_arg_contains(argv, done_home(s, seat.name)));
-            CHECK(any_arg_contains(argv, s.kept.string()));
-            if (seat.memory_on) CHECK(any_arg_contains(argv, memory));
+            CHECK(any_arg_contains(argv, s.kept.string()) == seat.memory_on);  // a limited AI's only
+            CHECK(any_arg_contains(argv, memory) == (seat.memory_on && !room_only));
 #endif
         }
 
@@ -472,6 +482,55 @@ void every_setting_every_harness() {
         CHECK(!mu1.empty() && eng.drivers().session(mu1)->config.memory_dir == (s.root / "notes-mu1").string());
     }
     eng.close();
+}
+
+// accounts.json's "billing" reaches the session's settings at every open: "api" for an account paid by what it uses, and
+// not for a subscription. At the second open the two accounts have changed places.
+void api_billed_at_every_open() {
+    Scratch s;
+    write_roster(s, true_binary(), 7);
+    // An account paid by use may only be linked by a limited AI: here every one is.
+    const fs::path ais_file = s.state / "nexus-config/ais.json";
+    std::string ais = read_file(ais_file);
+    const std::string unlimited = R"(,"limit":false)";
+    for (auto at = ais.find(unlimited); at != std::string::npos; at = ais.find(unlimited)) ais.erase(at, unlimited.size());
+    write_file(ais_file, ais);
+    const fs::path file = s.state / "nexus-config/accounts.json";
+    const std::string subscriptions = read_file(file);
+    const auto with_api = [&](const std::string& account, const std::string& provider) {
+        const std::string head = R"({"name":")" + account + R"(","provider":")" + provider + R"(","billing":")";
+        std::string text = subscriptions;
+        const auto at = text.find(head + "subscription\"");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) text.replace(at + head.size(), std::strlen("subscription"), "api");
+        write_file(file, text);
+    };
+    RecordingHost host;
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    for (const bool codex_api : {true, false}) {
+        with_api(codex_api ? "codex-sub" : "grok-sub", codex_api ? "codex" : "grok");
+        engine::UnifiedServerEngine eng(config);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+            return;
+        }
+        for (const Seat& seat : kSeats) {
+            const auto* snap = eng.drivers().session(session_of(eng, seat.name));
+            CHECK(snap != nullptr);
+            if (snap == nullptr) continue;
+            const std::string api = codex_api ? "codex-sub" : "grok-sub";
+            if (snap->config.api_billed != (snap->config.account == api)) {
+                std::fprintf(stderr, "%s on %s: api_billed %d\n", seat.name, snap->config.account.c_str(),
+                             snap->config.api_billed ? 1 : 0);
+            }
+            CHECK(snap->config.api_billed == (snap->config.account == api));
+        }
+        CHECK(eng.drivers().session(session_of(eng, "cx1"))->config.api_billed == codex_api);
+        eng.close();
+    }
 }
 
 // Every open tab of an AI is settled at the server's start, not only its main one (v1.0.80 src/server/drivers.cpp:687-812
@@ -1172,27 +1231,26 @@ int probe_driver_main() {
 
 void real_wall_keep_out() {
     Scratch s;
-    // The probe runs from a copy of this binary in a directory of its own, an old home of the AI. The build
-    // directory itself cannot be one: it holds the login home made under it, and v1 refuses an old home that holds
-    // the home (src/policy/host.cpp:840).
+    // Keep the probe binary separate from both of the files the driver tries to read.
     const fs::path exe_dir = s.root / "probe-bin";
-    const fs::path visible_dir = s.home / "old-walt";
+    const fs::path old_home_dir = s.home / "old-walt";
     std::error_code ec;
     fs::create_directories(exe_dir, ec);
     fs::copy_file(g_self_exe, exe_dir / "probe", fs::copy_options::overwrite_existing, ec);
     CHECK(!ec);
     fs::permissions(exe_dir / "probe", fs::perms::owner_all, fs::perm_options::replace, ec);
     const std::string probe = (exe_dir / "probe").string();
-    fs::create_directories(visible_dir, ec);
+    fs::create_directories(old_home_dir, ec);
     fs::create_directories(s.state / "accounts" / "grok-sub", ec);
-    write_file(visible_dir / "note.txt", "OLD_HOME_NOTE\n");
+    write_file(old_home_dir / "note.txt", "OLD_HOME_NOTE\n");
+    write_file(s.kept / "inner" / "note.txt", "OLD_HOME_NOTE\n");
     write_file(s.state / "nexus-config/accounts.json",
                R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"}]})");
     write_file(s.state / "nexus-config/ais.json",
                R"({"version":2,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)"
                R"({"name":"boss","accounts":["grok-sub"],"admin":true},)"
-               R"({"name":"walt","accounts":["grok-sub"],"memory":false,"old_homes":[")" + exe_dir.string() + R"(",")" +
-                   visible_dir.string() + R"("]},)"
+               R"({"name":"walt","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
+                   old_home_dir.string() + R"("]},)"
                R"({"name":"wanda","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
                    (s.kept / "inner").string() + R"("]}]})");
     write_file(s.state / "nexus-config/driver-launch.json",
@@ -1212,33 +1270,42 @@ void real_wall_keep_out() {
         std::fprintf(stderr, "open: %s\n", opened.what.c_str());
         return;
     }
-    const std::string walt = session_of(eng, "walt");
-    CHECK(!walt.empty());
-    if (!walt.empty()) {
-        const fs::path work = eng.drivers().session(walt)->config.project_dir;
-        const fs::path result = work / "probe-result.txt";
-        write_file(work / "probe.txt", (visible_dir / "note.txt").string() + " " + (s.kept / "secret.txt").string() +
+    // A room harness can start even when its old home is inside a keep-out, because the driver does not get that grant.
+    for (const auto& [name, old_dir] : {std::pair{"walt", old_home_dir}, std::pair{"wanda", s.kept / "inner"}}) {
+        const std::string id = session_of(eng, name);
+        CHECK(!id.empty());
+        if (id.empty()) continue;
+        const auto* snap = eng.drivers().session(id);
+        CHECK(snap->config.read_dirs == std::vector<std::string>{old_dir.string()});
+        const fs::path account = snap->config.account_home;
+        CHECK(account.is_absolute());
+        if (!account.is_absolute()) continue;
+        const fs::path room = account / "room";
+        fs::create_directories(room, ec);
+        CHECK(!ec);
+        for (const auto& dir : {account, room}) {
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+            CHECK(!ec);
+        }
+        const fs::path result = account / ".grok" / "probe-result.txt";
+        write_file(room / "probe.txt", (old_dir / "note.txt").string() + " " + (s.kept / "secret.txt").string() +
                                            " " + result.string() + "\n");
-        const auto st = eng.drivers().start_driver(walt);
+        const auto st = eng.drivers().start_driver(id);
         CHECK(st.is_ok());
-        if (!st.is_ok()) std::fprintf(stderr, "walt start: %s\n", st.message().c_str());
+        if (!st.is_ok()) std::fprintf(stderr, "%s start: %s\n", name, st.message().c_str());
         // Bounded: at most 500 polls of 20 ms plus 10 ms each.
         for (int i = 0; st.is_ok() && i < 500; ++i) {
-            (void)eng.drivers().poll_session(walt, 20, static_cast<std::uint64_t>(100000 + i * 30));
-            const auto* snap = eng.drivers().session(walt);
-            if (snap != nullptr && !snap->driver_alive) break;
+            (void)eng.drivers().poll_session(id, 20, static_cast<std::uint64_t>(100000 + i * 30));
+            const auto* running = eng.drivers().session(id);
+            if (running != nullptr && !running->driver_alive) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         const std::string out = read_file(result);
-        CHECK(out.find("OLD_HOME=1") != std::string::npos);
+        CHECK(out.find("OLD_HOME=0") != std::string::npos);
         CHECK(out.find("KEEP_OUT=0") != std::string::npos);
-        if (out.find("KEEP_OUT=0") == std::string::npos) std::fprintf(stderr, "probe said:\n%s\n", out.c_str());
-    }
-    const std::string wanda = session_of(eng, "wanda");
-    CHECK(!wanda.empty());
-    if (!wanda.empty()) {
-        const auto refused = eng.drivers().start_driver(wanda);
-        CHECK(!refused.is_ok() && refused.message().find("inside") != std::string::npos);
+        if (out.find("OLD_HOME=0") == std::string::npos || out.find("KEEP_OUT=0") == std::string::npos) {
+            std::fprintf(stderr, "%s probe said:\n%s\n", name, out.c_str());
+        }
     }
     eng.close();
 }
@@ -1259,6 +1326,8 @@ int main(int argc, char** argv) {
 #endif
     if (mode == "acp-model") {
         acp_model();
+    } else if (mode == "api-billed") {
+        api_billed_at_every_open();
     } else if (mode == "every-tab") {
         every_tab_is_settled();
     } else if (mode == "startup-text") {

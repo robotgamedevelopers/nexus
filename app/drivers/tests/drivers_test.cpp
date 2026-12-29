@@ -1028,6 +1028,14 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
     CHECK(non_admin_env.at("CLAUDE_CODE_TMPDIR") == "/srv/acct/tmp");
     {
+        const auto admin_claude = build_process_env(Harness::Claude, "/srv/acct", {{"HOME", "/fixture/login"}}, true);
+        CHECK(admin_claude.at("HOME") == "/fixture/login");
+        CHECK(admin_claude.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+        for (const char* name : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"}) {
+            CHECK(admin_claude.count(name) == 0);
+        }
+    }
+    {
         const auto empty_home_claude =
             build_process_env(Harness::Claude, "", {{"CLAUDE_CODE_TMPDIR", "/tmp/planted"}}, false, std::nullopt, "/wall/tmp/ada");
         CHECK(empty_home_claude.at("CLAUDE_CODE_TMPDIR") == "/wall/tmp/ada");
@@ -1549,7 +1557,8 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(open_test_mgr(*store2, host2, "guid-a", "/srv", mgr2).is_ok());
     const auto* snap = mgr2->session("42");
     CHECK(snap != nullptr);
-    CHECK(snap->open_turn == 0 && snap->driver_down && snap->return_owed >= 1);
+    // Not down: what was cut goes on by itself (owed_work_test.cpp), as every session of v1's next server.
+    CHECK(snap->open_turn == 0 && !snap->driver_down && snap->return_owed >= 1);
 
     // Background child_agents between turns leave open_turn == 0 (`turn_open` separate from `child_count`).
     CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
@@ -2222,6 +2231,79 @@ void test_killed_child_is_reaped_at_close() {
     CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
 
+void test_posix_spawn_does_not_keep_other_driver_stdin_open() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/cat"};
+    std::unique_ptr<ProcessHandle> first, second;
+    CHECK(host->spawn(spec, {}, first).is_ok());
+
+    HandoverProcessState held;
+    CHECK(first->detach_for_handover(held).is_ok());
+    CHECK(host->adopt(held, first).is_ok());
+    // Model an ambient descriptor that a launcher must not pass to any new driver.
+    // dup deliberately makes a copy without FD_CLOEXEC.
+    const int ambient_writer = ::dup(held.stdin_fd);
+    CHECK(ambient_writer >= 0);
+    const Status spawned = host->spawn(spec, {}, second);
+    const int closed = ::close(ambient_writer);
+    CHECK(spawned.is_ok());
+    CHECK(closed == 0);
+
+    CHECK(first->close_stdin().is_ok());
+    std::vector<std::string> lines;
+    bool first_eof = false;
+    for (int i = 0; i < 50 && !first_eof; ++i) {
+        CHECK(first->read_lines(100, lines, first_eof).is_ok());
+    }
+
+    const bool second_running = !second->poll_exit().exited;
+    CHECK(second->write_line("second driver still answers").is_ok());
+    std::vector<std::string> echoed;
+    bool second_eof = false;
+    for (int i = 0; i < 50 && echoed.empty() && !second_eof; ++i) {
+        CHECK(second->read_lines(100, lines, second_eof).is_ok());
+        echoed.insert(echoed.end(), lines.begin(), lines.end());
+    }
+
+    second.reset();
+    first.reset();
+    host->reap_at_close();
+    CHECK(second_running && !second_eof && echoed == std::vector<std::string>{"second driver still answers"});
+    CHECK(first_eof);
+}
+
+void test_posix_spawn_preserves_named_descriptor() {
+    int source[2];
+    CHECK(::pipe(source) == 0);
+    const int named_read = ::fcntl(source[0], F_DUPFD_CLOEXEC, 32);
+    CHECK(named_read >= 32);
+    CHECK(::close(source[0]) == 0);
+    constexpr char marker[] = "named descriptor marker\n";
+    const auto written = ::write(source[1], marker, sizeof(marker) - 1);
+    CHECK(::close(source[1]) == 0);
+    CHECK(written == static_cast<ssize_t>(sizeof(marker) - 1));
+
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/cat", "/dev/fd/" + std::to_string(named_read)};
+    std::unique_ptr<ProcessHandle> proc;
+    const Status spawned = host->spawn(spec, {named_read}, proc);
+    const int parent_flags = ::fcntl(named_read, F_GETFD);
+    CHECK(::close(named_read) == 0);
+    CHECK(spawned.is_ok());
+
+    std::vector<std::string> lines, output;
+    bool eof = false;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+        output.insert(output.end(), lines.begin(), lines.end());
+    }
+    proc.reset();
+    host->reap_at_close();
+    CHECK(parent_flags >= 0 && (parent_flags & FD_CLOEXEC) != 0);
+    CHECK(eof && output == std::vector<std::string>{"named descriptor marker"});
+}
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -3838,7 +3920,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
         CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
-        const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_closed = read_text_file(room_default / "room/tab-s-closed/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_closed.empty());
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
         SessionConfig cfg_open;
@@ -3852,7 +3935,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
         CHECK(mgr->start_driver("s-open").is_ok());
-        const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_open = read_text_file(room_enabled / "room/tab-s-open/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_open.empty());
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
         // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
         CHECK(worker_open.find("Committed README.") != std::string::npos);
@@ -4039,7 +4123,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
         CHECK(write_grok_room((mtmp.path / "grok_home").string(), true).is_ok());
-        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "nexus-bus-agent.md"));
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "room" / "nexus-bus-agent.md"));
         CHECK(std::filesystem::exists(mtmp.path / "grok_home" / ".grok" / "agents" / "nexus-worker.md"));
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }
@@ -4662,7 +4746,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 
 
 void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
-    // 1. Server restart (recover_from_store sets driver_down=true): person prompt wakes driver cleanly.
+    // 1. Server restart (its driver is merely not running): person prompt wakes driver cleanly.
     {
         st::MemFs mem;
         {
@@ -4691,7 +4775,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         });
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
-        CHECK(mgr2->session("s-restart")->driver_down);
+        CHECK(!mgr2->session("s-restart")->driver_down);  // merely not running
 
         // Person prompt MUST wake the driver and clear driver_down. The turn the restart cut is told to go on first, as
         // v1's constructor has it (supervisor.cpp:171-192); the person's prompt is the next.
@@ -4739,7 +4823,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         });
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
-        CHECK(mgr2->session("s-restart")->driver_down);
+        CHECK(!mgr2->session("s-restart")->driver_down);  // merely not running
         CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).is_ok());
         CHECK(!mgr2->session("s-restart")->driver_down);
         CHECK(mgr2->session("s-restart")->driver_alive);
@@ -4986,11 +5070,12 @@ void test_throwing_queued_write_consumes_the_turn() {
 
     CHECK(open_test_mgr(*store, host, "uncertain-write", "/srv", mgr).is_ok());
     CHECK(mgr->session(cfg.session_id)->open_turn == 0);
-    CHECK(mgr->session(cfg.session_id)->queue.empty());
+    // The turn was cut at work, so the AI is told to go on; the prompt that may have reached the driver is not sent again.
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1 && mgr->session(cfg.session_id)->queue.front().is_wake);
     CHECK(mgr->session(cfg.session_id)->transcript.back().text.find("failed after taking the frame") != std::string::npos);
-    std::uint64_t turn = 0;
-    CHECK(mgr->submit_prompt(cfg.session_id, "next", &turn).is_ok());
-    CHECK(turn == 3 && writes == 3);
+    CHECK(mgr->submit_prompt(cfg.session_id, "next").is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 3 && mgr->session(cfg.session_id)->open_turn_is_wake && writes == 3);
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1 && mgr->session(cfg.session_id)->queue.front().text == "next");
     std::puts("  PASS test_throwing_queued_write_consumes_the_turn");
 }
 
@@ -5792,8 +5877,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
         CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
         CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
-        // driver_down here comes from restart recovery (the stored open turn), not a quarantine.
-        CHECK(mgr_reloaded->session("h3-q")->driver_down);
+        // Neither a restart nor a quarantine leaves it down.
+        CHECK(!mgr_reloaded->session("h3-q")->driver_down);
 
         // (b) The open's commit fails: nothing is written to the driver, which keeps running with no turn open, and
         //     reload from store has no phantom open turn (driver_down=true there from durable_live, EndedWork).
@@ -5828,8 +5913,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_p2->session("h3-q")->open_turn == 0);
         CHECK(mgr_p2->session("h3-q")->next_turn == 1);
         CHECK(mgr_p2->session("h3-q")->transcript.empty());
-        // Reload's driver_down comes from durable_live restart recovery (the server stopped with the driver up).
-        CHECK(mgr_p2->session("h3-q")->driver_down);
+        // The driver was up and no server saw it end: said to the AI, and the session is merely not running.
+        CHECK(!mgr_p2->session("h3-q")->driver_down && mgr_p2->session("h3-q")->return_owed == 1);
     }
     std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
 }
@@ -5930,7 +6015,8 @@ struct Rig {
         CHECK(reloaded->session("s") != nullptr);
         std::deque<std::string> texts;
         // Less the reopened manager's own word to go on, for a turn the store has open.
-        for (const auto& q : reloaded->session("s")->queue) if (!q.is_wake) texts.push_back(q.text);
+        for (const auto& q : reloaded->session("s")->queue)
+            if (!texts.empty() || !q.is_wake || q.text != "The session was interrupted. Please continue") texts.push_back(q.text);
         return texts;
     }
 };
@@ -5968,12 +6054,11 @@ void test_terminal_projection_persists_until_next_turn() {
         CHECK(st::Store::open(mem, "terminal", st::OpenOptions{}, store).is_ok());
         CHECK(open_test_mgr(*store, host, "terminal-server", "/terminal", mgr).is_ok());
     };
-    auto check_failure = [&] {
-        const auto* snap = mgr->session("terminal");
-        CHECK(snap->last_turn_errored);
-        CHECK(snap->last_error_code == "driver_turn_failed");
-        CHECK(snap->last_error_message == "Synthetic failure");
-        CHECK(snap->last_exit_status == -9);
+    auto check_failure = [&](const SessionSnapshot& snap) {
+        CHECK(snap.last_turn_errored);
+        CHECK(snap.last_error_code == "driver_turn_failed");
+        CHECK(snap.last_error_message == "Synthetic failure");
+        CHECK(snap.last_exit_status == -9);
     };
     auto check_empty = [&](const char* id) {
         const auto* snap = mgr->session(id);
@@ -5982,32 +6067,52 @@ void test_terminal_projection_persists_until_next_turn() {
         CHECK(snap->last_error_message.empty());
         CHECK(!snap->last_exit_status);
     };
+    // The record itself holds the failure, and gives back what the writer put.
+    const auto stored = [&](const char* id) {
+        const auto rec = store->get(kind, id);
+        CHECK(rec.has_value());
+        SessionSnapshot s;
+        CHECK(decode_session_record(st::ByteSpan(rec->value), s).is_ok());
+        return s;
+    };
+    check_failure(stored("terminal"));
+    {
+        SessionSnapshot again;
+        const st::Bytes raw = encode_session_record(stored("terminal"));
+        CHECK(decode_session_record(st::ByteSpan(raw), again).is_ok());
+        check_failure(again);
+    }
+    CHECK(stored("zero").last_exit_status == 0);
+    // A new server shows nothing failed now (v1 keeps the marks in memory), and stores that.
+    for (int i = 0; i < 2; ++i) {
+        reopen();
+        for (const char* id : {"old", "malformed", "terminal", "zero"}) check_empty(id);
+        CHECK(!stored("terminal").last_turn_errored && !stored("terminal").last_exit_status);
+        CHECK(mgr->session("old")->global_id == "terminal-server.old");
+        CHECK(mgr->corrupt_sessions().empty());
+    }
 
-    reopen(); // Cold recovery rewrites records that had a live driver.
-    check_failure();
-    check_empty("old");
-    CHECK(mgr->session("old")->global_id == "terminal-server.old");
-    check_empty("malformed");
-    CHECK(mgr->session("zero")->last_exit_status == 0);
-    CHECK(mgr->corrupt_sessions().empty());
-    reopen(); // Read what the new writer produced.
-    CHECK(mgr->session("zero")->last_exit_status == 0);
-    check_failure();
-
-    CHECK(mgr->start_driver("terminal").is_ok());
-    check_failure();
+    // This server's own failure stays shown through an open that fails, and goes when a turn opens.
+    CHECK(mgr->submit_prompt("terminal", "fails").is_ok());
+    CHECK(mgr->session("terminal")->open_turn == 2);
+    proto::Error failure;
+    failure.turn = 2;
+    failure.code = proto::ErrorCode::Harness;
+    failure.cause = "Synthetic failure";
+    proto::LineReader lr;
+    CHECK(mgr->feed_raw_chunk("terminal", lr, proto::encode_driver_message(failure) + "\n", 1000).is_ok());
+    const auto shown = [&] {
+        const auto* snap = mgr->session("terminal");
+        CHECK(snap->open_turn == 0 && snap->last_turn_errored);
+        CHECK(snap->last_error_code == "driver_turn_failed" && snap->last_error_message == "Synthetic failure");
+    };
+    shown();
     host.fail_writes = true;
     CHECK(!mgr->submit_prompt("terminal", "fails before delivery").is_ok());
-    CHECK(mgr->session("terminal")->open_turn == 0);
-    check_failure();
-    reopen();
-    check_failure();
-
+    shown();
     host.fail_writes = false;
     CHECK(mgr->submit_prompt("terminal", "next turn").is_ok());
-    CHECK(mgr->session("terminal")->open_turn == 2);
-    check_empty("terminal");
-    reopen();
+    CHECK(mgr->session("terminal")->open_turn == 3);
     check_empty("terminal");
 }
 
@@ -6143,8 +6248,8 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(r.snap().open_turn == 2);
     }
 
-    // Gap (a), open time: a prompt that fit when queued is over the cap at its open (a RETURNED notice owed
-    // since). It is not retried: it leaves the queue with a notice the person sees, and the next one opens.
+    // A recovery notice owed since a prompt was queued can push it over the cap. Send the prompt and keep
+    // the notice owed through that turn's completion, then send it with the next prompt that has room.
     {
         Rig r("/1280-open-too-large", Harness::Mock);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
@@ -6156,11 +6261,23 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         const int tries = r.host.write_attempts;
         CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
         CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.size() == 1 && r.stored_queue().size() == 1);
+        CHECK(r.host.write_attempts == tries + 1);
+        CHECK(r.host.last->written.back().find(near_cap) != std::string::npos);
+        CHECK(r.host.last->written.back().find("RETURNED:") == std::string::npos);
+        CHECK(r.snap().return_owed > 0 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+
+        CHECK(r.feed(pr1280::mock_done(2), 2001).is_ok());
+        CHECK(r.snap().open_turn == 3);
         CHECK(r.snap().queue.empty());
-        CHECK(pr1280::has_notice(r.snap(), "was not sent"));
-        CHECK(r.host.write_attempts == tries + 1);  // only "behind it" was written
+        CHECK(!pr1280::has_notice(r.snap(), "was not sent"));
+        CHECK(r.host.write_attempts == tries + 2);
         CHECK(r.host.last->written.back().find("behind it") != std::string::npos);
+        CHECK(r.host.last->written.back().find("RETURNED:") != std::string::npos);
+        CHECK(r.snap().return_owed > 0 && r.snap().return_carried && r.snap().return_sent_count == 1);
         CHECK(r.stored_queue().empty());
+        CHECK(r.feed(pr1280::mock_done(3), 2002).is_ok());
+        CHECK(r.snap().return_owed == 0);
     }
 
     // Finding 1, queue time: a prompt over the cap is refused as it would be with no turn open, never queued.
@@ -7871,8 +7988,7 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
 }
 
 // Row 1.14: driver_base_env's rules, value by value. The engine's environment is a map read only through the lookup,
-// which records every name it is asked for: never one outside PATH, USER, LOGNAME, SHELL and TERM, and for the rpc
-// harnesses none at all.
+// which records every name it is asked for. Codex asks for PATH alone on POSIX.
 void test_driver_base_env_rules() {
     std::vector<std::string> asked;
     auto lookup_over = [&asked](std::map<std::string, std::string> engine) {
@@ -7902,8 +8018,8 @@ void test_driver_base_env_rules() {
         CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
         CHECK(asked.size() == 5);
     }
-    // Codex, Grok, Antigravity and Muse, admin or walled: v1's fixed PATH, nothing else, and the engine not asked.
-    for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+    // Grok, Antigravity and Muse keep v1's fixed PATH and ask the engine for nothing.
+    for (const Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
         for (const bool admin : {true, false}) {
             asked.clear();
             const auto env = driver_base_env(h, lookup_over(full), admin, reach);
@@ -7917,7 +8033,16 @@ void test_driver_base_env_rules() {
 #endif
         }
     }
-#if !defined(_WIN32)
+    // Codex asks for PATH alone, and keeps its system fallback when no approved entry is present.
+    asked.clear();
+    const auto codex = driver_base_env(Harness::Codex, lookup_over(full), false, reach);
+#if defined(_WIN32)
+    CHECK(asked.empty() && codex.empty());
+#else
+    CHECK(asked == std::vector<std::string>{"PATH"});
+    CHECK((codex == std::map<std::string, std::string>{{"PATH", "/usr/bin:/bin"}}));
+    CHECK(driver_base_env(Harness::Codex, lookup_over({{"PATH", "/outside/bin"}}), false, reach).at("PATH") ==
+          kRpcHarnessPath);
     // No lookup at all: the PATH fallback alone; no USER, LOGNAME, SHELL or TERM made up.
     {
         const auto env = driver_base_env(Harness::Claude, EngineEnvLookup{}, false, reach);
@@ -8011,8 +8136,12 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     const std::string proj = (td.path / "proj").string();
     fs::create_directories(proj);
     const std::string planted_token = "ghp_plantedDriverToken0123456789abcdef";
-    const std::string engine_path = "/opt/homebrew/bin:/Users/person/.cargo/bin:/usr/local/bin:" + proj +
-                                    "/node_modules/.bin:relative/bin:/usr/bin:/bin";
+    const std::string developer = "/Applications/Fixture.app/Contents/Developer";
+    const std::string sdk = (td.path / "sdk").string();
+    fs::create_directories(sdk);
+    const std::string standard_path = "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin";
+    const std::string engine_path = developer + "/usr/bin:" + sdk + "/bin:/Users/person/.cargo/bin:relative/bin:" +
+                                    standard_path;
     const std::map<std::string, std::string> engine = {
         {"PATH", engine_path},
         {"USER", "person"},
@@ -8027,6 +8156,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
+        {"XDG_CONFIG_HOME", "/fixture/config"},
+        {"XDG_DATA_HOME", "/fixture/data"},
+        {"XDG_CACHE_HOME", "/fixture/cache"},
+        {"XDG_STATE_HOME", "/fixture/state"},
+        {"CLAUDE_CONFIG_DIR", "/fixture/foreign-claude"},
         {"TMPDIR", "/var/folders/planted/T"},
     };
     std::vector<std::string> asked;
@@ -8044,10 +8178,9 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             if (it == engine.end()) return std::nullopt;
             return it->second;
         },
-        {"/usr", "/bin", "/sbin", "/opt/homebrew"});
+        {"/usr", "/bin", "/sbin", "/opt/homebrew"}, {developer});
 
-    // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
-    // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
+    // The fixture supplies HOME and XDG for admin Claude. The other launches derive both from the account home.
     const std::set<std::string> common = {
         "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
         "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
@@ -8079,6 +8212,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             cfg.binary = std::string("/opt/vendor/bin/") + c.name;
             cfg.account_home = account_home;
             cfg.project_dir = proj;
+            if (c.harness == Harness::Codex) cfg.read_dirs = {sdk};
             CHECK(mgr->create_or_update_session(cfg).is_ok());
             const std::size_t before = host.spawned_specs().size();
             asked.clear();
@@ -8112,21 +8246,35 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             CHECK(names == expected);
             const std::set<std::string> asked_set(asked.begin(), asked.end());
             if (c.harness == Harness::Claude) {
-                // The engine was asked for these five names, one time each, and no other.
-                CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
-                CHECK(asked.size() == 5);
+                std::set<std::string> allowed{"LOGNAME", "PATH", "SHELL", "TERM", "USER"};
+                if (admin) {
+                    allowed.insert({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"});
+                }
+                CHECK(asked_set == allowed && asked.size() == allowed.size());
                 // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
                 // system roots it was given and its own project directory).
-                CHECK(env.at("PATH") ==
-                      (admin ? engine_path
-                             : "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin"));
+                CHECK(env.at("PATH") == (admin ? engine_path : standard_path));
                 CHECK(env.at("USER") == "person");
                 CHECK(env.at("LOGNAME") == "person");
                 CHECK(env.at("SHELL") == "/bin/zsh");
                 CHECK(env.at("TERM") == "xterm-256color");
                 CHECK(env.at("CLAUDE_CODE_TMPDIR") == account_home + "/tmp");
+                CHECK(env.at("CLAUDE_CONFIG_DIR") == account_home + "/.claude");
+            } else if (c.harness == Harness::Codex) {
+                CHECK(asked == std::vector<std::string>{"PATH"});
+                const std::string expected_path =
+                    admin ? engine_path : developer + "/usr/bin:" + sdk + "/bin:" + standard_path;
+                CHECK(env.at("PATH") == expected_path);
+                const auto& argv = host.spawned_specs().back().argv;
+                const auto is_shell_env = [](const std::string& arg) {
+                    return arg.rfind("shell_environment_policy.set=", 0) == 0;
+                };
+                const auto setting = std::find_if(argv.begin(), argv.end(), is_shell_env);
+                CHECK(std::count_if(argv.begin(), argv.end(), is_shell_env) == 1);
+                CHECK(setting != argv.end() && setting->find("PATH=" + JsonValue(expected_path).dump()) !=
+                                                   std::string::npos);
             } else {
-                // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
+                // The other RPC harnesses keep the fixed PATH.
                 CHECK(asked.empty());
                 CHECK(env.at("PATH") == "/bin:/usr/bin");
             }
@@ -8141,8 +8289,12 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("GROK_MAX_MCP_OUTPUT_BYTES") == "131072");
                 CHECK(env.at("GROK_AGENT") == "nexus-conversation");
             }
-            // HOME and TMPDIR stay the account's, never the engine's.
-            CHECK(env.at("HOME") == account_home);
+            const bool uses_login_home = c.harness == Harness::Claude && admin;
+            CHECK(env.at("HOME") == (uses_login_home ? engine.at("HOME") : account_home));
+            CHECK(env.at("XDG_CONFIG_HOME") == (uses_login_home ? engine.at("XDG_CONFIG_HOME") : account_home + "/.config"));
+            CHECK(env.at("XDG_DATA_HOME") == (uses_login_home ? engine.at("XDG_DATA_HOME") : account_home + "/.local/share"));
+            CHECK(env.at("XDG_CACHE_HOME") == (uses_login_home ? engine.at("XDG_CACHE_HOME") : account_home + "/.cache"));
+            CHECK(env.at("XDG_STATE_HOME") == (uses_login_home ? engine.at("XDG_STATE_HOME") : account_home + "/.local/state"));
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
         }
     }
@@ -8226,6 +8378,14 @@ void test_codex_shell_gets_no_keychain_names() {
     WallOptions plain;  // neither admin nor limited
     plain.limited = false;
     CHECK(given_once(codex_config_overrides(plain, "", "", false)));
+
+    // Codex's own sandbox is off for every one of them, a limited AI too: the wall is round the whole process, and macOS
+    // refuses a sandbox inside it, so with workspace-write no command of a limited AI ran.
+    for (const WallOptions& w : {admin, walled, plain}) {
+        const auto argv = codex_config_overrides(w, "", "", false);
+        CHECK(std::count(argv.begin(), argv.end(), "sandbox_mode=\"danger-full-access\"") == 1);
+        for (const auto& a : argv) CHECK(a.find("workspace") == std::string::npos);
+    }
 
     HarnessLaunchOptions opts;
     opts.harness = Harness::Codex;
@@ -8584,6 +8744,47 @@ void test_fail_closed_without_a_wall() {
     CHECK(mgr->start_driver("admin-seat").is_ok());
     CHECK(host.spawned_specs().size() == 2);
 
+#if !defined(_WIN32)
+    // The vendor process for these harnesses needs a wall even for an admin seat.
+    TempDir vendor_fixture("admin-vendor-wall");
+    for (Harness harness : {Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+        const std::string vendor(harness_name(harness));
+        SessionConfig vendor_cfg = admin_cfg;
+        vendor_cfg.harness = harness;
+        vendor_cfg.session_id = "admin-" + vendor;
+        vendor_cfg.binary = "/test/bin/" + vendor;
+        vendor_cfg.account_home = (vendor_fixture.path / vendor / "seat").string();
+        vendor_cfg.project_dir = (vendor_fixture.path / "checkout").string();
+        vendor_cfg.include_project_tools = false;
+        fs::create_directories(vendor_cfg.account_home);
+        fs::create_directories(vendor_cfg.project_dir);
+        CHECK(mgr->create_or_update_session(vendor_cfg).is_ok());
+        CHECK(mgr->seat_is_admin(vendor_cfg.ai_name));
+        const auto spawns_before = host.spawned_specs().size();
+        const Status without_wall = mgr->start_driver(vendor_cfg.session_id);
+        CHECK(without_wall.code() == st::Status::Code::Refused);
+        CHECK(host.spawned_specs().size() == spawns_before);
+        CHECK(!mgr->session(vendor_cfg.session_id)->durable_live);
+
+        int vendor_wall_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig& session, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>& argv, std::vector<int>&) {
+            CHECK(session.session_id == vendor_cfg.session_id);
+            CHECK(options.harness == harness && options.walled_by_engine);
+            ++vendor_wall_calls;
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        CHECK(mgr->start_driver(vendor_cfg.session_id).is_ok());
+        mgr->set_wall_wrapper(nullptr);
+        CHECK(vendor_wall_calls == 1);
+        CHECK(host.spawned_specs().size() == spawns_before + 1);
+        const auto& argv = host.spawned_specs().back().argv;
+        CHECK(argv.size() >= 3 && argv[0] == "/test/wall-exec" && argv[1] == "--");
+        CHECK(std::find(argv.begin(), argv.end(), vendor_cfg.binary) != argv.end());
+    }
+#endif
+
     std::printf("  PASS test_fail_closed_without_a_wall\n");
 }
 
@@ -8886,7 +9087,7 @@ void test_swap_validates_session_identity_and_launch_settings() {
     CHECK(mgr->corrupt_sessions().size() == 1 && mgr->corrupt_sessions().front().key == "foreign");
     for (const std::string id : {"thread", "limit", "model"}) {
         const auto* cut = mgr->session(id);
-        CHECK(cut && cut->driver_down && !cut->driver_alive && !cut->durable_live);
+        CHECK(cut && !cut->driver_down && !cut->driver_alive && !cut->durable_live);
         CHECK(mgr->driver_pid(id) == -1 && cut->open_turn == 0 && cut->return_owed == 1);
         CHECK(!cut->mcp_wait_active && cut->mcp_wait_nonce.empty() && cut->mcp_wait_tool.empty());
     }
@@ -8975,7 +9176,7 @@ void test_swap_recovers_lost_or_refused_driver() {
         CHECK(mgr->driver_pid(cfg.session_id) == -1);
         const auto* snap = mgr->session(cfg.session_id);
         CHECK(snap != nullptr);
-        CHECK(snap->open_turn == 0 && snap->driver_down && !snap->durable_live);
+        CHECK(snap->open_turn == 0 && !snap->driver_down && !snap->durable_live);
         // The cut turn is told to go on, once, ahead of what waits.
         CHECK(snap->return_owed == 1 && snap->queue.size() == 2 && snap->queue.front().is_wake);
         CHECK(snap->queue.back().text == "queued work" && writes.empty());
@@ -9074,6 +9275,48 @@ static void test_claude_own_turn_is_the_wake() {
         CHECK(!woke);
     }
     std::printf("  PASS test_claude_own_turn_is_the_wake\n");
+}
+
+static void test_claude_own_turn_leaves_deferred_return_owed() {
+    pr1280::Rig r("/claude-deferred-return", Harness::Claude);
+    CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+    const std::string near_cap(max_write_line_bytes(Harness::Claude) - 1024u, 'A');
+    CHECK(r.mgr->submit_prompt("s", near_cap).is_ok());
+    CHECK(r.mgr->handle_driver_crash("s", std::string(2048u, 'r')).is_ok());
+    CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.snap().queue.empty());
+    CHECK(r.host.last != nullptr && !r.host.last->written.empty());
+    if (r.host.last == nullptr || r.host.last->written.empty()) return;
+    CHECK(r.host.last->written.back().find(near_cap) != std::string::npos);
+    CHECK(r.host.last->written.back().find("RETURNED:") == std::string::npos);
+    CHECK(r.snap().return_owed == 1 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+
+    CHECK(r.feed(
+        R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})"
+        "\n", 2100).is_ok());
+    CHECK(r.feed(pr1280::kClaudeResult, 2200).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+    CHECK(r.feed(
+        R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})"
+        "\n", 2300).is_ok());
+    const int writes = r.host.write_attempts;
+    CHECK(r.feed(
+        R"({"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"The audit found two."}]}})"
+        "\n", 2400).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    CHECK(r.host.write_attempts == writes);
+    CHECK(r.snap().return_owed == 1 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+    CHECK(r.feed(pr1280::kClaudeResult, 2500).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.host.write_attempts == writes);
+    CHECK(r.snap().return_owed == 1 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+
+    CHECK(r.mgr->submit_prompt("s", "next prompt", nullptr, false, 2600).is_ok());
+    CHECK(r.host.write_attempts == writes + 1);
+    CHECK(r.host.last->written.back().find("RETURNED:") != std::string::npos);
+    CHECK(r.host.last->written.back().find("possibly repeated") == std::string::npos);
+    CHECK(r.snap().return_owed == 1 && r.snap().return_carried && r.snap().return_sent_count == 1);
+    CHECK(r.feed(pr1280::kClaudeResult, 2700).is_ok());
+    CHECK(r.snap().return_owed == 0);
 }
 
 static void test_h5_claude_background_agents_shells_and_monitors() {
@@ -9607,15 +9850,20 @@ void test_terminal_notice_order_and_no_prompt_replay() {
     {
         const auto* snap = mgr2->session("7");
         CHECK(snap != nullptr);
-        CHECK(snap->last_turn_errored);
-        CHECK(snap->last_error_code == "other");
-        CHECK(snap->last_error_message.find("fixture-cli-died") != std::string::npos);
+        // A new server shows nothing failed now (v1 keeps the mark in memory); what was said stays in the session.
+        CHECK(!snap->last_turn_errored && snap->last_error_code.empty() && snap->last_error_message.empty());
         CHECK(has_prompt(*snap, "window-prompt-7"));
         CHECK(notices(*snap, "fixture-cli-died") == 1);
     }
-    std::uint64_t next = 0;
-    CHECK(mgr2->submit_prompt("7", "next-prompt", &next, false).is_ok());
-    CHECK(next != 0);
+    // The server ended while the failed turn's recovery was owed: the AI is told to go on first, then the prompt goes.
+    CHECK(mgr2->submit_prompt("7", "next-prompt", nullptr, false).is_ok());
+    CHECK(mgr2->session("7")->open_turn_is_wake && mgr2->session("7")->queue.size() == 1);
+    CHECK(!mgr2->session("7")->last_turn_errored);
+    proto::Done went_on;
+    went_on.turn = mgr2->session("7")->open_turn;
+    host2.enqueue_stdout_all(proto::encode_driver_message(went_on));
+    CHECK(mgr2->poll_session("7", 0, 2000).is_ok());
+    CHECK(mgr2->session("7")->open_turn == went_on.turn + 1);
     CHECK(!mgr2->session("7")->last_turn_errored);
     CHECK(mgr2->session("7")->last_error_code.empty());
     CHECK(mgr2->session("7")->last_error_message.empty());
@@ -9928,6 +10176,7 @@ int main(int argc, char** argv) {
         }
         test_h5_claude_background_agents_shells_and_monitors();
         test_claude_own_turn_is_the_wake();
+        test_claude_own_turn_leaves_deferred_return_owed();
         test_claude_uncounted_bash_does_not_keep_a_tool_task();
         test_claude_nested_agent_is_not_a_child_of_the_main_ai();
         test_no_credential_sign_in_hold_clears_and_resumes();
@@ -9944,6 +10193,8 @@ int main(int argc, char** argv) {
         test_posix_host_final_stderr_drain();
 #if !defined(_WIN32)
         test_swap_reaps_orphaned_posix_driver();
+        test_posix_spawn_does_not_keep_other_driver_stdin_open();
+        test_posix_spawn_preserves_named_descriptor();
         test_posix_handover_preserves_partial_stdout();
         test_posix_handover_checks_child_ownership();
         test_posix_spawn_no_execvp_env_leak();

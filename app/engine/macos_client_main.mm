@@ -301,6 +301,9 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
 }  // namespace
 
 int main(int argc, char** argv) {
+    // The launcher and application children can log through inherited pipes. A closed reader
+    // must leave them free to finish shutdown. Process::spawn resets signals for programs they start.
+    if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
     @autoreleasepool {
         using namespace nexus::app::engine;
         namespace cw = nexus::core::window;
