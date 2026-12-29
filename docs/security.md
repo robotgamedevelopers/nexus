@@ -166,3 +166,8 @@ sandbox, which would be a second one round each command, is off: macOS refuses a
   can run what the AI wrote: look first, or work on a clone.
 - **`limit_keeps_out` inside an AI's own directory** is held on macOS and refused on Linux, for the same reason: the AI does
   not start, and says why.
+- **Linux private-room checkouts need a path outside system read roots.** Grok, Antigravity and Muse start in private
+  rooms, with the checkout reserved for project shell access. Landlock cannot exclude a checkout inside a system read
+  root such as `/usr` or `/etc`, so v2 refuses that launch. Put the checkout outside the system read roots and the
+  resolver grant, including when its configured path resolves through a symlink. The v1 Grok and Antigravity launchers
+  omitted a checkout-specific deny, so a checkout inside those roots could start with the system grant still readable.
