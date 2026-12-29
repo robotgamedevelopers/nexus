@@ -31,6 +31,14 @@ namespace nexus::app::drivers {
 
 namespace {
 
+std::string session_working_dir(const SessionConfig& cfg) {
+    return driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, cfg.session_id, cfg.include_project_tools);
+}
+
+std::string antigravity_tab_room(const SessionConfig& cfg) {
+    return driver_tab_room(cfg.harness, cfg.session_id, cfg.include_project_tools);
+}
+
 // The request a harness's session open is (v1's names, for the boot's failure sentence).
 std::string open_method(Harness h, bool loading) {
     switch (h) {
@@ -843,6 +851,7 @@ void DriverSessionManager::write_antigravity_seat_mcp_config(Runtime& rt) const 
     if (!std::filesystem::is_directory(home, ec) || ec) return;
     AntigravityRoomConfig room;
     room.home_dir = rt.snap.config.account_home;
+    room.tab_room = antigravity_tab_room(rt.snap.config);
     room.project_dir = rt.snap.config.project_dir;
     // As write_start_room gives them at the start: the standing instructions, without the lines on the AI's own tools.
     room.instructions = rt.standing_text;
@@ -1672,9 +1681,10 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         former.push_back(was);
     }
     // A conversation whose directory is not recorded was held where the session worked until now.
-    if (!was.empty() && was != cfg.project_dir && !it->second.snap.vendor_session_id.empty() &&
+    if (const std::string held_in = session_working_dir(it->second.snap.config);
+        !held_in.empty() && held_in != session_working_dir(cfg) && !it->second.snap.vendor_session_id.empty() &&
         it->second.snap.vendor_session_dir.empty()) {
-        it->second.snap.vendor_session_dir = was;
+        it->second.snap.vendor_session_dir = held_in;
     }
     // The harness's conversation belongs to the account that held it: another is not asked to resume it. It starts afresh,
     // given a summary with its first prompt when anything was said (v1 supervisor.cpp:2183-2212).
@@ -1789,13 +1799,13 @@ HarnessLaunchOptions DriverSessionManager::launch_options(const SessionConfig& c
     lopts.include_project_tools = config.include_project_tools;
     lopts.max_subagents = config.max_subagents;
     lopts.memory_off = config.memory_off;
-    lopts.wall.admin = admin;
-    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
-    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
-    // build is the one unwalled case; it gets no Claude flags.)
-    lopts.walled_by_engine = !admin && config.harness != Harness::Mock && has_wall();
+    // One that needs the engine's wall is wrapped by it below, or does not start: with no wrapper it was refused before,
+    // and a wrapper that fails returns before the spawn.
+    const bool must_wall = requires_engine_wall(config.harness, admin);
+    lopts.wall.admin = admin && !must_wall;
+    lopts.walled_by_engine = must_wall;
     lopts.wall.limited = config.limited;
-    lopts.wall.cwd = config.project_dir;
+    lopts.wall.cwd = session_working_dir(config);
     lopts.wall.memory_dir = config.memory_dir;
     lopts.wall.read_dirs = config.read_dirs;
     lopts.wall.keep_out = config.keep_out;
@@ -1806,10 +1816,13 @@ HarnessLaunchOptions DriverSessionManager::launch_options(const SessionConfig& c
     // reads; the rpc harnesses get v1's fixed PATH.
     {
         std::vector<std::string> reach = walled_system_reach_;
+        if (lopts.harness == Harness::Codex) {
+            reach.insert(reach.end(), walled_codex_sdk_reach_.begin(), walled_codex_sdk_reach_.end());
+        }
         if (!config.project_dir.empty()) reach.push_back(config.project_dir);
         if (!config.account_home.empty()) reach.push_back(config.account_home);
         reach.insert(reach.end(), config.read_dirs.begin(), config.read_dirs.end());
-        lopts.base_env = driver_base_env(config.harness, engine_env_, admin, reach);
+        lopts.base_env = driver_base_env(config.harness, engine_env_, lopts.wall.admin, reach);
     }
     return lopts;
 }
@@ -1819,7 +1832,7 @@ Status DriverSessionManager::check_wall(const std::string& session_id) const {
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     const SessionConfig& config = it->second.snap.config;
     const bool admin = seat_is_admin(config.ai_name);
-    if (admin || config.harness == Harness::Mock) return Status::ok();
+    if (!requires_engine_wall(config.harness, admin)) return Status::ok();
     if (!has_wall()) return Status::refused("no wall is set");
     HarnessLaunchOptions lopts = launch_options(config, {}, admin);
     lopts.look_only = true;
@@ -1859,6 +1872,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (!reap_failed_codex_boot(rt)) return Status::refused("The driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
+    const bool must_wall = requires_engine_wall(rt.snap.config.harness, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
         if (decision == rt.started_key && !start_refused(rt.snap.config) && !owes_unread_definition(rt)) return Status::ok();
         // Running under a decision that no longer holds (the authority demoted its AI, say), or handed over before its
@@ -1877,12 +1891,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         return Status::refused("mock harness refused for non-admin session " + session_id +
                                ": a Mock driver runs unwalled, so outside a test build only the admin seat may start one");
     }
-    // Fail closed: a non-admin driver runs walled or not at all. With no wall wrapper set (the engine sets it at open
-    // and clears it first thing in close()), refuse before anything is written or spawned. The admin seat runs as
-    // the human by design and needs none.
-    if (!admin && rt.snap.config.harness != Harness::Mock && !has_wall()) {
-        return Status::refused("driver refused for non-admin session " + session_id +
-                               ": no wall is set (the engine is not open, or is closing), and a non-admin driver "
+    // Refuse before writing a room or spawning when this harness needs the engine wall.
+    if (must_wall && !has_wall()) {
+        const std::string seat = admin ? "admin" : "non-admin";
+        return Status::refused("driver refused for " + seat + " session " + session_id +
+                               ": no wall is set (the engine is not open, or is closing), and this driver "
                                "never runs unwalled");
     }
 
@@ -1891,6 +1904,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (Status gs = pass_start_gate(rt, ready); !gs.is_ok() || !ready) return gs;
 
     drop_session_of_other_dir(rt);
+    const std::string tab_room = antigravity_tab_room(rt.snap.config);
+    if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools && tab_room.empty()) {
+        return Status::refused("Antigravity tab ID cannot name a private room");
+    }
     HarnessLaunchOptions lopts = launch_options(rt.snap.config, rt.snap.vendor_session_id, admin);
     release_runtime_seat_mcp(rt);
 
@@ -1980,7 +1997,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 
     rt.antigravity_mcp_written = false;
     if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
+        // Remove a shared file left by an old launch before the vendor searches the tab's parent room.
         Status rms = remove_antigravity_mcp_config_nofol(rt.snap.config.account_home);
+        if (!rms.is_ok()) return rms;
+        if (!tab_room.empty()) rms = remove_antigravity_mcp_config_nofol(rt.snap.config.account_home, tab_room);
         if (!rms.is_ok()) return rms;
     }
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
@@ -2020,7 +2040,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
     // (rooms.h). After the text is composed: Antigravity's nexus-worker definition carries it.
     if (Status rs = write_start_room(rt.snap.config.harness, rt.snap.config.account_home, rt.snap.config.project_dir,
-                                     rt.snap.config.include_project_tools, rt.standing_text);
+                                     rt.snap.config.include_project_tools, rt.standing_text, tab_room);
         !rs.is_ok()) {
         return rs;
     }
@@ -2040,9 +2060,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         }
     } wall_fd_closer{preserve_fds, wall_fd_start};
 
-    // A non-admin Mock session reaches here only in a test build (refused above otherwise); any other non-admin
-    // session has a wall wrapper (refused above otherwise).
-    if (!admin && rt.snap.config.harness != Harness::Mock) {
+    if (must_wall) {
         const std::vector<std::string> bare = spec.argv;
         Status ws = wall_env_wrapper_
                         ? wall_env_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds, spec.env)
@@ -2140,7 +2158,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         // prompt of a conversation the driver begins (none for one it resumes, which has them).
         const std::string open_msg = with_session_open_instructions(
             rt.snap.config.harness,
-            rt.adapter->encode_session_open(open_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+            rt.adapter->encode_session_open(open_id, session_working_dir(rt.snap.config), rt.snap.vendor_session_id,
                                             rt.snap.config.include_project_tools, rt.snap.config.model,
                                             rt.snap.config.effort, mcp_cmd),
             rt.startup_context);
@@ -2304,7 +2322,7 @@ Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_
     const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
     const std::string line = with_session_open_instructions(
         rt.snap.config.harness,
-        rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, "",
+        rt.adapter->encode_session_open(rt.codex_boot_req_id, session_working_dir(rt.snap.config), "",
                                         rt.snap.config.include_project_tools, rt.snap.config.model,
                                         rt.snap.config.effort, mcp_cmd),
         rt.startup_context);
@@ -2435,7 +2453,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         return fail_codex_boot(rt, "Codex returned an invalid thread ID. Restart the driver to retry.");
     }
     auto previous_id = std::exchange(rt.snap.vendor_session_id, id);
-    rt.snap.vendor_session_dir = rt.snap.config.project_dir;
+    rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         rt.snap.vendor_session_id = std::move(previous_id);
@@ -2451,15 +2469,16 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
 
 void DriverSessionManager::drop_session_of_other_dir(Runtime& rt) {
     SessionSnapshot& s = rt.snap;
-    if (s.vendor_session_id.empty() || s.vendor_session_dir.empty() || s.vendor_session_dir == s.config.project_dir) {
+    const std::string works_in = session_working_dir(s.config);
+    if (s.vendor_session_id.empty() || s.vendor_session_dir.empty() || s.vendor_session_dir == works_in) {
         return;
     }
     std::error_code a, b;
     const auto was = std::filesystem::canonical(s.vendor_session_dir, a);
-    const auto now = std::filesystem::canonical(s.config.project_dir, b);
+    const auto now = std::filesystem::canonical(works_in, b);
     if (!a && !b && was == now) return;  // two spellings of one directory
     log_line("nexus drivers[" + s.config.session_id + "]: " + s.config.ai_name + " now works in " +
-             s.config.project_dir + ", and its conversation was held in " + s.vendor_session_dir +
+             works_in + ", and its conversation was held in " + s.vendor_session_dir +
              ", where it cannot be resumed from here: it starts afresh, given a summary with the next prompt");
     s.vendor_session_id.clear();
     s.vendor_session_dir.clear();
@@ -4106,7 +4125,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (const auto* ses = std::get_if<proto::Session>(&msg)) {
         rt.snap.vendor_session_id = ses->id;
-        rt.snap.vendor_session_dir = rt.snap.config.project_dir;
+        rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
         rt.resuming = false;
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools) {
             write_antigravity_seat_mcp_config(rt);
@@ -4757,6 +4776,8 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
         for (const auto& v : vs) add(v);
     };
     add(admin ? "admin" : "walled");
+    // Do not adopt an older driver that could see the project directly.
+    if (uses_project_shell(c.harness)) add("room-wall");
     add(server_guid_);
     add(c.session_id);
     add(std::to_string(clamp_max_subagents(c.max_subagents)));
@@ -4766,6 +4787,7 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add(c.account);  // a driver goes on on the login it was started with
     add(c.account_home);
     add(c.project_dir);
+    if (const std::string launch_dir = session_working_dir(c); launch_dir != c.project_dir) add(launch_dir);
     add(c.memory_dir);
     add(c.memory_off ? "1" : "0");
     add(c.limited ? "1" : "0");
