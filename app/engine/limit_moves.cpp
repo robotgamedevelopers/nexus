@@ -25,6 +25,15 @@ bool holds(const std::vector<std::string>& names, const std::string& name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
+// Whether any session of the account's was refused so lately, with no reset said, that it is taken for out still: the
+// usage book's mark, which an answer or a lower reading takes away.
+bool refused_lately(const drivers::UsageBook& book, const std::string& account, std::uint64_t now_ms) {
+    const auto usage = book.account(account);
+    return usage && std::any_of(usage->windows.begin(), usage->windows.end(), [&](const drivers::UsageWindow& w) {
+        return w.minutes == drivers::UsageBook::kLimitMinutes && w.observed_ms <= now_ms && now_ms - w.observed_ms < kUnknownResetMs;
+    });
+}
+
 std::string list_json(const std::vector<std::string>& names) {
     std::string out = "[";
     for (const auto& name : names) out += (out.size() > 1 ? "," : "") + jl::json_escape(name);
@@ -75,7 +84,6 @@ void UnifiedServerEngine::settle_limits(std::uint64_t now_ms) {
 
 bool UnifiedServerEngine::go_to_account(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms) {
     const drivers::SessionConfig was = snap.config;
-    if (snap.credits.reset_at() == 0) out_until_ms_[was.account] = now_ms + kUnknownResetMs;
     const auto ai = launch_roster_.ais.find(was.ai_name);
     if (ai == launch_roster_.ais.end()) return false;
     std::vector<std::string> eligible;
@@ -91,9 +99,7 @@ bool UnifiedServerEngine::go_to_account(const std::string& sid, const drivers::S
         next.binary = launch->binary;
         next.account_home = launch->account_home;
         if (!tab_start_refusal(launch_roster_, next).empty() || !signed_in_here(next)) continue;
-        const auto known = out_until_ms_.find(name);
-        if (drivers::CreditsBook::until(*store_, name, now_ms / 1000ULL) != 0 ||
-            (known != out_until_ms_.end() && known->second > now_ms)) {
+        if (drivers::CreditsBook::until(*store_, name, now_ms / 1000ULL) != 0 || refused_lately(drivers_->usage_book(), name, now_ms)) {
             ++out;
         } else {
             eligible.push_back(name);
@@ -126,6 +132,8 @@ bool UnifiedServerEngine::go_to_account(const std::string& sid, const drivers::S
     change.after_limit = true;
     if (const auto moved = drivers_->set_account(sid, std::move(change), now_ms); !moved.is_ok()) {
         std::fprintf(stderr, "nexus engine: session %s on %s: %s\n", sid.c_str(), account.c_str(), moved.message().c_str());
+        const auto* now = drivers_->session(sid);
+        if (now == nullptr || now->shown_account() != account) return false;     // it is left; else its start is tried again
     }
     std::fprintf(stderr, "nexus engine: session %s: %s reached its usage limit; it goes on on %s\n", sid.c_str(),
                  was.account.c_str(), account.c_str());

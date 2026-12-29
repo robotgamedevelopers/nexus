@@ -2185,9 +2185,10 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     return it->second.proc->pid();
 }
 
-Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness) {
+Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness, const std::string& home) {
     for (auto& [id, rt] : sessions_) {
         if (rt.snap.config.ai_name != ai_name || rt.snap.config.harness != harness) continue;
+        if (!rt.snap.config.account_home.empty() && rt.snap.config.account_home != home) continue;  // held elsewhere
         if (rt.proc != nullptr) return Status::conflict("session " + id + " has a running driver");
         if (rt.snap.vendor_session_id.empty()) continue;
         SessionSnapshot next = rt.snap;
@@ -2244,7 +2245,9 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                                 " has an open turn: a change to what its wall depends on is refused until it ends");
     }
     // Stop the old driver first, under its old config (reset_dead_driver rebuilds the adapter from it).
-    if (restart) stop_for_wall_change(live);
+    const bool leaves_account = restart && live.snap.config.account != cfg.account;
+    if (leaves_account) end_for_account_change(live);
+    else if (restart) stop_for_wall_change(live);
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
@@ -2320,6 +2323,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     Status ps = persist_session(it->second.snap);
     if (!ps.is_ok()) return ps;
+    // The next account's starts for what waits, once the old one has gone.
+    if (leaves_account) {
+        start_what_waits(it->second);
+        return Status::ok();
+    }
     // The driver that ran under the old decision is gone; its replacement starts through the gates, or not at all.
     if (restart) return start_driver(cfg.session_id);
     return Status::ok();
@@ -3161,6 +3169,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (queued != nullptr) {
             waits.shown = queued->shown;
             waits.command = queued->command;
+            waits.unfinished = queued->unfinished;
             waits.restored_opener = queued->restored_opener;
             waits.bus_shown = queued->bus_shown;
             waits.resumes_stopped_session = queued->resumes_stopped_session;
@@ -3209,7 +3218,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.deferred_bus_prompt.reset();
     std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     // What makes it too large is still owed: the prompt goes, and each of nexus's own words waits for a smaller one.
-    for (bool TurnWords::*word : {&TurnWords::ended_work, &TurnWords::returned, &TurnWords::summary}) {
+    for (bool TurnWords::*word : {&TurnWords::ended_work, &TurnWords::returned, &TurnWords::summary, &TurnWords::unfinished}) {
         if (!(with.*word) || line.size() <= max_write_line_bytes(rt.snap.config.harness)) continue;
         with.*word = false;
         full_prompt = turn_prompt(rt, prompt, is_peer, entered, with);
@@ -3387,6 +3396,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if ((prompt_waits || model_waits) && (timer_only || queue_owned_peer)) {
         rt.snap.deferred_bus_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), is_peer, is_wake, true};
         rt.snap.deferred_bus_prompt->timer_only = timer_only;
+        rt.snap.deferred_bus_prompt->unfinished = queued && queued->unfinished;
         rt.snap.deferred_bus_prompt->restored_opener = queue_owned_peer && !timer_only;
         if (!queued_prompt_fits(rt, rt.snap.deferred_bus_prompt->text, is_peer)) {
             restore_in_memory();
@@ -3395,6 +3405,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     } else if ((prompt_waits || model_waits) && person_prompt) {
         rt.snap.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
         rt.snap.deferred_person_prompt->command = queued && queued->command;
+        rt.snap.deferred_person_prompt->unfinished = queued && queued->unfinished;
         rt.snap.deferred_person_prompt->restored_opener = true;
         rt.snap.deferred_person_prompt->resumes_stopped_session = queued && queued->resumes_stopped_session;
         if (!queued_prompt_fits(rt, rt.snap.deferred_person_prompt->text, false)) {
@@ -4670,6 +4681,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.config = current.snap.config;
     fresh.snap.next_account = current.snap.next_account;
     fresh.snap.account_request = current.snap.account_request;
+    fresh.snap.account_pinned = current.snap.account_pinned;
     if (current.snap.goal_next_ms != 0) {       // nexus's own to keep; one the harness held went with its conversation
         fresh.snap.goal = current.snap.goal;
         fresh.snap.goal_next_ms = current.snap.goal_next_ms;
@@ -4798,7 +4810,9 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
     // its driver is going, or a turn is open or prompts wait (the driver gives that turn what it held).
     const bool adopts = rt.adapter && rt.adapter->adopts_own_turn();
     const bool stopped = stopped_child || !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
-    if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
+    // At a limit what waits is the refused request, for longer than a moment: the wake is kept, as through a credits hold.
+    const bool at_limit = rt.snap.limit.waits != SessionSnapshot::Limit::Waits::No;
+    if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || (!rt.snap.queue.empty() && !at_limit)) {
         if (adopts && (stopped || !rt.adapter->keeps_own_turn_untaken())) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
         if (adopts && stopped && rt.proc && !rt.closing_since_ms && rt.adapter->own_turn_running()) {
@@ -4813,7 +4827,7 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         return Status::ok();
     }
     // Kept through a credits hold (a usage limit's reset time, a stated wait): it goes once the hold ends.
-    if (!rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
+    if (at_limit || !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         if (prompt.empty()) return Status::ok();
         const bool was_pending = rt.snap.wake_pending;
         std::string was_held = std::move(rt.snap.held_wake);
@@ -6118,6 +6132,23 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     (void)persist_session(rt.snap);
 }
 
+void DriverSessionManager::end_for_account_change(Runtime& rt) {
+    if (!rt.proc) return;
+    const bool agents = rt.snap.child_count > 0;
+    park_stopped_driver(rt, last_now_ms_, /*graceful=*/true);
+    reaping_.back().left_ai = rt.snap.config.ai_name;
+    reaping_.back().left_account = rt.snap.config.account;
+    rt.started_key.clear();
+    reset_dead_driver(rt);
+    rt.snap.driver_down = false;
+    rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
+    if (agents) {
+        if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
+        rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: the session went to another account.";
+    }
+}
+
 void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     if (!rt.proc || !rt.adapter || rt.snap.open_turn != 0 || rt.closing_since_ms ||
         rt.codex_boot != Runtime::CodexBoot::Ready || !rt.adapter->tool_link().lost(last_now_ms_))
@@ -6644,8 +6675,11 @@ Status DriverSessionManager::apply_model_effort_command(const std::string& sessi
     auto previous_text = rt.snap.growing_text;
     const auto previous_continuing = rt.snap.growing_continuing;
     const auto previous_transcript_size = rt.snap.transcript.size();
+    const auto limit = rt.snap.limit;
+    if (limit.of_model && its_model != previous_model) (void)release_limit(rt.snap);     // as set_model_and_effort
     const auto status = append_answer(session_id, notice);
     if (!status.is_ok()) {
+        rt.snap.limit = limit;
         its_model = previous_model;
         its_effort = previous_effort;
         rt.snap.growing_text = std::move(previous_text);

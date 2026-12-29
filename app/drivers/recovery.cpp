@@ -49,7 +49,7 @@ bool DriverSessionManager::recovery_can_run(const Runtime& rt, std::uint64_t now
     return s.open_turn == 0 && s.limit.waits == SessionSnapshot::Limit::Waits::No && !rt.closing_since_ms && rt.codex_boot == Runtime::CodexBoot::Ready &&
            !rt.codex_boot_reaping && !rt.restart && !rt.start_owed && !waits_to_start(rt) && !rt.start_refused && !s.starts_held && !held_for_sign_in(rt) &&
            !turn_waits_for_network(rt) && !login_changes(rt) &&  // sign_in.cpp goes on from those
-           !s.await_person && !s.stopped_by_person && !old_driver_ending(s.config.session_id) &&
+           !s.await_person && !s.stopped_by_person && !old_driver_ending(s.config.session_id) && !account_driver_ends(rt) &&
            s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback);
 }
 

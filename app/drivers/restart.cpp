@@ -49,20 +49,28 @@ void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms
     if (graceful) (void)rt.proc->close_stdin();
     else (void)rt.proc->terminate(false);
     reaping_.push_back(ReapingDriver{rt.snap.config.session_id, std::move(rt.proc), now_ms, std::move(jobs),
-                                      std::move(known), now_ms, std::nullopt});
+                                      std::move(known), now_ms, std::nullopt, false, false, {}, {}});
     if (graceful) reaping_.back().ending.emplace(now_ms);
 }
 
 bool DriverSessionManager::old_driver_ending(const std::string& session_id) const {
     for (const auto& row : reaping_) {
-        if (row.session_id == session_id) return true;
+        if (row.session_id == session_id && row.left_account.empty()) return true;
     }
     return false;
 }
 
+bool DriverSessionManager::account_driver_ends(const Runtime& rt) const {
+    const SessionConfig& c = rt.snap.config;
+    return std::any_of(reaping_.begin(), reaping_.end(), [&](const ReapingDriver& row) {
+        return !row.left_account.empty() && row.left_account == c.account && row.left_ai == c.ai_name;
+    });
+}
+
 void DriverSessionManager::kill_old_drivers(const std::string& session_id) {
     for (auto& row : reaping_) {
-        if (row.session_id == session_id) (void)row.proc->terminate(true);
+        // One left for another account has its own seconds: it may be storing the login it renewed.
+        if (row.session_id == session_id && row.left_account.empty()) (void)row.proc->terminate(true);
     }
 }
 
@@ -111,7 +119,8 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) 
             // A successful force stop can still be waiting to be reaped. Only a failed request needs
             // to leave the live mark behind for recovery when the shutdown grace is spent.
             if (exited || (act == DriverEnding::Act::done && row.force_stop_accepted)) {
-                const auto it = sessions_.find(row.session_id);
+                // A session that went to another account left this one behind: what it stores now is of the next one's.
+                const auto it = row.left_account.empty() ? sessions_.find(row.session_id) : sessions_.end();
                 if (it != sessions_.end()) store_driver_end(it->second, *row.proc);
             }
             if (act == DriverEnding::Act::terminate) (void)row.proc->terminate(false);
@@ -204,6 +213,13 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
+    if (rt.old_driver_wait && !account_driver_ends(rt)) {
+        rt.old_driver_wait = false;
+        if (!rt.start_owed) {
+            (void)start_arrived(rt, now_ms);
+            return true;
+        }
+    }
     if (rt.start_owed && rt.proc) rt.start_owed = false;  // started
     if ((rt.start_owed || rt.restart) && !session_is_live(session_id)) {
         rt.start_owed = false;  // a tab closed meanwhile: it is owed nothing and has no part in the AI's restart

@@ -13,10 +13,6 @@ AUTO_NEEDS_TWO = "Link at least two subscription accounts for this AI’s driver
 # What an idle AI is told after the switch, "" for nothing.
 GO_ON = "Switched to another account. Please continue"
 
-# The harnesses whose sign-in goes to each start by itself, so that an AI may use several of their accounts. The others
-# keep one sign-in in the AI's home for that harness.
-SEVERAL_ACCOUNTS = ["claude"]
-
 NAMES = {"claude": "Claude", "codex": "Codex", "grok": "Grok", "antigravity": "Antigravity", "muse": "Muse"}
 
 def _named(accounts, name):
@@ -30,24 +26,12 @@ def _shown(account):
     label = account["label"] or account["name"]
     return account["email"] + " (" + label + ")" if account["email"] else label
 
-def _one_sign_in(ask, account):
-    """The account whose sign-in the AI's home for this harness holds, when it holds one: the AI's own account, else the
-    first linked."""
-    if account["harness"] in SEVERAL_ACCOUNTS:
-        return account["name"]
-    same = [a["name"] for a in ask["accounts"] if a["harness"] == account["harness"]]
-    return ask["own"] if ask["own"] in same else same[0]
-
 def _refused(ask, account):
     """Why the session cannot go to a linked account; None when it can."""
     harness = NAMES.get(account["harness"], account["harness"])
     if not account["runs"]:
         return ("The account was not changed: nexus has no " + harness + " program to run " + account["name"] +
                 " with. Name it in driver-launch.json and restart nexus.")
-    signed_in = _one_sign_in(ask, account)
-    if account["name"] != signed_in:
-        return ("The account was not changed: " + ask["ai"] + " has one " + harness + " sign-in, for " + signed_in +
-                ", and " + account["name"] + " needs one of its own.")
     return None
 
 def choose_account(ask):
@@ -83,7 +67,7 @@ def choose_account(ask):
         return {"refused": why}
     return {"account": choice, "notice": "Switched to " + _shown(account), "go_on": GO_ON}
 
-def _ask(choice, current = "work", own = "work"):
+def _ask(choice, current = "work"):
     accounts = [
         {"name": "work", "label": "Work", "email": "ada@example.com", "harness": "claude", "runs": True, "subscription": True},
         {"name": "home", "label": "", "email": "", "harness": "claude", "runs": True, "subscription": True},
@@ -91,7 +75,7 @@ def _ask(choice, current = "work", own = "work"):
         {"name": "code-2", "label": "", "email": "", "harness": "codex", "runs": True, "subscription": False},
         {"name": "muse", "label": "", "email": "", "harness": "muse", "runs": False, "subscription": True},
     ]
-    return choose_account({"ai": "ada", "current": current, "own": own, "choice": choice, "accounts": accounts})
+    return choose_account({"ai": "ada", "current": current, "choice": choice, "accounts": accounts})
 
 def test_choose_account():
     cases = [
@@ -100,8 +84,10 @@ def test_choose_account():
         ("+next", "work", "home"),
         ("+previous", "home", "work"),
         ("+next", "gone", "home"),
-        ("+next", "code", "work"),      # past the second Codex account and the one with no program
-        ("+previous", "work", "code"),
+        ("+next", "code", "code-2"),    # two of one harness: each has a home of its own, with its sign-in
+        ("+next", "code-2", "work"),    # past the one with no program
+        ("+previous", "work", "code-2"),
+        ("code-2", "code", "code-2"),
         ("code", "work", "code"),
         ("work", "code", "work"),
     ]
@@ -125,13 +111,9 @@ def test_refused():
     for choice, current, word in [
         ("nobody", "work", "is not one of ada's accounts"),
         ("muse", "work", "no Muse program"),
-        ("code-2", "code", "one Codex sign-in, for code,"),
-        ("code-2", "work", "one Codex sign-in, for code,"),
         ("+sideways", "work", "no account command sideways"),
     ]:
         if word not in _ask(choice, current).get("refused", ""):
             fail("took " + choice)
-    if _ask("code-2", "work", own = "code-2").get("account") != "code-2" or "refused" not in _ask("code", "work", own = "code-2"):
-        fail("the AI's own account is the one signed in")
-    if "refused" not in choose_account({"ai": "ada", "current": "", "own": "", "choice": "+next", "accounts": []}):
+    if "refused" not in choose_account({"ai": "ada", "current": "", "choice": "+next", "accounts": []}):
         fail("stepped through no accounts")

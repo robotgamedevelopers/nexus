@@ -637,10 +637,6 @@ private:
     // sign-in is going there now; empty: none. A home with no login in it is nobody's, whatever the record says.
     std::string login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
                                  const std::string& account) const;
-    // Makes the home `account`'s before its sign-in starts: a server that ends in the middle knows whose login may be there.
-    // False: it is another's. settle: a sign-in that left no login gives the home back.
-    bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
-    void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(std::uint64_t window, const std::string& blob_id);
@@ -681,7 +677,6 @@ private:
     bool go_to_model(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms);
     [[nodiscard]] std::string ask_after_limit(const char* fn, const std::string& fields) const;
     [[nodiscard]] bool signed_in_here(const drivers::SessionConfig& cfg) const;
-    std::map<std::string, std::uint64_t> out_until_ms_;     // accounts out with no reset time said
     // At open: a close the server went in the middle of is finished, and a session whose account its AI no longer has,
     // or that nothing here can run, goes to its AI's own.
     drivers::Status settle_closed_sessions();
@@ -911,13 +906,6 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
-    struct ClaimedHome {
-        std::string key;
-        std::string was;        // whose it was before
-        std::string home;
-        drivers::Harness harness{};
-    };
-    std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);

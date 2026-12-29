@@ -845,16 +845,33 @@ void an_upgrade_keeps_the_limits_go_on() {
     r.out(kBgEnd, 1300);
     r.out(says("own", "OWN"), 1400);
     r.out(kResult, 1410);
+    CHECK(!r.snap().held_wake.empty());
     CHECK(r.mgr->upgrade_work("s").empty());
     CHECK(r.mgr->stop_idle_for_upgrade("s", 1500).is_ok());
     r.host.exit_all(0);
     (void)r.mgr->poll_session("s", 0, 1501);
     (void)r.mgr->poll_session("s", 0, 1900);
-    CHECK(!r.snap().driver_alive && r.snap().queue.size() == 1);
+    CHECK(!r.snap().driver_alive && r.snap().queue.size() == 1 && r.snap().held_wake.empty());
     bool woke = false;
     CHECK(r.mgr->check_session_credit_reset("s", 4000 * 1000ULL, woke).is_ok());
     CHECK(woke && r.snap().open_turn != 0 && !r.snap().open_turn_is_wake && r.count("Continue the unfinished request below") == 1);
     std::printf("  PASS an_upgrade_keeps_the_limits_go_on\n");
+}
+
+// A limit that ends a turn Claude began by itself, with the person's words written into it and not taken: they are theirs
+// to send again, once, and the AI is told to go on.
+void a_limit_in_an_own_turn_gives_words_back_once() {
+    Rig r(Harness::Claude);
+    claude_at_rest_with_a_result(r);
+    r.out(says("own", "OWN"), 1500);
+    CHECK(r.snap().open_turn != 0);
+    CHECK(r.mgr->steer_open_turn("s", "TYPED-MEANWHILE", true, nullptr, 1520).is_ok());
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})", 1530);
+    r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"You've hit your limit"})", 1540);
+    const auto& queue = r.snap().queue;
+    CHECK(r.snap().open_turn == 0 && !queue.empty() && queue.front().unfinished && queue.front().is_wake);
+    CHECK(std::count_if(queue.begin(), queue.end(), [](const auto& p) { return p.text == "TYPED-MEANWHILE"; }) == 1);
+    std::printf("  PASS a_limit_in_an_own_turn_gives_words_back_once\n");
 }
 
 // Another AI's message opened behind a turn of Claude's own is not lost while its line waits: a stop and the
@@ -1360,6 +1377,7 @@ int main() {
     two_held_own_turns_end_no_other_turn();
     a_stop_forgets_a_finished_own_turn();
     an_upgrade_keeps_the_limits_go_on();
+    a_limit_in_an_own_turn_gives_words_back_once();
     another_ais_unsent_prompt_goes_back();
     a_buffered_claude_result_does_not_end_a_deferred_peer_opener();
     a_rejected_deferred_peer_frame_keeps_its_attempt();

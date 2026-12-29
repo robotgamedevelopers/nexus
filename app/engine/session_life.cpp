@@ -216,10 +216,10 @@ std::optional<drivers::SessionSnapshot::NextAccount> UnifiedServerEngine::accoun
     const auto ai_now = launch_roster_.ais.find(ai);
     const bool limited = ai_now == launch_roster_.ais.end() ||
                          roster_limited(ai_now->second.settings, launch_roster_.subscriptions, account);
-    // One home an AI has for a harness, whatever account it uses there (provision_primary_drivers).
+    // The account's own home of the AI's, as at every open (provision_primary_drivers).
     return drivers::SessionSnapshot::NextAccount{
         account, *harness, binary->second,
-        state_path("harness/" + std::string(drivers::harness_name(*harness)) + "/" + ai), {}, {},
+        home_of_account(launch_roster_.state_dir, launch_roster_, *harness, ai, account), {}, {},
         limited, known->billing == migration::V1Billing::Api};
 }
 
@@ -245,7 +245,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         }
     }
     const std::string args = "[{\"ai\":" + jl::json_escape(ai) + ",\"current\":" + jl::json_escape(snap->shown_account()) +
-                             ",\"own\":" + jl::json_escape(seat_account(ai)) + ",\"choice\":" + jl::json_escape(choice) + ",\"accounts\":[" + accounts + "]}]";
+                             ",\"choice\":" + jl::json_escape(choice) + ",\"accounts\":[" + accounts + "]}]";
     const auto called = starlark_ ? starlark_->call("scripts/policy/account_choice.star", "choose_account", args)
                                   : starlark::CallResult{};
     jl::JsonValue value;
@@ -277,8 +277,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         const auto at = notice.rfind(!email.empty() ? email : known->label.empty() ? known->name : known->label);
         if (at != std::string::npos) email_end = at + email.size();
     }
-    const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
-    if (chosen.is_ok()) (void)drivers_->pin_account(sid, pinned);
+    const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end, false, pinned}, now_ms);
     if (chosen.is_ok()) account_chosen(sid);    // the person's own switch asks what is left of it
     return chosen;
 }

@@ -633,7 +633,9 @@ void every_tab_is_settled() {
     for (const auto* tab : {main_snap, snap, old}) {
         const auto& c = tab->config;
         CHECK(c.binary == program);
-        CHECK(!c.account_home.empty() && c.account_home == main_snap->config.account_home);
+        // cx1's first Codex home is for the account it had when it was first used; the other one's is beside it.
+        const fs::path its = c.account == "codex-sub" ? s.state / "harness/codex/cx1" : s.state / "harness-accounts/codex/cx1/codex-spare";
+        CHECK(fs::path(c.account_home).lexically_normal() == fs::absolute(its).lexically_normal());
         CHECK(!c.project_dir.empty() && c.project_dir == main_snap->config.project_dir);
         CHECK(c.max_subagents == 5u);
         CHECK(c.keep_out == std::vector<std::string>{s.kept.string()});
@@ -641,23 +643,19 @@ void every_tab_is_settled() {
         CHECK(c.limited);
     }
     CHECK(snap->config.model == "model-of-" + second);
-    // cx1's Codex home is for the account it had when the home was first used, whatever the main tab is on now: a tab on
-    // another one is refused in words, and nothing is started.
-    for (const std::string& id : {main_tab, other_account}) {
-        const auto refused = eng.drivers().start_driver(id);
-        CHECK(!refused.is_ok() && refused.message().find("cx1's codex login is the account codex-sub's") != std::string::npos);
+    for (const std::string& id : {main_tab, other_account, second}) {
+        const auto started = eng.drivers().start_driver(id);
+        CHECK(started.is_ok());
+        if (!started.is_ok()) std::fprintf(stderr, "tab %s: %s\n", id.c_str(), started.message().c_str());
     }
-    CHECK(host2.launches.empty());
-    const auto started = eng.drivers().start_driver(second);
-    CHECK(started.is_ok());
-    if (!started.is_ok()) std::fprintf(stderr, "second tab: %s\n", started.message().c_str());
-    CHECK(host2.launches.size() == 1);
-    // A driver that runs and may not start any more gets no other turn.
+    CHECK(host2.launches.size() == 3);
+    // A tab in another account's home does not start there, whoever put it there.
     auto moved = eng.drivers().session(second)->config;
     moved.account = "codex-spare";
-    const auto changed = eng.drivers().create_or_update_session(moved);
-    CHECK(!changed.is_ok() && !eng.drivers().session(second)->driver_alive);
-    CHECK(host2.launches.size() == 1);
+    CHECK(eng.drivers().create_or_update_session(moved).is_ok() && !eng.drivers().session(second)->driver_alive);
+    const auto refused = eng.drivers().start_driver(second);
+    CHECK(!refused.is_ok() && refused.message().find("its codex home is another account's") != std::string::npos);
+    CHECK(host2.launches.size() == 3);
     moved.account = "codex-sub";
     CHECK(eng.drivers().create_or_update_session(moved).is_ok());
     eng.close();
@@ -684,7 +682,7 @@ void every_tab_is_settled() {
         }).is_ok());
     }
 
-    // A malformed account is missing from the partial roster. The other account survives, but cannot use its login.
+    // A malformed account is missing from the partial roster. The other account survives, in its own home.
     const fs::path accounts = s.state / "nexus-config/accounts.json";
     const std::string good_accounts = read_file(accounts);
     std::string broken_accounts = good_accounts;
@@ -707,10 +705,7 @@ void every_tab_is_settled() {
         const auto* kept_tab = partial.drivers().session(second);
         CHECK(kept_tab && kept_tab->config.account == "codex-sub");
         CHECK(kept_tab && kept_tab->vendor_session_id == "made-up-thread");
-        const auto refused = partial.drivers().start_driver(main_tab);
-        CHECK(!refused.is_ok());
-        CHECK(refused.message().find("cx1's codex login is the account codex-sub's") != std::string::npos);
-        CHECK(partial_host.launches.empty());
+        CHECK(partial.drivers().start_driver(main_tab).is_ok() && partial_host.launches.size() == 1);
         partial.close();
     }
 

@@ -277,7 +277,7 @@ void test_fable_by_readings_and_words() {
 }
 
 // With no model to go to, the person's own choice of one lets the request go on; an effort does not.
-void test_the_persons_model() {
+void test_the_persons_model(bool typed) {
     Rig r;
     r.send("words-one");
     r.limit(kResetS, "seven_day_fable");
@@ -287,10 +287,27 @@ void test_the_persons_model() {
     r.now += 10;
     (void)r.mgr->check_reset_auto_wakes(r.now);
     CHECK(r.snap().open_turn == 0 && r.snap().limit.waits == Waits::Left);
-    CHECK(r.mgr->set_model_or_effort("1", true, "sonnet").is_ok());
+    CHECK((typed ? r.mgr->apply_model_effort_command("1", true, "sonnet", "") : r.mgr->set_model_or_effort("1", true, "sonnet")).is_ok());
     (void)r.mgr->check_reset_auto_wakes(++r.now);
     r.poll(3);
     CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
+}
+
+// A cleared conversation is on the account the person named still; a closed one waits for nothing.
+void test_cleared_and_closed() {
+    Rig r;
+    DriverSessionManager::AccountChange change;
+    change.next = {"home", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}};
+    change.pinned = true;
+    CHECK(r.mgr->set_account("1", change, ++r.now).is_ok());
+    r.open();
+    CHECK(r.snap().account_pinned && r.snap().config.account == "home");
+    CHECK(r.mgr->clear_session_context("1").is_ok() && r.snap().account_pinned);
+    r.send("words-one");
+    r.limit();
+    CHECK(r.snap().limit.waits == Waits::Left);
+    CHECK(r.mgr->set_aside_session("1", "Not sent:").is_ok());
+    CHECK(r.snap().limit.idle() && r.snap().queue.empty());
 }
 
 // An account the person named is not left, and with no chooser there is none to ask.
@@ -353,7 +370,9 @@ int main() {
     test_stopped();
     test_model();
     test_fable_by_readings_and_words();
-    test_the_persons_model();
+    test_the_persons_model(false);
+    test_the_persons_model(true);
+    test_cleared_and_closed();
     test_pinned();
     test_dies_at_every_step();
     std::printf("limit_moves_test: %d checks passed\n", g_checks);

@@ -1,5 +1,5 @@
 // A session whose turn a usage limit or a model's limit ended goes on (v1.0.80 src/server/supervisor.cpp:1355-1425,
-// 2332-2367, rotationExhausted :527-554). models/LimitMoves.tla is the model.
+// 2332-2367, rotationExhausted :527-554). models/AppLimitMoves.tla is the model.
 //
 //   - In the commit that closes the refused turn its request goes back to the front of the queue, marked unfinished, and
 //     the session waits for a choice: no turn opens. The commit that opens the next turn takes it out. So it is once,
@@ -24,11 +24,15 @@ void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64
     if (turn != 0) {
         auto request = std::exchange(snap.turn_request, std::nullopt);
         if (!request) {
-            // The harness's own turn, or a request too large to keep beside its entry.
+            // The harness's own turn, or a request too large to keep beside its entry. What was typed into the turn and not
+            // taken is in the queue already (give_back.h).
+            const auto given_back = [&snap](const std::string& text) {
+                return std::any_of(snap.queue.begin(), snap.queue.end(), [&](const auto& p) { return p.text == text; });
+            };
             for (std::size_t i = snap.transcript.size(); i-- > 0 && !request;) {
                 const auto& entry = snap.transcript[i];
                 if (entry.turn < turn && entry.turn != 0) break;
-                if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer)
+                if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer && !given_back(entry.text))
                     request = SessionSnapshot::QueuedPrompt{entry.text};
             }
             if (!request) request = SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true};

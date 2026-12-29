@@ -3415,7 +3415,7 @@ done
                             CHECK(ueng.open().ok());
 
                             auto start_seat = [&](const std::string& sid, const std::string& ai,
-                                                  const std::string& acct, drv::Harness h) {
+                                                  const std::string& acct, drv::Harness h, bool further = false) {
                                 const std::string hstr(drv::harness_name(h));
                                 const fs::path wdir = eng_st / "work" / ai;
                                 fs::create_directories(wdir, ec);
@@ -3426,7 +3426,8 @@ done
                                 sc.account = acct;
                                 sc.harness = h;
                                 sc.binary = "/bin/sh";
-                                sc.account_home = (eng_st / "harness" / hstr / ai).string();
+                                sc.account_home = further ? (eng_st / "harness-accounts" / hstr / ai / acct).string()
+                                                          : (eng_st / "harness" / hstr / ai).string();
                                 sc.project_dir = wdir.string();
                                 CHECK(ueng.drivers().create_or_update_session(sc).is_ok());
                                 return ueng.drivers().start_driver(sid);
@@ -3445,26 +3446,27 @@ done
                                 CHECK(m == "aurora\n");
                             }
 
-                            // 2) alice FIRST, on her secondary account "shared-s": refused, her Grok home is primary-p's.
+                            // 2) alice FIRST, on her secondary account "shared-s" in the home that is primary-p's: refused.
                             //    bob starts SECOND:
                             const auto second_login = start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok);
                             CHECK(!second_login.is_ok() &&
-                                  second_login.message().find("login is the account primary-p's") != std::string::npos);
+                                  second_login.message().find("grok home is another account's") != std::string::npos);
                             CHECK(!fs::exists(eng_st / "harness/grok/alice/.grok/auth.json"));
                             CHECK(!fs::exists(eng_st / "migration/login-seeded/shared-s"));
 
                             CHECK(start_seat("s-bob", "bob", "shared-s", drv::Harness::Grok).is_ok());
                             CHECK(fs::exists(eng_st / "harness/grok/bob/.grok/auth.json"));
 
-                            // Item 2: Account with NO primary winner ("orphan-acct") gets NO seed and NO marker!
+                            // Item 2: an account that is no AI's default ("orphan-acct") goes to the first AI that lists it.
                             CHECK(nexus::app::migration::designated_login_seed_recipient(
                                       "orphan-acct",
                                       {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"},
                                       {"claude-adm", "aurora", "aurora", "primary-p", "shared-s", "preheld-cx", "broken-cx"})
                                       .empty());
-                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex).is_ok());
-                            CHECK(!fs::exists(eng_st / "harness/codex/alice/.codex/auth.json"));
-                            CHECK(!fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
+                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex, /*further=*/true).is_ok());
+                            CHECK(fs::exists(eng_st / "harness-accounts/codex/alice/orphan-acct/.codex/auth.json"));
+                            CHECK(!fs::exists(eng_st / "harness/codex/alice"));
+                            CHECK(fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
 
                             // Item 3: AI ("preheld") that ALREADY holds its own login preserves it intact, creates NO
                             // "failed" marker, and emits ZERO failure notice!
@@ -3668,8 +3670,17 @@ done
                     CHECK(fs::exists(late_dst / ".grok/auth.json"));
                     CHECK(fs::exists(upg_state / "migration/login-seeded/grok-late"));
 
-                    // Antigravity seeded from v1 ~/.nexus/server/harness/antigravity/agy-shared without settings.json or brain/
+                    // A v1's own login (~/.nexus/server/harness/antigravity/agy-shared) is not taken: v1 may still run on
+                    // it. This state's own shared home is, without settings.json or brain/.
                     const fs::path emma_agy = upg_state / "harness/antigravity/emma";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
+                        emma_agy.string(), all_ais);
+                    CHECK(!fs::exists(emma_agy / ".gemini/antigravity-cli/antigravity-oauth-token"));
+                    CHECK(!fs::exists(upg_state / "migration/login-seeded/agy-shared"));
+                    fs::create_directories(upg_state / "accounts", ec);
+                    fs::copy(pat_home / ".nexus/server/harness/antigravity/agy-shared", upg_state / "accounts/agy-shared",
+                             fs::copy_options::recursive, ec);
                     engine::PlatformWallEnforcer::seed_harness_login_once(
                         upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
                         emma_agy.string(), all_ais);

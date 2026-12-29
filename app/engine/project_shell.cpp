@@ -92,7 +92,8 @@ std::vector<std::string> antigravity_reads(const std::string& account_home, cons
                                            const std::string& state_dir) {
     if (account_home.empty() || !conversation_id(conversation)) return {};
     const std::string data = real_path(account_home) + "/.gemini/antigravity-cli";
-    if (!under(data, real_path(state_dir) + "/harness")) return {};
+    const std::string state = real_path(state_dir);
+    if (!under(data, state + "/harness") && !under(data, state + "/harness-accounts")) return {};
     std::vector<std::string> out;
     for (const std::string& dir : {data + "/mcp/nexus_project", data + "/brain/" + conversation}) {
         std::error_code ec;
