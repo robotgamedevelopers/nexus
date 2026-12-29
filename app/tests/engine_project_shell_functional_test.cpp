@@ -286,7 +286,8 @@ struct Rig {
     std::size_t read_to = 0;
     std::map<std::int64_t, std::string> answers;
 
-    Rig(drivers::Harness harness, const std::string& harness_name) {
+    // `path`: the folders of the shell's PATH, under this rig's `login` or `root`, before the system's; none: the login's own.
+    Rig(drivers::Harness harness, const std::string& harness_name, const std::vector<std::string>& path = {}) {
         // As the endpoint's own test: the wall grants the folder this program is built in, and refuses a state
         // directory under a granted one.
         root = fs::canonical(fs::temp_directory_path()) / ("nx_ps_" + harness_name + "_" + std::to_string(::getpid()));
@@ -325,6 +326,15 @@ struct Rig {
         cfg.ssh_home_override = host->home.string();
         cfg.fleet_registry_runner_override = std::make_shared<nexus::app::test::GitRegistryRunner>();
         cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
+        if (!path.empty()) {
+            cfg.login_home = (root / "login").string();
+            for (const std::string& folder : path) {
+                write_file(root / folder / "tool", "#!/bin/sh\necho TOOL-OF-ITS-OWN\n");
+                ::chmod((root / folder / "tool").c_str(), 0700);
+                cfg.project_shell_path += (root / folder).string() + ":";
+            }
+            cfg.project_shell_path += "/usr/bin:/bin:/usr/sbin:/sbin";
+        }
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         nexus::app::test::put_git_rows(state);
         const auto opened = eng->open();
@@ -760,6 +770,23 @@ void test_harness(drivers::Harness harness, const std::string& name) {
 }  // namespace
 #endif
 
+// A folder of the PATH that lies in Nexus's own directories, any server's, is left out: the command runs, what the other
+// folders hold is there, and what that one holds is not read.
+void test_path_folders() {
+    const std::string sdk = "login/sdk/bin";
+    const std::vector<std::string> own = {"login/.nexus/builds/one/bin", "login/.nexus-v2/builds/one/bin", "login/.nexus-v2-vault-wrap/bin",
+                                          "state/builds/one/bin", "state-vault-wrap/bin"};
+    std::vector<std::string> path = own;
+    path.push_back(sdk);
+    Rig rig(drivers::Harness::Muse, "muse", path);
+    const auto used = rig.one("tool");
+    EXPECT(used, !used.error && has(used.text, "TOOL-OF-ITS-OWN"));
+    for (const std::string& folder : own) {
+        const auto read = rig.one("cat '" + (rig.root / folder / "tool").string() + "' 2>/dev/null; echo done");
+        EXPECT(read, !read.error && has(read.text, "done") && !has(read.text, "TOOL-OF-ITS-OWN"));
+    }
+}
+
 int main(int argc, char** argv) {
 #if defined(__linux__) || defined(__APPLE__)
 #if defined(__linux__)
@@ -785,6 +812,7 @@ int main(int argc, char** argv) {
     for (const auto& [harness, name] : all) {
         if (only.empty() || only == name) test_harness(harness, name);
     }
+    if (only.empty() || only == "path") test_path_folders();
 #else
     (void)argc;
     (void)argv;

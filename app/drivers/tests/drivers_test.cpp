@@ -1782,6 +1782,19 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(!validate_memory_dir("/", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.ssh", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.nexus/other", server_home.string(), {}).is_ok());
+    // Every server's own directory is as the first one's, and the folder of its key beside it. An AI's memory in one is where
+    // an import brought it, or in the directory the AI works in there.
+    for (const char* in : {"/.nexus-v2", "/.nexus-v2/vault", "/.nexus-v2/store/x", "/.nexus-v2/ais/ada", "/.nexus-v2/ais/ada/memory/x/..",
+                           "/.nexus-v2/work", "/.nexus-v2/work/ada", "/.nexus-v2/ais/ada/other", "/.nexus-vault-wrap",
+                           "/.nexus-v2-vault-wrap", "/.nexus-v2-vault-wrap/x"}) {
+        const bool ok = validate_memory_dir(server_home.string() + in, server_home.string(), {}).is_ok();
+        const bool own = std::string(in) == "/.nexus-v2/ais/ada/memory/x/..";  // the same place, spelled the long way
+        if (ok != own) std::fprintf(stderr, "a memory in %s: %d\n", in, ok);
+        CHECK(ok == own);
+    }
+    for (const char* in : {"/.nexus-v2/ais/ada/memory", "/.nexus-v2/work/ada/working-memory", "/NexusWorkspaces/ada/working-memory"}) {
+        CHECK(validate_memory_dir(server_home.string() + in, server_home.string(), {}).is_ok());
+    }
     CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
     CHECK(!validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.ssh/mem", server_home.string(), {}).is_ok());
     CHECK(validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.nexus/server/ais/ada/memory", server_home.string(), {}).is_ok());
