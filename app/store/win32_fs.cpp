@@ -210,7 +210,13 @@ public:
                 names.push_back(std::move(s));
             }
         } while (::FindNextFileW(h, &fd));
+        const DWORD ended = ::GetLastError();
         ::FindClose(h);
+        // A list cut short by an error would show a store without its snapshot.
+        if (ended != ERROR_NO_MORE_FILES) {
+            names.clear();
+            return Status::failed("list " + dir + ": error " + std::to_string(ended));
+        }
         return Status::ok();
     }
 

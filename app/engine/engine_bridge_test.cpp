@@ -66,6 +66,7 @@ struct L6Server {
     std::thread worker;
     int result = -1;
     int opening = 0;  // how often it said that it opens its store
+    std::string refused;  // why it cannot, as it said it on the connection
 
     ~L6Server() { finish(); }
 
@@ -96,6 +97,10 @@ struct L6Server {
             // The server's greeting on the channel for secrets and sign-ins comes when it will (app/signin/private_link.h).
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") continue;
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == ci::kOpeningChannel) {
+                if (message.channel.op == ci::ChannelOp::close) {
+                    refused = message.channel.reason;
+                    continue;
+                }
                 ++opening;
                 if (want_opening) return true;
                 continue;
@@ -195,19 +200,41 @@ bool check_l6_handover(const fs::path& state) {
             return l6_step_failed(__LINE__);
         second.finish();
         if (second.result != ci::kOpenRefusedExit) return l6_step_failed(__LINE__);
-        // So are a state directory that is none, and a roster that does not read: said after the hello, never a failed start.
+        // So is a state directory that is none: said after the hello, never a failed start. A roster that does not read is no
+        // refusal at all.
         ae::EngineConfig nowhere = cfg;
         nowhere.state_dir = "not/absolute";
         ae::EngineConfig typo = cfg;
         typo.state_dir = state.string() + "-typo";
         fs::create_directories(typo.state_dir + "/nexus-config");
         std::ofstream(typo.state_dir + "/nexus-config/ais.json") << "{\"version\":2,\"ais\":[";
-        for (const ae::EngineConfig& bad : {nowhere, typo}) {
-            L6Server third;
-            if (!third.start(bad, false) || third.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
-            third.finish();
-            if (third.result != ci::kOpenRefusedExit || third.options.error_buf[0] == '\0') return l6_step_failed(__LINE__);
+        // A damaged snapshot too: the data, and no build's fault.
+        ae::EngineConfig hurt = cfg;
+        hurt.state_dir = state.string() + "-snapshot";
+        fs::create_directories(hurt.state_dir + "/store");
+        {
+            namespace store = nexus::app::store;
+            const auto files = store::make_os_fs();
+            std::unique_ptr<store::Store> one;
+            if (!store::Store::open(*files, hurt.state_dir + "/store", {}, one).is_ok() ||
+                !one->transact([](store::Transaction& tx) { return tx.put("k", "a", store::Bytes{1}); }).is_ok() ||
+                !one->compact().is_ok() || !one->close().is_ok()) return l6_step_failed(__LINE__);
+            std::fstream at(hurt.state_dir + "/store/snapshot", std::ios::in | std::ios::out | std::ios::binary);
+            at.seekp(40);
+            at.put('\x7f');
         }
+        L6Server fifth;
+        if (!fifth.start(hurt, false) || fifth.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        fifth.finish();
+        if (fifth.result != ci::kOpenRefusedExit || fifth.refused.find("the snapshot is damaged") == std::string::npos)
+            return l6_step_failed(__LINE__);
+        L6Server third, fourth;
+        if (!third.start(nowhere, false) || third.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        third.finish();
+        if (third.result != ci::kOpenRefusedExit || third.options.error_buf[0] == '\0') return l6_step_failed(__LINE__);
+        if (!fourth.start(typo, false) || !fourth.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        fourth.finish();
+        if (fourth.result != 0) return l6_step_failed(__LINE__);
     }
 
     ci::Message drain{};
@@ -234,13 +261,20 @@ bool check_l6_handover(const fs::path& state) {
     if (!replacement.session.send(replacement.core_end, handover).ok() ||
         !replacement.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     original.finish();
-    if (original.result != 0) return l6_step_failed(__LINE__);
+    if (original.result != 0) {
+        std::fprintf(stderr, "engine_bridge_test.cpp: the first server ended with %d: %s\n", original.result, original.options.error_buf);
+        return l6_step_failed(__LINE__);
+    }
 
     // A stale frame cannot displace the new writer. A refused candidate
     // must report why the transfer failed and never acknowledge readiness.
     L6Server stale;
     if (!stale.start(cfg, true) || !stale.session.send(stale.core_end, handover).ok() ||
-        stale.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        stale.receive(ci::MessageKind::ready, reply)) {
+        std::fprintf(stderr, "engine_bridge_test.cpp: the second server ended with %d: %s; the third: %d %s\n", replacement.result,
+                     replacement.options.error_buf, stale.result, stale.options.error_buf);
+        return l6_step_failed(__LINE__);
+    }
     stale.finish();
     const std::string error = stale.options.error_buf;
     if (stale.result == 0 || error.find("could not adopt writer") == std::string::npos ||
@@ -708,7 +742,14 @@ int main() {
         bad_cfg.state_dir = corrupt.string();
         bad_cfg.clock_override = &clock;
         nexus::app::engine::UnifiedServerEngine bad_eng(bad_cfg);
-        CHECK(!bad_eng.open().ok());
+        const auto bad_opened = bad_eng.open();
+        CHECK(bad_opened.ok());
+        if (bad_opened.ok()) {
+            CHECK(!bad_eng.has_configured_roster());
+            CHECK(bad_eng.vault().find_seat("pat-ai-1") == nullptr);
+            CHECK(bad_eng.vault().find_seat("pat-ai-2") == nullptr);
+            bad_eng.close();
+        }
 
         const fs::path noadmin = roster_root / "noadmin";
         fs::create_directories(noadmin / "nexus-config");
@@ -725,8 +766,13 @@ int main() {
         noadmin_cfg.clock_override = &clock;
         nexus::app::engine::UnifiedServerEngine noadmin_eng(noadmin_cfg);
         const auto noadmin_opened = noadmin_eng.open();
-        CHECK(!noadmin_opened.ok());
-        CHECK(noadmin_opened.what.find("admin") != std::string::npos);
+        CHECK(noadmin_opened.ok());
+        if (noadmin_opened.ok()) {
+            const auto* seat = noadmin_eng.vault().find_seat("pat-ai-1");
+            CHECK(seat != nullptr && !seat->is_admin);
+            CHECK(!noadmin_eng.seat_is_admin("pat-ai-1"));
+            noadmin_eng.close();
+        }
 
         const fs::path emptyais = roster_root / "emptyais";
         fs::create_directories(emptyais / "nexus-config");
@@ -743,8 +789,12 @@ int main() {
         empty_cfg.clock_override = &clock;
         nexus::app::engine::UnifiedServerEngine empty_eng(empty_cfg);
         const auto empty_opened = empty_eng.open();
-        CHECK(!empty_opened.ok());
-        CHECK(empty_opened.what.find("empty") != std::string::npos);
+        CHECK(empty_opened.ok());
+        if (empty_opened.ok()) {
+            CHECK(!empty_eng.has_configured_roster());
+            CHECK(empty_eng.vault().find_seat("pat-ai-1") == nullptr);
+            empty_eng.close();
+        }
 
         const fs::path osowner = roster_root / "osowner";
         fs::create_directories(osowner / "nexus-config");

@@ -359,6 +359,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/bus_wake_sink.h
         engine/bus_wake_sink.cpp
         engine/channel_lines.h
+        engine/ssp_sync_bridge.h
         engine/line_buffer.h
         engine/claude_token.h
         engine/claude_token.cpp
@@ -384,6 +385,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/imported_memory.cpp
         engine/roster_settings.cpp
         engine/tab_start.cpp
+        engine/roster_aside.h
+        engine/roster_aside.cpp
         engine/session_facts.h
         engine/session_facts.cpp
         engine/engine_status.cpp
@@ -939,6 +942,18 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
+        add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
+        target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_own_link_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_own_link_test COMMAND app_engine_own_link_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_own_link_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        # The same rule over a link of the network's: the server lets go of the window's sync, and is linked to again.
+        add_executable(app_engine_ssp_link_test tests/engine_ssp_link_test.cpp)
+        target_link_libraries(app_engine_ssp_link_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_ssp_link_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_ssp_link_test COMMAND app_engine_ssp_link_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_ssp_link_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
         target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})
@@ -970,6 +985,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
         # Functional: it forks real tools and drivers and reads the real clock.
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
+
+        # A bad roster entry is set aside; the other accounts and AIs still load.
+        add_executable(app_engine_roster_aside_test engine/roster_aside_test.cpp)
+        target_link_libraries(app_engine_roster_aside_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_roster_aside_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_roster_aside_test COMMAND app_engine_roster_aside_test)
+        set_tests_properties(app_engine_roster_aside_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         # The window's host: when the game is called, and what comes of its answer (app/engine/window_host.h).
         add_executable(app_engine_window_host_test engine/window_host_test.cpp)
         target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)
@@ -1235,6 +1257,19 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_child_transport_test)
         set_tests_properties(app_engine_child_transport_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_store_damage_notice_test tests/engine_store_damage_notice_test.cpp)
+        target_link_libraries(app_engine_store_damage_notice_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_store_damage_notice_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_store_damage_notice_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_store_damage_notice_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_store_damage_notice_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_store_damage_notice_test)
+        add_test(NAME app_engine_store_damage_notice_test COMMAND app_engine_store_damage_notice_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_store_damage_notice_test)
+        set_tests_properties(app_engine_store_damage_notice_test PROPERTIES LABELS unit TIMEOUT 60)
+
         add_executable(app_engine_script_caller_test tests/engine_script_caller_test.cpp)
         target_link_libraries(app_engine_script_caller_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_script_caller_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
@@ -1318,6 +1353,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME engine_line_buffer_test COMMAND engine_line_buffer_test)
         set_tests_properties(engine_line_buffer_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+        add_executable(app_engine_pair_link_walk tests/pair_link_walk.cpp)
+        target_include_directories(app_engine_pair_link_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_pair_link_walk PRIVATE ${app_warnings})
         add_executable(app_engine_line_buffer_walk tests/engine_line_buffer_walk.cpp)
         target_link_libraries(app_engine_line_buffer_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_line_buffer_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -1822,6 +1860,11 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
                        WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
 
+            # A bad roster entry is set aside. The reversed witness copies that entry's admin onto another AI.
+            engine_tlc(app_engine_tlc_roster_aside RosterAside RosterAside.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_roster_aside_promote RosterAside witnesses/WRosterAsidePromote.cfg
+                       invariant PROPERTY NoBorrowedAdmin NODEADLOCK)
+
             # Row 1.3: a seat endpoint's connections (SeatStreams). On every pull request: the model at a budget of 2
             # with its deadlock check, nine reversed witnesses, and the trace walk with its reversed (faulty) walk.
             # Nightly (each takes minutes): the model at a budget of 4, its carriage-return and eight-byte sizes, its
@@ -2009,6 +2052,17 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_queue_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY queue-order)
+
+            # The link between core's two children, ended and made again with neither exiting (pair_link.h).
+            engine_tlc(app_engine_tlc_pair_link PairLink PairLink.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_pair_link_no_open PairLink witnesses/WPairLinkNoOpen.cfg invariant PROPERTY Took NODEADLOCK)
+            engine_tlc(app_engine_tlc_pair_link_exits PairLink witnesses/WPairLinkExits.cfg temporal PROPERTY ComesBack NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_pair_link_trace_${seed} PairLinkTrace PairLinkTrace.cfg pass
+                           WALK app_engine_pair_link_walk DATA PairLinkTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_pair_link_trace_bad PairLinkTrace PairLinkTrace.cfg deadlock
+                       WALK app_engine_pair_link_walk DATA PairLinkTraceData SEED 1 STEPS 300 FAULTY keeps)
 
             # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
             engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)
