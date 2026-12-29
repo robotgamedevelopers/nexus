@@ -11,7 +11,10 @@ DEFAULTS = {
     "job_keep_hours": 24,
 }
 
-FORBIDDEN_ROOTS = ["/.ssh", "/.nexus", "/.config", "/Library", "/Music", "/Documents", "/Pictures"]
+# policy/wall_floor_gen.py writes the next line from policy/wall_floor.txt: do not edit it.
+NEXUS_DIRS = ["/.nexus", "/.nexus-v2", "/.nexus-vault-wrap", "/.nexus-v2-vault-wrap"]
+
+FORBIDDEN_ROOTS = NEXUS_DIRS + ["/.ssh", "/.config", "/Library", "/Music", "/Documents", "/Pictures"]
 
 def _safe_root(path, home):
     if not path or not path.startswith("/") or ":" in path:

@@ -55,7 +55,10 @@ func TestExecForAGrantedAIRunsInsideTheWall(t *testing.T) {
 		}
 		return false
 	}
-	assert.True(t, has("--deny", filepath.Join(s.h.home, ".nexus")), "%v", flags)
+	for _, own := range []string{".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"} {
+		assert.True(t, has("--deny", filepath.Join(s.h.home, own)), "%s: %v", own, flags)
+	}
+	assert.True(t, has("--deny", s.root+"-vault-wrap"), "the folder beside the server's directory: %v", flags)
 	server, err := filepath.EvalSymlinks(s.root)
 	require.NoError(t, err)
 	assert.True(t, has("--deny", server), "the server's directory is denied: %v", flags)

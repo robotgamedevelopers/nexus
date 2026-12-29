@@ -1560,6 +1560,7 @@ BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& ar
     std::vector<std::string> own;
     if (!dir.ai_work_root_base.empty()) own.push_back(dir.ai_work_root_base + "/" + caller.ai_name);
     if (dir.resolve_ai_project_dir) own.push_back(dir.resolve_ai_project_dir(caller));
+    if (dir.resolve_ai_temp_dir) own.push_back(dir.resolve_ai_temp_dir(caller));
     // No cwd: the runner's, the directory the session works in.
     if (!validate_secrets_exec_target(program, raw_cwd, own, plan.spec.cwd, why)) return refuse(why);
     plan.spec.program = plan.spec.argv[0] = program;

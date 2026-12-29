@@ -4,8 +4,13 @@
 # drivers). One entry per line, relative to the home directory. This file is the one list: run
 # `python3 policy/wall_floor_gen.py` after editing it, which writes each layer's copy; policy/test_wall_floor.py fails
 # while any copy differs. A read inside ~/.nexus/server/builds (the server's install) is the one exception, in code.
+# The entries that begin with .nexus are Nexus's own directories (a server's state, and its key's folder beside it): v2's
+# checks, the secrets tool's wall and the policy scripts take those from here too.
 .ssh
 .nexus
+.nexus-v2
+.nexus-vault-wrap
+.nexus-v2-vault-wrap
 .config/nova-bus
 .config/nova-secrets
 .local/share/nova

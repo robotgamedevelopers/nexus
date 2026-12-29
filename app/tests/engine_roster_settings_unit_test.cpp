@@ -3,6 +3,7 @@
 // working directory (ctest runs it in run/app_engine_roster_settings_unit_test).
 #include "app/engine/imported_memory.h"
 #include "app/engine/roster_settings.h"
+#include "app/migration/v1_json.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -144,6 +145,19 @@ void firmlink_spelling_folded() {
     CHECK(engine::old_home_place_refusal("/Users/pat/.ssh", fl + "/Users/pat", writers).find("~/.ssh") !=
           std::string::npos);
     CHECK(engine::old_home_place_refusal("/Users/pat/old", home, writers).empty());
+    for (const char* own : {".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"}) {
+        CHECK(engine::old_home_place_refusal("/Users/pat/" + std::string(own) + "/work/pat", home, writers)
+                  .find("~/" + std::string(own) + ",") != std::string::npos);
+    }
+    {   // Nor may the homes of the AIs added with every default lie in one (ais.json home_root).
+        nexus::app::migration::V1Registry reg;
+        reg.home_root = "/Users/pat/NexusWorkspaces";
+        CHECK(nexus::app::migration::validate_v1_registry(reg, home).ok());
+        for (const char* own : {".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"}) {
+            reg.home_root = "/Users/pat/" + std::string(own) + "/homes";
+            CHECK(!nexus::app::migration::validate_v1_registry(reg, home).ok());
+        }
+    }
     // Only the whole prefix: /System/Volumes/DataX is another place.
     CHECK(engine::old_home_place_refusal("/System/Volumes/DataX/Users/pat/NexusWorkspaces/other/x", home, writers)
               .empty());

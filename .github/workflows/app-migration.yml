@@ -83,6 +83,7 @@ jobs:
             core
             app/store
             app/common
+            app/wall
             app/vault
             app/bus
             app/drivers
@@ -134,6 +135,7 @@ jobs:
             core
             app/store
             app/common
+            app/wall
             app/vault
             app/bus
             app/drivers

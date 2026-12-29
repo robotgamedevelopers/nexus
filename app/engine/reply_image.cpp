@@ -1,5 +1,7 @@
 #include "app/engine/reply_image.h"
 
+#include "app/wall/nexus_dirs.h"
+
 #include "app/common/image_extent.h"
 
 #include <algorithm>
@@ -88,10 +90,13 @@ ReplyImageRead refused(std::string code, std::string detail = {}) {
 
 }  // namespace
 
-std::vector<std::string> home_login_folders(const std::string& home) {
+std::vector<std::string> home_login_folders(const std::string& home, const std::string& state_dir, const std::string& project) {
     std::vector<std::string> out;
+    for (std::string& own : wall::nexus_dirs(home, state_dir)) {
+        if (project == own || !under(project, own)) out.push_back(std::move(own));
+    }
     if (home.empty() || home == "/") return out;
-    for (const char* name : {".nexus", ".ssh", ".config", "Library", ".gnupg", ".aws", ".azure", ".kube", ".docker",
+    for (const char* name : {".ssh", ".config", "Library", ".gnupg", ".aws", ".azure", ".kube", ".docker",
                              ".claude", ".claude.json", ".codex", ".gemini", ".grok", ".netrc", ".git-credentials",
                              ".npmrc", ".pypirc", ".local/share/keyrings"})
         out.push_back(home + "/" + name);
