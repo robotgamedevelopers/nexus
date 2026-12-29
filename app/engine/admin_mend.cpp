@@ -58,7 +58,7 @@ broker::DutyAnswer UnifiedServerEngine::ask_admin_restart(const std::string& by,
     admin_asks_.push_back({true, by, name});
     std::fprintf(stderr, "nexus-server: %s asked nexus to restart %s (nexus_bus_status restart)\n", by.c_str(), name.c_str());
     return {true, "Restarting " + name + " as the person's stop does (the blank slate: every turn, child agent and background "
-                  "program of it stopped, its queued prompts and self-wakes dropped, messages from other AIs kept), its "
+                  "program of it stopped, its queued prompts, self-wakes and declarations dropped, messages from other AIs kept), its "
                   "harness then started afresh on the same conversation for what waits." +
                   (stopped ? " The person had stopped " + name + ", so it stays stopped until the person prompts it."
                            : " Its stop ends with the restart, so what other AIs sent it goes on.") +
@@ -95,6 +95,13 @@ void UnifiedServerEngine::serve_admin_asks(std::uint64_t now_ms) {
             std::fprintf(stderr, "nexus engine: could not clear the cursor of %s\n", name.c_str());
         }
         stop_ai_async_jobs(ai);
+        // Its declarations, every one, as its own release would (v1 Hub::blankSlate, src/sync/hub.cpp:6041-6050).
+        auto& ledger = broker_->ledger();
+        for (const auto& item : ledger.list(name)) {
+            if (std::string why; !ledger.release(name, item.id, why)) {
+                std::fprintf(stderr, "nexus-server: a declaration of %s was not dropped: %s\n", name.c_str(), why.c_str());
+            }
+        }
         const auto done = drivers_->restart_by_admin(
             name, ask.by + " restarted you (nexus_bus_status restart) at " + bus::utc_minute(now_ms) +
                       ", as the person's stop does: " + ended + ".", stays_stopped, now_ms);

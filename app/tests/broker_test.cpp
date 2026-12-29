@@ -576,8 +576,8 @@ void test_ssh_and_github_output_cut_as_v1() {
             call_tool_json(srv, emma_mas, ++id, "nexus_github",
                            R"({"args":["pr","view","42","--repo","mas-bandwidth/nexus"]})"),
             is_err);
-        CHECK(!is_err);
-        return text;
+        CHECK(!is_err && text.rfind("Exit 0\n", 0) == 0);
+        return text.substr(std::min<std::size_t>(7, text.size()));
     };
     CHECK(gh(std::string(200000, 'a'), false) == std::string(131072, 'a') + "\n[output truncated]");
     // The cut lands inside a character: its broken tail is one U+FFFD, as v1's errors="replace" gives.
@@ -2315,8 +2315,9 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
         CHECK(read_file(work + "/emma/sub/got.txt") == "remote-bytes\n");
         // v1 target_folder: a folder that is there, or one named with a last '/', takes the file under its remote name,
         // and the folders on the way are made.
+        int fetch_id = 100;
         const auto fetch = [&](const std::string& path, const std::string& remote) {
-            return extract_text(call_tool_json(srv, emma, 7, "nexus_ssh",
+            return extract_text(call_tool_json(srv, emma, ++fetch_id, "nexus_ssh",
                 R"({"action":"copy_from","host":"vision","path":")" + path + R"(","remote":")" + remote + R"("})"), is_err);
         };
         (void)fetch("sub", "/tmp/build.log");

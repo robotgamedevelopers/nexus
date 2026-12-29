@@ -2115,9 +2115,11 @@ void test_own_wake_during_a_boot_goes_with_the_stop() {
 }
 // What nexus_bus_status start and restart answer an AI, as its harness reads it.
 std::string mend(Box& box, const std::string& by, bool admin, const char* action, const std::string& name) {
+    static int id = 0;
     const broker::CallerContext caller{by, "made-up-owner", "robotgamedevelopers", admin, "0", false, {}, {}, ""};
     return box.eng->broker().handle_json(
-        caller, std::string(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":)") +
+        caller, R"({"jsonrpc":"2.0","id":)" + std::to_string(++id) +
+                    R"(,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":)" +
                     R"({"action":")" + action + R"(","name":")" + name + R"("}}})");
 }
 bool says(const std::string& text, const char* words) {
@@ -2145,6 +2147,8 @@ void test_an_admin_restarts_a_friend() {
     box.settle();
     CHECK(box.count_from(0, "MAIL-NEVER-TAKEN-IN") == 1);
     CHECK(drivers.submit_prompt(a, "PERSONS-QUEUED", nullptr, false, box.clock.now_ms()).is_ok());
+    std::string own, why;
+    CHECK(box.eng->broker().ledger().declare("wren", "a job elsewhere", "", "", own, why));
     CHECK(says(mend(box, "ivy", false, "restart", "wren"), "Only an AI with fleet admin"));
     CHECK(says(mend(box, "ivy", true, "restart", "ivy"), "You cannot restart yourself"));
     CHECK(says(mend(box, "ivy", true, "restart", "zed"), "No AI named zed"));
@@ -2170,6 +2174,7 @@ void test_an_admin_restarts_a_friend() {
     CHECK(box.count_from(from, "ivy restarted you (nexus_bus_status restart) at ") == 1);
     CHECK(box.count_from(from, "MAIL-NEVER-TAKEN-IN") == 1);
     CHECK(box.count_from(from, "PERSONS-QUEUED") == 0);
+    CHECK(box.eng->broker().ledger().list("wren").empty());
 }
 
 // The person had stopped it: the restart ends its driver all the same, and only the person's prompt starts another.
