@@ -248,19 +248,27 @@ void test_model() {
 
 // Fable alone is out also when only what is read of the account says so, or Claude's words do; the account is not left.
 void test_fable_by_readings_and_words() {
-    struct Case { int week, fable, hours; const char* model; bool of_model; };
-    for (const Case& c : {Case{40, 100, 10, "fable", true}, Case{40, 100, -1, "", true}, Case{100, 100, 10, "fable", false},
-                          Case{40, 99, 10, "fable", false}, Case{40, 100, 100, "fable", false}, Case{40, 100, 10, "opus", false}}) {
-        Rig r;
-        CHECK(r.mgr->set_model_or_effort("1", true, c.model).is_ok());
-        CHECK(r.mgr->usage_looked_up("work", c.week, c.fable, c.hours, r.now).is_ok());
-        r.send("words-one");
-        r.limit(kResetS);
-        CHECK((r.snap().limit.waits == Waits::Model) == c.of_model && r.snap().credits.out() != c.of_model);
-    }
     const auto said = [](const std::string& words) {
         return R"({"type":"assistant","error":"rate_limit","message":{"id":"m","content":[{"type":"text","text":")" + words + "\"}]}}";
     };
+    struct Case { int week, fable, hours; const char* model; std::uint64_t age_ms; bool of_model; };
+    for (const Case& c : {Case{40, 100, 10, "fable", 0, true}, Case{40, 100, -1, "", 0, true}, Case{100, 100, 10, "fable", 0, false},
+                          Case{40, 99, 10, "fable", 0, false}, Case{40, 100, 100, "fable", 0, false}, Case{40, 100, 10, "opus", 0, false},
+                          Case{40, 100, 10, "fable", 5ULL * 3600 * 1000, false}}) {
+        for (const char* window : {"", "five_hour", "seven_day"}) {
+            Rig r;
+            CHECK(r.mgr->set_model_or_effort("1", true, c.model).is_ok());
+            CHECK(r.mgr->usage_looked_up("work", c.week, c.fable, c.hours, r.now).is_ok());
+            r.now += c.age_ms;
+            r.send("words-one");
+            if (*window) r.say(out(window, kResetS));
+            else r.say(said("You've hit your usage limit"));
+            r.say(kFailed);
+            // A window that Claude itself rejected is what is out, whatever was read before.
+            const bool of_model = c.of_model && !*window;
+            CHECK((r.snap().limit.waits == Waits::Model) == of_model && r.snap().credits.out() != of_model);
+        }
+    }
     for (const bool rejected : {false, true}) {
         Rig r;
         r.send("words-one");

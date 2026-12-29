@@ -63,8 +63,9 @@ bool DriverSessionManager::release_limit(SessionSnapshot& snap) {
     return true;
 }
 
-// Whether a usage limit is Fable's alone, by what is read of the account: Fable's week used up, the account's week read and
-// not, its five hours not (v1 supervisor.cpp:147-157). A driver told another model by name hit no Fable limit.
+// Whether a usage limit that only words named, with no window beside it, is Fable's alone by what was read of the account:
+// Fable's week used up, the account's week not, its five hours not (v1 supervisor.cpp:147-157). A driver told another model
+// by name hit no Fable limit. A reading older than the shortest window may be from before a reset, and says nothing.
 bool DriverSessionManager::only_fable_is_out(const Runtime& rt) const {
     if (rt.snap.config.harness != Harness::Claude) return false;
     std::string model = rt.settings.model;
@@ -74,6 +75,7 @@ bool DriverSessionManager::only_fable_is_out(const Runtime& rt) const {
     if (!usage) return false;
     bool fable = false, week = false, hours = false;
     for (const UsageWindow& w : usage->windows) {
+        if (w.observed_ms + 300ULL * 60 * 1000 <= last_now_ms_) continue;
         const bool used_up = w.used_percent >= 100;
         if (w.minutes == 10080 && w.model == "Fable") fable = used_up;
         if (w.minutes == 10080 && w.model.empty()) week = !used_up;

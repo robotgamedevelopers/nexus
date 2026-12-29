@@ -1042,7 +1042,7 @@ QueueMatches == OpenFailures => \A s \in Sessions: Len(q[s]) = queueLen[s]
 QueuedOnlyIfItFits == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].big => q[s][i].grown
 TooLargeNeverKept == \A s \in Sessions: ~tooLargeKept[s]
 \* Gap (b): a prompt never opens ahead of one queued before it.
-OldestFirst == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].id > openedId[s] \/ q[s][i].id = 0      \* 0: a refused wake
+OldestFirst == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].id > openedId[s] \/ (q[s][i].id = 0 /\ i = 1)      \* 0: a refused wake
 SteerRecordsKept == \A s \in Sessions: steerKept[s] = steerKeptHist[s]
 NoPhantomSteer == \A s \in Sessions: ackAwait[s] => steerLive[s]
 \* Row 3.8: a turn's line reaches a driver only once its open is stored (DRV-1, and the wake of DRV-3); a steer's only

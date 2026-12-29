@@ -20,8 +20,6 @@
 (*           does, whatever it says, also when they have prompted again    *)
 (*   held    the account's reset is known, and ahead                        *)
 (*   goes    ghost: turns opened for the refused request since then         *)
-(*   due     ghost: things that may have changed, less the times it was let *)
-(*           go on for one                                                  *)
 (*                                                                          *)
 (* A step is one commit of the store, so a server that dies between two of  *)
 (* them loses nothing but an open turn, whose AI is told to go on (Crash).  *)
@@ -34,11 +32,11 @@
 EXTENDS Naturals, Integers, Sequences, FiniteSets
 
 CONSTANTS Accounts, MaxSent, Fault
-VARIABLES acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, due
-vars == <<acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, due>>
+VARIABLES acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes
+vars == <<acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes>>
 
 Init == /\ acct \in Accounts /\ sent = 0 /\ peer = {} /\ open = 0 /\ cut = 0 /\ q = <<>> /\ ended = {} /\ waits = "no"
-        /\ tried = {} /\ held = FALSE /\ stopped = FALSE /\ doomed = FALSE /\ goes = 0 /\ due = 0
+        /\ tried = {} /\ held = FALSE /\ stopped = FALSE /\ doomed = FALSE /\ goes = 0
 
 InQ(s) == {s[k] : k \in 1..Len(s)}
 
@@ -56,14 +54,13 @@ Send(isPeer) ==
     /\ sent < MaxSent /\ (isPeer => ~held)
     /\ sent' = id /\ peer' = (IF isPeer THEN peer \cup {id} ELSE peer)
     /\ stopped' = (stopped /\ isPeer) /\ waits' = (IF lets THEN "no" ELSE waits)
-    /\ due' = due       \* it may have changed, and the request goes on for it at once
     /\ UNCHANGED <<acct, ended, held, tried, doomed>>
     /\ IF open # 0 THEN q' = s /\ UNCHANGED <<open, cut, goes>>
        ELSE Drain(cut, s, IF lets THEN 0 ELSE goes, ~stopped' /\ (waits' = "no" \/ (Fault = "early" /\ waits' = "account")))
 
 Answer ==
     /\ open # 0 /\ ~doomed /\ ended' = ended \cup {open} /\ tried' = {} /\ held' = FALSE
-    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, waits, stopped, doomed, due>>
+    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, waits, stopped, doomed>>
 
 \* With a reset said, only where nothing of another AI's waits: what the hold does to those is AppDrivers.tla's.
 Refused(reset) ==
@@ -71,25 +68,25 @@ Refused(reset) ==
     /\ open' = 0 /\ waits' = "account" /\ held' = (held \/ reset)
     /\ cut' = (IF Fault = "split" THEN 0 ELSE open)
     /\ tried' = (IF Fault = "forget" THEN {acct} ELSE tried \cup {acct})
-    /\ UNCHANGED <<acct, sent, peer, q, ended, stopped, doomed, goes, due>>
+    /\ UNCHANGED <<acct, sent, peer, q, ended, stopped, doomed, goes>>
 
 \* The server's choice, and that there is none. The account gone to may itself be known to be out: its book says so.
 Move(a) ==
     /\ waits = "account" /\ a # acct /\ a \notin tried /\ acct' = a /\ waits' = "no" /\ held' \in BOOLEAN
-    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<sent, peer, ended, tried, stopped, doomed, due>>
+    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<sent, peer, ended, tried, stopped, doomed>>
 Leave ==
     /\ waits = "account" /\ waits' = "left" /\ tried' = {}
-    /\ UNCHANGED <<acct, sent, peer, open, cut, q, ended, held, stopped, doomed, goes, due>>
+    /\ UNCHANGED <<acct, sent, peer, open, cut, q, ended, held, stopped, doomed, goes>>
 
 \* The person's choice of an account, and the reset.
 Choose(a) ==
     /\ open = 0 /\ ~stopped /\ a # acct /\ acct' = a /\ waits' = "no" /\ tried' = {} /\ held' \in BOOLEAN
-    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<sent, peer, ended, stopped, doomed, due>>
+    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<sent, peer, ended, stopped, doomed>>
 Reset ==
     /\ held /\ waits = "left" /\ held' = FALSE /\ waits' = "no"
-    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, tried, stopped, doomed, due>>
+    /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, tried, stopped, doomed>>
 Again ==
-    /\ Fault = "again" /\ waits = "left" /\ ~held /\ InQ(q) \cap peer # {} /\ waits' = "no" /\ due' = due - 1
+    /\ Fault = "again" /\ waits = "left" /\ ~held /\ InQ(q) \cap peer # {} /\ waits' = "no"
     /\ Drain(cut, q, 0, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, tried, held, stopped, doomed>>
 
 Stop ==
@@ -97,20 +94,20 @@ Stop ==
     /\ ~stopped /\ stopped' = TRUE /\ doomed' = (open # 0) /\ waits' = "no" /\ tried' = {} /\ goes' = 0 /\ q' = kept
     /\ cut' = (IF Fault = "stopkeeps" THEN cut ELSE 0)
     /\ ended' = ended \cup ((InQ(q) \cup {cut}) \ (InQ(kept) \cup {0}))
-    /\ UNCHANGED <<acct, sent, peer, open, held, due>>
+    /\ UNCHANGED <<acct, sent, peer, open, held>>
 \* It may have answered, which says that the account has credits again.
 StopEnds ==
     /\ doomed /\ doomed' = FALSE /\ ended' = ended \cup {open} /\ held' \in {held, FALSE}
-    /\ Drain(cut, q, goes, ~stopped) /\ UNCHANGED <<acct, sent, peer, waits, tried, stopped, due>>
+    /\ Drain(cut, q, goes, ~stopped) /\ UNCHANGED <<acct, sent, peer, waits, tried, stopped>>
 
 \* The server dies, and the next one opens. The AI of a turn that was open is told to go on with it.
 Crash ==
-    /\ open' = 0 /\ doomed' = FALSE /\ held' \in {held, FALSE} /\ UNCHANGED <<acct, sent, peer, cut, waits, tried, stopped, goes, due>>
+    /\ open' = 0 /\ doomed' = FALSE /\ held' \in {held, FALSE} /\ UNCHANGED <<acct, sent, peer, cut, waits, tried, stopped, goes>>
     /\ q' = (IF open # 0 /\ ~doomed THEN <<open>> \o q ELSE q)
     /\ ended' = (IF doomed THEN ended \cup {open} ELSE ended)
 Poll ==
     /\ open = 0 /\ ~stopped /\ waits = "no" /\ (cut # 0 \/ q # <<>>)
-    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, waits, tried, held, stopped, doomed, due>>
+    /\ Drain(cut, q, goes, TRUE) /\ UNCHANGED <<acct, sent, peer, ended, waits, tried, held, stopped, doomed>>
 
 Next == \/ Send(TRUE) \/ Send(FALSE) \/ Answer \/ Refused(TRUE) \/ Refused(FALSE) \/ Leave \/ Reset \/ Again
         \/ Stop \/ StopEnds \/ Crash \/ Poll \/ \E a \in Accounts : Move(a) \/ Choose(a)
@@ -130,7 +127,7 @@ WaitsIdle == waits # "no" => open = 0
 \* Each time it is let go on it goes round the accounts once at most.
 NoEndlessLoop == goes <= Cardinality(Accounts)
 \* It is let go on once for each thing that may have changed.
-OncePerChange == due >= 0
+OncePerChange == [][waits = "left" /\ waits' = "no" => sent' = sent + 1 \/ acct' # acct \/ (held /\ ~held') \/ stopped' # stopped]_vars
 \* A stop ends the request, and nothing opens on a stopped AI.
 StopEndsIt == stopped => cut = 0
 StoppedStays == [][stopped /\ stopped' /\ open = 0 => open' = 0]_vars

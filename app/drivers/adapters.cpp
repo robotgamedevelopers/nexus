@@ -3679,12 +3679,14 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             // With no window rejected, or beside one, Claude's error message may name the limit in words alone.
             auto rejected = std::exchange(claude_rejected_, std::nullopt);
             if (rejected && rejected->turn != active_turn) rejected.reset();
+            const bool window = rejected.has_value();
             const auto named = std::exchange(claude_limit_said_, std::nullopt);
             if (named && named->turn == active_turn && (!rejected || named->code == proto::ErrorCode::ModelLimit)) rejected = named;
             if (rejected && is_err) {
                 proto::Error err;
                 err.turn = active_turn;
                 err.code = rejected->code;
+                err.ambiguous = !window;
                 // The cause is Claude's own words for the failed turn, as v1 takes them (driver.ts:2484: the result
                 // when the subtype is success, else its errors joined); nexus adds none of its own.
                 std::string said;

@@ -4,7 +4,7 @@
 (* AppLimitMoves.tla. Each record names the step and what the manager shows  *)
 (* after it.                                                                 *)
 EXTENDS Naturals, Integers, Sequences, FiniteSets, AppLimitMovesTraceData
-VARIABLES acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, due, i
+VARIABLES acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, i
 M == INSTANCE AppLimitMoves WITH Accounts <- {1, 2, 3}, MaxSent <- 1000, Fault <- "none"
 ASSUME Len(Trace) >= 1
 Step(r) ==
@@ -15,7 +15,7 @@ Step(r) ==
       [] r.op = "crash" -> M!Crash [] r.op = "poll" -> M!Poll [] OTHER -> FALSE
 Becomes(r) == /\ acct' = r.acct /\ open' = r.open /\ cut' = r.cut /\ q' = r.q /\ waits' = r.waits /\ tried' = r.tried
               /\ stopped' = r.stopped /\ held' = r.held
-traceVars == <<acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, due, i>>
+traceVars == <<acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, i>>
 TraceInit == M!Init /\ acct = 1 /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ i' = i + 1
 End == i = Len(Trace) + 1 /\ UNCHANGED traceVars
@@ -25,4 +25,5 @@ TraceNotDoubled == M!NotDoubled
 TraceWaitsIdle == M!WaitsIdle
 TraceNoEndlessLoop == M!NoEndlessLoop
 TraceStopEndsIt == M!StopEndsIt
+TraceOncePerChange == M!OncePerChange
 =============================================================================

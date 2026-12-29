@@ -74,6 +74,7 @@ void UnifiedServerEngine::settle_limits(std::uint64_t now_ms) {
 }
 
 bool UnifiedServerEngine::go_to_account(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms) {
+    if (snap.account_pinned) return false;      // named by the person while a move of the server's waited
     const drivers::SessionConfig was = snap.config;
     const auto ai = launch_roster_.ais.find(was.ai_name);
     if (ai == launch_roster_.ais.end()) return false;
