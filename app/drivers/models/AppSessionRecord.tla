@@ -65,7 +65,8 @@ Commit == /\ phase = "idle" /\ known
           /\ count' = Len(mem) /\ Kept /\ UNCHANGED <<gen, mem, phase, at, top, aside>>
 
 Next1 == IF Fault = "inplace" /\ gen # 0 THEN gen ELSE top
-Begin == /\ phase = "idle" /\ ~known /\ top < MaxGen /\ phase' = "whole" /\ at' = 0
+\* Of a transcript the store does not hold, or of one that changed by more than a piece.
+Begin == /\ phase = "idle" /\ top < MaxGen /\ phase' = "whole" /\ at' = 0
          /\ top' = (IF Fault = "reuse" THEN gen ELSE top) + 1
          /\ IF Fault = "early" THEN gen' = top' /\ count' = Len(mem) ELSE UNCHANGED <<gen, count>>
          /\ ent' = IF Fault = "tidyfirst" /\ gen # 0 THEN [ent EXCEPT ![gen] = [k \in 1..MaxLen |-> None]] ELSE ent

@@ -156,12 +156,21 @@ void SignInRunner::sweep() {
         std::error_code ec;
         if (env_.harness_root.empty()) break;
         const std::filesystem::path dir = std::filesystem::path(env_.harness_root) / provider;
+        constexpr std::string_view kBeside = ".signin-";
         for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
-            constexpr std::string_view kBeside = ".signin-";
             const std::string name = e.path().filename().string();
             if (name.rfind(kBeside, 0) != 0) continue;
             const std::string whose = name.substr(kBeside.size());
             homes.push_back({(dir / whose).string(), provider, env_.holder ? env_.holder(provider, whose) : std::string()});
+        }
+        // The homes of further accounts: each is its own account's, by its name.
+        const std::filesystem::path more = std::filesystem::path(env_.harness_root).parent_path() / "harness-accounts" / provider;
+        for (const auto& ai : std::filesystem::directory_iterator(more, ec)) {
+            std::error_code in;
+            for (const auto& e : std::filesystem::directory_iterator(ai.path(), in)) {
+                const std::string name = e.path().filename().string();
+                if (name.rfind(kBeside, 0) == 0) homes.push_back({(ai.path() / name.substr(kBeside.size())).string(), provider, name.substr(kBeside.size())});
+            }
         }
     }
     if (homes.empty() || !env_.jobs) return;
@@ -180,7 +189,9 @@ void SignInRunner::sweep() {
 signin::SignInHub::Runner SignInRunner::hooks() {
     signin::SignInHub::Runner r;
     r.start = [this](std::uint64_t id, const std::string& name, bool device) { start(id, name, device); };
+    r.held = [this] { return env_.held && env_.held(); };
     r.signs_in = [this](const HubAccount& a) {
+        if (env_.held && env_.held()) return false;
         return env_.providers.count(a.provider) != 0 && (a.provider == "claude" || (env_.target && env_.target(a)));
     };
     r.stop = [this](const std::string& name) {
@@ -254,6 +265,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         heard->end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, why};
         runs_[name] = std::move(run);
     };
+    if (env_.held && env_.held()) return refuse("the AIs are held until the person's word");
     const std::optional<HubAccount> a = account(name);
     if (!a) return refuse("this account was removed");
     run.provider = a->provider;
@@ -335,9 +347,11 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     spec.on_reply = [](std::string) {};
     spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>& cancel) mutable {
 #if !defined(_WIN32)
-        // The harness's own directory, when no driver of its has started here yet.
-        (void)::mkdir(root.c_str(), 0700);
-        (void)::mkdir((root + "/" + job.provider).c_str(), 0700);
+        // What the home lies in, when no driver has started there yet: under harness, or beside it (drivers/rooms.h).
+        const std::filesystem::path top = std::filesystem::path(root).parent_path();
+        const std::filesystem::path in = std::filesystem::path(job.home).parent_path();
+        std::filesystem::path at = top;
+        for (const auto& part : in.lexically_relative(top)) (void)::mkdir((at /= part).c_str(), 0700);
 #endif
         LoginEnd end;
         try {

@@ -8,7 +8,8 @@
 //                                                         entries stay, whatever becomes of the id
 //
 // A change goes in one transaction: the entries that are new or differ, the ones past a shorter end erased, the count,
-// and the session. An entry past the count, or of another generation, is nobody's and is never read.
+// and the session. When those entries, of all the sessions kept together, are more than a piece (kPieceBytes), the store
+// may not take them in one: the session is then written whole, as below. An entry past the count, or of another generation, is nobody's and is never read.
 //
 // A transcript the store does not hold yet (a store of an older build, an import, a fresh conversation under the same
 // id) is written into a generation no entry was ever in, a very long one in pieces of its own, and the last piece's
@@ -49,19 +50,17 @@ public:
     // Far over the store's own compaction limit (4 MiB of journal), which writes the whole store: one piece costs one.
     static constexpr std::size_t kPieceBytes = 64u * 1024u * 1024u;
 
-    // `piece_bytes`: how much of a transcript written whole goes in one transaction.
+    // `piece_bytes`: how much of the transcripts goes in one transaction.
     explicit SessionRecords(store::Store& store, std::size_t piece_bytes = kPieceBytes)
         : store_(store), piece_bytes_(piece_bytes) { look(); }
 
     // The session a `driver_session` record is of, with its transcript. Not ok: the record, or its log, is corrupt.
     // `move_over`: the record still has a transcript in it, so it is to be committed once.
     [[nodiscard]] Status load(const store::Record& record, SessionSnapshot& out, bool& move_over);
-    // Keeps the session, or all of them, and what `extra` puts, in one transaction. Not ok: nothing was kept.
+    // Keeps the session, or all of them, and what `extra` puts, in one transaction, with no more than a piece of their
+    // transcripts in it: the rest is written before, where nobody reads it until then. Not ok: nothing was kept.
     [[nodiscard]] Status commit(const SessionSnapshot& snap, const Extra& extra = {});
     [[nodiscard]] Status commit(const std::vector<const SessionSnapshot*>& snaps, const Extra& extra = {});
-    // The session whole, in a transaction of the caller's, whatever its size: for a writer that is no engine and has the
-    // store to itself (the importer's gate).
-    [[nodiscard]] Status put_whole(store::Transaction& tx, const SessionSnapshot& snap);
     // In the transaction that sets a corrupt session aside as `quarantined_key`: its log goes with it, unread, and a
     // session made anew under the id starts one of its own.
     [[nodiscard]] Status set_aside(store::Transaction& tx, const std::string& sid, const std::string& quarantined_key);
@@ -87,7 +86,8 @@ private:
     };
     void look();    // the generations there are
     [[nodiscard]] Status read_log(const std::string& sid, Log& out) const;
-    [[nodiscard]] Status plan(const SessionSnapshot& snap, Plan& out);
+    // `in_one`: the bytes of entries the commit's last transaction has so far; those this session leaves to it are added.
+    [[nodiscard]] Status plan(const SessionSnapshot& snap, std::size_t& in_one, Plan& out);
     [[nodiscard]] Status stage(store::Transaction& tx, const Plan& plan) const;
     [[nodiscard]] Status erase_all(const std::vector<std::string>& keys);
 

@@ -1,0 +1,2089 @@
+#!/usr/bin/env python3
+"""The switch from nexus v1 to v2, and the way back.
+
+  nexus-switch look      [--accept NAME]...            what `go` would stop at, and whether macOS lets it: v1 goes on, nothing changes
+  nexus-switch go        [--accept NAME]...            the whole switch; v2 then runs with every AI held
+  nexus-switch lift                                    the person's word: the AIs may start
+  nexus-switch back      [--restore]                   the whole way back
+  nexus-switch memories                                after `back`: what the AIs wrote in their memories in v2, into v1's
+  nexus-switch status
+        each also with --work DIR; go with --v1 DIR --home DIR --client DIR --to DIR --bin DIR --app APP --installed APP
+        --profile DIR --push-guard DIR --start-v2 'CMD', back with --stop-v2 'CMD' --start-v1 'CMD', where they are not the
+        login's own: ~/.nexus/server, ~, ~/.nexus/client, ~/.nexus-v2, build-v2 beside this file, its Nexus.app,
+        the nexus.app in ~/Applications or /Applications, ~/.nexus/switch
+  nexus-switch rehearse  --bin DIR --work DIR [--v1 DIR --home DIR --client DIR] [--profile DIR] [--push-guard DIR]
+                      [--keep]
+                      [--work-root DIR]
+
+look: before the day, in the terminal the switch will be typed in. All that `go` looks at with v1 up; whether this terminal may ask
+nexus's window to quit (it is asked to come to the front, by the same way); whether v1's own program answers and its launch agent is
+there to start it again; whether v2's app may be opened. It ends nothing, and writes only in a directory of its own, which it removes.
+go: with v1 still up it looks at what `before` looks at, and that v2's app is signed as v1's; then v1's window is quit and its
+server stopped (each by its own way, nothing is killed), and the steps below follow, in order. A step whose check fails ends it with exit 1 and says why; nothing after it is done. Run again,
+it goes on where it was: what is done and still true is not done twice, what was cut is put aside and made anew.
+  before     v1 is stopped (nobody holds its store, none of its processes is left), room on the disk, the push guard, the
+             roster has nothing v2 refuses
+  backup     all of v1's state copied into WORK/backup, and read back: every file's bytes against the original's
+  import     nexus-engine import, into a new directory
+  receipt    every notice listed; those that must stop the switch stop it
+  counts     v1 counted by a reader of its own (engine_import_accept.py) against v2 (app_engine_import_accept): no line differs
+  release    nexus-engine import --release-v1
+  guard      v2's push-guard is a link to --push-guard DIR (default: v1's own), once nobody else can write that
+  open       v2's first open (self-check): no driver is started by it
+  after      counted again: every AI, tab, message, timer, note and account is there
+  app        v2's app in the place of v1's, which is kept in WORK (nexus-update-client, one exchange)
+  start      that app opened, or --start-v2. v2 starts with every AI held: no driver, no mail, no timer, no login used, until `lift`.
+             Up to there the way back costs nothing.
+back: from wherever `go` stopped. v2 is ended by its app's own process, never killed. Nothing of this writes in v1's directory, so
+what changed there since the switch is somebody's work: it is named and stays. v2's state and app are put aside in WORK, v1's app is
+put back, v1's server and window start. It says what v1 does again (mail, prompts and timers that waited in it at the switch), and
+which AIs wrote in their memory in v2: `memories` brings those files into v1. --restore: v1's directory (and nothing else) as it was
+at the switch; the changed one is kept in WORK. Needed only when v1's state does not read.
+rehearse: go, v2's server for --serve seconds with every AI held, back and go again on a COPY of v1's directory made in WORK, behind a wall of the kernel's (macOS): no network, no
+write outside WORK, no program but the two of v2 and this Python, no read of the live directory, of the secrets, of ssh keys or
+the keychain. The wall is tried first, and nothing runs unless it holds. What would stop the real switch is listed, not obeyed.
+No secret and no login is copied: a file that is one by its place or its name is never opened, and a made-up one stands for it.
+(What somebody wrote into a conversation is in it, as in the real one.)
+--work-root DIR, inside WORK: for a drive in which an AI takes a turn while v1 runs. Each AI's work folder and memory in the copy
+becomes one of its own there (its memory copied, its folder empty), so none works in the live AI's; the rehearsal then ends with v2
+imported, released and held, and is kept. Without it the paths are the live ones, as in the real switch, and no AI is started.
+
+--work belongs beside v1's directory (~/.nexus/switch): v1's walls keep its AIs out of ~/.nexus, and the backup and all that the
+way back puts aside have secrets in them.
+
+--profile DIR: the one of v1's profile directories v2 takes, when its drivers name several and they differ. --accept NAME lets a check of `before` pass that is known and decided (its name is printed). bin: nexus-engine,
+app_engine_import_accept, engine_import_accept.py, all of one build. Prints counts, names of AIs and accounts, and v2's own
+notices, never a secret; a notice may name a goal, so a rehearsal counts them, but for those that would stop the switch (--notices: all).
+"""
+import argparse, concurrent.futures, ctypes, errno, fcntl, hashlib, json, os, plistlib, re, shlex, shutil, signal, socket, stat, subprocess, sys, time
+
+STEPS = ["before", "backup", "import", "receipt", "counts", "release", "guard", "open", "after", "app", "start", "homes"]
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+APP_ID = "com.robotgamedevelopers.nexus"
+# A notice of the import with one of these in it stops the switch, unless its name is given to --accept.
+# How a notice begins that names an item that came over with a part missing, or stayed in v1 (app/migration/importer.h). It stops
+# nothing, and is listed at the end. The counter's line that then differs, by the import's kind:
+CAME = "came over with something missing: "
+COUNTED = {"secrets": "secrets", "memory": "memories", "window": "window|quiet", "cairns": "files cairn",
+           "credential_names": "files nexus-config/credentials.json", "fleet_config": "files fleet-config", "services": "files services.json",
+           "registry": "files nova-registry.json", "tool_grants": "files tool-grants"}
+# Where each harness keeps its login under its home (app/migration/importer_roster.cpp).
+LOGINS = {"codex": ".codex/auth.json", "grok": ".grok/auth.json", "muse": ".config/muse/auth.json",
+          "antigravity": ".gemini/antigravity-cli/antigravity-oauth-token"}
+STOPS = {"no-definition": "NO DEFINITION", "no-server-config": "NO SERVER CONFIG", "no-mas-bandwidth": "NO mas-bandwidth",
+         "v1-running": "v1 is running", "not-stopped": "cannot be confirmed stopped", "no-home": "without --home",
+         "no-client": "without --client", "renewal": "did not finish", "not-opened": "does not open",
+         "not-read": "does not read, so", "no-program": "names no program for", "sign-in-again": "SIGN IN AGAIN",
+         "starts-afresh": "starts afresh, given a summary", "start-afresh": "start afresh, given a summary"}
+GIB = 1 << 30
+
+
+class Stop(Exception):
+    pass
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+# ---- files ----
+
+# What lies in v1's directory and is neither its state nor read by the import: v1's programs, what it makes again, and leavings. It
+# is not copied, not backed up and not compared, and the way back leaves it where it is.
+BESIDE = {"builds": "v1's builds", "staging": "builds being made", "harness-binaries": "programs", "signin-bin": "programs",
+          "broker-tmp": "temporary", "handover": "a build's handover", "policy-runtime": "made again", "catalogs": "made again"}
+# What the import only reads and v1's server hardly holds state in, but is of hundreds of thousands of files: saved by one call each
+# once v2 is up with every AI held, since nothing writes there in between.
+LATER = ("harness", "bus-filtered")
+# Of an account's home, what the import looks at (app/migration/importer_homes.cpp layouts).
+LOOKED_AT = {"claude": ("projects", "file-history", "todos", "tasks", "agents", "commands", "skills", "output-styles", "hooks", "plugins"),
+             "codex": (".codex/sessions", ".codex/archived_sessions", ".codex/generated_images", ".codex/prompts", ".codex/skills", ".codex/rules"),
+             "grok": (".grok/sessions", ".nexus-grok-batches", ".grok/skills", ".grok/commands", ".grok/hooks"),
+             "antigravity": (".gemini/antigravity-cli", ".gemini/config"), "muse": (".local/share/muse/sessions", ".config/muse")}
+
+
+def beside(rel, is_dir):
+    """Why this of v1's directory is left where it is, or None. By its name directly in it, and nothing deeper."""
+    top = rel.split("/")[0]
+    if top in BESIDE:
+        return BESIDE[top]
+    if top.startswith("vault-attic-"):
+        return "an old vault"
+    if ".bak-" in top:
+        return "copies made by hand"
+    if re.search(r"\.log(\.|$)", top) and "/" not in rel and not is_dir:
+        return "logs"
+    return None
+
+
+def beside_or_later(rel, is_dir):
+    return beside(rel, is_dir) or ("saved once v2 is up" if rel.split("/")[0] in LATER else None)
+
+
+def not_looked_at(rel, is_dir):
+    """What a rehearsal's copy does without: `beside`, v1's filtered mail, and what of the vendors' homes the import never enters."""
+    why = beside(rel, is_dir)
+    if why:
+        return why
+    part = rel.split("/", 3)
+    if part[0] == "bus-filtered":
+        return "v1's filtered mail"
+    if is_dir and part[0] == "harness" and len(part) == 4:
+        if not any((part[3] + "/").startswith(at + "/") or (at + "/").startswith(part[3] + "/") for at in LOOKED_AT.get(part[1], ())):
+            return "the vendors' own caches, logs and programs"
+    return None
+
+
+OTHER_PART = "another part"
+
+
+def nothing(_rel, _is_dir):
+    return None
+
+
+def entries(root, leave=nothing, left=None):
+    """(path under root, its lstat) of all in root but what `leave` names, which goes into `left` {path: why}. What goes away
+    meanwhile is not there."""
+    todo = [""]
+    while todo:
+        at = todo.pop()
+        try:
+            found = sorted(os.listdir(os.path.join(root, at)))
+        except FileNotFoundError:
+            continue
+        for n in found:
+            rel = os.path.join(at, n)
+            try:
+                st = os.lstat(os.path.join(root, rel))
+            except FileNotFoundError:
+                continue
+            why = leave(rel, stat.S_ISDIR(st.st_mode))
+            # One shut to its own login is no reason to stop: nobody can read it, v1 neither. The import names it.
+            if not why and not stat.S_ISLNK(st.st_mode) and not os.access(os.path.join(root, rel), os.R_OK | (os.X_OK if stat.S_ISDIR(st.st_mode) else 0)):
+                why = "shut to this login"
+            if why:
+                if left is not None and why != OTHER_PART:
+                    left[rel] = why
+                continue
+            yield rel, st
+            if stat.S_ISDIR(st.st_mode):
+                todo.append(rel)
+
+
+def named(folder, kind):
+    """What is directly in `folder`, of that kind, but for what a system or an editor leaves there (.DS_Store)."""
+    if not os.path.isdir(folder):
+        return []
+    return [p for p in (os.path.join(folder, n) for n in sorted(os.listdir(folder)) if not n.startswith(".")) if kind(p)]
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 20), b""):
+            h.update(piece)
+    return h.hexdigest()
+
+
+def manifest(root, leave=nothing):
+    """{path: what it is}, every file by its bytes."""
+    out, files = {}, []
+    for rel, st in entries(root, leave):
+        if stat.S_ISLNK(st.st_mode):
+            out[rel] = ["link", os.readlink(os.path.join(root, rel))]
+        elif stat.S_ISDIR(st.st_mode):
+            out[rel] = ["dir", stat.S_IMODE(st.st_mode)]
+        elif stat.S_ISREG(st.st_mode):
+            files.append((rel, st))
+        # A socket or a pipe is a running server's, and no state.
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for (rel, st), sha in zip(files, pool.map(lambda f: digest(os.path.join(root, f[0])), files)):
+            out[rel] = ["file", stat.S_IMODE(st.st_mode), st.st_size, st.st_mtime_ns, sha]
+    return out
+
+
+def stamps(root, leave=nothing):
+    """As manifest, by what a write cannot leave alone: size, times, inode. Quick, for `is it as it was`."""
+    out = {}
+    for rel, st in entries(root, leave):
+        if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            out[rel] = [st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino]
+        elif stat.S_ISDIR(st.st_mode):
+            out[rel] = [st.st_mode]
+    return out
+
+
+def cloner():
+    """clone(from, to): a file, or on macOS a whole directory, by the kernel's one call; None where there is none."""
+    if sys.platform != "darwin":
+        return None
+    call = ctypes.CDLL(None, use_errno=True).clonefile
+    call.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+
+    def clone(src, dst):
+        if call(os.fsencode(src), os.fsencode(dst), 1):  # CLONE_NOFOLLOW
+            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), src)
+    return clone
+
+
+def clone_whole(src, dst):
+    """A directory of any size as it is, links as links. No walk of it here."""
+    clone = cloner()
+    if clone:
+        try:
+            clone(src, dst)
+            return
+        except OSError as e:
+            if e.errno not in (errno.EXDEV, errno.ENOTSUP):
+                raise Stop("%s was not cloned: %s" % (src, e.strerror))
+    r = subprocess.run(["/bin/cp", "-Rp", src, dst] if sys.platform == "darwin" else ["/bin/cp", "-a", "--reflink=auto", src, dst],
+                       stderr=subprocess.PIPE, text=True)
+    bad = [l for l in r.stderr.splitlines() if "is a socket" not in l and l.strip()]
+    if r.returncode and bad:
+        raise Stop("the copy of %s failed: %s" % (src, " / ".join(bad[:3])))
+
+
+class Progress:
+    """A line now and then, so that who waits sees that it goes on."""
+    def __init__(self, what):
+        self.what, self.began, self.next, self.files = what, time.time(), time.time() + 5, 0
+
+    def more(self, n, where):
+        self.files += n
+        if time.time() > self.next:
+            self.next = time.time() + 5
+            say("    ... %s: %d files, %.0f s, now %s" % (self.what, self.files, time.time() - self.began, where))
+
+
+def copy_tree(src, dst, leave=nothing, left=None, only=None, modes=True, what="copy"):
+    """src into dst with times and modes, but for what `leave` names; on macOS each file a clone, which takes no room. `only`: whether
+    a name directly in src is of this part. Returns the number of files."""
+    cp = ["/bin/cp", "-cpP"] if sys.platform == "darwin" else ["/bin/cp", "-pP", "--reflink=auto"]
+    os.makedirs(dst, mode=0o700, exist_ok=True)
+    here, dirs, prog, clone = {}, [], Progress(what), cloner()
+    pool = concurrent.futures.ThreadPoolExecutor(4) if clone else None
+
+    def one(rel):
+        try:
+            clone(os.path.join(src, rel), os.path.join(dst, rel))
+        except FileNotFoundError:
+            if os.path.lexists(os.path.join(src, rel)):
+                raise
+        except OSError as e:
+            if e.errno not in (errno.EXDEV, errno.ENOTSUP):
+                raise
+            shutil.copy2(os.path.join(src, rel), os.path.join(dst, rel), follow_symlinks=False)
+
+    def send(at):
+        files = here.pop(at)
+        if clone:
+            try:
+                list(pool.map(one, [os.path.join(at, n) for n in files]))
+            except OSError as e:
+                raise Stop("the copy failed: %s" % e)
+            prog.more(len(files), at or ".")
+            return
+        for i in range(0, len(files), 200):
+            batch = files[i:i + 200]
+            to = os.path.join(dst, at)
+            p = subprocess.run(cp + [os.path.join(src, at, n) for n in batch] + [to + "/"], stderr=subprocess.PIPE, text=True)
+            if p.returncode:  # one that went away meanwhile is not there; anything else is a fault
+                for n in batch:
+                    if os.path.lexists(os.path.join(src, at, n)) and not os.path.lexists(os.path.join(to, n)):
+                        q = subprocess.run(cp + [os.path.join(src, at, n), to + "/"], stderr=subprocess.PIPE, text=True)
+                        if q.returncode and os.path.lexists(os.path.join(src, at, n)):
+                            raise Stop("the copy failed: " + q.stderr.strip()[:400])
+            prog.more(len(batch), at or ".")
+    for rel, st in entries(src, lambda r, d: leave(r, d) if only is None or only(r.split("/")[0]) else OTHER_PART, left):
+        at, n = os.path.split(rel)
+        if stat.S_ISLNK(st.st_mode):
+            os.symlink(os.readlink(os.path.join(src, rel)), os.path.join(dst, rel))
+        elif stat.S_ISDIR(st.st_mode):
+            os.makedirs(os.path.join(dst, rel), mode=0o700, exist_ok=True)
+            dirs.append((rel, stat.S_IMODE(st.st_mode)))
+        elif stat.S_ISREG(st.st_mode):
+            # A folder a file is what the vendors' homes are made of: by paths from the top, many at once.
+            here.setdefault("" if clone else at, []).append(rel if clone else n)
+            if len(here["" if clone else at]) >= (2000 if clone else 200):
+                send("" if clone else at)
+    for at in list(here):
+        send(at)
+    if pool:
+        pool.shutdown()
+    if modes:
+        for rel, mode in reversed(dirs):
+            os.chmod(os.path.join(dst, rel), mode)
+    return prog.files
+
+
+def differ(a, b):
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+def size_of(root, leave=nothing):
+    return sum(st.st_size for _rel, st in entries(root, leave) if stat.S_ISREG(st.st_mode))
+
+
+def write_json(path, value):
+    tmp = path + ".new"
+    with open(tmp, "w") as f:
+        json.dump(value, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, path)
+
+
+def reasons(left):
+    """{path: why} in few words: the names directly in v1's directory, the deeper ones counted."""
+    by = {}
+    for rel, why in left.items():
+        by.setdefault(why, []).append(rel)
+    return "; ".join("%s (%s)" % (why, ", ".join(sorted(rels)[:6]) + (" and %d more" % (len(rels) - 6) if len(rels) > 6 else "")
+                                  if all("/" not in r for r in rels) else "%d" % len(rels)) for why, rels in by.items())
+
+
+# ---- the run ----
+
+def others():
+    """The machine's processes, "<pid> <command>" a line, but for this one and the shells that name it."""
+    lines = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE, text=True).stdout.splitlines()
+    rows = {int(l.split()[0]): l.split(None, 2) for l in lines if len(l.split(None, 2)) == 3}
+    mine, at = set(), os.getpid()
+    while at in rows and at not in mine and (at == os.getpid() or os.path.basename(sys.argv[0]) in rows[at][2]):
+        mine.add(at)
+        at = int(rows[at][1])
+    return "\n".join("%s %s" % (r[0], r[2]) for p, r in rows.items() if p not in mine)
+
+
+PROGRAMS = ("nexus-engine", "app_engine_import_accept", "engine_import_accept.py")
+
+
+def program(bin_dir, name):
+    """One of the build's programs: in `bin_dir`, or where a build tree of this checkout has it."""
+    for p in (os.path.join(bin_dir, name), os.path.join(bin_dir, "app", name), os.path.join(ROOT, "app/tests", name)):
+        if os.path.isfile(p):
+            return p
+    raise Stop("%s is not in %s" % (name, bin_dir))
+
+
+def locked(path):
+    """Whether something holds the lock on `path` (a file or a directory); one that is not there is held by nobody."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def until(seconds, done):
+    end = time.time() + seconds
+    while not done():
+        if time.time() > end:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+class Run:
+    def __init__(self, work, given=None):
+        os.makedirs(work, mode=0o700, exist_ok=True)
+        os.chmod(work, 0o700)
+        self.work = os.path.realpath(work)
+        self.lock = open(os.path.join(self.work, "lock"), "w")
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Stop("another nexus-switch works in " + self.work)
+        self.at = os.path.join(self.work, "state.json")
+        self.s = json.load(open(self.at)) if os.path.exists(self.at) else {"done": {}, "seconds": {}}
+        if given is not None:
+            now = {k: os.path.realpath(given[k]) for k in ("v1", "home", "client", "to", "bin")}
+            if self.s.get("dirs", now) != now:
+                raise Stop("this --work belongs to a switch of other directories: %s" % self.s["dirs"])
+            if self.work.startswith(now["v1"] + "/") or now["to"].startswith(now["v1"] + "/"):
+                raise Stop("--work and --to cannot be inside v1's directory")
+            self.s["dirs"] = now
+            self.save()
+        elif "dirs" not in self.s:
+            raise Stop("nothing was begun in " + self.work)
+        for k, v in self.s["dirs"].items():
+            setattr(self, k, v)
+        self.rehearsal, self.quiet = False, False
+        self.accept = set()
+        self.profile = self.push_guard = None
+        self.app = self.installed = None
+        self.ways = {}
+        self.missing_at = None  # where a rehearsal's list is kept, since its own directory goes
+
+    def program(self, name):
+        """One of the build's, or the copy `go` keeps in WORK: the way back must not need the build's directory."""
+        try:
+            return program(self.bin, name)
+        except Stop:
+            if os.path.isfile(self.path("bin", name)):
+                return self.path("bin", name)
+            raise
+
+    def keep_programs(self):
+        """Each of the build's programs is there and is of one with the import's, and is kept in WORK. Said before v1 is touched."""
+        try:
+            found = {n: program(self.bin, n) for n in PROGRAMS}
+        except Stop as e:
+            return "%s: build all three targets, %s" % (e, "nexus_unified_client_app, nexus-engine and app_engine_import_accept")
+        nowhere = self.path("nothing-here")
+        r = subprocess.run([found["nexus-engine"], "import", "--check-homes", "--from", nowhere, "--to", nowhere], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, env=self.env())
+        if r.returncode:
+            return "%s is of another build than this: %s" % (found["nexus-engine"], r.stdout.strip()[-200:])
+        os.makedirs(self.path("bin"), mode=0o700, exist_ok=True)
+        for n, at in found.items():
+            if os.path.realpath(at) != os.path.realpath(self.path("bin", n)):
+                shutil.copy2(at, self.path("bin", n) + ".new")
+                os.rename(self.path("bin", n) + ".new", self.path("bin", n))
+        return None
+
+    def way(self, name, default):
+        """A command of the system's, or what a test puts in its place (--way NAME=COMMAND)."""
+        return shlex.split(self.ways[name]) if name in self.ways else default
+
+    def save(self):
+        write_json(self.at, self.s)
+
+    def path(self, *p):
+        return os.path.join(self.work, *p)
+
+    def scripts(self):
+        for d in (self.bin, ROOT):
+            if os.path.isdir(os.path.join(d, "scripts/prelude")):
+                return ["--repo-root", d]
+        return []
+
+    def tool(self, name, *args, out=None, ok=(0,)):
+        r = subprocess.run([self.program(name), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, env=self.env())
+        if out:
+            with open(self.path(out), "w") as f:
+                f.write(r.stdout + r.stderr)
+        if r.returncode not in ok:
+            raise Stop("%s %s exited %d: %s" % (name, args[0], r.returncode, (r.stderr or r.stdout).strip()[-1500:]))
+        return r.stdout
+
+    @staticmethod
+    def env():
+        """What v2's programs are given: no login, token or agent of the shell's."""
+        return {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR", "USER", "LOGNAME")}
+
+    def count_v1(self):
+        r = subprocess.run([sys.executable, "-I", self.program("engine_import_accept.py"), self.v1, self.home, self.client, "--quick"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env())
+        if r.returncode:
+            lines = r.stderr.strip().splitlines() or ["(it said nothing)"]
+            if self.quiet:  # an error may quote the file it is about
+                lines = [l.strip() for l in lines if l.startswith("  File ")][-1:] + [lines[-1].split(":")[0]]
+            raise Stop("v1's state does not read: " + "\n".join(lines)[-600:])
+        return r.stdout
+
+    def put_aside(self, path, why):
+        if not os.path.lexists(path):
+            return None
+        n = 1
+        while os.path.lexists(self.path("aside", "%d-%s" % (n, os.path.basename(path)))):
+            n += 1
+        os.makedirs(self.path("aside"), exist_ok=True)
+        to = self.path("aside", "%d-%s" % (n, os.path.basename(path)))
+        shutil.move(path, to)
+        say("  put aside (%s): %s" % (why, to))
+        return to
+
+    def private(self, path):
+        """Why somebody but this login could read a directory, or None."""
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            return "%s is not this login's alone (mode %o)" % (path, stat.S_IMODE(st.st_mode))
+        return None
+
+    # ---- the steps ----
+
+    def running(self):
+        """Why v1 is not known to be stopped, or None."""
+        try:
+            fd = os.open(os.path.join(self.v1, "store"), os.O_RDONLY)
+        except OSError as e:
+            return "v1's store does not open: %s" % e
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return "v1 is running: it holds its store (nexus-server stop)"
+        finally:
+            os.close(fd)
+        if self.rehearsal:
+            return None  # a copy: nothing runs from it, and the wall lets no other program be asked
+        ps = others()
+        left = [l.strip() for l in ps.splitlines() if self.v1 + "/" in l and "nexus-switch" not in l]
+        if left:
+            return "%d processes of v1 are left (they can still write): pids %s" % (len(left), " ".join(l.split()[0] for l in left[:12]))
+        return None
+
+    def app_faults(self):
+        """What would keep v2's app from taking the place of v1's, or its window's quit from reaching the right one."""
+        found, name = {}, os.path.join("Contents", "MacOS")
+        if not os.path.isdir(self.app):
+            return {"app": "%s is not there" % self.app}
+        if os.path.isdir(self.installed):
+            said = subprocess.run(self.way("codesign", ["/usr/bin/codesign"]) + ["-d", "-r-", self.installed], stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True).stdout
+            rule = next((l.partition(" => ")[2] for l in said.splitlines() if l.startswith("designated => ")), "")
+            if not rule or subprocess.run(self.way("codesign", ["/usr/bin/codesign"]) + ["--verify", "-R", "=" + rule, self.app],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                found["signer"] = "%s is not signed as %s: macOS would ask for every permission again" % (self.app, self.installed)
+        try:
+            told = subprocess.run(self.updater() + ["--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+        except OSError as e:
+            told = str(e)
+        if "--keep" not in told:
+            found["updater"] = "this checkout's tools/nexus-update-client cannot keep v1's app (--keep): it is of an older v2"
+        if "open-app" not in self.ways and self.to != os.path.realpath(os.path.expanduser("~/.nexus-v2")):
+            found["to"] = "v2's app opens ~/.nexus-v2, and --to is %s" % self.to
+        if os.stat(self.work).st_dev != os.stat(os.path.dirname(self.installed)).st_dev:
+            found["kept-app"] = "%s is on another disk than %s, so v1's app cannot be kept there in one step" % (self.work, self.installed)
+        own = (os.path.join(self.installed, name) + "/").lower(), (self.v1 + "/").lower()
+        other = [l.split()[0] for l in others().splitlines() if re.search(r"/Contents/MacOS/[Nn]exus(\s|$)", l)
+                 and not any(o in l.lower() for o in own)]
+        if other:
+            found["other-app"] = "another nexus runs (pids %s), which the quit of v1's window could reach: end it" % " ".join(other[:6])
+        return found
+
+    def end_v1(self):
+        """v1's window, then its server, each by its own way; nothing is killed."""
+        rows = {l.split()[0]: l.split(None, 2) for l in subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE,
+                                                                       text=True).stdout.splitlines() if len(l.split(None, 2)) == 3}
+        at = str(os.getppid())
+        while at in rows and at not in ("0", "1"):
+            if self.v1 + "/" in rows[at][2]:
+                raise Stop("this runs under v1 (pid %s), and would end with it: type it in a terminal of your own" % at)
+            at = rows[at][1]
+        self.s["installed"] = self.installed
+        self.save()
+        if locked(self.client):
+            say("v1's window: quit")
+            subprocess.run(self.way("quit-window", ["/usr/bin/osascript", "-e", 'quit app id "%s"' % APP_ID]), stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+            if not until(15, lambda: not locked(self.client)):
+                raise Stop("v1's window did not end: quit it, and run this again")
+        if self.running():
+            say("v1's server: stop")
+            self.s["v1_ended"], self.s["v1_ended_at"] = True, time.time()
+            self.save()
+            r = subprocess.run(self.way("stop-v1", [self.v1 + "/current/bin/nexus-server", "stop", "--dir", self.v1]))
+            if not until(60, lambda: not self.running()):
+                raise Stop("v1 did not stop (its stop exited %d): %s" % (r.returncode, self.running()))
+
+    def left_over(self):
+        """Processes that name v1's directory and are not its server's: they would be there when it has stopped, and hold up the switch
+        with v1 down. Those of a passing moment are not meant: only what is there for three seconds."""
+        there = None
+        for n in range(4):
+            if n:
+                time.sleep(1)
+            rows = {l.split()[0]: l.split(None, 2)[1:] for l in subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE,
+                                                                                text=True).stdout.splitlines() if len(l.split(None, 2)) == 3}
+            servers = {p for p, (_up, c) in rows.items() if re.search(re.escape(self.v1) + r"(/|\s|$)", c) and re.search(r"[Nn]exus(-server)?( server)? (serve|supervise)( |$)", c)}
+            now = set()
+            for p, (_up, c) in rows.items():
+                line, at = set(), p
+                while at in rows and at not in line and at not in ("0", "1"):
+                    line.add(at)
+                    at = rows[at][0]
+                if self.v1 + "/" in c and "nexus-switch" not in c and not line & servers and str(os.getpid()) not in line:
+                    now.add(p)
+            there = now if there is None else there & now
+            if not there:
+                break
+        return sorted(there, key=int)
+
+    def look(self):
+        """Everything of `go` that can be tried with v1 up. Returns what is not right."""
+        wrong = []
+        def ask(what, right, said):
+            say("  %s: %s" % (what, said if said else "yes"))
+            if not right:
+                wrong.append(what)
+        say("what `go` looks at, with v1 up:")
+        try:
+            self.before(looking=True)
+        except Stop as e:
+            wrong.append(str(e))
+        if not self.app:
+            return wrong
+        say("what the system lets it do:")
+        up = subprocess.run(self.way("window-up", ["/usr/bin/osascript", "-e", 'application id "%s" is running' % APP_ID]), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True).stdout.strip()
+        if up != "true":
+            ask("this terminal may ask nexus's window to quit", False, "not tried, the window is not open (%s): open it, and look again" % (up or "no answer"))
+        else:
+            r = subprocess.run(self.way("ask-window", ["/usr/bin/osascript", "-e", 'tell application id "%s" to activate' % APP_ID]),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            ask("this terminal may ask nexus's window to quit", r.returncode == 0, "it came to the front when asked, and stays" if r.returncode == 0 else
+                "NO: %s. System Settings, Privacy & Security, Automation: allow this terminal for nexus" % r.stdout.strip()[-300:])
+        program = self.v1 + "/current/bin/nexus-server"
+        r = subprocess.run(self.way("v1-status", [program, "supervise", "status", "--dir", self.v1]), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) \
+            if os.path.isfile(program) or "v1-status" in self.ways else None
+        ask("v1's own program, which stops and starts its server, answers", bool(r) and r.returncode == 0,
+            "%s is not there" % program if not r else "" if r.returncode == 0 else "NO: exit %d, %s" % (r.returncode, r.stdout.strip()[-300:]))
+        labels = self.agents()
+        for label in labels:
+            r = subprocess.run(self.way("agent", ["/bin/launchctl", "print"]) + ["gui/%d/%s" % (os.getuid(), label)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ask("the launch agent that starts v1's server on the way back is loaded", r.returncode == 0, label if r.returncode == 0 else "NO: " + label)
+        if not labels:
+            ask("the launch agent that starts v1's server on the way back is loaded", False, "none in ~/Library/LaunchAgents runs %s" % self.v1)
+        r = subprocess.run(self.way("codesign", ["/usr/bin/codesign"]) + ["--verify", "--deep", "--strict", self.app], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        ask("v2's app is whole as it was signed", r.returncode == 0, "" if r.returncode == 0 else "NO: " + r.stdout.strip()[-300:])
+        r = subprocess.run(self.way("quarantine", ["/usr/bin/xattr", "-p", "com.apple.quarantine"]) + [self.app], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        ask("macOS opens v2's app without a question (it was built here, not downloaded)", r.returncode != 0, "" if r.returncode else "NO: it is marked as downloaded")
+        return wrong
+
+    def agents(self):
+        """The launch agents of this login that run v1's server on this directory."""
+        found, at = [], os.path.expanduser("~/Library/LaunchAgents")
+        for n in sorted(os.listdir(at)) if os.path.isdir(at) else ():
+            try:
+                with open(os.path.join(at, n), "rb") as f:
+                    job = plistlib.load(f)
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                continue
+            said = " ".join(map(str, job.get("ProgramArguments") or [job.get("Program", "")])) if isinstance(job, dict) else ""
+            if self.v1 in os.path.expandvars(said).replace("~", os.path.expanduser("~")) and re.search(r"\b(serve|supervise)\b", said):
+                found.append(str(job.get("Label", n)))
+        return found
+
+    def before(self, looking=False):
+        """`looking`: v1 is up still, and is ended after this look."""
+        found = self.app_faults() if self.app else {}
+        why = self.keep_programs()
+        if why:
+            found["programs"] = why
+        why = None if looking else self.running()
+        if why:
+            found["stopped"] = why
+        left = self.left_over() if looking else []
+        if left:
+            found["left-over"] = "pids %s name v1's directory and are not its server's: they would be left when it stops, and hold up the switch. Look " \
+                "at them (ps -o pid,etime,command -p PID) and end them first" % " ".join(left[:12])
+        if not self.rehearsal and not looking:
+            ps = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
+            window = [l.split()[0] for l in ps.splitlines() if re.search(r"/[Nn]exus\.app/Contents/MacOS/", l)]
+            if window:
+                found["window"] = "nexus's window is open (pids %s): what is typed in it from now on would stay in v1" % " ".join(window[:6])
+        for what, d in (("--home", self.home), ("--client", self.client)):
+            if not os.path.isdir(d):
+                found[what[2:]] = "%s %s is not there" % (what, d)
+        need = size_of(self.v1, beside_or_later) * 3 + 2 * GIB
+        for d in (self.work, os.path.dirname(self.to)):
+            free = shutil.disk_usage(d).free
+            if free < need:
+                found["disk"] = "%.1f GiB free at %s, %.1f wanted" % (free / GIB, d, need / GIB)
+        why = self.guard_fault()
+        if why:
+            found["push-guard"] = why
+        if os.environ.get("NEXUS_VAULT_WRAP_DIR") or os.environ.get("NEXUS_VAULT_WRAP"):
+            found["vault-wrap"] = "NEXUS_VAULT_WRAP_DIR or NEXUS_VAULT_WRAP is set here: the vault's key would lie where this does not look. Unset it"
+        beside_v1 = os.path.dirname(self.v1)
+        if os.path.basename(beside_v1) == ".nexus" and not self.work.startswith(beside_v1 + "/"):
+            found["work"] = "%s is not in %s: v1's AIs could read the backup and what the way back puts there" % (self.work, beside_v1)
+        config = os.path.join(self.v1, "nexus-config")
+        try:
+            ais = json.load(open(os.path.join(config, "ais.json")))
+            accounts = json.load(open(os.path.join(config, "accounts.json")))
+        except (OSError, ValueError) as e:
+            raise Stop("the roster does not read: %s" % e)
+        rooms = [os.path.realpath(i["dir"]) for a in ais.get("ais", []) for i in a.get("instances", []) if i.get("dir")]
+        for what, p in (("--to", self.to), ("--work", self.work)):
+            if any((p + "/").startswith(r + "/") for r in rooms):
+                found["place " + what] = "%s is inside an AI's own directory" % what
+        if not self.rehearsal and not self.work.startswith(os.path.dirname(self.v1) + "/"):
+            found["place"] = "--work is not beside v1's directory: v1's AIs could read the backup and what is put aside in it"
+        names = [a["name"] for a in ais.get("ais", [])]
+        if not names:
+            found["roster"] = "ais.json names no AI"
+        admins = [a["name"] for a in ais.get("ais", []) if a.get("admin")]
+        if len(admins) != 1:
+            found["admin"] = "%d admins, one wanted" % len(admins)
+        owner = str(accounts.get("owner", "")).lower()
+        for n in names:
+            low = n.lower()
+            if (low in ("claude", "codex", "grok", "antigravity", "muse", "server", owner) or
+                    re.fullmatch(r".*\.[0-9]+", n) or sum(m.lower() == low for m in names) > 1):
+                found["name " + n] = "v2 refuses the AI name " + n
+        fold = lambda n: re.sub(r"[._-]", "", n.lower())
+        accs = [a["name"] for a in accounts.get("accounts", [])]
+        for n in accs:
+            if sum(fold(m) == fold(n) for m in accs) > 1:
+                found["account " + n] = "another account's name differs from %s only in case or . _ -" % n
+        # Each AI's home is its own: v2 keeps one AI's memory out of every other's room.
+        homes = {a["name"]: os.path.realpath(i["dir"]) for a in ais.get("ais", []) for i in a.get("instances", [])[:1] if i.get("dir")}
+        for n, d in homes.items():
+            for m, e in homes.items():
+                if n != m and (d + "/").startswith(e + "/"):
+                    found["home " + n] = "%s's home is in %s's" % (n, m)
+        for name, why in found.items():
+            say("  %s: %s%s" % (name, why, "   [accepted]" if name in self.accept else ""))
+        self.s["would_stop"] = {n: w for n, w in found.items() if n not in self.accept}
+        if self.s["would_stop"] and (not self.rehearsal or "stopped" in found or "programs" in found):
+            raise Stop("not switched: " + ", ".join(sorted(self.s["would_stop"])))
+        say("  %d AIs, %d accounts" % (len(names), len(accs)))
+
+    def sources(self):
+        return {"v1": self.v1, "client": self.client, "nova-secrets": os.path.join(self.home, ".config/nova-secrets")}
+
+    @staticmethod
+    def leaves(name):
+        return beside_or_later if name == "v1" else nothing
+
+    def backup(self):
+        if "backup" in self.s and os.path.isdir(self.path("backup")):
+            if not any(self.changed(quick=True).values()):
+                say("  there already, and v1 is as it was")
+                return
+        for later in STEPS[STEPS.index("backup"):]:
+            self.s["done"].pop(later, None)
+        self.s.pop("backup", None)  # until this one is whole and read back, there is none
+        self.save()
+        for n in self.sources():
+            for kind in ("stamps.", "manifest."):
+                if os.path.exists(self.path(kind + n)):
+                    os.remove(self.path(kind + n))
+        self.put_aside(self.path("backup"), "an older or a cut backup")
+        os.mkdir(self.path("backup"), 0o700)
+        total = 0
+        for name, src in self.sources().items():
+            if not os.path.isdir(src):
+                say("  %s: none" % name)
+                continue
+            leave, left, t = self.leaves(name), {}, time.time()
+            was, a = stamps(src, leave), manifest(src, leave)
+            say("  %s: %d entries read, %.1f s" % (name, len(a), time.time() - t))
+            copy_tree(src, self.path("backup", name), leave, left, what="backup of " + name)
+            b = manifest(self.path("backup", name))  # read back from the copy
+            if differ(a, b):
+                raise Stop("the backup of %s is not what is there: %s" % (name, ", ".join(differ(a, b)[:5])))
+            if differ(was, stamps(src, leave)):
+                raise Stop("%s changed while it was copied" % src)
+            write_json(self.path("manifest." + name), a)
+            write_json(self.path("stamps." + name), was)
+            total += len(a)
+            say("  %s: %d entries, read back equal, %.1f s" % (name, len(a), time.time() - t))
+            if left:
+                say("    left where they are: " + reasons(left))
+        self.s["backup"], self.s["build"] = total, self.build()
+
+    def changed(self, quick=False):
+        """{what: the entries that are not as they were at the backup}. A stamp that differs is looked at by its bytes."""
+        out = {}
+        for n, src in self.sources().items():
+            if os.path.exists(self.path("stamps." + n)):
+                out[n] = differ(json.load(open(self.path("stamps." + n))), stamps(src, self.leaves(n)))
+                if out[n] and not quick:
+                    # By what is in it: a time alone is no change, nor what the Finder leaves.
+                    plain = lambda m: {k: v[:3] + v[4:] if v[0] == "file" else v for k, v in m.items() if os.path.basename(k) != ".DS_Store"}
+                    out[n] = differ(plain(json.load(open(self.path("manifest." + n)))), plain(manifest(src, self.leaves(n))))
+        return out
+
+    def take_back_memories(self):
+        """What v2's first open moved into the AIs' homes is v2's copy: v1 has its own where it was. Left there, the next import
+        would find the place taken."""
+        out = {}
+        for ai, place in self.moved_memories().items():
+            if os.path.isdir(place):
+                out[ai] = self.put_aside(place, ai + "'s memory as v2 had it")
+        return out
+
+    def held_open(self, own, rel):
+        """The directory of `rel` in `own`, made where it is not, held open; None when anything on the way from v1's directory is no
+        directory of its own. An AI writes in its memory, may run meanwhile, and this writes with the person's rights: no link is
+        followed, and what is held cannot be put in another's place."""
+        at = os.open(self.v1, os.O_RDONLY | os.O_DIRECTORY)
+        for part in os.path.relpath(os.path.dirname(os.path.join(own, rel)), self.v1).split("/"):
+            try:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=at)
+                except FileExistsError:
+                    pass
+                deeper = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+            except OSError:
+                return None
+            finally:
+                os.close(at)
+            at = deeper
+        return at
+
+    def bring(self, ai, look=False):
+        """The files of an AI's memory that v2 had and v1 has not so, into v1's; how many. One that v1 has as at the switch is
+        replaced, and kept in WORK/aside; one that v1 changed too stays, with v2's beside it as NAME.from-v2. None is removed."""
+        place, own = self.s["memories"][ai], os.path.join(self.v1, "ais", ai, "memory")
+        at_switch, n = self.path("backup", "v1", "ais", ai, "memory"), 0
+        for rel, st in entries(place) if os.path.isdir(place) else ():
+            if not stat.S_ISREG(st.st_mode) or os.path.basename(rel) == ".DS_Store":
+                continue
+            has = [digest(p) if os.path.isfile(p) and not os.path.islink(p) else None for p in
+                   (os.path.join(place, rel), os.path.join(own, rel), os.path.join(at_switch, rel))]
+            twin = os.path.join(own, rel + ".from-v2")
+            if has[0] in (has[1], has[2], digest(twin) if os.path.isfile(twin) else None):  # nothing new in it, or brought before
+                continue
+            n += 1
+            if look:
+                continue
+            folder, name = self.held_open(own, rel), os.path.basename(rel)
+            if folder is None:
+                n -= 1
+                say("  %s: %s is not brought, for a link is on its way in v1's memory; v2's is in %s" % (ai, rel, os.path.join(place, rel)))
+                continue
+            part = None
+            try:
+                if os.path.islink(os.path.join(own, rel)):
+                    raise OSError(errno.ELOOP, "v1 has a link of that name")
+                if has[1] is not None and has[1] != has[2]:
+                    name += ".from-v2"
+                elif has[1] is not None:
+                    keep = self.path("aside", "memories-at-the-switch", ai, rel)
+                    os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+                    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder), "rb") as f, open(keep, "wb") as k:
+                        shutil.copyfileobj(f, k)
+                part = ".%s.%d.new" % (name, os.getpid())
+                with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder), "wb") as f, \
+                        open(os.path.join(place, rel), "rb") as new:
+                    shutil.copyfileobj(new, f)
+                os.rename(part, name, src_dir_fd=folder, dst_dir_fd=folder)
+            except OSError as e:  # one file's: the others come
+                n -= 1
+                say("  %s: %s is not brought: %s; v2's is in %s" % (ai, rel, e.strerror or e, os.path.join(place, rel)))
+                if part:
+                    try:
+                        os.unlink(part, dir_fd=folder)
+                    except OSError:
+                        pass
+            finally:
+                os.close(folder)
+        return n
+
+    def memories(self):
+        if not self.s.get("back") or not self.s.get("memories"):
+            raise Stop("no memory of v2's is kept here: this is for after `back`")
+        for ai in sorted(self.s["memories"]):
+            say("  %s: %d files brought into v1" % (ai, self.bring(ai)))
+        say("Each AI has them from its next start: restart those that run. A name.from-v2 is one that was changed in v1 as well")
+
+    def import_(self):
+        self.take_back_memories()
+        for p in (self.to, self.to + "-vault-wrap"):
+            self.put_aside(p, "an import that was not finished, or an older one")
+        text = self.tool("nexus-engine", "import", "--from", self.v1, "--to", self.to, "--home", self.home, "--client", self.client,
+                         *(["--profile", self.profile] if self.profile else []), out="import.txt")
+        for p in (self.to, self.to + "-vault-wrap"):
+            if os.path.isdir(p) and self.private(p):
+                raise Stop(self.private(p))
+        say("  " + (text.splitlines() or ["(it said nothing)"])[0])
+        slow = [l[5:] for l in text.splitlines() if l.startswith("time ")]
+        if slow:
+            say("  of it: " + ", ".join(slow))
+
+    def receipt(self):
+        lines = open(self.path("import.txt")).read().splitlines()
+        kinds = [l for l in lines if l.startswith("kind ")]
+        notices = [l[7:] for l in lines if l.startswith("notice ")]
+        for l in kinds:
+            say("  " + re.sub(r" sha256=\S+", "", l))
+        bad, untold = {}, {}
+        self.s["came"] = []
+        for n in notices:
+            if CAME in n:  # an item of old, said at the end: it stops nothing, whatever its words
+                self.s.setdefault("came", []).append(n.replace(CAME, "", 1))
+                continue
+            name = next((k for k, words in STOPS.items() if words in n), None)
+            if name and name not in self.accept:
+                bad.setdefault(name, n)
+            if not name and self.quiet:
+                untold[n.split(":")[0]] = untold.get(n.split(":")[0], 0) + 1
+                continue
+            say("  %s %s" % ("notice" if not name else "accepted [%s]" % name if name in self.accept else "STOPS [%s]" % name, n))
+        self.say_missing("  ")
+        if untold:
+            say("  notices, not shown (--notices): " + ", ".join("%s %d" % kv for kv in untold.items()))
+        said = [n for n in notices if "has two values" in n]
+        if said:
+            say("  -> %d secrets have two values: read those lines with the person" % len(said))
+        if not kinds:
+            raise Stop("the import printed no kinds")
+        self.s["notices"] = len(notices)
+        if bad:
+            self.s["would_stop"].update(bad)
+            if not self.rehearsal:
+                raise Stop("notices of the import stop the switch: " + ", ".join(sorted(bad)))
+
+    def logins(self):
+        """Each account's login is in one home of one AI: how many of v1's came, by their names and places. None is printed or kept."""
+        held = {}
+        for provider, rel in LOGINS.items():
+            for account in self.accounts_of(provider):
+                at = next((p for p in (os.path.join(self.v1, "harness", provider, account, rel), os.path.join(self.v1, "accounts", account, rel))
+                           if os.path.isfile(p) and os.path.getsize(p)), None)
+                if at:
+                    held[account] = provider, digest(at) if os.access(at, os.R_OK) else None
+        homes = {}
+        for provider, rel in LOGINS.items():
+            first, more = os.path.join(self.to, "harness", provider), os.path.join(self.to, "harness-accounts", provider)
+            tops = named(first, os.path.isdir)
+            for ai in named(more, os.path.isdir):
+                tops += named(ai, os.path.isdir)
+            for top in tops:
+                if os.path.isfile(os.path.join(top, rel)) and os.access(os.path.join(top, rel), os.R_OK):
+                    homes.setdefault(provider, []).append(digest(os.path.join(top, rel)))
+        seeded = os.path.join(self.to, "migration/login-seeded")
+        marked = {os.path.basename(p) for p in named(seeded, os.path.isfile)}
+        none = sorted(set(held) - marked)
+        say("  logins: %d accounts of v1 have one, %d came, %s" % (len(held), len(marked), ", ".join(
+            "%s %d" % (p, len(h)) for p, h in sorted(homes.items())) or "none"))
+        for account in none:
+            say("  login of %s (%s) stays in v1: sign in on v2" % (account, held[account][0]))
+        if sum(len(h) for h in homes.values()) != len(marked):
+            raise Stop("%d logins are in v2's homes, of %d accounts" % (sum(len(h) for h in homes.values()), len(marked)))
+        if not self.rehearsal:  # made-up ones may be alike
+            for account in marked & set(held):
+                if homes.get(held[account][0], []).count(held[account][1]) != 1:
+                    raise Stop("the login of %s is not in one home of v2's" % account)
+
+    def accounts_of(self, provider):
+        try:
+            with open(os.path.join(self.v1, "nexus-config/accounts.json")) as f:
+                return [a["name"] for a in json.load(f)["accounts"] if a.get("provider") == provider]
+        except (OSError, ValueError, KeyError):
+            return []
+
+    def say_missing(self, lead):
+        """What came over with something missing: how much of each kind, and the whole list in a file."""
+        came = self.s.get("came", [])
+        if not came:
+            return
+        with open(self.path("missing.txt"), "w") as f:
+            f.write("".join(n + "\n" for n in came))
+        os.chmod(self.path("missing.txt"), 0o600)
+        kinds = {}
+        for n in came:
+            kinds.setdefault(n.split(":")[0], []).append(n)
+        say("%s%s%d in all, each named in %s" % (lead, CAME, len(came), self.missing_at or self.path("missing.txt")))
+        for kind, of in kinds.items():
+            say("%s  %s: %d, the first: %s" % (lead, kind, len(of), of[0].split(": ", 1)[-1][:200]))
+
+    def as_said(self, x, y):
+        """The counter's lines of v1 and v2 without those that differ where the import said what is missing."""
+        known = self.said_missing()
+        other = {k for k in known if [l for l in x if l.startswith(k + " ")] != [l for l in y if l.startswith(k + " ")]}
+        for l in sorted(other):
+            say("  %s: not equal, as the import said" % l)
+        kept = lambda ls: [l for l in ls if not any(l.startswith(k + " ") for k in other)]
+        return kept(x), kept(y)
+
+    def said_missing(self):
+        """How the counter's lines begin that may differ, for the import said why. A vault's: of the seats it named, and no other's."""
+        known = set()
+        for n in self.s.get("came", []):
+            kind = n.split(":")[0]
+            known.update(COUNTED[kind].split("|") if kind in COUNTED else ())
+            seat = re.match(r"secrets: ([A-Za-z0-9_-]+)'s secrets for ", n)  # another form frees none, and the switch stops
+            if seat:
+                known.add("secrets_of " + seat[1])
+        return known
+
+    def counts(self):
+        with concurrent.futures.ThreadPoolExecutor(2) as both:
+            v1, v2 = both.submit(self.count_v1), both.submit(self.tool, "app_engine_import_accept", "counts", self.to, "--quick")
+            a, b = v1.result(), v2.result()
+        open(self.path("v1.counts"), "w").write(a)
+        open(self.path("v2.counts"), "w").write(b)
+        x, y = self.as_said(a.splitlines(), b.splitlines())
+        if x != y:
+            for l in [l for l in x if l not in y][:10]:
+                say("  v1: " + l)
+            for l in [l for l in y if l not in x][:10]:
+                say("  v2: " + l)
+            raise Stop("v2 has not what v1 has")
+        if ("without_definition 0" not in a or re.search(r"(?m)^identities 0 ", a)) and "no-definition" not in self.accept:
+            self.s["would_stop"]["definitions"] = "an AI has no definition: " + (re.search(r"(?m)^identities.*", a) or [""])[0]
+            if not self.rehearsal:
+                raise Stop(self.s["would_stop"]["definitions"])
+        if re.search(r"(?m)^sessions 0 ", a):
+            raise Stop("v1's store has no conversation: is this v1's directory, whole?")
+        say("  %d lines equal" % len(x))
+        for l in x:
+            if re.match(r"(sessions|tabs|entries|messages|notes|wakes|owed|stopped|duty|own_work|credits|secrets|conversations|memories|identities) ", l):
+                say("  " + re.sub(r" (sha256|names) \S+", "", l))
+
+    def release(self):
+        text = self.tool("nexus-engine", "import", "--release-v1", "--from", self.v1, "--to", self.to, out="release.txt").strip()
+        lines = text.splitlines()
+        shown = [l for l in lines if not (self.quiet and l.startswith("notice ")) or (any(w in l for w in STOPS.values()) and " goal" not in l)]
+        say("  " + "\n  ".join(shown) + ("" if len(shown) == len(lines) else "\n  notices, not shown (--notices): %d" % (len(lines) - len(shown))))
+        if "window went on after the import" in text and "window" not in self.accept:
+            for later in STEPS[STEPS.index("import"):]:
+                self.s["done"].pop(later, None)
+            self.save()
+            raise Stop("v1's window was used after the import: quit it and run this again")
+
+    def guard_fault(self):
+        """Why the push guard is none to be trusted, or None."""
+        d = self.push_guard or os.path.join(self.v1, "push-guard")
+        for p in (d, os.path.join(d, "git-hooks")):
+            try:
+                st = os.stat(p)
+            except OSError:
+                return "no push guard at %s: v2 would push without it (--push-guard DIR)" % p
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o022:
+                return "the push guard's %s is not this login's alone to write" % p
+            for n in os.listdir(p):
+                f = os.stat(os.path.join(p, n))
+                if f.st_uid != os.getuid() or stat.S_IMODE(f.st_mode) & 0o022:
+                    return "the push guard's %s is not this login's alone to write" % os.path.join(p, n)
+        return None
+
+    def guard(self):
+        why = self.guard_fault()
+        if why:
+            say("  none: " + why)  # let pass by name in `before`, or a rehearsal
+            return
+        d, link = os.path.realpath(self.push_guard or os.path.join(self.v1, "push-guard")), os.path.join(self.to, "push-guard")
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(d, link)
+        say("  %s -> %s; after `lift`, look that each AI's start says the guard is on" % (link, d))
+
+    def open_(self):
+        # What the first open may move out of v2's directory: an imported memory, into its AI's home. The way back undoes it.
+        text = self.tool("nexus-engine", "self-check", "--state-dir", self.to, *self.scripts(), out="open.txt", ok=(0, 3))
+        lines = text.strip().splitlines() or [""]
+        said = next((l for l in lines if "self-check ok" in l), lines[-1])
+        say("  " + said)
+        walls = [l for l in lines if l.startswith(("wall of ", "scripts: "))]
+        refused = [l for l in walls if "REFUSED" in l]
+        say("  walls: %d of %d refused" % (len(refused), len(walls)))
+        for l in refused[:8]:
+            say("  " + l)
+        if refused:
+            self.s["would_stop"]["walls"] = refused[0]
+            if not self.rehearsal and "walls" not in self.accept:
+                raise Stop("an AI would not start: its wall is refused (the push guard's link needs the git piece in this build)")
+        store = os.path.join(self.to, "store")
+        say("  its store: " + ", ".join("%s %.1f MiB" % (n, os.path.getsize(os.path.join(store, n)) / 2**20) for n in sorted(os.listdir(store))))
+        if "ais=held" not in said:
+            raise Stop("v2 does not hold its AIs: its start would run what v1 had waiting and use its logins")
+
+    def after(self):
+        """v2 as it is after its release and first open, against v1. The mail v1 held was given to the bus, so its entry has
+        gone from the conversation until it is delivered: each session has as many entries less as it had held."""
+        def table(text):
+            return {" ".join(l.split()[:2 if l.startswith(("session ", "secrets_of ", "files ")) else 1]): l for l in text.splitlines()}
+        if not os.path.isfile(self.path("v1.counts")):
+            raise Stop("v1 was not counted, so v2 cannot be compared with it")
+        a, b = table(open(self.path("v1.counts")).read()), table(self.tool("app_engine_import_accept", "counts", self.to, "--quick", out="after.counts"))
+        wrong = []
+        # An AI with no open conversation is given one by v2's first open, as it is shown with one, and an empty record of it when
+        # there is a program for it. That, and no other difference.
+        def places(line):
+            """[(how many open conversations, the main one)] of each AI, and the names' digest, of `tabs <n>... main <id>... names <digest>`."""
+            words = line.split()[1:]
+            if "main" not in words:
+                return [], line
+            cut, end = words.index("main"), words.index("names") if "names" in words else len(words)
+            return list(zip(words[:cut], words[cut + 1:end])), " ".join(words[end:])
+        def counted(line):
+            return [int(n) for n in re.findall(r"\d+", line)] if line else [0, 0]
+        (had, named), (has, names) = places(a["tabs"]), places(b["tabs"])
+        first = counted(a["sessions"])[1]
+        given = [y[1] for x, y in zip(had, has) if x[0] == "0" and y[0] == "1" and int(y[1]) >= first]
+        made = [k for k in b if k.startswith("session ") and k not in a]
+        if (given and named == names and len(had) == len(has) and all(x == y or y[1] in given for x, y in zip(had, has))
+                and all(k.split()[1] in given and re.search(r" entries 0 ", b[k]) for k in made)
+                and counted(b["sessions"]) == [counted(a["sessions"])[0] + len(made), first + len(given)]):
+            say("  %d AIs had no open conversation, and have a new, empty one" % len(given))
+            b["sessions"], b["tabs"] = a["sessions"], a["tabs"]
+        self.logins()
+        said = self.said_missing()
+        for key in ("sessions", "tabs", "notes", "wakes", "roster", "stopped", "duty", "own_work", "credits", "secrets", "memories",
+                    "conversations", "identities", "left_behind", *(k for k in sorted(set(a) | set(b)) if k.startswith(("secrets_of ", "files ")))):
+            if key in ("memories",) and a.get(key) != b.get(key):
+                continue  # moved into the AIs' homes: counted there below
+            if a.get(key) != b.get(key) and key not in said:
+                wrong.append("%s: v1 [%s] v2 [%s]" % (key, a.get(key), b.get(key)))
+        number = lambda l, w: int(re.search(r"\b%s (\d+)" % w, l)[1])
+        if number(a["messages"], "messages") != number(b["messages"], "messages"):
+            wrong.append("messages: %s / %s" % (a["messages"], b["messages"]))
+        gone = 0
+        for key, line in a.items():
+            if not key.startswith("session "):
+                continue
+            if key not in b:
+                wrong.append(key + " is not in v2")
+                continue
+            less = number(line, "entries") - number(b[key], "entries")
+            gone += max(less, 0)
+            if less < 0:
+                wrong.append("%s: %d entries more in v2" % (key, -less))
+        held = number(a["messages"], "held")
+        if gone > held:
+            wrong.append("%d entries are gone from the conversations, and only %d were held mail" % (gone, held))
+        moved = self.moved_memories()
+        want = number(a["memories"], "memories") if "memories" in a else 0
+        here = sum(os.path.isdir(os.path.join(self.to, "ais", d, "memory")) for d in os.listdir(os.path.join(self.to, "ais"))) \
+            if os.path.isdir(os.path.join(self.to, "ais")) else 0
+        if len(moved) + here < want:
+            wrong.append("%d memories of %d" % (len(moved) + here, want))
+        for w in wrong:
+            say("  " + w)
+        if wrong:
+            raise Stop("v2 lacks something of v1's after its first open")
+        say("  sizes, in bytes: " + self.tool("app_engine_import_accept", "sizes", self.to).strip())
+        say("  all there: %s; %s; %s; %s; memories %d (%d in their AIs' homes)" % (
+            re.sub(r" names \S+", "", a["tabs"]), re.sub(r" sha256 \S+", "", b["messages"]), re.sub(r" sha256 \S+", "", a["wakes"]),
+            re.sub(r" sha256 \S+", "", a["notes"]), want, len(moved)))
+
+    def moved_memories(self):
+        """{AI: where v2's first open put its memory}, from the marks (app/engine/imported_memory.h)."""
+        out, ais = {}, os.path.join(self.to, "ais")
+        for ai in sorted(os.listdir(ais)) if os.path.isdir(ais) else []:
+            mark = os.path.join(ais, ai, "memory-from-v1")
+            if os.path.isfile(mark) and not os.path.isdir(os.path.join(ais, ai, "memory")):
+                place = open(mark).read().split("\n")[0].strip()
+                if place:
+                    out[ai] = place
+        return out
+
+    @staticmethod
+    def command(line):
+        try:
+            return subprocess.run(shlex.split(line))
+        except OSError as e:
+            raise Stop("%s does not run: %s" % (line, e))
+
+    def version(self, app):
+        try:
+            with open(os.path.join(app, "Contents/Info.plist"), "rb") as f:
+                return str(plistlib.load(f).get("CFBundleShortVersionString", ""))
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            return ""
+
+    def updater(self):
+        return self.way("update-client", [sys.executable, "-I", os.path.join(ROOT, "tools/nexus-update-client")])
+
+    @staticmethod
+    def same_app(a, b):
+        """Whether two apps are of one build: what is signed in them is the same."""
+        try:
+            return all(open(os.path.join(a, f), "rb").read() == open(os.path.join(b, f), "rb").read()
+                       for f in ("Contents/Info.plist", "Contents/_CodeSignature/CodeResources"))
+        except OSError:
+            return False
+
+    def exchange(self, keep, app):
+        """`app` in the installed one's place, and that one at `keep`: one step, which can be run again after a cut."""
+        r = subprocess.run(self.updater() + ["--keep", keep, app, self.installed], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode:
+            raise Stop("the app was not exchanged: " + r.stdout.strip()[-600:])
+        say("  %s is version %s; the other is kept: %s" % (self.installed, self.version(self.installed) or "unknown", keep))
+
+    def app_(self):
+        if not self.app:
+            say("  no --app: the installed one stays as it is")
+            return
+        if "kept" not in self.s:
+            self.s.update(kept=self.path("app-v1-%d.app" % time.time()), v1_app=self.version(self.installed), installed=self.installed)
+            self.save()
+        keep = self.s["kept"]
+        if os.path.isdir(keep) and self.version(keep) == self.s["v1_app"] != self.version(self.installed) \
+                and not self.same_app(self.installed, self.app):
+            keep = self.path("app-v2-%d.app" % time.time())  # v2's is in its place from an earlier run, and was built anew since
+        self.exchange(keep, self.app)
+
+    def app_back(self):
+        """v1's app in its place again. Nothing to do when v2's never took it."""
+        kept, self.installed = self.s.get("kept"), self.s.get("installed")
+        if not kept or not os.path.isdir(kept) or self.version(self.installed) == self.s["v1_app"]:
+            return
+        if self.version(kept) != self.s["v1_app"]:
+            raise Stop("%s is not the app v1 had (%s): put that in %s by hand" % (kept, self.s["v1_app"], self.installed))
+        if "kept_v2" not in self.s:
+            self.s["kept_v2"] = self.path("app-v2-%d.app" % time.time())
+            self.save()
+        self.exchange(self.s["kept_v2"], kept)
+
+    def end_v2(self):
+        """The app's own process is named in its lock, and ends its server and its window in order. Never killed."""
+        at = os.path.join(self.to, "client.sock.lock")
+        if not locked(at):
+            return
+        pid = re.search(r"\d+", open(at).read())
+        if not pid:
+            raise Stop("v2 runs, and %s does not say as which process: end it, and run this again" % at)
+        say("  v2: end (pid %s)" % pid[0])
+        try:
+            os.kill(int(pid[0]), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        if not until(60, lambda: not locked(at)):
+            raise Stop("v2 (pid %s) did not end in 60 s: nothing was changed; look at it, and run this again" % pid[0])
+
+    def start_v1_by(self, command):
+        r = self.command(command)
+        if r.returncode:
+            raise Stop("--start-v1 exited %d: v1 is as it was, and `back` with it can be typed again" % r.returncode)
+        self.s.pop("v1_ended", None)
+        self.save()
+
+    def start_v1(self):
+        """v1's server, by the only way that takes away the mark its stop left, and its window."""
+        if "start-v1" not in self.ways and not os.path.isfile(self.v1 + "/current/bin/nexus-server"):
+            raise Stop("v1's own program is not where it was (%s/current/bin/nexus-server): look in %s" % (self.v1, self.path("aside")))
+        with open(self.v1 + "/server.log", "a") as log:
+            subprocess.Popen(self.way("start-v1", [self.v1 + "/current/bin/nexus-server", "supervise", "--start", "--dir", self.v1]),
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        if not until(60, lambda: locked(self.v1 + "/store")):
+            raise Stop("v1's server did not start in 60 s: %s/server.log says why" % self.v1)
+        say("  v1's server runs")
+        self.s.pop("v1_ended", None)
+        self.save()
+        if self.s.get("installed") or self.installed:
+            subprocess.run(self.way("open-app", ["/usr/bin/open"]) + [self.s.get("installed") or self.installed])
+
+    def start(self, cmd):
+        if not cmd and self.app:
+            cmd = shlex.join(self.way("open-app", ["/usr/bin/open"]) + [self.installed])
+        if not cmd:
+            say("  not started: no --start-v2")
+            return
+        self.s["v2_ran"] = True
+        self.save()  # before the command: if this run is cut, nothing takes v2's state from under it
+        r = self.command(cmd)
+        for _ in range(100):  # `open` says nothing of whether the app runs
+            if r.returncode == 0 and self.v2_processes():
+                break
+            if r.returncode:
+                break
+            time.sleep(0.2)
+        if not self.v2_processes():
+            self.s.pop("v2_ran")
+            self.save()
+            raise Stop("v2 does not run on %s after --start-v2 (it exited %d): look at its log, then run this again" % (self.to, r.returncode))
+        say("  every AI is held: look at v2")
+
+    def serve(self, seconds):
+        """v2's own server on this state for a while, every AI held, and nobody linked: it opens, goes on, ends by itself, and what
+        it has is what it had."""
+        counted = self.tool("app_engine_import_accept", "counts", self.to, "--quick")
+        ready, log = self.path("ready"), self.path("server.txt")
+        for p in (ready, log):
+            if os.path.exists(p):
+                os.unlink(p)
+        with open(log, "w") as f:
+            r = subprocess.run([self.program("nexus-engine"), "ssp-server", "--state-dir", self.to, *self.scripts(), "--port", "0",
+                                "--ready-file", ready, "--max-ms", str(seconds * 1000)], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
+                               env=self.env(), timeout=seconds + 120)
+        if r.returncode or not os.path.exists(ready):
+            raise Stop("v2's server did not run on it: exit %d, %s" % (r.returncode, "ready" if os.path.exists(ready) else "never ready"))
+        after = self.tool("app_engine_import_accept", "counts", self.to, "--quick")
+        if after != counted:
+            here, there = counted.splitlines(), after.splitlines()
+            raise Stop("a held server changed what v2 has: " + ", ".join(sorted({l.split(" ")[0] for l in set(here) ^ set(there)})))
+        said = self.tool("nexus-engine", "self-check", "--state-dir", self.to, *self.scripts(), ok=(0, 3))
+        if "ais=held" not in said.splitlines()[0]:
+            raise Stop("the server ended the hold with no word")
+        say("  v2's server ran %d s on it with every AI held: no AI started, nothing given, sent or fired; counts as before, held still" % seconds)
+
+    def v2_processes(self):
+        """The pids of what runs on v2's directory: by its name on their command line, and by the app's own lock."""
+        ps = others()
+        left = {l.split()[0] for l in ps.splitlines() if re.search(re.escape(self.to) + r"(/|\s|$)", l) and "nexus-switch" not in l}
+        try:
+            pid = re.search(r"\d+", open(os.path.join(self.to, "client.sock.lock")).read())
+            if pid and any(l.split()[0] == pid[0] and "exus" in l for l in ps.splitlines()):
+                left.add(pid[0])
+        except OSError:
+            pass
+        return sorted(left)
+
+    def homes(self):
+        """The vendors' homes, of hundreds of thousands of files, once nobody waits: v1's saved as they are, by one call each, and
+        the conversations v2 was given compared with v1's all the way down. Nothing has written in either since v1 stopped, and
+        nothing will before `lift`, which needs both."""
+        for name in LATER:
+            src, dst, t = os.path.join(self.v1, name), self.path("backup", "v1", name), time.time()
+            if os.path.isdir(src) and not os.path.islink(src):
+                for old in (dst + ".new", dst):
+                    if os.path.lexists(old):
+                        self.put_aside(old, "an older or a cut backup")
+                clone_whole(src, dst + ".new")
+                os.rename(dst + ".new", dst)
+                os.sync()
+                say("  %s is saved in the backup, %.1f s" % (name, time.time() - t))
+        t = time.time()
+        said = self.tool("nexus-engine", "import", "--check-homes", "--from", self.v1, "--to", self.to).strip()
+        say("  %s, %.1f s" % (said, time.time() - t))
+
+    def lift(self):
+        if "homes" not in self.s["done"]:
+            raise Stop("the switch is not done: `go` first" if "after" not in self.s["done"] else
+                       "the conversations are not saved and compared yet: `go` does it, and may be run again")
+        if locked(self.v1 + "/store"):
+            raise Stop("v1 runs again: both servers' AIs would work. Stop it (nexus-server stop), or go `back`")
+        self.s["lifted"] = int(time.time())
+        self.save()  # said before it is so: from here the way back is not free
+        with open(os.path.join(self.to, "ais-may-start"), "w"):
+            pass
+        for _ in range(100):
+            if not os.path.exists(os.path.join(self.to, "ais-may-start")):
+                say("LIFTED: v2 took the word, its AIs start")
+                return
+            time.sleep(0.1)
+        say("the word is there; v2 takes it when it runs")
+
+    def due(self):
+        """What v1 had waiting when it stopped: v1 does it when it is started again, whether v2 did it too or not."""
+        try:
+            text = open(self.path("v1.counts")).read()
+        except OSError:
+            return
+        say("  V1 DOES AGAIN, when it starts, what waited in it at the switch, though v2 did it since: held mail is given, prompts that "
+            "waited run, and each timer whose time has passed fires at once:")
+        for l in text.splitlines():
+            if re.match(r"(owed|wakes|messages|ended_work) ", l):
+                say("    " + re.sub(r" sha256 \S+", "", l))
+
+    def go(self, start_v2=None):
+        if self.s.get("restoring"):
+            raise Stop("a `back --restore` was cut: `back` goes on with it first")
+        if (self.s.get("v2_ran") and "homes" not in self.s["done"] and "start" in self.s["done"] and not self.s.get("lifted")
+                and self.v2_processes()):
+            say("homes:")  # v2 is up, and this was cut or failed: it is all that is left
+            t = time.time()
+            self.homes()
+            self.s["done"]["homes"], self.s["seconds"]["homes"] = int(t), round(time.time() - t, 2)
+            self.save()
+            say("SWITCHED: `lift` lets the AIs go")
+            return
+        if self.s.get("v2_ran") or self.s.get("lifted"):
+            if self.v2_processes():
+                say("v2 has been started on %s: nothing to do. Next: `lift`, or `back`." % self.to)
+                return
+            if self.s.get("lifted"):
+                raise Stop("v2 has worked on %s since `lift`, and does not run now: start it as you would any day. This script does "
+                           "nothing more to its state but by `back`" % self.to)
+            self.s.pop("v2_ran", None)  # it was started and has ended: what is done is done, and it is started again
+        if self.s.pop("back", None):
+            for ai in sorted(self.s.get("memories", {})):  # of the last time: they are not mixed with this one's
+                n = self.bring(ai, look=True)
+                if n:
+                    say("  %s: %d files of its memory in v2 were not brought into v1 after the last `back`: they stay in %s" % (ai, n, self.s["memories"][ai]))
+            self.s["memories"] = {}
+        choice = [self.profile, self.push_guard]
+        if self.s.get("choice", choice) != choice:
+            say("--profile or --push-guard is another than before: the import is made anew")
+            for later in STEPS[STEPS.index("import"):]:
+                self.s["done"].pop(later, None)
+        self.s["choice"] = choice
+        if not self.rehearsal:
+            left = self.v2_processes()
+            if left:
+                raise Stop("v2 runs on %s (pids %s): its state is not touched under it. `back`, or `lift`" % (self.to, " ".join(left[:8])))
+        if os.path.lexists(self.to) and not self.s.get("made"):
+            raise Stop("%s is there already and this run did not make it: name another --to, or look at what it is" % self.to)
+        if self.app and not self.rehearsal and self.running():
+            say("This ends nexus v1: its window, then its server. If macOS asks whether this terminal may control nexus, allow it: it is\n"
+                "how the window is asked to quit. Unanswered, this stops after 15 seconds with v1's server still up, and can be run again.")
+            say("look, with v1 still up:")
+            self.before(looking=True)
+            self.end_v1()
+        self.s["made"] = True
+        self.save()
+        for name in STEPS:
+            if name == "import" and "release" not in self.s["done"]:
+                self.s["done"].pop("import", None)  # it stopped before the release: what was mended since is read anew
+            done = name in self.s["done"] and name not in ("before", "backup", "app", "start")
+            if done and self.still(name):
+                say("%s: done already" % name)
+                continue
+            say(name + ":")
+            if name not in ("before", "backup"):  # these are looked at again each time, and undo nothing by themselves
+                for later in STEPS[STEPS.index(name):]:
+                    self.s["done"].pop(later, None)
+            self.save()
+            t = time.time()
+            if name == "homes" and self.s.get("v1_ended_at"):
+                say("V1 WAS STOPPED FOR %.0f s: v2 is up" % (time.time() - self.s["v1_ended_at"]))
+            if name not in ("before",):
+                why = self.running()
+                if why:
+                    raise Stop(why)
+            try:
+                {"before": self.before, "backup": self.backup, "import": self.import_, "receipt": self.receipt, "counts": self.counts,
+             "release": self.release, "guard": self.guard, "open": self.open_, "after": self.after, "app": self.app_, "start": lambda: self.start(start_v2), "homes": self.homes}[name]()
+            except Stop as e:
+                # A rehearsal goes on where it can, so that one run says all that would stop the real one.
+                if not self.rehearsal or name not in ("counts", "guard", "open", "after", "homes"):
+                    raise
+                self.s["would_stop"]["FAULT in " + name] = str(e)
+                say("  THE REAL ONE STOPS HERE: %s" % e)
+            self.s["seconds"][name] = round(time.time() - t, 2)
+            self.s["done"][name] = int(t)
+            self.save()
+            say("  (%.2f s)" % self.s["seconds"][name])
+        stages = [(n, sec) for n, sec in self.s["seconds"].items() if n != "homes"]
+        say("V1 STOPPED, stage by stage: " + ", ".join("%s %.1f" % x for x in stages) + ": %.1f s; then, v2 up and held, homes %.1f s" % (
+            sum(sec for _n, sec in stages), self.s["seconds"].get("homes", 0)))
+        self.say_missing("")
+        say("SWITCHED%s" % (" (rehearsal)" if self.rehearsal else ""))
+        if self.s.get("v2_ran") and not self.s.get("lifted"):
+            say("Let the AIs go: %s lift%s" % (
+                os.path.realpath(__file__), "" if self.work == os.path.realpath(default_work()) else " --work " + self.work))
+
+    def still(self, name):
+        """Whether what a step left is there still."""
+        return os.path.isfile(os.path.join(self.to, "import-receipt"))
+
+    def cost(self):
+        d = self.s["done"]
+        if self.s.get("lifted"):
+            return ("what the AIs and the person did in v2 since is not in v1; mail v1 held may be given twice; an account v2 "
+                    "renewed must be signed in again in v1")
+        if self.s.get("v2_ran"):
+            return "nothing: v2 ran with every AI held; what the person typed or set in its window is not in v1"
+        if "open" in d:
+            return "nothing: v2 was opened and never run; its memories go out of the AIs' homes again"
+        if "import" in d:
+            return "nothing: v1 was only read"
+        return "nothing"
+
+    def build(self):
+        """The build v1's directory names as its own, by the link's text."""
+        try:
+            return os.readlink(self.v1 + "/builds/active")
+        except OSError:
+            return "none"
+
+    def restore(self, n):
+        """The backup of `n` in its place; what was there is kept in WORK/aside. What is not in the backup (v1's builds, the vendors'
+        homes) comes back as it is. Each step is recorded before the next, and a cut one is gone on with."""
+        src, going = self.sources()[n], self.s.setdefault("restoring", {})
+        if n not in going:
+            os.makedirs(self.path("aside"), exist_ok=True)
+            going[n] = {"old": self.path("aside", "restored-%d-%s" % (time.time(), n)), "copied": False}
+            self.save()
+        old = going[n]["old"]
+        if not os.path.lexists(old):
+            os.rename(src, old)
+        if not going[n]["copied"]:
+            self.put_aside(src, "a restore that was cut")
+            copy_tree(self.path("backup", n), src, self.leaves(n), what="the backup of " + n)
+            going[n]["copied"] = True
+            self.save()
+        left = {}
+        for _ in entries(old, self.leaves(n), left):
+            pass
+        for rel in left:
+            to = os.path.join(src, rel)
+            if os.path.isdir(os.path.dirname(to)) and not os.path.lexists(to):
+                os.rename(os.path.join(old, rel), to)
+        if differ(json.load(open(self.path("manifest." + n))), manifest(src, self.leaves(n))):
+            raise Stop("the backup of %s did not come back whole: it is in %s, and what was there in %s" % (n, self.path("backup", n), old))
+        going.pop(n)
+        self.save()
+        say("  %s: put back from the backup; what was there is kept: %s" % (n, old))
+
+    def back(self, stop_v2=None, start_v1=None, restore=False):
+        if self.s.get("back") and not self.s["done"] and (start_v1 or self.s.get("v1_ended")) and not locked(self.v1 + "/store"):
+            say("v1 is as it was, and does not run: started again")
+            if start_v1:
+                self.start_v1_by(start_v1)
+            else:
+                self.start_v1()
+            say("BACK on v1")
+            return
+        if self.s.get("back") and not self.s["done"]:
+            say("there is nothing to go back from: the last `back` was finished" + ("" if self.rehearsal or locked(self.v1 + "/store") else ", and v1 does not run"))
+            return
+        if locked(self.v1 + "/store"):
+            raise Stop("v1 runs: nothing is put back under it")
+        t = time.time()
+        say("back, from after: %s" % ([s for s in STEPS if s in self.s["done"]] or ["nothing"])[-1])
+        say("  it costs: " + self.cost())
+        if not stop_v2:
+            self.end_v2()
+        if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
+            if not stop_v2:
+                raise Stop("v2 was started: give --stop-v2")
+            r = self.command(stop_v2)
+            if r.returncode:
+                raise Stop("--stop-v2 exited %d: v1 is not started beside a v2 that may run" % r.returncode)
+        lock = os.path.join(self.to, "store")
+        if os.path.isdir(lock):
+            # v2's store lock is held while it runs; its own check of the store takes it.
+            r = subprocess.run([self.program("app_engine_import_accept"), "counts", self.to, "--quick"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, text=True, env=self.env())
+            if r.returncode and "lock" in r.stderr.lower():
+                raise Stop("v2 is still running on " + self.to)
+        if not self.rehearsal and os.path.lexists(self.to):
+            left = self.v2_processes()
+            if left:
+                raise Stop("%d processes of v2 are left, which could use a login: pids %s" % (len(left), " ".join(left[:12])))
+        for n in list(self.s.get("restoring", {})):
+            say("  a --restore was cut: going on with it")
+            self.restore(n)
+        if os.path.exists(self.path("manifest.v1")):
+            if self.s.get("build") != self.build():
+                say("  v1 has another build than at the backup (%s): it stays" % self.build())
+            changed = {n: c for n, c in self.changed().items() if c}
+            for n, c in changed.items():
+                say("  %s: %d entries were changed since the switch, by something else than this, and stay as they are: %s" % (n, len(c), ", ".join(c[:8])))
+            # Nothing of this writes in v1's directory or the login's own store: what is new there is somebody's work. It is asked
+            # only that v1 can start on what is there.
+            # Not asked when nothing of it was changed: v1 started on it before.
+            try:
+                if "v1" in changed:
+                    self.count_v1()
+            except Stop as e:
+                if not restore:
+                    raise Stop("%s. --restore puts v1's directory back as it was at the switch, and keeps this one" % e)
+            if restore and "v1" in changed:
+                if "backup" not in self.s or not os.path.isdir(self.path("backup", "v1")):
+                    raise Stop("there is no whole backup to put back: nothing was moved")
+                self.restore("v1")
+            if not changed:
+                say("  v1 is as it was" + ("" if self.rehearsal else "; its %s, which nothing of this writes, not looked at" % " and ".join(LATER)))
+        kept = self.s.setdefault("memories", {})
+        kept.update(self.take_back_memories())
+        self.save()
+        for p in (self.to, self.to + "-vault-wrap"):
+            to = self.put_aside(p, "v2's state")
+            if os.path.lexists(p):
+                raise Stop(p + " is still there: v1's AIs could read it")
+            if to and p == self.to and os.path.isdir(os.path.join(to, "ais")):  # those that had no home to go to
+                kept.update({ai: os.path.join(to, "ais", ai, "memory") for ai in os.listdir(os.path.join(to, "ais"))
+                             if os.path.isdir(os.path.join(to, "ais", ai, "memory"))})
+        self.save()
+        new = {ai: n for ai, n in ((ai, self.bring(ai, look=True)) for ai in sorted(kept)) if n}
+        if new:
+            say("  MEMORIES: what the AIs wrote in v2 is kept, and v1 has theirs as at the switch: " + ", ".join("%s %d files" % x for x in new.items()))
+            say("  Bring them into v1: %s memories%s" % (os.path.realpath(__file__), "" if self.work == os.path.realpath(default_work()) else " --work " + self.work))
+        self.app_back()
+        if self.s.get("lifted"):
+            self.due()
+            say("  an account v2 renewed is signed in again in v1: look at each, Claude's first")
+        self.s.update(done={}, seconds={}, back=int(t))
+        self.s.pop("v2_ran", None)
+        self.s.pop("lifted", None)
+        self.s.pop("made", None)
+        for k in ("kept", "kept_v2", "v1_app"):
+            self.s.pop(k, None)
+        self.save()
+        if start_v1:
+            self.start_v1_by(start_v1)
+        elif self.s.get("v1_ended") and not self.rehearsal:
+            self.start_v1()
+            start_v1 = True
+        say("BACK on v1 in %.1f s%s" % (time.time() - t, "" if start_v1 else ": start it with `nexus-server supervise --start` (never launchctl alone: v1's stop left its marker)"))
+
+
+# ---- the rehearsal ----
+
+def quoted(p):
+    return '"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# Where a v2 of this login's keeps its state and what opens its vault, by the switch or by an earlier try.
+V2_HOMES = ("/.nexus-v2", "/.nexus-vault-wrap", "/.nexus-v2-vault-wrap")
+
+
+def wall(work, bin_dir, live):
+    python = {os.path.realpath(sys.executable), os.path.realpath(sys.base_prefix)}
+    h = os.path.expanduser("~")
+    secret = [live, h + "/.nexus", *(h + n for n in V2_HOMES), h + "/.config/nova-secrets", h + "/.ssh", h + "/Library/Keychains", h + "/.claude", h + "/.codex",
+              h + "/.grok", h + "/.gemini"]
+    lines = ["(version 1)", "(allow default)", "(deny network*)",
+             # v2's server listens on this machine; nobody can be reached from here, not even this machine.
+             '(allow network-bind (local udp "localhost:*"))', '(allow network-inbound (local udp "localhost:*"))', "(deny file-write*)",
+             "(allow file-write* (subpath %s))" % quoted(work), '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper"))',
+             "(deny process-exec*)",
+             "(allow process-exec* (literal %s) (literal %s))" % (quoted(program(bin_dir, "nexus-engine")), quoted(program(bin_dir, "app_engine_import_accept"))),
+             "(allow process-exec* %s)" % " ".join("(subpath %s)" % quoted(p) for p in sorted(python)),
+             '(allow process-exec* (literal "/bin/cp"))',
+             "(deny signal)", "(allow signal (target self) (target children))",
+             '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") '
+             '(global-name "com.apple.secd") (global-name "com.apple.security.agent"))',
+             "(deny file-read-data %s)" % " ".join("(subpath %s)" % quoted(os.path.realpath(p)) for p in secret)]
+    # The work directory may be inside a home named above.
+    lines.append("(allow file-read-data (subpath %s) (subpath %s))" % (quoted(work), quoted(bin_dir)))
+    return "\n".join(lines) + "\n"
+
+
+def probe(work, live, outside, port, person):
+    """Inside the wall: each of these must fail, or nothing is run."""
+    held = []
+
+    def refused(what, act):
+        try:
+            act()
+        except OSError as e:
+            held.append("%s: %s" % (what, os.strerror(e.errno) if e.errno else e))
+            return
+        raise Stop("THE WALL DOES NOT HOLD: " + what)
+    refused("a connection to this machine", lambda: socket.create_connection(("127.0.0.1", port), 2).close())
+    refused("a connection outside", lambda: socket.create_connection(("1.1.1.1", 443), 2).close())
+    def datagram(to):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as d:
+            d.sendto(b"x", to)
+    refused("a datagram to this machine", lambda: datagram(("127.0.0.1", port)))
+    refused("a datagram outside", lambda: datagram(("1.1.1.1", 443)))
+    refused("a file written outside the work directory", lambda: open(os.path.join(outside, "written"), "w").close())
+    refused("a program", lambda: subprocess.run(["/bin/echo"], stdout=subprocess.DEVNULL))
+    refused("launchctl", lambda: subprocess.run(["/bin/launchctl", "version"], stdout=subprocess.DEVNULL))
+    refused("the live directory read", lambda: open(os.path.join(live, "nexus-config/ais.json"), "rb").close())
+    if os.path.isdir(person + "/.nexus"):
+        refused("the person's own ~/.nexus listed", lambda: os.listdir(person + "/.nexus"))
+    for n in V2_HOMES:
+        if os.path.isdir(person + n):
+            refused("the person's own ~%s listed" % n, lambda n=n: os.listdir(person + n))
+    refused("the live store read", lambda: open(os.path.join(live, "store/snapshot"), "rb").close())
+    try:
+        os.kill(os.getppid(), signal.SIGCONT)  # does nothing to one that runs
+        raise Stop("THE WALL DOES NOT HOLD: a signal to another process")
+    except PermissionError:
+        held.append("a signal to another process")
+    open(os.path.join(work, "wall-ok"), "w").close()
+    for h in held:
+        say("  refused by the kernel: " + h)
+
+
+def own_profiles(work, choice):
+    """The directories v1's `drivers` names, in the copy: identities.json (it holds no secret) copied, config.json, which may,
+    made up. Nothing outside the copy is then read by anything in the rehearsal."""
+    at = own_file(work, work + "/v1/drivers")
+    if not os.path.isfile(at):
+        return
+    text = open(at).read()
+    for i, d in enumerate(sorted(set(re.findall(r"(?:ai|friend)-driver (/\S+)", text)))):
+        to = "%s/profile-%d" % (work, i)
+        say("  profile %s is %s in the copy%s" % (d, os.path.basename(to), ", the one v2 takes" if choice and os.path.abspath(choice) == d.rstrip("/") else ""))
+        if choice and os.path.abspath(choice) == d.rstrip("/"):
+            with open(work + "/choice", "w") as f:
+                f.write(to)
+        os.makedirs(to, mode=0o700)
+        if os.path.isfile(d + "/identities.json"):
+            shutil.copyfile(d + "/identities.json", to + "/identities.json")
+        if os.path.lexists(d + "/config.json"):
+            with open(to + "/config.json", "w") as f:
+                f.write('{"made":"up"}\n')
+        text = re.sub(re.escape(d) + r"(?=\s)", to, text)
+    with open(at, "w") as f:
+        f.write(text)
+
+
+def own_rooms(work, root):
+    """Each AI of the copy works in a folder of its own, and has its memory there: no live checkout or memory is named in it."""
+    root = os.path.abspath(root)
+    if not root.startswith(work + "/"):
+        raise Stop("--work-root is to be inside --work (%s)" % work)
+    at = own_file(work, work + "/v1/nexus-config/ais.json")
+    ais = json.load(open(at))
+    for a in ais.get("ais", []):
+        for i in a.get("instances", []):
+            i["dir"] = os.path.join(root, a["name"], i["name"])
+            os.makedirs(i["dir"], mode=0o700, exist_ok=True)
+        if isinstance(a.get("memory"), str):
+            live, a["memory"] = a["memory"], os.path.join(root, a["name"], "memory")
+            if os.path.isdir(live):
+                shutil.copytree(live, a["memory"], symlinks=True)
+            else:
+                os.makedirs(a["memory"], mode=0o700)
+        a.pop("old_homes", None)
+        say("  %s works in %s in this copy, not in its live folder" % (a["name"], os.path.join(root, a["name"])))
+    with open(at, "w") as f:
+        json.dump(ais, f)
+    say("  its conversations start afresh there, each with a summary: they were held in the live folder")
+
+
+def marks(v1):
+    rows = []
+    for f in ("store/snapshot", "notes/notes", "nexus-config/ais.json", "nexus-config/accounts.json"):
+        try:
+            st = os.stat(os.path.join(v1, f))
+            rows.append((f, st.st_ino, st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            rows.append((f, None))
+    return rows
+
+
+SECRET_NAME = re.compile(r"auth\.json|oauth|credential|token|secret|passw|cookie|keyring|jwt|login|verified-claude|^\.nexus-enroll"
+                         r"|\.(pem|key|p12|pfx|age)$|^id_|\.env$|^\.claude\.json|settings(\.local)?\.json$|^config\.toml$|^hosts\.ya?ml$", re.I)
+# What may hold a secret in its text, and has no made-up one that means anything: the rehearsal does without.
+NOT_REHEARSED = ("fleet-config", "nova-registry.json", "services.json", "profile")
+
+
+WINDOW_FILES = ("ui-layer.json", "ui-layer-history.jsonl", "tab-layout.json", "tab-order.txt", "selected-tab.txt", "text-scale.txt", "config",
+                "composers.txt", "kept-drafts.txt", "session-quiet.txt", "quiet.txt", "hide-mode.txt", "terminals.txt")
+
+
+def is_secret(rel):
+    """A file of v1's directory that is, or may be, a secret or a login: by where it is or by its name."""
+    top, name = rel.split("/")[0], os.path.basename(rel)
+    if rel == "nexus-config/credentials.json":
+        return False  # names only
+    if top in ("vault", "vault-jobs", "accounts", "ssh", "keys", *NOT_REHEARSED):
+        return True
+    return bool(SECRET_NAME.search(name)) and not name.endswith((".md", ".jsonl", ".star", ".py", ".js", ".ts", ".mjs", ".cjs", ".html"))
+
+
+def own_file(work, at):
+    """`at`, a file of the copy that is about to be written: refused when it, or a directory on the way to it, is a link, which may
+    lead to the live one."""
+    p = at
+    while p != work:
+        if os.path.islink(p):
+            raise Stop("v1's %s is a link: it is not written through, so this v1 is not rehearsed as it is" % os.path.relpath(p, work + "/v1"))
+        p = os.path.dirname(p)
+    return at
+
+
+MARKED = ("store", "notes", "nexus-config")
+
+
+def copy_without_secrets(src, dst):
+    """src into dst, but for its secrets, which are not opened, and for what is beside its state. The secrets' paths are returned.
+    What v1 writes together (MARKED) is copied last and together, and again when v1 wrote its snapshot meanwhile."""
+    left, t = {}, time.time()
+
+    def leave(rel, is_dir):
+        why = not_looked_at(rel, is_dir)
+        if why:
+            return why
+        return "secret" if not is_dir and is_secret(rel) else None
+    for name in sorted(os.listdir(src)):
+        if name in MARKED:
+            continue
+        at = time.time()
+        n = copy_tree(src, dst, leave, left, only=lambda top, name=name: top == name, modes=False, what=name)
+        if time.time() - at > 0.5:
+            say("  %s: %d files, %.1f s" % (name, n, time.time() - at))
+    # Of the builds what says which one writes this state: the links, and each one's list of formats.
+    for rel, st in entries(os.path.join(src, "builds"), lambda r, d: None if r.count("/") == 0 or os.path.basename(r) in ("formats", "current", "previous") else "x"):
+        to = os.path.join(dst, "builds", rel)
+        if stat.S_ISLNK(st.st_mode):
+            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
+            os.symlink(os.readlink(os.path.join(src, "builds", rel)), to)
+        elif stat.S_ISREG(st.st_mode) and os.path.basename(rel) == "formats":
+            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
+            shutil.copyfile(os.path.join(src, "builds", rel), to)
+    for _ in range(5):
+        was, at = marks(src), time.time()
+        for name in MARKED:
+            shutil.rmtree(os.path.join(dst, name), ignore_errors=True)
+        n = copy_tree(src, dst, leave, left, only=lambda top: top in MARKED, modes=False, what="the store, notes and roster")
+        if marks(src) == was:
+            out = {r: w for r, w in left.items() if w != "secret"}
+            if out:
+                say("  not copied, since the import does not read them: " + reasons(out))
+            say("  store, notes and nexus-config, together: %d files, %.1f s; %.1f s in all" % (n, time.time() - at, time.time() - t))
+            return sorted(r for r, w in left.items() if w == "secret")
+        say("  v1 wrote its snapshot meanwhile: once more")
+    raise Stop("v1 wrote its snapshot during every copy: try again")
+
+
+def make_up_secrets(work, bin_dir, left):
+    """Made-up ones where v1's were, in the forms v1's own tools leave. Then every file that could be one is looked at: each has
+    the bytes written here, and nothing else."""
+    v1, made = work + "/v1", work + "/made"
+    subprocess.run([program(bin_dir, "app_engine_import_accept"), "fixture", made], check=True, env=Run.env())
+    shutil.copytree(made + "-home/.config/nova-secrets", work + "/home/.config/nova-secrets")
+    slot = made + "/vault/birch/acct-north"
+    emails = {}
+    try:
+        emails = {a["name"]: a.get("email", "") for a in json.load(open(v1 + "/nexus-config/accounts.json"))["accounts"]}
+    except (OSError, ValueError, KeyError):
+        pass
+    wrote, slots = {}, set()
+
+    def put(rel, text):
+        p = own_file(work, os.path.join(v1, rel))
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        wrote[rel] = hashlib.sha256(text.encode()).hexdigest()
+    for rel in left:
+        part, name = rel.split("/"), os.path.basename(rel)
+        if part[0] == "vault" and len(part) > 3:
+            slots.add("/".join(part[:3]))
+        elif part[0] == "accounts" and name == "oauth-token":
+            put(rel, "made-up-token\n")
+        elif part[0] == "accounts" and name == "verified-claude.json":
+            put(rel, json.dumps({"version": 1, "email": emails.get(part[1], ""), "credential": {
+                "accessToken": "made-up-access", "refreshToken": "made-up-refresh", "expiresAt": 1890000000000,
+                "scopes": ["user:inference", "user:profile"], "subscriptionType": "max"}, "obtainedAt": 1790000000000}))
+        elif part[0] == "harness" and name.endswith(".json"):
+            put(rel, '{"made":"up"}\n')
+        elif part[0] == "harness":
+            put(rel, "made-up\n")
+    for s in sorted(slots):
+        shutil.copytree(slot, os.path.join(v1, s), dirs_exist_ok=True)
+        for top, _d, names in os.walk(slot):
+            for n in names:
+                p = os.path.join(top, n)
+                wrote[s + "/" + os.path.relpath(p, slot)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    shutil.rmtree(made)
+    shutil.rmtree(made + "-home")
+    shutil.rmtree(made + "-client", ignore_errors=True)
+    shutil.rmtree(made + "-profile", ignore_errors=True)
+    seen = 0
+    for top, _d, names in os.walk(v1):
+        for n in names:
+            p = os.path.join(top, n)
+            rel = os.path.relpath(p, v1)
+            if os.path.islink(p) or not is_secret(rel):
+                continue
+            seen += 1
+            if wrote.get(rel) != hashlib.sha256(open(p, "rb").read()).hexdigest():
+                raise Stop("a file that may be a secret is in the copy: " + rel)
+    say("no file that is a secret or a login by its place or its name is in the copy: %d were left where they are, unopened; %d made-up ones stand for them" % (len(left), seen))
+    without = sorted({r.split("/")[0] for r in left} & set(NOT_REHEARSED))
+    if without:
+        say("  not rehearsed, since they may hold secrets: " + ", ".join(without))
+
+
+def rehearse(a):
+    h = os.path.expanduser("~")
+    live = os.path.realpath(a.v1 or h + "/.nexus/server")
+    client, home = os.path.realpath(a.client or h + "/.nexus/client"), os.path.realpath(a.home or h)
+    work, bin_dir = os.path.abspath(a.work), os.path.realpath(a.bin)
+    if os.path.exists(work):
+        raise Stop("%s is there already: a rehearsal starts clean" % work)
+    if (work + "/").startswith(live + "/"):
+        raise Stop("--work cannot be inside v1's directory")
+    def ended(sig, _frame):
+        raise Stop("ended by signal %d" % sig)
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, ended)  # the copy is removed then too
+    child = None
+    os.makedirs(work, mode=0o700)
+    work = os.path.realpath(work)
+    t = time.time()
+    try:
+        say("the copy of %s:" % live)
+        left = copy_without_secrets(live, work + "/v1")
+        os.makedirs(work + "/home/.config", mode=0o700)
+        # Of the window's directory the files the import and the counter read, by name: what a dashboard kept there may be a sign-in.
+        os.mkdir(work + "/client", 0o700)
+        for n in WINDOW_FILES:
+            if os.path.isfile(os.path.join(client, n)) and not os.path.islink(os.path.join(client, n)):
+                shutil.copy2(os.path.join(client, n), work + "/client/" + n)
+        os.makedirs(work + "/tmp", mode=0o700)
+        own_profiles(work, a.profile)
+        if a.push_guard:
+            shutil.copytree(a.push_guard, work + "/guard", symlinks=False)
+        if a.work_root:
+            own_rooms(work, a.work_root)
+        write_json(work + "/left.json", left)
+        say("the copy: %.1f s, on this disk only: %s" % (time.time() - t, work))
+        inner = [sys.executable, "-I", os.path.realpath(__file__), "rehearse-inside", "--work", work, "--bin", bin_dir, "--v1", live]
+        env = dict(Run.env(), TMPDIR=work + "/tmp", HOME=work + "/home")  # no program of v2 is told where the real one is
+        outside = os.path.dirname(work)
+        if sys.platform == "darwin":
+            listener = socket.create_server(("127.0.0.1", 0))
+            with open(work + "/wall.sb", "w") as f:
+                f.write(wall(work, bin_dir, live))
+            cmd = ["/usr/bin/sandbox-exec", "-f", work + "/wall.sb", *inner, "--port", str(listener.getsockname()[1]), "--outside", outside, "--person", h, *(["--notices"] if a.notices else []), "--serve", str(a.serve), *(["--work-root", os.path.abspath(a.work_root)] if a.work_root else [])]
+        elif a.no_wall:
+            cmd = inner + ["--serve", str(a.serve)] + (["--notices"] if a.notices else [])
+            say("NO WALL (--no-wall): for made-up data only")
+        else:
+            raise Stop("no wall on this system: --no-wall, for made-up data only")
+        child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        code = child.wait()
+        if os.path.isfile(work + "/work/missing.txt"):
+            shutil.copyfile(work + "/work/missing.txt", work + "-missing.txt")
+            os.chmod(work + "-missing.txt", 0o600)
+        if os.path.exists(os.path.join(outside, "written")):
+            raise Stop("THE WALL DID NOT HOLD: a file was written outside")
+        if code:
+            raise Stop("the rehearsal stopped, exit %d" % code)
+    finally:
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)
+        if child is not None and child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)  # it and what it runs
+            child.wait()
+        if a.keep or a.work_root:
+            say("kept: %s (it holds sign-ins and private text: remove it)" % work)
+        else:
+            say("removing the copy:")
+            for _ in range(50):  # a program that was cut short may write a moment longer
+                shutil.rmtree(work, ignore_errors=True)
+                if not os.path.exists(work):
+                    break
+                time.sleep(0.1)
+            say("the copy is removed" if not os.path.exists(work) else "NOT removed whole, remove it: " + work)
+
+
+def rehearse_inside(a):
+    if a.port:
+        say("the wall:")
+        probe(a.work, a.v1, a.outside, a.port, a.person)
+    make_up_secrets(a.work, a.bin, json.load(open(a.work + "/left.json")))
+    dirs = {"v1": a.work + "/v1", "home": a.work + "/home", "client": a.work + "/client", "to": a.work + "/v2", "bin": a.bin}
+    before = manifest(dirs["v1"])
+    run = Run(a.work + "/work", dirs)
+    run.rehearsal = True
+    run.quiet = not a.notices
+    run.missing_at = a.work + "-missing.txt"
+    if os.path.isdir(a.work + "/guard"):
+        run.push_guard = a.work + "/guard"
+    run.profile = open(a.work + "/choice").read() if os.path.exists(a.work + "/choice") else None
+    stops = {}
+
+    def go():
+        try:
+            run.go()
+        finally:
+            for n, w in run.s.get("would_stop", {}).items():
+                stops.setdefault(n, w)
+    say("=== the switch")
+    go()
+    if a.work_root:
+        faults = [n for n in stops if n.startswith("FAULT")]
+        if faults:
+            raise Stop("not ready for a drive: " + "; ".join("%s: %s" % (n, stops[n]) for n in faults))
+        say("READY FOR A DRIVE: v2's state is %s, every AI held until the file ais-may-start is in it. Its logins are made up: "
+            "sign in on v2 with an account v1 is not using" % run.to)
+        return
+    first = dict(run.s["seconds"])
+    say("=== v2's server, held")
+    try:
+        run.serve(a.serve)
+    except Stop as e:
+        stops["FAULT in the held server"] = str(e)
+        say("  FAULT: %s" % e)
+    say("=== the switch, run a second time")
+    go()
+    say("=== the way back")
+    run.back()
+    say("=== the switch again, after the way back")
+    go()
+    run.back()
+    if differ(before, manifest(dirs["v1"])):
+        raise Stop("v1's copy is not as it was: " + ", ".join(differ(before, manifest(dirs["v1"]))[:5]))
+    say("=== v1's copy is byte for byte as it was")
+    say("seconds: " + ", ".join("%s %.2f" % kv for kv in first.items()))
+    say("WOULD STOP THE REAL SWITCH: %s" % ("nothing found here" if not stops else ""))
+    for n, w in stops.items():
+        say("  %s: %s" % (n, w))
+    faults = [n for n in stops if n.startswith("FAULT")]
+    if faults:
+        raise Stop("rehearsed to the end, with %d faults: %s" % (len(faults), "; ".join(faults)))
+    say("REHEARSED")
+
+
+def default_work():
+    return os.path.expanduser("~/.nexus/switch")
+
+
+def defaults(a):
+    """What `go` can find out by itself: a login's own nexus, and the build beside this file."""
+    h = os.path.expanduser("~")
+    if not any((a.v1, a.home, a.client, a.to)):
+        a.v1, a.home, a.client, a.to = h + "/.nexus/server", h, h + "/.nexus/client", h + "/.nexus-v2"
+        built = os.path.join(ROOT, "build-v2/Nexus.app")
+        if not a.app and not a.start_v2 and sys.platform == "darwin":
+            a.app = built
+    a.bin = a.bin or os.path.join(ROOT, "build-v2")
+    kept = a.v1 + "/../studio-recovery"
+    for name, at in (("profile", "profile"), ("push_guard", "push-guard")):
+        if not getattr(a, name) and os.path.isdir(os.path.join(kept, at)):
+            setattr(a, name, os.path.realpath(os.path.join(kept, at)))
+
+
+def installed_app():
+    """Where nexus is installed: in the login's Applications or the system's, however its name is written. Two that are not one: asked."""
+    found = []
+    for at in (os.path.join(d, n) for d in (os.path.expanduser("~/Applications"), "/Applications") for n in ("nexus.app", "Nexus.app")):
+        if os.path.isdir(at) and not any(os.path.samefile(at, f) for f in found):
+            found.append(at)
+    if len(found) > 1:
+        raise Stop("nexus is installed twice, %s: say with --installed which of them v2's takes the place of" % " and ".join(found))
+    return found[0] if found else os.path.expanduser("~/Applications/nexus.app")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("verb", choices=["look", "go", "lift", "back", "memories", "status", "rehearse", "rehearse-inside"])
+    for f in ("v1", "home", "client", "to", "bin", "work", "start-v2", "stop-v2", "start-v1", "outside", "person", "work-root", "profile", "push-guard", "app", "installed"):
+        p.add_argument("--" + f)
+    p.add_argument("--port", type=int)
+    p.add_argument("--serve", type=int, default=20, help="rehearse: for how many seconds v2's server runs, held (20)")
+    p.add_argument("--accept", action="append", default=[])
+    p.add_argument("--way", action="append", default=[], help=argparse.SUPPRESS)
+    for f in ("restore", "keep", "no-wall", "notices"):
+        p.add_argument("--" + f, action="store_true")
+    a = p.parse_args()
+    os.umask(0o077)
+    if a.verb in ("go", "lift", "back", "memories", "status"):
+        a.work = a.work or default_work()
+    if a.verb == "look":
+        a.work = a.work or default_work() + "-look"
+        if os.path.exists(a.work):
+            p.error("%s is there already: a look makes it and removes it. Remove it, if nothing looks now" % a.work)
+    if a.verb in ("look", "go"):
+        defaults(a)
+    want = {"look": ("v1", "home", "client", "to", "bin", "work"), "go": ("v1", "home", "client", "to", "bin", "work"), "rehearse": ("bin", "work")}.get(a.verb, ("work",))
+    missing = [w for w in want if not getattr(a, w)]
+    if missing:
+        p.error("missing: " + ", ".join("--" + m for m in missing))
+    run = None
+    try:
+        if a.verb == "rehearse":
+            rehearse(a)
+        elif a.verb == "rehearse-inside":
+            rehearse_inside(a)
+        elif a.verb in ("look", "go"):
+            run = Run(a.work, vars(a))
+            run.accept = set(a.accept)
+            run.profile = a.profile
+            run.push_guard = a.push_guard and os.path.realpath(a.push_guard)
+            run.app = a.app and os.path.realpath(a.app)
+            run.installed = os.path.abspath(a.installed or installed_app()) if a.app else None
+            run.ways = dict(w.split("=", 1) for w in a.way)
+            if a.verb == "look":
+                try:
+                    wrong = run.look()
+                finally:
+                    shutil.rmtree(run.work, ignore_errors=True)
+                say("LOOKED: nothing is in the way of `go`" if not wrong else "IN THE WAY OF `go`: " + "; ".join(wrong))
+                return 1 if wrong else 0
+            run.go(a.start_v2)
+        else:
+            run = Run(a.work)
+            run.ways = dict(w.split("=", 1) for w in a.way)
+            if a.verb == "lift":
+                run.lift()
+            elif a.verb == "memories":
+                run.memories()
+            elif a.verb == "back":
+                run.back(a.stop_v2, a.start_v1, a.restore)
+            else:
+                say("done: %s\nback costs: %s" % (", ".join(s for s in STEPS if s in run.s["done"]) or "nothing", run.cost()))
+    except Stop as e:
+        say("STOPPED: %s" % e)
+        if run and run.s.get("v1_ended") and not run.s.get("v2_ran"):
+            say("NO NEXUS RUNS NOW. Mend it and type `go` again, or `back` brings v1 up as it was.")
+        return 1
+    return 0
+
+
+sys.exit(main())

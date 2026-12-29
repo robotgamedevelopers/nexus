@@ -1552,8 +1552,9 @@ void test_walled_job_and_driver_enforcement() {
                 CHECK(!custom_enf.wrap_driver(sym_mcfg, ada_lopts, sm_argv, sm_fds).is_ok());
                 fs::remove(sym_mem, ec);
 
-                // Nested write roots refused in both directions (memory_dir inside project_dir and vice versa,
-                // plus nested rw_paths in job WallSpec).
+                // A memory directory inside project_dir is written through project_dir's grant, as in v1; a link there is
+                // refused. Nested write roots are refused otherwise: project_dir inside the memory directory, and nested
+                // rw_paths in a job's WallSpec.
                 const fs::path nested_in_proj = ada_work / "nested_mem";
                 fs::create_directories(nested_in_proj, ec);
                 ::chmod(nested_in_proj.c_str(), 0700);
@@ -1562,7 +1563,54 @@ void test_walled_job_and_driver_enforcement() {
                     n1.memory_dir = nested_in_proj.string();
                     std::vector<std::string> a1 = {"/bin/sh"};
                     std::vector<int> f1;
+                    CHECK(custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
+                    for (int fd : f1) ::close(fd);
+                    const fs::path link_in_proj = ada_work / "linked_mem";
+                    fs::create_directory_symlink(bob_mem, link_in_proj, ec);
+                    n1.memory_dir = link_in_proj.string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
                     CHECK(!custom_enf.wrap_driver(n1, ada_lopts, a1, f1).is_ok());
+                    fs::remove(link_in_proj, ec);
+                    // A link above it, where the AI writes too, leads the same grant out of the home: refused as well.
+                    const fs::path aside = root / "aside";
+                    fs::create_directories(aside / "linked_mem", ec);
+                    fs::create_directory_symlink(aside, ada_work / "notes", ec);
+                    n1.memory_dir = (ada_work / "notes/linked_mem").string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
+                    const auto led_out = custom_enf.wrap_driver(n1, ada_lopts, a1, f1);
+                    CHECK(!led_out.is_ok() && led_out.message().find("notes is a link") != std::string::npos);
+                    // By another way into the home, and from a session that works elsewhere, it is the same link.
+                    fs::create_directory_symlink(ada_work.parent_path(), root / "way-in", ec);
+                    const auto refused_for_link = [&](const drv::SessionConfig& c) {
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> f;
+                        const auto st = custom_enf.wrap_driver(c, ada_lopts, a, f);
+                        for (int fd : f) ::close(fd);
+                        return !st.is_ok() && st.message().find("notes is a link") != std::string::npos;
+                    };
+                    n1.memory_dir = (root / "way-in" / ada_work.filename() / "notes/linked_mem").string();
+                    CHECK(refused_for_link(n1));
+                    const fs::path second = root / "ada-second";
+                    fs::create_directories(second, ec);
+                    drv::SessionConfig tab = n1;
+                    tab.project_dir = second.string();
+                    tab.memory_dir = (ada_work / "notes/linked_mem").string();
+                    CHECK(!refused_for_link(tab));  // nothing says yet that ada writes in ada_work
+                    custom_enf.set_written_dirs_provider([&](std::string_view seat) {
+                        return seat == "ada" ? std::vector<std::string>{ada_work.string(), second.string()}
+                                             : std::vector<std::string>{};
+                    });
+                    CHECK(refused_for_link(tab));
+                    fs::remove(ada_work / "notes", ec);
+                    // A real directory in the other session's home is this session's grant.
+                    tab.memory_dir = nested_in_proj.string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
+                    CHECK(custom_enf.wrap_driver(tab, ada_lopts, a1, f1).is_ok());
+                    for (int fd : f1) ::close(fd);
+                    custom_enf.set_written_dirs_provider(nullptr);
 
                     drv::SessionConfig n2 = ada_dcfg;
                     n2.project_dir = nested_in_proj.string();
@@ -3415,7 +3463,7 @@ done
                             CHECK(ueng.open().ok());
 
                             auto start_seat = [&](const std::string& sid, const std::string& ai,
-                                                  const std::string& acct, drv::Harness h) {
+                                                  const std::string& acct, drv::Harness h, bool further = false) {
                                 const std::string hstr(drv::harness_name(h));
                                 const fs::path wdir = eng_st / "work" / ai;
                                 fs::create_directories(wdir, ec);
@@ -3426,7 +3474,8 @@ done
                                 sc.account = acct;
                                 sc.harness = h;
                                 sc.binary = "/bin/sh";
-                                sc.account_home = (eng_st / "harness" / hstr / ai).string();
+                                sc.account_home = further ? (eng_st / "harness-accounts" / hstr / ai / acct).string()
+                                                          : (eng_st / "harness" / hstr / ai).string();
                                 sc.project_dir = wdir.string();
                                 CHECK(ueng.drivers().create_or_update_session(sc).is_ok());
                                 return ueng.drivers().start_driver(sid);
@@ -3445,26 +3494,27 @@ done
                                 CHECK(m == "aurora\n");
                             }
 
-                            // 2) alice FIRST, on her secondary account "shared-s": refused, her Grok home is primary-p's.
+                            // 2) alice FIRST, on her secondary account "shared-s" in the home that is primary-p's: refused.
                             //    bob starts SECOND:
                             const auto second_login = start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok);
                             CHECK(!second_login.is_ok() &&
-                                  second_login.message().find("login is the account primary-p's") != std::string::npos);
+                                  second_login.message().find("grok home is another account's") != std::string::npos);
                             CHECK(!fs::exists(eng_st / "harness/grok/alice/.grok/auth.json"));
                             CHECK(!fs::exists(eng_st / "migration/login-seeded/shared-s"));
 
                             CHECK(start_seat("s-bob", "bob", "shared-s", drv::Harness::Grok).is_ok());
                             CHECK(fs::exists(eng_st / "harness/grok/bob/.grok/auth.json"));
 
-                            // Item 2: Account with NO primary winner ("orphan-acct") gets NO seed and NO marker!
+                            // Item 2: an account that is no AI's default ("orphan-acct") goes to the first AI that lists it.
                             CHECK(nexus::app::migration::designated_login_seed_recipient(
                                       "orphan-acct",
                                       {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"},
                                       {"claude-adm", "aurora", "aurora", "primary-p", "shared-s", "preheld-cx", "broken-cx"})
                                       .empty());
-                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex).is_ok());
-                            CHECK(!fs::exists(eng_st / "harness/codex/alice/.codex/auth.json"));
-                            CHECK(!fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
+                            CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex, /*further=*/true).is_ok());
+                            CHECK(fs::exists(eng_st / "harness-accounts/codex/alice/orphan-acct/.codex/auth.json"));
+                            CHECK(!fs::exists(eng_st / "harness/codex/alice"));
+                            CHECK(fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
 
                             // Item 3: AI ("preheld") that ALREADY holds its own login preserves it intact, creates NO
                             // "failed" marker, and emits ZERO failure notice!
@@ -3572,6 +3622,18 @@ done
 
                     const std::vector<std::string> all_ais = {"stella", "aurora", "bob", "alice", "emma", "rowan"};
 
+                    // Not an import, or one of another v1: the logins under the person's home are v1's, and stay there.
+                    for (const char* receipt : {"", "nexus-import 1\nfrom\t1\t/made/up/other\n"}) {
+                        const fs::path fresh = root / "never_imported", dst = fresh / "harness/antigravity/emma";
+                        fs::create_directories(fresh, ec);
+                        if (*receipt != 0) write_file(fresh / "import-receipt", receipt);
+                        engine::PlatformWallEnforcer::seed_harness_login_once(
+                            fresh.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma", dst.string(), all_ais);
+                        CHECK(!fs::exists(dst / ".gemini/antigravity-cli/antigravity-oauth-token"));
+                        CHECK(!fs::exists(fresh / "migration/login-seeded/agy-shared"));
+                    }
+                    write_file(upg_state / "import-receipt", "nexus-import 1\nfrom\t1\t" + (pat_home / ".nexus/server").string() + "\n");
+
                     // F2: First AI (stella) claims codex-shared; second AI (aurora) gets NO copied login, and marker
                     // lives in <upg_state>/migration/login-seeded/codex-shared (NOT inside stella's writable home!).
                     const fs::path stella_dst = upg_state / "harness/codex/stella";
@@ -3668,8 +3730,17 @@ done
                     CHECK(fs::exists(late_dst / ".grok/auth.json"));
                     CHECK(fs::exists(upg_state / "migration/login-seeded/grok-late"));
 
-                    // Antigravity seeded from v1 ~/.nexus/server/harness/antigravity/agy-shared without settings.json or brain/
+                    // A v1's own login (~/.nexus/server/harness/antigravity/agy-shared) is not taken: v1 may still run on
+                    // it. This state's own shared home is, without settings.json or brain/.
                     const fs::path emma_agy = upg_state / "harness/antigravity/emma";
+                    engine::PlatformWallEnforcer::seed_harness_login_once(
+                        upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
+                        emma_agy.string(), all_ais);
+                    CHECK(!fs::exists(emma_agy / ".gemini/antigravity-cli/antigravity-oauth-token"));
+                    CHECK(!fs::exists(upg_state / "migration/login-seeded/agy-shared"));
+                    fs::create_directories(upg_state / "accounts", ec);
+                    fs::copy(pat_home / ".nexus/server/harness/antigravity/agy-shared", upg_state / "accounts/agy-shared",
+                             fs::copy_options::recursive, ec);
                     engine::PlatformWallEnforcer::seed_harness_login_once(
                         upg_state.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma",
                         emma_agy.string(), all_ais);

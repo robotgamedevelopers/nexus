@@ -28,7 +28,7 @@ public:
 
     void clear();
     // A round begins: what it draws is told again. A selection stands only in the session and entries it was made in.
-    void begin(PrLayoutTree* tree, std::uint64_t session, std::uint64_t generation);
+    void begin(PrLayoutTree* tree, std::uint64_t session, std::uint64_t places);
     void paragraph(PrLayoutNode root, PrColor16 ink, std::optional<TextBlock> block);
     void quote_as(PrLayoutNode node, std::string text);
     // True when the selection holds the image.
@@ -57,7 +57,7 @@ private:
     void select(PrLayoutTextPosition end);
 
     PrLayoutTree* tree_ = nullptr;
-    std::uint64_t session_ = 0, generation_ = 0;
+    std::uint64_t session_ = 0, places_ = 0;
     std::vector<PrLayoutNode> paragraphs_;
     std::vector<std::pair<TextBlock, PrLayoutNode>> blocks_;
     std::vector<Image> images_;

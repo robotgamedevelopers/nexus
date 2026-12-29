@@ -348,8 +348,7 @@ int child_walled_main(int argc, char** argv) {
         std::fprintf(stderr, "walled: send_handle on --dial-fd failed\n");
         return 17;
     }
-    stream_server.reset();
-    (void)dial_h.release();
+    (void)dial_h.release();  // stream_server is kept until the first answer: macOS can empty a socket only a message holds
 
     const std::string reqs =
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n"
@@ -363,6 +362,10 @@ int child_walled_main(int argc, char** argv) {
 
     std::string reply;
     char rbuf[1024];
+    struct pollfd first{static_cast<int>(stream_client.get()), POLLIN, 0};
+    while (::poll(&first, 1, 60000) < 0 && errno == EINTR) {
+    }
+    stream_server.reset();
     for (;;) {
         ssize_t n = ::read(stream_client.get(), rbuf, sizeof(rbuf));
         if (n < 0 && errno == EINTR) continue;

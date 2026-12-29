@@ -1,5 +1,7 @@
 #include "rooms.h"
 
+#include <algorithm>
+
 #include "wall_spec.h"
 
 #include <cerrno>
@@ -513,6 +515,18 @@ Status write_start_room(Harness harness, std::string_view account_home, std::str
             return Status::ok();
     }
     return Status::ok();
+}
+
+std::string harness_home(const std::string& state_dir, Harness harness, const std::string& ai, const std::string& account) {
+    const auto plain = [](const std::string& s) {
+        return !s.empty() && s != "." && s != ".." &&
+               std::none_of(s.begin(), s.end(), [](unsigned char c) { return c == '/' || c == '\\' || c < 0x20u || c == 0x7Fu; });
+    };
+    if (state_dir.empty() || !plain(ai) || (!account.empty() && !plain(account))) return {};
+    const std::filesystem::path root = std::filesystem::path(state_dir);
+    const std::string name(harness_name(harness));
+    if (account.empty()) return (root / "harness" / name / ai).string();
+    return (root / "harness-accounts" / name / ai / account).string();
 }
 
 std::string driver_tab_room(Harness harness, std::string_view session_id, bool project_tools) {

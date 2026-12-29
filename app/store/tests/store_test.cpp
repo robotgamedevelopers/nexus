@@ -1,5 +1,6 @@
 #include "store.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -2665,6 +2666,37 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 
+// A new store's directory is in its parent for good before the store is said to be open; a store that is there already
+// asks nothing of it.
+class ParentFs final : public MemFs {
+public:
+    std::vector<std::string> synced;
+    bool refuse = false;
+    Status sync_dir(const std::string& dir) override {
+        synced.push_back(dir);
+        if (dir != "state") return MemFs::sync_dir(dir);
+        return refuse ? Status::failed("the made-up disk did not sync " + dir) : Status::ok();
+    }
+};
+
+void test_a_new_stores_directory_is_on_the_disk() {
+    ParentFs fs;
+    std::unique_ptr<Store> s;
+    fs.refuse = true;
+    CHECK(!Store::open(fs, "state/store", OpenOptions{}, s).is_ok());
+    CHECK(s == nullptr);
+    fs.refuse = false;
+    fs.synced.clear();
+    CHECK(Store::open(fs, "state/store", OpenOptions{}, s).is_ok());
+    CHECK(std::count(fs.synced.begin(), fs.synced.end(), std::string("state")) == 1);
+    CHECK(s->transact([](Transaction& tx) { return tx.put("k", "1", Bytes{'1'}); }).is_ok());
+    s.reset();
+    fs.synced.clear();
+    fs.refuse = true;
+    CHECK(Store::open(fs, "state/store", OpenOptions{}, s).is_ok());
+    CHECK(std::count(fs.synced.begin(), fs.synced.end(), std::string("state")) == 0);
+}
+
 void test_watch_after_history_refills() {
     MemFs mem;
     OpenOptions opts;
@@ -2708,6 +2740,7 @@ int main(int argc, char** argv) {
 
     if (run_unit) {
         test_watch_after_history_refills();
+        test_a_new_stores_directory_is_on_the_disk();
         std::printf("Running app_store unit tests:\n");
         test_codec_and_crc32c();
         test_retention_budget_after_reopen();

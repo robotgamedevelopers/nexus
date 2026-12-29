@@ -265,6 +265,8 @@ struct HarnessLaunchOptions {
     std::string effort;
     bool login = false;
     bool check = false;
+    // The launch is looked at and not made (DriverSessionManager::check_wall): nothing is written or copied for it.
+    bool look_only = false;
     bool include_project_tools = true;
     unsigned max_subagents = kDefaultMaxSubagents;
     // Row 1.16: ais.json's "memory": false (SessionConfig::memory_off); wall.memory_dir is the AI's memory when on.

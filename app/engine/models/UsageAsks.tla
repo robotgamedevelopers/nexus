@@ -83,10 +83,11 @@ Renewed(a) ==
 
 Of(cards, a) == {p \in cards : p[2] = a}
 \* The lookup of a ended, or its renewal left no token. r: the reset time a reading gave; "keep": nothing was read. f:
-\* whether the reading had a figure. With none no card changes.
+\* whether the reading had a figure. A card is written with what is known by then, a turn's figures too; with none it is
+\* not.
 End(a, r, f) ==
     /\ Flying(a) /\ (at[a] = "renewing" => r = "keep") /\ (r = "keep" => ~f) /\ at' = [at EXCEPT ![a] = "rest"]
-    /\ LET mine == Of(open, a)  read == f
+    /\ LET mine == Of(open, a)  read == IF r = "keep" THEN known[a] ELSE f
            due == mine \ blank                                  \* drawn, and to be written again
            owed == {p[1] : p \in {q \in mine \cap blank : on[q[1]] = a}}
            moved == {p \in open \ blank : on[p[1]] = a}
