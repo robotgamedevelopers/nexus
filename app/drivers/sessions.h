@@ -346,6 +346,12 @@ struct SessionSnapshot {
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
+    // What friends read of the driver (app/engine/friend_facts.h): in this run's memory only, never in the record.
+    std::uint64_t heard = 0;           // counts what the driver said of its own: text, a tool, a child, a turn's end
+    std::string tool;                  // the tool its open turn shows last (the name alone), until text or the end
+    std::uint64_t tool_at_ms = 0;
+    std::string last_end;              // how its last driver ended, and why
+    std::uint32_t driver_ends = 0;     // ends told in last_end
 };
 
 // A session's durable record (DriverSessionManager::kSessionKind), as the manager writes and reads it: the importer
@@ -383,6 +389,15 @@ public:
     // part of it; a fresh redactor would read it as plain text (row 2.12: a handover waits while this is true).
     virtual bool holds_input() const = 0;
 };
+
+// What rides on a turn's prompt after its own words, for the AI alone: sent, never kept in the transcript. taken is
+// called once the prompt with it was written to the driver; a turn refused, or whose line has no room for it, leaves
+// it with whoever keeps it.
+struct TurnRider {
+    std::string text;
+    std::function<void()> taken;
+};
+using TurnRiderFn = std::function<TurnRider(const std::string& ai, const std::string& session_id)>;
 
 using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
 
@@ -584,6 +599,9 @@ public:
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
+    // Asked each time a prompt opens a turn: the person's, another AI's, or a wake (v1 gives them on wakes too,
+    // src/server/supervisor.cpp:2414). Never on a slash command, on a turn nothing is written for, or on a line that waits.
+    void set_turn_rider(TurnRiderFn fn) { turn_rider_ = std::move(fn); }
 
     using ReplaysOpeningGive = std::function<bool(std::uint64_t attempt, bool unwritten)>;
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -1507,6 +1525,8 @@ private:
     // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
+    // How a driver ended, told once per end (SessionSnapshot::last_end).
+    static void note_driver_end(Runtime& rt, std::string how);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
     void record_usage(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status blank_slate_internal(const std::string& session_id, DriverBlankSlate* out, bool restarting);
@@ -1653,6 +1673,7 @@ private:
     std::vector<JobSweep> job_sweeps_;
     std::uint64_t jobs_looked_ms_ = 0;
     TurnRedactorFactory redactor_factory_;
+    TurnRiderFn turn_rider_;
     DriverLog driver_log_;
     FailureWords failure_words_;
     HarnessUpdaterEngine updater_;

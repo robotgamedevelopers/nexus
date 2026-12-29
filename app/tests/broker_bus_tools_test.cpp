@@ -364,7 +364,12 @@ void test_native_bus_tools() {
     CHECK(!bad.first && has(bad.second, std::string("No kind named ") + quote + "nope" + quote) &&
           has(bad.second, "working"));
 
-    CHECK(has(notes.second, "This server sends no friend note yet, and forgets this choice when it restarts."));
+    // The choice is kept in the store: it is there for whoever reads it next, and can be taken back.
+    CHECK(!has(notes.second, "no friend note") && has(call(srv, emma, "nexus_bus_status", obj1("action", "notify")).second, "Off: working."));
+    CHECK(has(call(srv, emma, "nexus_bus_status", obj2("action", "notify", "on", "working")).second, "Off: none."));
+    // No driver was read here, so nobody is online; each half says so in v1's words.
+    CHECK(call(srv, emma, "nexus_bus_status", obj2("action", "who", "name", "live")).second.find("No nexus AI is online.") != std::string::npos);
+    CHECK(has(call(srv, emma, "nexus_bus_status", obj2("action", "who", "name", "offline")).second, std::string("rowan") + tab + "offline" + tab + "never started"));
     // A broken byte never reaches the store or another AI's answer.
     const std::string broken = std::string("half ") + static_cast<char>(0xC3);
     CHECK(call(srv, emma, "nexus_bus_status", obj2("action", "status", "text", broken)).first);

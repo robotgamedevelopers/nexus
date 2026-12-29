@@ -15,6 +15,8 @@
 #include "app/engine/prompt_file.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/friend_facts.h"
+#include "app/engine/friend_turns.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
@@ -446,6 +448,8 @@ public:
     // The person's /update: `ask` marks every harness due, for the next driver of each to check (v1 Hub::
     // onHarnessUpdate). With none set, /update says that this server updates no harness.
     void on_harness_update(std::function<store::Status()> ask) { harness_update_ = std::move(ask); }
+    // nexus_bus_status who, as `caller` reads it: asked is "", "live", "offline" or an AI's name (engine_friends.cpp).
+    [[nodiscard]] std::string who(const std::string& caller, const std::string& asked);
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -841,6 +845,12 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::function<store::Status()> harness_update_;
     std::map<std::string, std::string> pronouns_;      // by AI, from its startup definition; for /info
+    std::unique_ptr<FriendFacts> friend_facts_;
+    bool friends_seeded_ = false;  // every session was looked at once: the poll takes a few at a tick
+    std::unique_ptr<FriendTurns> friend_turns_;
+    void open_friend_facts(const migration::V1Registry& registry, const std::vector<RosterAiSettings>& settings);
+    void see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms);
+    bool read_friends(std::uint64_t now_ms);  // true when a reading was due
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
