@@ -953,6 +953,63 @@ void a_stopped_ais_own_turn_is_interrupted(Harness h) {
     CHECK(r.snap().open_turn == 0 && r.ai_text() == "ANSWER|");
 }
 
+// v1 Supervisor::retire (supervisor.cpp:2578-2596): with no turn open the driver of the account that is left ends at the
+// person's choice, with the child agents it still runs. The AI is told, is asked to go on on the new account, and every
+// later prompt goes there. A choice made in a turn that leaves an agent at work is taken at that turn's end.
+void child_agents_do_not_keep_an_account(Harness h, bool in_turn) {
+    Rig r(h);
+    const std::uint64_t first = r.person("spawn");
+    r.takes("t1");
+    if (h == Harness::Claude) {
+        r.out(R"({"type":"system","subtype":"task_started","task_id":"t","task_type":"local_agent","is_backgrounded":true,"description":"w"})");
+    } else if (h == Harness::Codex) {
+        r.agent("ada", "started");
+    } else if (h == Harness::Muse) {
+        r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})");
+    } else if (h == Harness::Grok) {
+        r.out(R"({"method":"_x.ai/session_notification","params":{"sessionId":"root","update":{"sessionUpdate":"subagent_spawned","subagent_id":"w1","description":"Shard","model":"grok-4.7"}}})");
+    } else {
+        r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"c1","name":"invoke_subagent","rawInput":{"Role":"Reviewer","TypeName":"nexus-worker"},"status":"in_progress"}}})");
+        r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":"{\"conversationId\":\"cid\"}"}}})");
+    }
+    CHECK(r.snap().open_turn == first && r.snap().child_count == 1);
+    const auto end = [&] {
+        if (h == Harness::Claude) r.out(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
+        else r.ends("t1");
+        r.poll();
+    };
+    const auto choose = [&] {
+        DriverSessionManager::AccountChange change;
+        change.next = {"home", h, "/bin/of-home", r.snap().config.account_home, "", ""};
+        change.notice = "Switched to home";
+        change.go_on = "Switched to another account. Please continue";
+        CHECK(r.mgr->set_account("s", std::move(change), ++r.now).is_ok());
+    };
+    // Antigravity's end with its turn (clear_antigravity_turn_children): it is never idle with one.
+    const std::uint32_t left = h == Harness::Antigravity ? 0 : 1;
+    const std::size_t started = r.host.spawned_specs().size();
+    if (in_turn) {
+        choose();
+        CHECK(r.snap().config.account != "home" && r.snap().shown_account() == "home");
+        CHECK(r.snap().open_turn == first && r.snap().child_count == 1);    // neither is cut
+        end();
+    } else {
+        end();
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == left);
+        choose();
+    }
+    CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().child_count == 0);
+    CHECK(left == 0 || r.snap().last_return_notice == "RETURNED: your driver was ended with its child agents: the session went to another account.");
+    // Only the switch of an idle AI asks it to go on.
+    CHECK((r.snap().open_turn != 0 || !r.snap().queue.empty()) == !in_turn);
+    r.person("the person's next");
+    r.poll();
+    CHECK(r.host.spawned_specs().size() == started + 1);
+    bool on_home = false;
+    for (const auto& arg : r.host.spawned_specs().back().argv) on_home = on_home || arg == "/bin/of-home";
+    CHECK(on_home);
+}
+
 }  // namespace
 
 // A case's name as the argument runs that one alone.
@@ -996,6 +1053,9 @@ int main(int argc, char** argv) {
     RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::FailedSend));
     RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::NewWork));
     RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::StoppedAgain));
+    for (const Harness h : {Harness::Claude, Harness::Codex, Harness::Muse, Harness::Grok, Harness::Antigravity}) {
+        for (const bool in_turn : {false, true}) RUN(child_agents_do_not_keep_an_account(h, in_turn));
+    }
     RUN(codex_results_open_a_wake());
     RUN(codex_results_go_ahead_of_a_prompt());
     RUN(results_the_ai_waited_for_open_nothing());

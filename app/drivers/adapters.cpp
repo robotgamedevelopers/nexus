@@ -3451,13 +3451,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         if (state == "completed") {
                             claude_steers_.erase(it);
                         }
-                        const bool any_untaken = std::any_of(
-                            claude_steers_.begin(), claude_steers_.end(),
-                            [](const ClaudeSteer& s) { return !s.taken; });
-                        if (!any_untaken) {
-                            claude_awaiting_steer_ack_ = false;
-                            claude_boundary_result_ms_ = 0;
-                        }
+                        // Claude runs on in this turn, with this steer: one written after it is taken in by this run or
+                        // has its own after it, so its wait begins at this run's result (the next boundary), not before.
+                        claude_awaiting_steer_ack_ = false;
+                        claude_boundary_result_ms_ = 0;
                     }
                     break;
                 }
@@ -3483,6 +3480,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     cs.taken = true;
                     in_flight_steers_.erase(cs.steer_id);
                     delivered_steers_.push_back(cs.steer_id);
+                    claude_awaiting_steer_ack_ = false;     // the awaited run was this steer's: this is its boundary
+                    claude_boundary_result_ms_ = 0;
                 }
             }
             // Erase steers already taken/started (completed by this result); keep any pushed-but-not-yet-taken
