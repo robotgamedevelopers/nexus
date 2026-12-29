@@ -986,6 +986,44 @@ void test_acp_refused_billing_during_the_wait_ends_the_driver() {
     }
 }
 
+// A setting that arrives while Grok runs a turn of its own waits for that turn: nothing is told into it,
+// and the prompt the setting holds goes once the turn has ended and the setting has answered.
+void test_acp_setting_waits_out_groks_own_turn() {
+    Rig r(Harness::Grok);
+    open_acp_turn(r, "one");
+    // Grok begins a turn of its own inside the open one: its lines are held, with no wake of their own.
+    r.say(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"s-1"}})");
+    r.say(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OWN."}}}})");
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.shown().find("OWN.") == std::string::npos);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("two");  // queued behind the open turn, so the wake the own turn would be is dropped, not opened
+    std::uint64_t one_pid = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/prompt" && d.get_u64("id")) {
+            one_pid = *d.get_u64("id");
+            break;
+        }
+    }
+    CHECK(one_pid != 0);
+    // Answer the open turn: the queued prompt opens, still holding its prompt for the setting.
+    r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(one_pid) + R"(,"result":{"stopReason":"end_turn"}})");
+    for (int i = 0; i < 12 && r.snap().open_turn != 2; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 2);
+    CHECK(r.count("session/prompt") == 1);  // only "one" has left: "two" is held
+    CHECK(r.count("session/set_config_option") == 0);  // nothing is told into Grok's own turn
+    // The own turn ends: the wait lifts, the setting goes, and its answer releases the prompt.
+    r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})");
+    for (int i = 0; i < 40 && r.count("session/prompt") == 1; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("session/set_config_option") == 1);  // sent after the own turn ended
+    CHECK(r.count("session/prompt") == 2);              // ... and then "two" left
+    end_acp_turn(r);
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.shown().find("P:one|") != std::string::npos && r.shown().find("P:two|") != std::string::npos);
+}
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
 // nothing, and the choice stays back; the next turn still opens and runs.
 void test_acp_late_answer_after_give_up_is_ignored() {
@@ -1436,6 +1474,7 @@ int main(int argc, char** argv) {
     test_acp_unanswered_setting_gives_up();
     test_acp_unanswered_setting_goes_back_when_the_account_check_fails();
     test_acp_refused_billing_during_the_wait_ends_the_driver();
+    test_acp_setting_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();

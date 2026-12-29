@@ -92,7 +92,13 @@ bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
 
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (Status as = apply_next_account(rt, last_now_ms_); !as.is_ok()) return as;
-    if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
+    if (!rt.proc || !rt.snap.driver_alive || rt.closing_since_ms) return Status::ok();
+    // The open turn's own prompt still waits for a setting the harness's own turn held back: it goes from
+    // push_pending_steers when that turn has ended. Any other open turn already had its setting.
+    const bool unbegun_acp = rt.snap.open_turn != 0 && !rt.unsent_prompt.empty() && !opener_waits(rt) &&
+                             (rt.snap.config.harness == Harness::Grok || rt.snap.config.harness == Harness::Antigravity);
+    if (rt.snap.open_turn != 0 && !unbegun_acp) return Status::ok();
+    if (unbegun_acp && setting_needs_new_driver(rt)) return Status::ok();  // the fresh driver waits for the next turn
     // A saved conversation still loading names its session already, but its options have not arrived: a set sent
     // now would judge the effort by no levels, or tell a session not yet open. Grok and Antigravity settings wait
     // for the boot; the other harnesses keep the earlier behavior and mark the choice taken during it.
@@ -101,6 +107,12 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
         return Status::ok();
     auto& cfg = rt.snap.config;
     auto& used = rt.settings;
+    // Nothing is told into a turn Grok or Antigravity runs itself: that turn ends first, with begun_turn 0, and its
+    // end returns before lifting the open turn's wait (grok_own_turn.cpp). The setting goes from push_pending_steers
+    // when that turn has ended instead.
+    if ((cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) && rt.adapter &&
+        rt.adapter->own_turn_running())
+        return Status::ok();
     // With no model chosen Claude runs on the first it offers: a driver started before that was known, or on another, is
     // told now, once (v1 catalog.ts modelAfterStart).
     const std::string wanted = cfg.harness == Harness::Claude ? model_given(rt) : std::string();

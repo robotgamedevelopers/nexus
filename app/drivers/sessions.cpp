@@ -4205,6 +4205,12 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     if (opener_waits(rt)) return Status::ok();  // the turn has not begun: Muse's model (muse_host.cpp) or the
                                                 // Grok/Antigravity setting (session_settings.cpp) is unanswered
     if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
+    // A Grok/Antigravity setting held while the harness ran its own turn goes when that turn has ended, ahead of
+    // the prompt that waits for its answer (session_settings.cpp).
+    if (!rt.unsent_prompt.empty()) {
+        if (Status as = apply_settings(rt); !as.is_ok()) return as;
+        if (opener_waits(rt)) return Status::ok();  // sent above: the prompt waits for its answer
+    }
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
