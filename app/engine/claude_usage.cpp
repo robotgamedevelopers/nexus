@@ -233,48 +233,33 @@ bool ClaudeUsageAsks::on_its_way(const std::string& account) const {
     return it != accounts_.end() && it->second.at != At::rest;
 }
 
-void ClaudeUsageAsks::asks_anew(const std::string& session) { waiting_.erase(session); }
-
-void ClaudeUsageAsks::waits(const std::string& session, std::uint64_t now_ms) { waiting_[session] = now_ms; }
-
-bool ClaudeUsageAsks::waiting(const std::string& session) const { return waiting_.count(session) != 0; }
-
-bool ClaudeUsageAsks::asked_lately(const std::string& account, std::uint64_t now_ms) const {
-    const auto it = accounts_.find(account);
-    return it != accounts_.end() && it->second.last_ms && now_ms >= *it->second.last_ms &&
-           now_ms - *it->second.last_ms < kEveryMs;
+void ClaudeUsageAsks::shows(const std::string& account, const std::string& session, std::uint64_t card) {
+    std::vector<Card>& cards = accounts_[account].cards;
+    // Asked again before there was anything to show: one card is owed, not two, and none once one is drawn.
+    if (card == 0 && open(account, session)) return;
+    cards.erase(std::remove_if(cards.begin(), cards.end(),
+                               [&](const Card& c) { return c.card == 0 && c.session == session; }),
+                cards.end());
+    cards.push_back({session, card});
 }
 
-std::vector<std::string> ClaudeUsageAsks::over(const std::string& account, std::optional<std::uint64_t> reset_s,
-                                               std::uint64_t now_ms, const On& on) {
+bool ClaudeUsageAsks::open(const std::string& account, const std::string& session) const {
+    const auto it = accounts_.find(account);
+    return it != accounts_.end() && std::any_of(it->second.cards.begin(), it->second.cards.end(),
+                                                [&](const Card& c) { return c.session == session; });
+}
+
+std::vector<ClaudeUsageAsks::Card> ClaudeUsageAsks::over(const std::string& account, std::optional<std::uint64_t> reset_s,
+                                                         const On& on) {
     Account& a = accounts_[account];
     a.at = At::rest;
-    if (reset_s) a.reset_ms = *reset_s * 1000;
-    std::vector<std::string> out;
-    for (auto it = waiting_.begin(); it != waiting_.end();) {
-        const std::string now_on = on(it->first);
-        if (on_its_way(now_on)) {
-            ++it;
-            continue;
-        }
-        if (now_on == account || asked_lately(now_on, now_ms)) out.push_back(it->first);
-        it = waiting_.erase(it);
-    }
-    return out;
-}
-
-std::vector<std::string> ClaudeUsageAsks::waited_out(std::uint64_t now_ms, const On& on) {
-    std::vector<std::string> out;
-    for (auto it = waiting_.begin(); it != waiting_.end();) {
-        if (now_ms >= it->second && now_ms - it->second < kAnswerMs) {
-            ++it;
-            continue;
-        }
-        const std::string now_on = on(it->first);
-        if (on_its_way(now_on) || asked_lately(now_on, now_ms)) out.push_back(it->first);
-        it = waiting_.erase(it);
-    }
-    return out;
+    std::vector<Card> cards = std::exchange(a.cards, {});
+    if (!reset_s) return {};
+    a.reset_ms = *reset_s * 1000;
+    cards.erase(std::remove_if(cards.begin(), cards.end(),
+                               [&](const Card& c) { return c.card == 0 && on(c.session) != account; }),
+                cards.end());
+    return cards;
 }
 
 }  // namespace nexus::app::engine

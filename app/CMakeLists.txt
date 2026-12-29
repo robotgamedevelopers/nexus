@@ -2513,12 +2513,12 @@ if(NEXUS_UNIFIED_ENGINE)
 
             # Who asks what an account has used and who is answered (claude_usage.h), and its trace walk.
             engine_tlc(app_engine_tlc_usage_asks UsageAsks UsageAsks.cfg pass NODEADLOCK)
-            engine_tlc(app_engine_tlc_usage_asks_old_answer UsageAsks witnesses/WUsageAsksOldAnswer.cfg
-                       invariant PROPERTY NeverEarly NODEADLOCK)
-            engine_tlc(app_engine_tlc_usage_asks_moved UsageAsks witnesses/WUsageAsksMoved.cfg
-                       invariant PROPERTY NeverEarly NODEADLOCK)
-            engine_tlc(app_engine_tlc_usage_asks_twice UsageAsks witnesses/WUsageAsksTwice.cfg
+            engine_tlc(app_engine_tlc_usage_asks_waits UsageAsks witnesses/WUsageAsksWaits.cfg
+                       invariant PROPERTY ShownAtOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_second UsageAsks witnesses/WUsageAsksSecond.cfg
                        invariant PROPERTY OneCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_moved UsageAsks witnesses/WUsageAsksMoved.cfg
+                       invariant PROPERTY RightCard NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_loses UsageAsks witnesses/WUsageAsksLoses.cfg
                        invariant PROPERTY NobodyLost NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_forgets UsageAsks witnesses/WUsageAsksForgets.cfg
@@ -2532,7 +2532,7 @@ if(NEXUS_UNIFIED_ENGINE)
                            WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED ${seed} STEPS 600)
             endforeach()
             engine_tlc(app_engine_tlc_usage_asks_trace_bad UsageAsksTrace UsageAsksTrace.cfg deadlock
-                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY old-answer)
+                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY waits)
             engine_tlc(app_engine_tlc_usage_asks_trace_moved UsageAsksTrace UsageAsksTrace.cfg deadlock
                        WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY moved)
 

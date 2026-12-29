@@ -393,8 +393,34 @@ void run_two_windows_slash_sync_test(const char* repo_root) {
                    tb->committed_entries()[5].text == p2 && tb->committed_entries()[6].text == r2_full;
         }), "both windows settled Turn 2 cleanly (7 total entries)");
 
+        // 6. A usage card its lookup writes again changes where it stands in both windows, entries after it as they were.
+        std::uint64_t card = 0;
+        check(server.drivers().show_usage(alpha_sid_str, card).is_ok() && card != 0, "a usage card is drawn at once");
+        check(server.drivers().append_answer(alpha_sid_str, "said after the card").is_ok(), "an entry after the card");
+        const auto both_say = [&](const char* usage) {
+            for (const auto* t : {win_a.transcript(alpha_sid), win_b.transcript(alpha_sid)}) {
+                if (t == nullptr || t->committed_entries().size() != 9u ||
+                    t->committed_entries()[7].text != std::string("**Usage**\n") + usage ||
+                    t->committed_entries()[8].text != "said after the card") {
+                    return false;
+                }
+            }
+            return true;
+        };
+        check(pump_until([&]() { return both_say("Weekly 40% used"); }), "both windows show the card with what was known");
+        check(server.drivers()
+                  .apply_antigravity_quota_json(
+                      alpha_sid_str,
+                      R"({"models":[{"modelId":"","remainingFraction":0.25,"windowDurationMins":10080}]})",
+                      clock.now_ms())
+                  .is_ok(),
+              "a new weekly reading");
+        const std::string alpha_account = server.drivers().session(alpha_sid_str)->config.account;
+        check(server.drivers().update_usage(alpha_sid_str, card, alpha_account).is_ok(), "the card is written again");
+        check(pump_until([&]() { return both_say("Weekly 75% used"); }), "both windows show the same card with the new figures");
+
         final_transcript = snapshot_entries(win_a.transcript(alpha_sid));
-        check(final_transcript.size() == 7u, "exact 7 committed entries (Turn 1 + 3 notices + Turn 2)");
+        check(final_transcript.size() == 9u, "exact 9 committed entries (Turn 1 + 3 notices + Turn 2 + card + answer)");
         verify_entries_match(win_b.transcript(alpha_sid), final_transcript,
                              "Window B final transcript matches Window A verbatim");
         win_a.verify_render_clean();
@@ -427,8 +453,8 @@ void run_two_windows_slash_sync_test(const char* repo_root) {
                              "reopened desktop transcript matches all turns and 3 notices verbatim");
         const auto* durable = reopened_server.drivers().session(std::to_string(alpha_sid));
         check(durable && durable->open_turn == 0 && durable->next_turn == 3 &&
-                  durable->transcript.size() == 7u,
-              "reopened driver store preserved all 7 transcript items");
+                  durable->transcript.size() == 9u,
+              "reopened driver store preserved all 9 transcript items");
         reopened.verify_render_clean();
 
         check(reopened_sends == 0u && reopened_host.spawned_specs().empty(),

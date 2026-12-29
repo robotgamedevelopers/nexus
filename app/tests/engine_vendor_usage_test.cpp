@@ -220,7 +220,8 @@ const char* const kQuota = R"({"buckets":[{"modelId":"gemini-4-carbon","remainin
     {"modelId":"gemini-4-carbon","remainingFraction":0.75},{"modelId":"claude-opus-5-5","remainingFraction":0.59},
     {"modelId":"off","remainingFraction":0,"disabled":true}]})";
 
-// /usage in an idle conversation: Codex's program, started for it alone and ended, and one card. An old reading waits.
+// /usage in an idle conversation: Codex's program, started for it alone and ended, and one card, which
+// shows what is known at once and is written again.
 void codex_is_looked_up() {
     Rig r(drv::Harness::Codex);
     codex_says(r, 0, 0);
@@ -238,7 +239,7 @@ void codex_is_looked_up() {
     r.ask();
     r.ask("8");
     (void)r.eng->tick_bus();
-    CHECK(r.shown().size() == 2 && r.shown("8").empty());
+    CHECK((r.shown() == Shown{card(0), card(0), card(0)}) && (r.shown("8") == Shown{card(0)}));
     CHECK(r.look() == 1);
     CHECK((r.shown() == Shown{card(0), card(0), card(42)}) && (r.shown("8") == Shown{card(42)}));
     CHECK(r.started() == 2);
@@ -391,7 +392,7 @@ void a_model_that_is_gone_leaves_the_card() {
     CHECK(r.look(kHour) == 1 && r.shown().back() == card(30));
 }
 
-// However slow Google and the program are, the whole look ends inside the time a /usage waits for it.
+// However slow Google and the program are, the whole look ends while the person still looks at the card.
 void a_slow_look_ends_in_time() {
     Rig home(drv::Harness::Antigravity);
     Host host;
