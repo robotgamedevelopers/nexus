@@ -645,6 +645,41 @@ void a_stop_there_waits_for_no_file(const char* root, const char* stop) {
     require(r.draft(r.shown()).text == "still typed" && r.draft(r.shown()).held_text.empty(), "the prompt is as it was");
 }
 
+// The same once the session is there: what waits for the other AI's file is in the prompt again at a stop, held, its own file
+// with it, and never goes; what is typed stays.
+void a_stop_gives_back_what_waits(const char* root, bool typed) {
+    Rig r(root);
+    r.answer = true;
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    r.press('n', kCommand);
+    r.put_file("notes.txt");
+    r.type("/goal with a file");
+    r.press(kEnter);
+    r.type("/goal without");
+    r.press(kEnter);
+    r.send("and a line");
+    (void)r.other_ai_uploads();
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    const auto made = r.shown();
+    require(r.desktop->window().sending_bubbles(made).size() == 3 && r.draft(made).held_text.empty(), "all three wait");
+    r.type(typed ? "/stop" : "still typed");
+    if (typed) r.press(kEnter);
+    else r.press(kEscape, kCommand);
+    const auto back = [&] {
+        const auto& d = r.draft(made);
+        return d.held_text == "/goal with a file\n\n/goal without\n\nand a line" && d.quoted_images.size() == 1 &&
+               d.quoted_images[0].path == "notes.txt" && d.text == (typed ? "" : "still typed");
+    };
+    require(back() && r.desktop->window().sending_bubbles(made).empty(), "they are back, in the order pressed, with the file");
+    require(r.desktop->shell().problem_lines().of(made).empty(), "and no command was cancelled");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
+    require(r.desktop->pump_until([&] { return r.server->bus().stopped("alpha") && r.given("for the other one"); }, 400), "the AI is stopped, the other's message goes");
+    r.desktop->pump(20);
+    require(back() && r.server->bus().stopped("alpha"), "and stays so");
+    require(!r.given("with a file") && !r.given("/goal without") && !r.given("and a line"), "nothing that was stopped goes");
+}
+
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
 void closed_before_it_is_made(const char* root) {
     Rig r(root);
@@ -1023,6 +1058,8 @@ int main(int argc, char** argv) {
         stopped_before_it_is_made(argv[1]);
         closed_before_it_is_made(argv[1]);
         commands_that_wait_on_its_page(argv[1]);
+        a_stop_gives_back_what_waits(argv[1], true);
+        a_stop_gives_back_what_waits(argv[1], false);
         a_stop_there_waits_for_no_file(argv[1], "/stop");
         a_stop_there_waits_for_no_file(argv[1], "/stop all");
         pressed_while_it_loads(argv[1]);

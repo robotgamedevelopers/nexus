@@ -433,8 +433,19 @@ void UnifiedWindowEngine::cancel_uploads() {
         if (draft_uploads_.erase(sid) != 0) shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
         const auto waiting = after_uploads_.find(sid);
         if (waiting == after_uploads_.end()) return;
-        for (const auto& next : waiting->second) dropped = dropped || goal_set_text(next.text).empty();
+        // The person's words are in the prompt again, held, with their files, in the order pressed, beside what is typed
+        // there now (the stop itself may be); a command is cancelled.
+        auto& draft = shell_.draft_for_session(sid);
+        for (auto& next : waiting->second) {
+            if (next.position && goal_set_text(next.text).empty()) {
+                dropped = true;
+                continue;
+            }
+            composer::hold_again(draft, pressed_now(), std::move(next.text),
+                                 next.upload ? std::move(next.upload->images) : std::vector<window::QuotedImageRef>{});
+        }
         after_uploads_.erase(waiting);
+        checkpoint_composers();
     };
     cancel(tab->session_id);
     if (const auto* sessions = shell_.tab_sessions(tab->tab_id))
