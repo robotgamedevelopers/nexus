@@ -410,15 +410,19 @@ def only_one(beside, name):
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         f.seek(0)
-        raise Stop("%s works, and one of the two at a time may. If it is a nexus-update whose log (~/.nexus/updates/update.log) ends with "
-                   "`has not ended`, it waits and has changed nothing: `kill` its process, and run this again" % (
-                       f.read().decode(errors="replace").strip() or "nexus-update or another nexus-switch"))
+        raise Stop("%s works, and one of the two at a time may. Was it suspended (Control-Z)? Type `fg` in its terminal. If it is a "
+                   "nexus-update whose log (~/.nexus/updates/update.log) ends with `has not ended`, it waits for a nexus that hangs: `kill` "
+                   "its process, and run this again" % (f.read().decode(errors="replace").strip() or "nexus-update or another nexus-switch"))
+    name_it(f, name)
+    return f
+
+
+def name_it(f, name):
     try:
         f.truncate(0)
         f.write(b"%s (process %d)\n" % (name.encode(), os.getpid()))
     except OSError:  # a full disk: the lock holds without its name
         pass
-    return f
 
 
 class Run:
@@ -428,11 +432,14 @@ class Run:
         os.makedirs(work, mode=0o700, exist_ok=True)
         os.chmod(work, 0o700)
         self.work = os.path.realpath(work)
-        self.lock = open(os.path.join(self.work, "lock"), "w")
+        self.lock = open(os.path.join(self.work, "lock"), "a+b", buffering=0)
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise Stop("another nexus-switch works in " + self.work)
+            self.lock.seek(0)
+            raise Stop("another %s works in %s. Was it suspended (Control-Z)? Type `fg` in its terminal, and it goes on" % (
+                self.lock.read().decode(errors="replace").strip() or "nexus-switch", self.work))
+        name_it(self.lock, "nexus-switch")
         self.shared = only_one(self.work, "nexus-switch")
         self.at = os.path.join(self.work, "state.json")
         try:
@@ -1310,7 +1317,7 @@ class Run:
             pid = self.s["v2_app"][0]
             raise Stop("v2 let go of its state, and its process (pid %s) is there still. Nothing else was changed: run this again in a "
                        "minute. Is it still there then: `back --stop-v2 'kill -9 %s'`" % (pid, pid))
-        until(self.patience(15), lambda: not self.v2_processes())
+        until(self.patience(15), self.v2_gone)
 
     def ask_v2(self, at):
         pid = re.search(r"\d+", open(at).read())
@@ -1427,6 +1434,10 @@ class Run:
         """Whether a v2 runs: its app or its server holds what it holds. A process that only names its directory is none."""
         return locked(os.path.join(self.to, "client.sock.lock")) or locked(os.path.join(self.to, "store"))
 
+    def v2_gone(self):
+        """No process of v2's, and no lock: one that was killed may hold its lock a moment longer than `ps` knows it by name."""
+        return not self.v2_processes() and not self.v2_up()
+
     def v2_processes(self):
         """The pids of what runs on v2's directory: by its name on their command line, by the app's own lock, and the app that was
         asked to end, whose lock names nobody any more."""
@@ -1497,9 +1508,14 @@ class Run:
             # What the person has beside v1, his window's settings and his secrets, he may change meanwhile.
             own = [p + "/" for p in self.moved_memories().values()]  # what v2's first open put into an AI's home
             since = [n for n in self.changed().get("v1", ()) if not any((os.path.join(self.v1, n) + "/").startswith(p) for p in own)]
+            # What v1's server keeps and its AIs' logins: changed there, v1 has run, and that is nothing to do without.
+            ran = [n for n in since if n.split("/")[0] in ("store", "accounts")]
             if since:
                 say("  v1-changed: %d entries of v1's directory were changed since the switch: %s%s" % (
-                    len(since), ", ".join(since[:8]), "   [accepted]" if "v1-changed" in self.accept else ""))
+                    len(since), ", ".join((ran + [n for n in since if n not in ran])[:8]), "   [accepted]" if "v1-changed" in self.accept and not ran else ""))
+                if ran:
+                    raise Stop("v1 has run since the switch: its store or its logins are not as they were (%s), and v2 has not what is new there. "
+                               "`back`, then `go` brings it" % ", ".join(ran[:4]))
                 if "v1-changed" not in self.accept:
                     raise Stop("v1 has run or was written in since the switch, and v2 has not what is new there. `back`, then `go` brings it. "
                                "Known, and v2 can do without: `lift --accept v1-changed`")
@@ -1530,7 +1546,7 @@ class Run:
     def go(self, start_v2=None):
         if self.s.get("restoring"):
             raise Stop("a `back --restore` was cut: `back` goes on with it first")
-        if self.s.get("v2_ran") and self.v2_up():
+        if self.s.get("lifted") or self.s.get("v2_ran") and self.v2_up():
             self.v1_again()
         if self.late_start():
             self.finish()
@@ -1696,7 +1712,7 @@ class Run:
         if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
             if stop_v2:
                 r = self.command(stop_v2)
-                until(self.patience(15), lambda: not self.v2_processes())
+                until(self.patience(15), self.v2_gone)
                 if r.returncode and (self.v2_up() or self.v2_processes()):  # `kill` fails too where one of them had ended by itself
                     raise Stop("--stop-v2 exited %d: v1 is not started beside a v2 that may run" % r.returncode)
             elif locked(os.path.join(self.to, "store")):

@@ -1123,19 +1123,24 @@ if(NEXUS_UNIFIED_ENGINE)
         # process left over, a v2 that hangs or comes late, and a full disk.
         if(NOT WIN32)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
-            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again broken stuck
+            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again known broken stuck
                     drive_away stop_fails)
                 add_test(NAME app_engine_nexus_switch_${case}_test
                          COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
                                  $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
                                  /tmp ${case})
-                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "functional" TIMEOUT 120)
+                # The label switch is the whole set, for the day before: ctest -L '^switch$'. The slowest of it are the nightly's.
+                set(switch_labels functional switch)
+                if(case MATCHES "^(late|full|stuck)$")
+                    list(APPEND switch_labels nightly)
+                endif()
+                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
             endforeach()
             # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
             add_test(NAME app_nexus_update_faults_test
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/..")
-            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit" TIMEOUT 60)
+            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
