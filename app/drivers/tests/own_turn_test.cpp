@@ -803,6 +803,12 @@ void muse_retasking_a_stopped_child_allows_its_result(bool retasked) {
     r.ends("t2");
     r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":5,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"WORK-RESULT"}}}})");
     CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    if (retasked) {
+        // A native turn can also open with no IDs. Check the reused child's fresh result before adoption consumes it.
+        const auto pending = r.mgr->adapter("s")->snapshot_turn_context().muse_results;
+        CHECK(pending.size() == 1);
+        CHECK(pending.front().first == "c1" && pending.front().second == "subagent-1: WORK-RESULT");
+    }
     const auto interrupts = r.count("turn/interrupt");
     r.begins("native-result");
     if (retasked) {
