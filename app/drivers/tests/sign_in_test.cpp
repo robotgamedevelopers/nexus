@@ -657,7 +657,7 @@ void sign_in_while_out_of_credits_is_not_down() {
     CHECK(!r.s("s1").driver_down);
     std::uint64_t turn = 0;
     CHECK(r.mgr->submit_prompt("s1", "q-after", &turn, false, 1400).is_ok());
-    CHECK(r.host.wrote("q-after") == 1);
+    CHECK(r.host.wrote("q-first") == 2);   // what the limit cut goes first (28 December 2026), "q-after" behind it
 }
 
 // supervisor.cpp:999-1003 (adminStartable never past a sign-in hold), drivers.cpp:2984-2995 (refused: "needs a

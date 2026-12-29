@@ -46,8 +46,12 @@ Status DriverSessionManager::set_model_and_effort(const std::string& session_id,
     if (its_model == next_model && its_effort == next_effort) return Status::ok();
     std::swap(its_model, next_model);
     std::swap(its_effort, next_effort);
+    // What a model's limit cut goes on with it at the next poll.
+    const auto limit = rt.snap.limit;
+    if (its_model != next_model) model_chosen(rt.snap);
     const Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
+        rt.snap.limit = limit;
         std::swap(its_model, next_model);
         std::swap(its_effort, next_effort);
         return ps;

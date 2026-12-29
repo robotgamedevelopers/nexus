@@ -228,6 +228,11 @@ void DriverSessionManager::end_refused_driver(Runtime& rt, bool adopt) {
 // The same refusal, or, where the harness wrote the network's cause to its stderr, what that says (reach.py cut).
 proto::Error DriverSessionManager::refusal_as_read(const Runtime& rt, const proto::Error& said) const {
     proto::Error out = said;
+    if (said.code == proto::ErrorCode::UsageLimit && said.ambiguous && only_fable_is_out(rt)) {
+        out.code = proto::ErrorCode::ModelLimit;
+        out.resets_at.reset();
+        return out;
+    }
     // Once only: after a cut, the host's own answer decides, or a line about something else would hide a lost login.
     if (said.code != proto::ErrorCode::NoCredential || !said.ambiguous || !rt.stderr_tail || rt.reach.tries > 0) return out;
     for (const std::string& line : rt.stderr_tail->lines()) {

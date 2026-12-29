@@ -239,6 +239,8 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
             accounts += std::string(accounts.empty() ? "" : ",") + "{\"name\":" + jl::json_escape(name) +
                         ",\"label\":" + jl::json_escape(known->label) + ",\"email\":" + jl::json_escape(known->email) +
                         ",\"harness\":" + jl::json_escape(known->provider) +
+                        ",\"subscription\":" +
+                        (std::find(launch_roster_.subscriptions.begin(), launch_roster_.subscriptions.end(), name) != launch_roster_.subscriptions.end() ? "true" : "false") +
                         ",\"runs\":" + (account_launch(ai, name) ? "true" : "false") + "}";
         }
     }
@@ -259,7 +261,9 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
     };
     if (const auto refused = text("refused"); !refused.empty()) return drivers_->append_answer(sid, refused);
     const auto account = text("account");
-    if (account.empty()) return drivers::Status::ok();       // the one it has
+    const auto by_itself = value.as_object()->find("auto");
+    const bool pinned = by_itself == value.as_object()->end() || !(by_itself->second == jl::JsonValue(true));
+    if (account.empty()) return drivers_->pin_account(sid, pinned);     // the one it has
     const auto launch = account_linked(ai, account) ? account_launch(ai, account) : std::nullopt;
     if (!launch) return drivers::Status::refused("account_choice.star chose an account that is not one of " + ai + "'s");
     const auto notice = text("notice");
@@ -273,7 +277,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         const auto at = notice.rfind(!email.empty() ? email : known->label.empty() ? known->name : known->label);
         if (at != std::string::npos) email_end = at + email.size();
     }
-    const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
+    const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end, false, pinned}, now_ms);
     if (chosen.is_ok()) account_chosen(sid);    // the person's own switch asks what is left of it
     return chosen;
 }

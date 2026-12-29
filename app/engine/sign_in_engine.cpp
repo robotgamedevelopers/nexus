@@ -221,7 +221,10 @@ bool UnifiedServerEngine::switch_session_account(const std::string& session_id, 
     next.account_home = launch->account_home;
     std::string why = tab_start_refusal(launch_roster_, next);
     if (why.empty()) {
-        const auto moved = drivers_->set_account(session_id, {std::move(*launch), {}, {}, {}}, bus_clock_ ? bus_clock_->now_ms() : 0);
+        drivers::DriverSessionManager::AccountChange change;
+        change.next = std::move(*launch);
+        change.pinned = true;   // named by the person
+        const auto moved = drivers_->set_account(session_id, std::move(change), bus_clock_ ? bus_clock_->now_ms() : 0);
         if (!moved.is_ok()) why = moved.message();
     }
     if (!why.empty()) {
