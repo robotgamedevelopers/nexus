@@ -268,6 +268,10 @@ struct SessionSnapshot {
         bool compaction = false;
         std::uint32_t detail_start = 0;
         std::uint32_t account_email_end = 0;
+        // A usage card a lookup may still write again (update_usage), by its number; 0: not one. In memory only, as the
+        // lookup is.
+        std::uint64_t usage_card = 0;
+        Harness usage_harness = Harness::Mock;  // of a usage card: whose it is, for its lines (format_usage_report)
     };
     TranscriptList<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
@@ -840,6 +844,12 @@ public:
     Status apply_antigravity_quota_json(const std::string& session_id, std::string_view quota_json,
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
+    // The usage card at the end of the session, of the account it is on; `card` is its number, 0 when no percentage is
+    // known and nothing was drawn.
+    Status show_usage(const std::string& session_id, std::uint64_t& card);
+    // The same card with what is known of `account` now, where it stands. Nothing when it is gone (a cleared conversation)
+    // or says so already.
+    Status update_usage(const std::string& session_id, std::uint64_t card, const std::string& account);
     // A lookup read what `account` has used (v1 Hub::usageLooked): percentages, -1 for a window it did not say.
     // `beyond`: it runs on past its included usage. `models`: the windows of one model each.
     Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms,
@@ -1536,6 +1546,8 @@ private:
     std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
+    std::string usage_report_of(const SessionSnapshot& s, const std::string& account, Harness harness) const;
+    std::uint64_t usage_cards_ = 0;  // the number of the last usage card
     UsageBook usage_book_; // usage per account, in memory and in the store (usage_book.h)
     std::map<std::string, Runtime> sessions_;
     std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn
