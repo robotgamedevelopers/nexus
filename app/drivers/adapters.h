@@ -716,7 +716,7 @@ struct HarnessAdapter::TurnContextSnapshot {
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);
-// vendor harnesses allow up to 16 MiB for base64-encoded pasted images.
+// vendor harnesses allow up to 24 MiB (protocol.h) for base64-encoded pasted images.
 inline constexpr std::size_t max_write_line_bytes(Harness h) noexcept {
     return (h == Harness::Mock) ? proto::kMaxLineBytes : proto::kMaxWriteLineBytes;
 }

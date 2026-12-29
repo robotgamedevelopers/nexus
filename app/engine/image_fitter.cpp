@@ -146,8 +146,8 @@ drivers::ImageScaler host_image_scaler(const ImageFitterConfig& config, std::uin
 }
 
 drivers::DriverSessionManager::ImageFitter make_image_fitter(std::weak_ptr<AsyncJobCoordinator> jobs,
-                                                             ImageFitterConfig config) {
-    return [jobs = std::move(jobs), config = std::move(config)](
+                                                             ImageFitterConfig config, std::function<std::uint64_t()> now_ms) {
+    return [jobs = std::move(jobs), config = std::move(config), now_ms = std::move(now_ms)](
                drivers::DriverSessionManager::PromptImagesJob job, std::function<void(drivers::PromptImages)> done) {
         const auto pool = jobs.lock();
         if (!pool) return false;
@@ -156,6 +156,8 @@ drivers::DriverSessionManager::ImageFitter make_image_fitter(std::weak_ptr<Async
         spec.ai_name = kSeat;
         spec.conn = pool->ensure_connection(kImageFitConnection);
         spec.tool_name = "pictures of a prompt";
+        spec.started_at_ms = now_ms();
+        spec.deadline_ms = spec.started_at_ms + kImageJobMs;
         spec.work = [job = std::move(job), config, result](const std::atomic<bool>& cancel) {
             const std::uint64_t deadline = image_fitter_steady_ms() + kImageFitMs;
             const drivers::StopFn stop = [&cancel, deadline] {

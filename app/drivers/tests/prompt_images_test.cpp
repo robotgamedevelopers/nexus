@@ -289,6 +289,25 @@ void the_queue_is_taken_once_its_pictures_are_read() {
     CHECK(r.wrote("THREE") == 1 && w.jobs.size() == 3);
     w.read(2);
     CHECK(r.poll() && r.wrote("ONE\\n\\nTWO") == 1 && r.wrote("interrupt") == 0 && r.snap().queue.empty());
+    // Another AI's message is on its way into the turn first, its picture still being read: the queue goes in behind it,
+    // with a picture of its own or with none, and nothing is stopped.
+    for (const bool pictured : {false, true}) {
+        Rig b(Harness::Claude, room.path.string());
+        Waiting wb;
+        wb.on(b);
+        CHECK(b.ok && b.submit("work"));
+        CHECK(b.mgr->steer_open_turn("s", room.put("b.png", picture("image/png", 9, 9)) + "PEER", false).is_ok() && wb.jobs.size() == 1);
+        CHECK(b.submit((pictured ? room.put("a.png", picture("image/png", 10, 10)) : std::string()) + "ONE") && b.submit("TWO"));
+        CHECK(b.mgr->take_queue("s", "\n\n", b.now += 10).is_ok() && b.poll());
+        CHECK(b.wrote("interrupt") == 0 && b.wrote("ONE") == 0 && wb.jobs.size() == 1 && b.snap().queue.size() == 2);
+        wb.read(0);
+        CHECK(b.wrote("PEER") == 1 && wb.jobs.size() == (pictured ? 2u : 1u));
+        if (pictured) {
+            CHECK(b.wrote("ONE") == 0);
+            wb.read(1);
+        }
+        CHECK(b.poll() && b.wrote("ONE\\n\\nTWO") == 1 && b.wrote("PEER") == 1 && b.wrote("interrupt") == 0 && b.snap().queue.empty());
+    }
     std::printf("  PASS the_queue_is_taken_once_its_pictures_are_read\n");
 }
 
@@ -326,6 +345,16 @@ void a_goal_goes_after_the_picture_before_it() {
     w.read(0);
     CHECK(r.poll() && r.wrote("ONE") == 1 && r.wrote(goal) == 1 && at(r, "ONE") < at(r, goal) && r.snap().queue.empty());
     CHECK(r.answer(kEnd) && r.wrote(goal) == 1);
+    // And what the person then sends and asks to be taken stands behind both.
+    Rig b(Harness::Claude, room.path.string());
+    Waiting wb;
+    wb.on(b);
+    CHECK(b.ok && b.submit("work") && b.mgr->steer_open_turn("s", with, false).is_ok());
+    CHECK(b.mgr->set_goal("s", "win", 1000, b.now += 10).is_ok() && b.submit("AFTER"));
+    CHECK(b.mgr->take_queue("s", "\n\n", b.now += 10).is_ok() && b.poll() && b.wrote("interrupt") == 0 && b.wrote(goal) == 0);
+    wb.read(0);
+    CHECK(b.poll() && b.wrote(goal) == 1 && b.wrote("AFTER") == 1 && b.wrote("interrupt") == 0 && b.snap().queue.empty());
+    CHECK(at(b, "ONE") < at(b, goal) && at(b, goal) < at(b, "AFTER"));
     std::printf("  PASS a_goal_goes_after_the_picture_before_it\n");
 }
 

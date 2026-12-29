@@ -139,7 +139,8 @@ void a_prompts_pictures_are_read_by_a_job() {
     std::ofstream(room / name, std::ios::binary)
         .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     auto jobs = std::make_shared<AsyncJobCoordinator>(/*manual_executor=*/true);
-    const auto fit = make_image_fitter(jobs, ImageFitterConfig{});
+    std::uint64_t now = 5'000;
+    const auto fit = make_image_fitter(jobs, ImageFitterConfig{}, [&now] { return now; });
     std::vector<drivers::PromptImages> got;
     const auto ask = [&] {
         return fit({name + "\nlook", room.string()}, [&got](drivers::PromptImages images) { got.push_back(std::move(images)); });
@@ -153,10 +154,20 @@ void a_prompts_pictures_are_read_by_a_job() {
     CHECK(jobs->cancel_job(jobs->snapshot_jobs().back().job_id));
     (void)jobs->drain_completions();
     CHECK(got.size() == 2 && got[1].images.empty() && got[1].refused.size() == 1);
+    // A read that never comes back: the prompt goes without it, and what the read gives after all goes nowhere.
+    CHECK(ask() && jobs->snapshot_jobs().back().started_at_ms == now);
+    now += kImageJobMs - 1;
+    CHECK(jobs->check_deadlines(now) == 0 && jobs->check_deadlines(now + 1) == 1);
+    (void)jobs->drain_completions();
+    CHECK(got.size() == 3 && got[2].images.empty() && got[2].refused.size() == 1 &&
+          got[2].refused[0] == "the files pasted with this prompt could not be read (out of time)");
+    (void)jobs->run_next_manual_work();
+    (void)jobs->drain_completions();
+    CHECK(got.size() == 3);
     jobs->shutdown();
     CHECK(!ask());
     jobs.reset();
-    CHECK(!ask() && got.size() == 2);
+    CHECK(!ask() && got.size() == 3);
     fs::remove_all(room);
     std::printf("  PASS a_prompts_pictures_are_read_by_a_job\n");
 }
@@ -220,7 +231,7 @@ void a_macs_pictures(ImageFitterConfig config, const fs::path& room, const char*
         return done;
     };
     auto jobs = std::make_shared<AsyncJobCoordinator>();
-    const auto fit = make_image_fitter(jobs, config);
+    const auto fit = make_image_fitter(jobs, config, image_fitter_steady_ms);
     const auto give = [&](const std::string& name) {
         const std::string relative = "incoming/0123456789abcdef01234567/" + name;
         const auto original = bytes_of(room / relative);
@@ -255,10 +266,11 @@ void a_macs_pictures(ImageFitterConfig config, const fs::path& room, const char*
     const auto jpeg = give("phone.jpg");
     CHECK(jpeg.images.size() == 1 && jpeg.images[0].kind == "image/jpeg" && jpeg.images[0].width == 2000 &&
           jpeg.images[0].height == 714 && turned(jpeg.images[0].bytes) == 6 && jpeg.scaled.size() == 1 && walled == 2);
-    for (const char* name : {"broken-shot.png", "broken-phone.jpg"}) {
-        const auto broken = give(name);
-        CHECK(broken.images.empty() && broken.refused.size() == 1 && walled > 2);
-    }
+    const auto broken = give("broken-phone.jpg");
+    CHECK(broken.images.empty() && broken.refused.size() == 1 && walled == 3);
+    // sips makes a black picture of a PNG with nothing but its size left, and says that it is well: v1 gave it too.
+    const auto black = give("broken-shot.png");
+    CHECK(black.images.size() + black.refused.size() == 1 && walled == 4);
     CHECK(fs::is_empty(config.work_dir));   // no copy left
     jobs->shutdown();
     fs::remove_all(room);

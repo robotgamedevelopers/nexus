@@ -95,19 +95,21 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
         return Status::ok();
     }
     // Another AI's prompt, or one the last turn gave back, goes before the rest: then nothing is written into this turn. A
-    // goal that waits behind their pictures does not.
-    const bool reading = rt.take.reads_pictures;
+    // goal that waits behind pictures does not. `behind`: a message on its way into the turn waits for its own, one
+    // prompt's at a time, and this goes in after it.
+    const bool behind = rt.images_job != 0 && !rt.snap.pending_steers.empty();
+    const bool reading = rt.take.reads_pictures || behind;
     const bool nothing_first =
-        rt.take.returned.empty() && is_persons(rt.snap.queue.front()) &&
+        rt.take.returned.empty() && (behind || is_persons(rt.snap.queue.front())) &&
         std::all_of(rt.snap.queue.begin(), rt.snap.queue.end(),
                     [&](const auto& p) { return is_persons(p) || (reading && p.command); });
     const bool stopping = turn_stopping(rt);
 
     if (!stopping && nothing_first && untaken_steer_comes_back(rt.snap.config.harness)) {
         std::string joined, entry;
-        if (join_persons_prompts(rt, join, joined, &entry) != 0 && !images_ready(rt, joined)) {
-            // Its pictures are read first, and then it is taken (images_read). Should the turn end before that, it is the next
-            // turn's, joined.
+        if (behind || (join_persons_prompts(rt, join, joined, &entry) != 0 && !images_ready(rt, joined))) {
+            // Its own pictures are read first, and then it is taken (images_read). Should the turn end before that, it is the
+            // next turn's, joined.
             rt.take.join_next = rt.take.reads_pictures = true;
             rt.take.join = std::string(join);
             return Status::ok();

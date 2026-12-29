@@ -38,6 +38,8 @@ struct ImageFitterConfig {
 
 // All of a prompt's pictures take two minutes at most; then those not done are refused.
 inline constexpr std::uint64_t kImageFitMs = 120'000;
+// And the prompt goes without them a little after, also when a read never comes back (a network folder that is gone).
+inline constexpr std::uint64_t kImageJobMs = kImageFitMs + 10'000;
 
 // The machine's tool first, walled: no network, no file but a copy of this one picture, in a folder of this run's own (v1
 // hostScaler). A PNG it cannot take, or with no tool, is made smaller in this process.
@@ -45,9 +47,10 @@ drivers::ImageScaler host_image_scaler(const ImageFitterConfig& config, std::uin
                                        const std::atomic<bool>& cancel_requested);
 std::uint64_t image_fitter_steady_ms();
 
-// Reads and fits a prompt's pictures on the coordinator's workers (DriverSessionManager::set_image_fitter).
+// Reads and fits a prompt's pictures on the coordinator's workers (DriverSessionManager::set_image_fitter). `now_ms`: the
+// clock the coordinator's deadlines are checked by.
 drivers::DriverSessionManager::ImageFitter make_image_fitter(std::weak_ptr<AsyncJobCoordinator> jobs,
-                                                             ImageFitterConfig config);
+                                                             ImageFitterConfig config, std::function<std::uint64_t()> now_ms);
 
 // The engine's own, with the platform's wall and state directory. What a server that died left of its runs is removed.
 ImageFitterConfig host_image_fitter_config(const PlatformWallEnforcer& wall, const std::string& state_dir);
