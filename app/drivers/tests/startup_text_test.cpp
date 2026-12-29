@@ -167,9 +167,18 @@ void agents_block_as_v1(const fs::path& root) {
 
     // Present: the block, byte for byte.
     write_file(project / "AGENTS.md", "NEVER-SAY-FRIEND-RULE\n");
-    CHECK(drv::project_agents_block(p, 100000) ==
-          "\n\n<<< nexus: the project's AGENTS.md >>>\nThe project's rules, from " + p +
-              "/AGENTS.md:\n\nNEVER-SAY-FRIEND-RULE\n\n<<< nexus: end of the project's AGENTS.md >>>\n");
+    const std::string expected = "\n\n<<< nexus: the project's AGENTS.md >>>\nThe project's rules, from " + p +
+                                 "/AGENTS.md:\n\nNEVER-SAY-FRIEND-RULE\n\n<<< nexus: end of the project's AGENTS.md >>>\n";
+    CHECK(drv::project_agents_block(p, 100000) == expected);
+
+    // A second name for the same configuration file is refused even within the same project.
+    const fs::path second_name = project / "agents-copy.md";
+    fs::create_hard_link(project / "AGENTS.md", second_name);
+    const std::string linked_block = drv::project_agents_block(p, 100000);
+    CHECK(contains(linked_block, p + "/AGENTS.md was not read: it must be a regular file with one link."));
+    CHECK(!contains(linked_block, "NEVER-SAY-FRIEND-RULE"));
+    CHECK(fs::remove(second_name));
+    CHECK(drv::project_agents_block(p, 100000) == expected);
     fs::remove(project / "AGENTS.md");
 
     // A link, a hard link, a folder: named, never read through.
