@@ -30,6 +30,8 @@ struct Record {
     std::vector<bool> wakes;
     bool open_wake = false, recovery_closing = false;
     DriverRecoveryWalkProbe::Facts exit_poll{};
+    Recovery after{};
+    bool healthy = false, stopped = false;
     std::uint64_t poll_now = 0;
     bool exiting = false, exit_ready = false, idle = false;
     int m = 0, c = 0, model = 0;
@@ -88,6 +90,11 @@ int main(int argc, char** argv) {
         !DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok())
         return 1;
     mgr->set_admin_authority([](const std::string&) { return true; });
+    mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
+                             std::vector<std::string>& argv, std::vector<int>&) {
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+        return Status::ok();
+    });
     SessionConfig cfg;
     cfg.session_id = "s";
     cfg.ai_name = "ada";
@@ -121,6 +128,9 @@ int main(int argc, char** argv) {
         for (const auto& prompt : s.queue) r.wakes.push_back(prompt.is_wake);
         r.open_wake = s.open_turn != 0 && s.open_turn_is_wake;
         r.recovery_closing = DriverRecoveryWalkProbe::recovery_closing(*mgr, "s");
+        r.stopped = s.stopped_by_person;
+        r.after = DriverRecoveryWalkProbe::read(*mgr, "s").recovery;
+        if (r.poll_now == 0) r.poll_now = now;
         r.told = r.alive && told;
         r.ask = r.alive ? ask : "";
         r.model = ask_model;
@@ -132,6 +142,7 @@ int main(int argc, char** argv) {
         r.op = std::move(op);
         r.exit_poll = DriverRecoveryWalkProbe::read(*mgr, "s");
         r.poll_now = now;
+        r.healthy = !r.exit_poll.down && !mgr->session("s")->last_turn_errored;
         // exit_all affects only the old mock, whose reads drain through EOF after exit.
         r.exiting = requested_exit && r.exit_poll.pid == old_pid;
         r.exit_ready = r.exiting;
@@ -169,11 +180,10 @@ int main(int argc, char** argv) {
         if (ask != "turn/start") return 1;
         answer(R"("result":{"status":"accepted","turnId":"t1"})");
         say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"failed","error":{"kind":"modelError"}}})");
-        note("ends");
-        const auto recovery = DriverRecoveryWalkProbe::read(*mgr, "s").recovery;
-        if (!recovery.owed || !recovery.work || !ask.empty()) return 1;
+        note("failedend");
+        if (!ask.empty()) return 1;
         const auto old_pid = mgr->driver_pid("s");
-        now = recovery.at_ms;
+        now += 5000;
         const auto deadline = now + DriverSessionManager::kUpgradeEndGraceMs;
         record(poll("recoverypoll", old_pid, false));
         if (!trace.back().recovery_closing || !wake_at_head(trace.back()) || trace.back().queue != 1 || !ask.empty())
@@ -203,6 +213,7 @@ int main(int argc, char** argv) {
         Record r;
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
+        r.healthy = !s.driver_down && !s.last_turn_errored;
         const bool starting = state != "none" && state != "ready";
         bool check_retained = false;
         bool check_recovery = false;
@@ -350,11 +361,13 @@ int main(int argc, char** argv) {
           << ", mode |-> " << b(t.mode) << ", same |-> " << b(t.same) << ", m |-> " << t.m << ", c |-> " << t.c
           << ", model |-> " << t.model << ", openWake |-> " << b(t.open_wake) << ", wakes |-> <<";
         for (std::size_t j = 0; j < t.wakes.size(); ++j) f << (j == 0 ? "" : ", ") << b(t.wakes[j]);
-        f << ">>, recoveryClosing |-> " << b(t.recovery_closing)
-          << ", poll |-> [now |-> " << t.poll_now << ", recoveryAt |-> " << t.exit_poll.recovery.at_ms
+        f << ">>, recoveryClosing |-> " << b(t.recovery_closing) << ", stopped |-> " << b(t.stopped)
+          << ", debt |-> [owed |-> " << b(t.after.owed) << ", work |-> " << b(t.after.work)
+          << ", due |-> " << t.after.at_ms << ", wait |-> " << t.after.wait_ms
+          << ", count |-> " << t.after.run << ", forget |-> " << t.after.forget_ms << "]"
+          << ", poll |-> [now |-> " << t.poll_now << ", healthy |-> " << b(t.healthy)
           << ", exiting |-> " << b(t.exiting) << ", exitReady |-> " << b(t.exit_ready) << ", idle |-> " << b(t.idle)
-          << ", recoveryOwed |-> " << b(t.exit_poll.recovery.owed)
-          << ", recoveryWork |-> " << b(t.exit_poll.recovery.work) << ", workOwed |-> " << b(t.exit_poll.work_owed)
+          << ", workOwed |-> " << b(t.exit_poll.work_owed)
           << ", polled |-> " << b(t.exit_poll.polled) << ", down |-> " << b(t.exit_poll.down)
           << ", held |-> " << b(t.exit_poll.held) << ", reaping |-> " << b(t.exit_poll.reaping)
           << ", closing |-> " << b(t.exit_poll.closing) << ", failedStartLimit |-> " << b(t.exit_poll.failed_start_limit)
