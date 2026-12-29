@@ -591,6 +591,54 @@ void test_the_ledger_names_the_ais_other_conversations() {
     eng.close();
 }
 
+// The AI's next turn asks about what it declared once its until time has passed, once (v1 src/sync/hub.cpp:6259-6266).
+void test_a_declaration_past_its_time_is_asked_about() {
+    Rig rig;
+    std::vector<std::string> given;
+    rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        given.emplace_back(line);
+        return {};
+    });
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const std::string sid = std::to_string(rig.emma);
+    const auto answered = [&] {
+        rig.host.enqueue_stdout_all(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"done"}]}})");
+        rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"v-1"})");
+        for (int i = 0; i < 3; ++i) (void)eng.tick_bus();
+        CHECK(eng.drivers().session(sid)->open_turn == 0);
+    };
+    const auto asked = [&] {
+        std::size_t n = 0;
+        for (const auto& line : given) n += has(line, "own-1 (a run) is past its until time, ") ? 1u : 0u;
+        return n;
+    };
+    CHECK(eng.drivers().submit_prompt(sid, "hello").is_ok());
+    answered();
+    const auto send = [&](const char* subject) {
+        (void)rig.call(eng, rig.rowan, "nexus_bus_send", {{"to", "emma"}, {"subject", subject}, {"body", "b"}});
+        (void)eng.tick_bus();
+    };
+    send("early");
+    CHECK(asked() == 0u);
+    answered();
+    // The ledger's clock is the machine's: a declaration as the store has one whose time has passed.
+    nexus::app::jobs::OwnedEntry run;
+    run.id = "own-1";
+    run.owner = "emma";
+    run.what = "a run";
+    run.declared_unix = 1'600'000'000;
+    run.until_unix = 1'600'000'060;
+    CHECK(engine::A2OwnedStore(eng.store()).upsert(run).ok() && eng.owned_ledger().load().ok());
+    send("late");
+    CHECK(asked() == 1u);
+    answered();
+    send("later");
+    CHECK(asked() == 1u);
+    eng.close();
+}
+
 // The name an AI gives its session is the one the window's menu shows (sync kKindSessionName), and is there after a restart; a
 // session with none is listed by the first words of its first prompt (v1 src/sync/hub.cpp:943-955, tab_sessions.cpp:86-103).
 void test_a_sessions_name_is_kept() {
@@ -723,6 +771,7 @@ int main(int argc, char** argv) {
         {"what_an_ai_declared_is_there_after_a_restart", test_what_an_ai_declared_is_there_after_a_restart},
         {"the_ledger_names_the_ais_other_conversations", test_the_ledger_names_the_ais_other_conversations},
         {"a_sessions_name_is_kept", test_a_sessions_name_is_kept},
+        {"a_declaration_past_its_time_is_asked_about", test_a_declaration_past_its_time_is_asked_about},
         {"each_harness_is_offered_v1s_tools", test_each_harness_is_offered_v1s_tools},
         {"every_field_v1_had_reaches_its_handler", test_every_field_v1_had_reaches_its_handler},
         {"tools_from_a_session", test_tools_from_a_session},

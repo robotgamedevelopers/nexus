@@ -6400,6 +6400,11 @@ void UnifiedServerEngine::open_job_sweeps() {
                               [this](const std::string& ai, const std::vector<std::string>& lines) {
                                   if (job_sweeps_) job_sweeps_->told(ai, lines);
                               });
+    bus_->set_due_declarations_fn(
+        [this](const std::string& ai) { return stored_owned_work_ ? stored_owned_work_->due(ai) : std::vector<std::string>{}; },
+        [this](const std::string& ai, const std::vector<std::string>& lines) {
+            if (stored_owned_work_) stored_owned_work_->asked(ai, lines);
+        });
     bus_->set_summary_waits_fn([this](const std::string& ai, std::uint64_t session) {
         return job_sweeps_ && job_sweeps_->turn_waits(ai, std::to_string(session));
     });

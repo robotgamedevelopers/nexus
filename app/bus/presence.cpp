@@ -478,7 +478,8 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
                                  const std::map<std::uint64_t, DriverSessionState>& drivers,
                                  const std::function<bool(const std::string&, const std::string&)>& relies_on,
                                  bool woke_from_off_duty, std::uint64_t now_ms,
-                                 const std::vector<std::string>& left_running, std::size_t left_folded) {
+                                 const std::vector<std::string>& left_running, std::size_t left_folded,
+                                 const std::vector<std::string>& due) {
     const auto* sess = find_session(state, session_id);
     if (!sess) return {};
     const auto dit = drivers.find(session_id);
@@ -494,6 +495,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     if (restarted) changed.push_back("nexus restarted or your driver started fresh while you were away.");
     if (woke_from_off_duty) changed.push_back("you resumed from off duty.");
     if (long_gap) changed.push_back("it has been " + duration_text(now_ms - dit->second.last_turn_at_ms) + " since your last turn.");
+    changed.insert(changed.end(), due.begin(), due.end());
 
     std::vector<std::string> waiting_lines;
     std::map<std::string, std::uint64_t> prev_from_sender;
@@ -548,7 +550,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     }();
     const bool anything = !waiting_lines.empty() || !sent_pending.empty() || !unavailable.empty() || person_q > 0;
     const bool left = !left_running.empty() || left_folded != 0;
-    if (!restarted && !woke_from_off_duty && !anything && !(long_gap && left)) return {};
+    if (!restarted && !woke_from_off_duty && !anything && !(long_gap && left) && due.empty()) return {};
 
     Presence p;
     if (const auto pit = state.presences.find(ascii_lower(sess->ai_name)); pit != state.presences.end()) p = pit->second;
