@@ -65,6 +65,7 @@ struct Process {
     std::string renewed;    // held in memory, not stored yet
     bool asked = false;     // its input was closed
     bool gone = false;
+    std::vector<std::string> says;
     void store() {
         if (!renewed.empty()) put(fs::path(home) / kLogin, std::exchange(renewed, {}));
     }
@@ -104,7 +105,7 @@ private:
             else if (method == "thread/resume") result = "{\"thread\":{\"id\":\"" + (doc.get("params") ? doc.get("params")->get_str("threadId").value_or("") : "") + "\"}}";
             else if (method == "turn/start") result = R"({"turn":{"id":"t"}})";
             else if (method != "initialize") return drv::Status::ok();
-            lines_.push_back("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}");
+            p_->says.push_back("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}");
             return drv::Status::ok();
         }
         drv::Status close_stdin() override {
@@ -116,7 +117,7 @@ private:
             return drv::Status::ok();
         }
         drv::Status read_lines(int, std::vector<std::string>& out, bool& eof) override {
-            out = std::exchange(lines_, {});
+            out = std::exchange(p_->says, {});
             eof = p_->gone;
             return drv::Status::ok();
         }
@@ -136,7 +137,6 @@ private:
     private:
         Host& host_;
         std::shared_ptr<Process> p_;
-        std::vector<std::string> lines_;
     };
 };
 
@@ -292,11 +292,9 @@ int main(int argc, char** argv) {
                 break;
             case 3: case 4: {
                 if (!turn) break;
-                std::string id;
-                // Said by the one driver, on its own thread.
-                (void)eng->drivers().feed_raw_chunk(tabs[t], drv::proto::Channel::Stdout,
-                    R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + snap(t).vendor_session_id +
-                        "\",\"turn\":{\"id\":\"t\",\"status\":\"completed\"}}}\n", clock.now_ms());
+                if (!live) fail("a turn with no driver");
+                live->says.push_back(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + snap(t).vendor_session_id +
+                                     R"(","turn":{"id":"t","status":"completed"}}})");
                 tick(2);
                 if (snap(t).open_turn != 0) fail("the turn did not end");
                 record("answer", t, "");
