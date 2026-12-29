@@ -869,6 +869,11 @@ public:
     bool prompt_accepts_attachments(const core::interface::Input& input) const;
     // Runs reads a test queued. `now` is the test's clock. The frame path only applies an inbox.
     void finish_prompt_files(AnimationClock::Clock::time_point now);
+    // A stat the test invents. `size` is the admission, not the file on disk.
+    void deliver_prompt_file_stat_for_test(std::uint64_t load, std::uint64_t size);
+    // Lets a stat that has waited the short time go on. The clock is the frame clock.
+    void pump_prompt_file_stats_for_test();
+    bool prompt_file_reserved_for_test(std::uint64_t load, std::uint64_t& size) const;
     // The four readers. Empty until a file is queued on that path. A test may hold this across the engine's end.
     std::shared_ptr<PromptFilePool> prompt_file_readers();
     // Drops the newest chip and tells a reader not to start it.
@@ -1030,6 +1035,10 @@ private:
     bool prompt_files_are_manual() const;
     bool prompt_file_still_loading(std::uint64_t session, std::uint64_t load) const;
     void admit_prompt_file(PromptFileNote note, bool read_now);
+    void hold_prompt_file_stat(PromptFileNote note, bool read_now);
+    void release_held_prompt_file_stats(bool read_now);
+    void forget_prompt_file_load(std::uint64_t load);
+    double prompt_file_now_sec() const;
     void apply_prompt_file_read(PromptFileNote note);
     std::unique_ptr<PromptFileSlot> prompt_files_;
     std::shared_ptr<PromptFilePool> prompt_file_pool_;

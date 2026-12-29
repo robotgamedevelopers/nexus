@@ -107,6 +107,11 @@ struct PromptFileSlot {
     std::shared_ptr<PromptFileInbox> inbox = std::make_shared<PromptFileInbox>();
     std::vector<PromptFileJob> queued;
     std::map<std::uint64_t, std::uint64_t> reserved;
+    // Orders still waiting on a stat, and the frame time they were listed, in seconds.
+    std::map<std::uint64_t, double> awaiting;
+    // Stats that arrived before every earlier order had arrived or aged out.
+    std::map<std::uint64_t, PromptFileNote> held;
+    std::map<std::uint64_t, std::uint64_t> order_of_load;
     std::uint64_t next = 1;
     std::uint64_t next_order = 1;
 };

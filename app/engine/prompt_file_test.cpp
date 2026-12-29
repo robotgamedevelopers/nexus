@@ -1236,6 +1236,88 @@ void a_drop_away_from_the_prompt_says_so(const char* repo_root, ae::AnimationClo
     CHECK(file_bytes(notes) == "away-bytes");
 }
 
+
+// A later stat does not take the room of an earlier file. Sizes are the test's, not the files'.
+void a_later_stat_does_not_take_the_room(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-order");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path early = tmp.path / "nexus-pf-early.txt";
+    const fs::path late = tmp.path / "nexus-pf-late.txt";
+    CHECK(write_file(early, "early"));
+    CHECK(write_file(late, "late"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    for (int i = 0; i < 3; ++i) {
+        ci::Input image{};
+        image.kind = ci::InputKind::paste;
+        image.image_bytes = 1;
+        engine.route_input(image);
+    }
+    engine.route_input(file_drop({early.string(), late.string()}));
+    auto& draft = engine.shell().draft_for_session(101);
+    const auto* first = find_chip(draft.quoted_images, "nexus-pf-early.txt");
+    const auto* second = find_chip(draft.quoted_images, "nexus-pf-late.txt");
+    CHECK(first != nullptr && first->file_state == nexus::app::window::QuotedFileState::Loading);
+    CHECK(second != nullptr && second->file_state == nexus::app::window::QuotedFileState::Loading);
+    if (first == nullptr || second == nullptr) return;
+    const auto early_load = first->file_load;
+    const auto late_load = second->file_load;
+    constexpr std::uint64_t kCap = 32ull * 1024ull * 1024ull;
+    std::uint64_t reserved = 0;
+    engine.deliver_prompt_file_stat_for_test(late_load, kCap);
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-early.txt")->file_state ==
+          nexus::app::window::QuotedFileState::Loading);
+    CHECK(!engine.prompt_file_reserved_for_test(late_load, reserved));
+    CHECK(!engine.prompt_file_reserved_for_test(early_load, reserved));
+    engine.deliver_prompt_file_stat_for_test(early_load, kCap);
+    const auto* early_chip = find_chip(draft.quoted_images, "nexus-pf-early.txt");
+    const auto* late_chip = find_chip(draft.quoted_images, "nexus-pf-late.txt");
+    CHECK(early_chip != nullptr && early_chip->file_state == nexus::app::window::QuotedFileState::Loading);
+    CHECK(engine.prompt_file_reserved_for_test(early_load, reserved) && reserved == kCap);
+    CHECK(late_chip != nullptr && late_chip->file_state == nexus::app::window::QuotedFileState::Failed);
+    CHECK(late_chip != nullptr && late_chip->file_error ==
+          "Attachments support 128 MiB staged at once: send or remove some first.");
+    CHECK(has_line(engine.shell().problem_lines().of(101),
+                   "Attachments support 128 MiB staged at once: send or remove some first."));
+}
+
+// A stat that is still out after a second of frame time is passed.
+void a_late_stat_is_passed_after_a_second(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-pass");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path early = tmp.path / "nexus-pf-pass-early.txt";
+    const fs::path late = tmp.path / "nexus-pf-pass-late.txt";
+    CHECK(write_file(early, "e"));
+    CHECK(write_file(late, "l"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    engine.route_input(file_drop({early.string(), late.string()}));
+    auto& draft = engine.shell().draft_for_session(101);
+    const auto* first = find_chip(draft.quoted_images, "nexus-pf-pass-early.txt");
+    const auto* second = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
+    CHECK(first != nullptr && first->file_load == 1);
+    CHECK(second != nullptr && second->file_load == 2);
+    if (first == nullptr || second == nullptr) return;
+    std::uint64_t reserved = 0;
+    engine.deliver_prompt_file_stat_for_test(second->file_load, 4);
+    CHECK(second->file_state == nexus::app::window::QuotedFileState::Loading);
+    CHECK(!engine.prompt_file_reserved_for_test(2, reserved));
+    g_at += std::chrono::seconds(1);
+    engine.pump_prompt_file_stats_for_test();
+    const auto* late = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
+    CHECK(late != nullptr && late->file_state == nexus::app::window::QuotedFileState::Loading);
+    CHECK(engine.prompt_file_reserved_for_test(2, reserved) && reserved == 4);
+    CHECK(!engine.prompt_file_reserved_for_test(1, reserved));
+}
+
 int main(int argc, char** argv) {
     files_then_image_then_text();
     if (argc != 2) {
@@ -1269,6 +1351,8 @@ int main(int argc, char** argv) {
     no_reader_fails_the_chip(argv[1], t0 + std::chrono::seconds(200));
     a_find_bar_takes_no_file(argv[1], t0 + std::chrono::seconds(210));
     a_drop_away_from_the_prompt_says_so(argv[1], t0 + std::chrono::seconds(220));
+    a_later_stat_does_not_take_the_room(argv[1], t0 + std::chrono::seconds(230));
+    a_late_stat_is_passed_after_a_second(argv[1], t0 + std::chrono::seconds(240));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

@@ -38,6 +38,8 @@ namespace {
 
 constexpr char kSizeSentence[] = "Paste individual files up to 32 MiB each.";
 constexpr char kBudgetSentence[] = "Attachments support 128 MiB staged at once: send or remove some first.";
+// How long a stat may be missing before a later file is admitted ahead of it. Frame time, not a wall clock.
+constexpr double kStatPassSec = 1.0;
 constexpr char kImageSentence[] = "The clipboard image could not be read within the 32 MiB limit.";
 constexpr char kClipboardFailed[] = "Could not read the clipboard.";
 constexpr char kBadName[] = "Cannot attach a file with this filename.";
@@ -455,6 +457,93 @@ void UnifiedWindowEngine::apply_prompt_file_read(PromptFileNote note) {
     }
 }
 
+double UnifiedWindowEngine::prompt_file_now_sec() const {
+    const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
+                                             : AnimationClock::Clock::now();
+    return std::chrono::duration<double>(at.time_since_epoch()).count();
+}
+
+void UnifiedWindowEngine::forget_prompt_file_load(std::uint64_t load) {
+    if (!prompt_files_ || load == 0) return;
+    const auto found = prompt_files_->order_of_load.find(load);
+    if (found == prompt_files_->order_of_load.end()) return;
+    const auto order = found->second;
+    prompt_files_->order_of_load.erase(found);
+    prompt_files_->awaiting.erase(order);
+    prompt_files_->held.erase(order);
+}
+
+void UnifiedWindowEngine::hold_prompt_file_stat(PromptFileNote note, bool read_now) {
+    auto& slot = prompt_file_slot();
+    const auto order = note.order;
+    slot.held.insert_or_assign(order, std::move(note));
+    release_held_prompt_file_stats(read_now);
+}
+
+void UnifiedWindowEngine::release_held_prompt_file_stats(bool read_now) {
+    if (!prompt_files_) return;
+    auto& slot = *prompt_files_;
+    const double now = prompt_file_now_sec();
+    for (;;) {
+        bool blocked = false;
+        std::uint64_t block_order = 0;
+        for (const auto& waiting : slot.awaiting) {
+            if (slot.held.find(waiting.first) != slot.held.end()) continue;
+            if (now - waiting.second >= kStatPassSec) continue;
+            blocked = true;
+            block_order = waiting.first;
+            break;
+        }
+        if (slot.held.empty()) break;
+        const auto next = slot.held.begin()->first;
+        if (blocked && next >= block_order) break;
+        PromptFileNote note = std::move(slot.held.begin()->second);
+        slot.held.erase(slot.held.begin());
+        slot.awaiting.erase(note.order);
+        slot.order_of_load.erase(note.load);
+        admit_prompt_file(std::move(note), read_now);
+    }
+    for (auto it = slot.awaiting.begin(); it != slot.awaiting.end();) {
+        if (slot.held.find(it->first) == slot.held.end() && now - it->second >= kStatPassSec)
+            it = slot.awaiting.erase(it);
+        else
+            ++it;
+    }
+}
+
+void UnifiedWindowEngine::deliver_prompt_file_stat_for_test(std::uint64_t load, std::uint64_t size) {
+    auto& slot = prompt_file_slot();
+    PromptFileJob job;
+    bool found = false;
+    for (auto it = slot.queued.begin(); it != slot.queued.end(); ++it) {
+        if (it->load != load || it->work != PromptFileWork::Stat) continue;
+        job = std::move(*it);
+        slot.queued.erase(it);
+        found = true;
+        break;
+    }
+    if (!found) return;
+    PromptFileNote note;
+    note.work = PromptFileWork::Stat;
+    note.load = job.load;
+    note.session = job.session;
+    note.order = job.order;
+    note.known = true;
+    note.size = size;
+    note.job = std::move(job);
+    hold_prompt_file_stat(std::move(note), false);
+}
+
+void UnifiedWindowEngine::pump_prompt_file_stats_for_test() { release_held_prompt_file_stats(false); }
+
+bool UnifiedWindowEngine::prompt_file_reserved_for_test(std::uint64_t load, std::uint64_t& size) const {
+    if (!prompt_files_) return false;
+    const auto found = prompt_files_->reserved.find(load);
+    if (found == prompt_files_->reserved.end()) return false;
+    size = found->second;
+    return true;
+}
+
 void UnifiedWindowEngine::admit_prompt_file(PromptFileNote note, bool read_now) {
     if (!prompt_file_still_loading(note.session, note.load)) return;
     auto& slot = prompt_file_slot();
@@ -515,6 +604,7 @@ void UnifiedWindowEngine::drop_loading_prompt_files() {
                 continue;
             }
             if (image.file_load != 0) {
+                forget_prompt_file_load(image.file_load);
                 if (prompt_files_) prompt_files_->reserved.erase(image.file_load);
                 if (prompt_file_pool_) prompt_file_pool_->skip(image.file_load);
             }
@@ -541,7 +631,7 @@ void UnifiedWindowEngine::apply_prompt_file_inbox() {
     std::stable_sort(stats.begin(), stats.end(),
                      [](const PromptFileNote& a, const PromptFileNote& b) { return a.order < b.order; });
     for (auto& note : reads) apply_prompt_file_read(std::move(note));
-    for (auto& note : stats) admit_prompt_file(std::move(note), false);
+    for (auto& note : stats) hold_prompt_file_stat(std::move(note), false);
     for (auto& result : done) {
         PromptFileNote note;
         note.work = PromptFileWork::Read;
@@ -567,7 +657,7 @@ void UnifiedWindowEngine::finish_prompt_files(AnimationClock::Clock::time_point 
             }
             auto note = stat_prompt_file(job);
             note.job = std::move(job);
-            admit_prompt_file(std::move(note), true);
+            hold_prompt_file_stat(std::move(note), true);
         }
         return;
     }
@@ -596,7 +686,10 @@ void UnifiedWindowEngine::dismiss_newest_prompt_file(std::uint64_t session) {
     auto& draft = shell_.draft_for_session(session);
     if (draft.quoted_images.empty()) return;
     const auto load = draft.quoted_images.back().file_load;
-    if (prompt_files_ && load != 0) prompt_files_->reserved.erase(load);
+    if (prompt_files_ && load != 0) {
+        forget_prompt_file_load(load);
+        prompt_files_->reserved.erase(load);
+    }
     window::composer::remove_newest_image(draft);
     if (load != 0 && prompt_file_pool_) prompt_file_pool_->skip(load);
 }
@@ -710,6 +803,8 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
             }
             const auto id = slot.next++;
             const auto order = slot.next_order++;
+            slot.order_of_load[id] = order;
+            slot.awaiting[order] = now_sec;
             list(name, window::QuotedFileState::Loading, id, {});
             PromptFileJob job;
             job.load = id;
