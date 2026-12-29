@@ -257,7 +257,7 @@ void codex_is_looked_up() {
 }
 
 // A server brought over from v1, before the person's word (import_hold.h): the window's choice of an account and a /usage start no
-// program and ask no provider, with a login that would be renewed too. With the word the next one is asked.
+// program and ask no provider, with a login that would be renewed too. With the word they are answered.
 void an_import_that_is_held_asks_nobody() {
     for (const auto which : {drv::Harness::Codex, drv::Harness::Antigravity}) {
         Rig r(which);
@@ -280,11 +280,9 @@ void an_import_that_is_held_asks_nobody() {
         CHECK_MSG(!st.is_ok() && st.message().find("waits for its person's word") != std::string::npos, st.message());
         if (which == drv::Harness::Antigravity) r.token("made-up-live", "2099-01-01T00:00:00Z");
         r.put(engine::kImportGoFile, "");
-        (void)r.look(1000);
-        CHECK(!r.eng->import_held());
-        r.ask();
-        (void)r.look(5 * 60000);
-        CHECK(!r.shown().empty() && (which == drv::Harness::Codex ? r.started() == 1 : !r.cloud->posts.empty()));
+        for (int i = 0; i < 3; ++i) (void)r.look(1000);
+        CHECK(!r.eng->import_held());       // and what was asked meanwhile is answered, by one lookup
+        CHECK(!r.shown().empty() && (which == drv::Harness::Codex ? r.started() == 1 : r.started() == 0 && r.cloud->posts.size() == 2));
     }
 }
 
