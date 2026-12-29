@@ -160,6 +160,11 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
         return a.needle < b.needle;
     });
+    for (std::size_t r = 0; r < next->rules.size(); ++r) {
+        const std::string& needle = next->rules[r].needle;
+        if (needle.size() < 2) continue;
+        next->by_first[static_cast<unsigned char>(needle[0])].push_back(r);
+    }
     table_ = std::move(next);
 }
 
@@ -293,16 +298,9 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         if (still_in_pem) return {};
     }
     const auto tbl = redactor_.snapshot();
-    // Needles grouped by their first byte, so a swallowed byte does not walk the whole table.
-    std::array<std::vector<std::size_t>, 256> by_first{};
-    for (std::size_t r = 0; r < tbl->rules.size(); ++r) {
-        const std::string& needle = tbl->rules[r].needle;
-        if (needle.size() < 2) continue;
-        by_first[static_cast<unsigned char>(needle[0])].push_back(r);
-    }
     auto blocks_swallow = [&](std::string_view rest) {
         if (rest.empty()) return false;
-        for (const std::size_t r : by_first[static_cast<unsigned char>(rest[0])]) {
+        for (const std::size_t r : tbl->by_first[static_cast<unsigned char>(rest[0])]) {
             const std::string& needle = tbl->rules[r].needle;
             const std::size_t k = std::min(needle.size(), rest.size());
             if (rest.substr(0, k) != std::string_view(needle).substr(0, k)) continue;
@@ -325,7 +323,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             exact = false;
             longer = false;
             if (kept.empty()) return;
-            for (const std::size_t r : by_first[static_cast<unsigned char>(kept[0])]) {
+            for (const std::size_t r : tbl->by_first[static_cast<unsigned char>(kept[0])]) {
                 const std::string& needle = tbl->rules[r].needle;
                 if (kept.size() > needle.size()) continue;
                 if (std::string_view(needle).substr(0, kept.size()) != std::string_view(kept)) continue;
@@ -343,7 +341,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
                 while (!keep) {
                     if (!kept.empty() || !follows.empty()) {
                         const unsigned char key = static_cast<unsigned char>(kept.empty() ? follows[0] : kept[0]);
-                        for (const std::size_t r : by_first[key]) {
+                        for (const std::size_t r : tbl->by_first[key]) {
                             const std::string& needle = tbl->rules[r].needle;
                             const std::size_t avail = kept.size() + follows.size();
                             const std::size_t k = std::min(needle.size(), avail);
@@ -484,7 +482,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         if (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) {
             const std::string_view rest(buffer_.data() + emit_len, buffer_.size() - emit_len);
             bool whole = false;
-            for (const std::size_t r : by_first[static_cast<unsigned char>(rest[0])]) {
+            for (const std::size_t r : tbl->by_first[static_cast<unsigned char>(rest[0])]) {
                 const std::string& needle = tbl->rules[r].needle;
                 if (rest.size() < needle.size()) continue;
                 if (rest.substr(0, needle.size()) == needle) {
