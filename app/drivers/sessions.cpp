@@ -4,7 +4,7 @@
 #include "fresh_summary.h"
 #include "login_words.h"
 #include "startup_text.h"
-#include "grok_batch.h"
+#include "grok_batches.h"
 #include "muse_resume_read.h"
 #include "peer_start.h"
 #if !defined(_WIN32)
@@ -947,6 +947,7 @@ struct DriverContinuation {
         dst.child_labels = src.child_labels;
         dst.child_models = src.child_models;
         dst.child_efforts = src.child_efforts;
+        dst.child_programs = src.child_programs;
         dst.loaded_from_dirty_tree = src.loaded_from_dirty_tree;
         dst.open_turn_is_wake = src.open_turn_is_wake;
         dst.turn_errored = src.turn_errored;
@@ -1057,6 +1058,7 @@ DriverSessionManager::~DriverSessionManager() {
 }
 
 void DriverSessionManager::park_at_shutdown(Runtime& rt, bool graceful) {
+    end_grok_batch(rt, grok_batch::EndKind::Stop, grok_batch::kDriverStopped);
     if (!rt.proc) {
         // A proven zero-byte refusal can end the process before its reset commit succeeds.
         if (Status ps = checkpoint_output(rt); !ps.is_ok()) {
@@ -2143,6 +2145,7 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
         return Status::refused("the driver's stderr redactor held part of a block past the handover's wait; the "
                                "driver was stopped, not handed over");
     }
+    end_grok_batch(rt, grok_batch::EndKind::Stop, grok_batch::kDriverStopped);
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
     Status ds = rt.proc->detach_for_handover(out);
@@ -2748,7 +2751,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
     // (rooms.h). After the text is composed: Antigravity's nexus-worker definition carries it.
     if (Status rs = write_start_room(rt.snap.config.harness, rt.snap.config.account_home, rt.snap.config.project_dir,
-                                     rt.snap.config.include_project_tools, rt.standing_text, tab_room);
+                                     rt.snap.config.include_project_tools, rt.standing_text, tab_room,
+                                     grok_efforts(rt.snap.config));
         !rs.is_ok()) {
         return rs;
     }
@@ -2802,8 +2806,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         ::close(*acquired_mcp->owned_child_fd);
         acquired_mcp->owned_child_fd.reset();
     }
+    // Grok's stays, until its driver ends: each worker of its batch is given it (grok_batches.cpp).
     if (acquired_child_mcp.has_value() && acquired_child_mcp->owned_child_fd.has_value() &&
-        *acquired_child_mcp->owned_child_fd >= 3) {
+        rt.snap.config.harness != Harness::Grok && *acquired_child_mcp->owned_child_fd >= 3) {
         ::close(*acquired_child_mcp->owned_child_fd);
         acquired_child_mcp->owned_child_fd.reset();
     }
@@ -3246,6 +3251,7 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
         if (!full_prompt.empty()) full_prompt.pop_back();  // one block of nexus's own words before the prompt, not two
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
     }
+    full_prompt += with.away;
     full_prompt += rt.snap.note_owed;
     // The conversation so far, as it was put together when it was left behind, or else as it is now.
     if (with.summary) {
@@ -3392,7 +3398,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // An own turn of the harness is written nothing, and a command nothing beside itself.
     const bool alone = adopt || command;
     TurnWords with{rt.snap.ended.owed() && !alone, rt.snap.return_owed > 0 && !alone, rt.snap.summary_owed && !alone,
-                   queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command};
+                   queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command, {}};
+    const bool persons = !is_peer && !is_wake && !alone && !give && !(queued != nullptr && queued->bus_shown) && !prompt.empty();
+    if (persons && return_summary_) with.away = scrub_text(return_summary_(rt.snap.config.session_id));
+    const bool none_away = with.away.empty();
     std::string full_prompt = command ? prompt : turn_prompt(rt, prompt, is_peer, entered, with);
     // A command is read as one only when it is the whole of the prompt: the instructions wait for the next.
     const bool instructions_wait = command && std::exchange(rt.snap.instructions_owed, false);
@@ -3413,6 +3422,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     for (bool TurnWords::*word : {&TurnWords::ended_work, &TurnWords::returned, &TurnWords::summary, &TurnWords::unfinished}) {
         if (!(with.*word) || line.size() <= max_write_line_bytes(rt.snap.config.harness)) continue;
         with.*word = false;
+        full_prompt = turn_prompt(rt, prompt, is_peer, entered, with);
+        line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
+    }
+    if (!with.away.empty() && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        with.away.clear();
         full_prompt = turn_prompt(rt, prompt, is_peer, entered, with);
         line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     }
@@ -3642,6 +3656,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return ps;
     }
 
+    rt.return_unwritten.reset();
+    if (persons && (none_away || !with.away.empty())) rt.return_unwritten = with.away;
+
     if (rt.snap.config.harness == Harness::Antigravity &&
         rt.snap.config.include_project_tools &&
         !rt.antigravity_mcp_written) {
@@ -3665,6 +3682,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             const auto written = rt.proc->write_line_with_evidence(line);
             ws = written.status;
             if (person_prompt && ws.is_ok()) rt.prompt_write_buffered_end = written.buffered_end;
+            if (ws.is_ok()) return_written(rt);
             if (!ws.is_ok() && !written.definitely_unwritten) {
                 uncertain_write = "The driver reported a write failure: " + ws.message();
             }
@@ -4287,6 +4305,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         if ((person || rt.snap.deferred_write_is_self_timer) && written.status.is_ok())
             rt.prompt_write_buffered_end = written.buffered_end;
+        if (written.status.is_ok()) return_written(rt);
         if (!written.status.is_ok()) {
             if (!written.definitely_unwritten || (!person && !bus_prompt && peer.empty())) {
                 if (person) rt.uncertain_person_turn = rt.snap.open_turn;
@@ -4615,6 +4634,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
             rt.snap.child_labels.clear();
             rt.snap.child_models.clear();
             rt.snap.child_efforts.clear();
+            rt.snap.child_programs.clear();
         }
     }
 
@@ -4806,6 +4826,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         rt.goal_clear_tried = true;
     }
     rt.recovery.work = false;  // a recovery still owed tells the AI nothing to go on (v1 blankSlate)
+    end_grok_batch(rt, grok_batch::EndKind::Stop, grok_batch::kStoppedByUser);
     rt.go_on_owed = false;  // cancel the sign-in retry only once the stop survives rollback
     if (rt.adapter) {
         rt.adapter->set_has_pending_steers(false);
@@ -4948,6 +4969,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
 
 ProcessWriteResult DriverSessionManager::stop_open_turn(Runtime& rt) {
     if (rt.snap.open_turn == 0 || !rt.proc) return {Status::ok()};
+    end_grok_batch(rt, grok_batch::EndKind::Stop, grok_batch::kStoppedByUser);  // v1 grok_batch.py turn_end
     // Even a closing driver still owns the prompt until its exit is observed.
     auto person = std::exchange(rt.snap.deferred_person_prompt, std::nullopt);
     auto bus_prompt = std::exchange(rt.snap.deferred_bus_prompt, std::nullopt);
@@ -5413,6 +5435,48 @@ void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
     (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
 }
 
+Status DriverSessionManager::count_children(Runtime& rt, const proto::ChildAgents& ca, bool wake, std::uint64_t now_ms) {
+    const std::uint32_t prev_count = rt.snap.child_count;
+    const bool cancelled = rt.snap.stopped_children;
+    rt.snap.child_count = ca.count;
+    // Done and the last child report are independent. A sibling prompt can
+    // lift the session stop before either one arrives.
+    if (ca.count == 0) {
+        rt.snap.stopped_children = false;
+        if (rt.snap.open_turn == 0) rt.stop_deadline_next_turn = 0;
+    } else if (prev_count == 0) {
+        rt.snap.stopped_children = rt.snap.stopped_by_person ||
+                                   (rt.snap.open_turn != 0 && rt.snap.stopped_open_turn == rt.snap.open_turn);
+        // A child can first appear after Done retired the parent's deadline.
+        if (rt.snap.open_turn == 0 && rt.snap.stopped_by_person) arm_stop_deadline(rt);
+    }
+    // A later turn can start fresh work before the cancelled children report zero.
+    // Claude can also prove that every previous task ID was replaced at once.
+    else if ((ca.count > prev_count || ca.replaced_group) && rt.snap.open_turn != 0 &&
+             !rt.snap.stopped_by_person && rt.snap.stopped_open_turn != rt.snap.open_turn)
+        rt.snap.stopped_children = false;
+    rt.snap.child_labels = ca.labels;
+    rt.snap.child_models = ca.models;
+    rt.snap.child_efforts = ca.efforts;
+    rt.snap.child_programs = ca.programs;
+    if ((prev_count == 0) != (ca.count == 0) || cancelled != rt.snap.stopped_children) {
+        if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    }
+    if (rt.snap.open_turn != 0 && ca.count > 0 && !rt.snap.turn_errored) {
+        if (Status ms = mark_turn_answered(rt, now_ms); !ms.is_ok()) return ms;
+    }
+    if (wake && !cancelled && rt.snap.open_turn == 0) {
+        // The driver's wake, said with its count (v1's drivers write `wake` here: drivers/claude/src/driver.ts
+        // 1716-1730, drivers/rpc/nexus_rpc/driver.py 2199-2207), with v1's words for it when there is no summary.
+        if (faults_.strand_child_wake) {
+            rt.snap.wake_pending = true;
+            return Status::ok();
+        }
+        return take_driver_wake(rt, std::string(kChildrenFinishedWake), now_ms);
+    }
+    return Status::ok();
+}
+
 Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg,
                                                             std::uint64_t now_ms,
                                                             const SessionSnapshot::QueuedPrompt* retry_prompt) {
@@ -5586,44 +5650,15 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (const auto* ca = std::get_if<proto::ChildAgents>(&msg)) {
         // Strictly separate from open_turn: child_count can be > 0 while open_turn == 0!
-        const std::uint32_t prev_count = rt.snap.child_count;
-        const bool cancelled = rt.snap.stopped_children;
-        rt.snap.child_count = ca->count;
-        // Done and the last child report are independent. A sibling prompt can
-        // lift the session stop before either one arrives.
-        if (ca->count == 0) {
-            rt.snap.stopped_children = false;
-            if (rt.snap.open_turn == 0) rt.stop_deadline_next_turn = 0;
-        } else if (prev_count == 0) {
-            rt.snap.stopped_children = rt.snap.stopped_by_person ||
-                                       (rt.snap.open_turn != 0 && rt.snap.stopped_open_turn == rt.snap.open_turn);
-            // A child can first appear after Done retired the parent's deadline.
-            if (rt.snap.open_turn == 0 && rt.snap.stopped_by_person) arm_stop_deadline(rt);
-        }
-        // A later turn can start fresh work before the cancelled children report zero.
-        // Claude can also prove that every previous task ID was replaced at once.
-        else if ((ca->count > prev_count || ca->replaced_group) && rt.snap.open_turn != 0 &&
-                 !rt.snap.stopped_by_person && rt.snap.stopped_open_turn != rt.snap.open_turn)
-            rt.snap.stopped_children = false;
-        rt.snap.child_labels = ca->labels;
-        rt.snap.child_models = ca->models;
-        rt.snap.child_efforts = ca->efforts;
-        if ((prev_count == 0) != (ca->count == 0) || cancelled != rt.snap.stopped_children) {
-            if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
-        }
-        if (rt.snap.open_turn != 0 && ca->count > 0 && !rt.snap.turn_errored) {
-            if (Status ms = mark_turn_answered(rt, now_ms); !ms.is_ok()) return ms;
-        }
-        if (ca->wake_required && !cancelled && prev_count > 0 && ca->count == 0 && rt.snap.open_turn == 0) {
-            // The driver's wake, said with its count (v1's drivers write `wake` here: drivers/claude/src/driver.ts
-            // 1716-1730, drivers/rpc/nexus_rpc/driver.py 2199-2207), with v1's words for it when there is no summary.
-            if (faults_.strand_child_wake) {
-                rt.snap.wake_pending = true;
-                return Status::ok();
-            }
-            return take_driver_wake(rt, std::string(kChildrenFinishedWake), now_ms);
-        }
-        return Status::ok();
+        const bool batch = rt.batch != nullptr;
+        const std::uint32_t own_before = batch ? rt.batch->own.count : rt.snap.child_count;
+        const bool wake = ca->wake_required && own_before > 0 && ca->count == 0;
+        if (!batch) return count_children(rt, *ca, wake, now_ms);
+        rt.batch->own = *ca;
+        // A native child may be the only one that can free a slot for the queue (v1 driver.py child_agents).
+        rt.batch->runner.set_native_running(ca->count);
+        rt.batch->changed = false;
+        return count_children(rt, rt.batch->together(), wake, now_ms);
     }
     if (const auto* q = std::get_if<proto::Quota>(&msg)) {
         if (!rt.snap.meter.has_value()) rt.snap.meter = SessionMeter{};
@@ -5976,6 +6011,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     Runtime& rt = it->second;
     if (Status ps = checkpoint_output(rt); !ps.is_ok()) return ps;
     if (Status polled = poll_driver(rt, session_id, timeout_ms, now_ms); !polled.is_ok()) return polled;
+    if (Status bs = poll_grok_batch(rt, now_ms > 0 ? now_ms : last_now_ms_); !bs.is_ok()) return bs;
     return checkpoint_output(rt);
 }
 
@@ -6319,7 +6355,8 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
     const bool child_batches = c.harness == Harness::Grok && c.include_project_tools && served_tools_ &&
                                served_tools_(c).count(std::string(grok_batch::kToolName)) > 0;
-    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches);
+    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches,
+                                    grok_efforts(c).value_or(std::vector<std::string>{}));
     text += child_choice_line(c.harness);
     if (claude && c.native_bus_sender) {
         text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "
@@ -6584,6 +6621,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_labels.clear();
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
+    rt.snap.child_programs.clear();
     rt.unsent_prompt.clear();
     rt.muse_model_req = 0;
     rt.muse_model.clear();

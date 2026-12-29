@@ -104,6 +104,8 @@ void test_quoting_is_shlex_and_round_trips() {
     }
     // A hangup is ignored, and not by nohup, which starts nothing in a Mac daemon's session (ssh_job.cpp).
     CHECK(has(job_script(), "trap '' HUP; exec $s") && !has(job_script(), "nohup"));
+    // Nor is what a Mac's shell says when the job is in its own session before the shell looks.
+    CHECK(has(job_script(), "& } 2>/dev/null\n"));
     const std::vector<std::string> wait = shell_words(job_command("wait", kJob, 0));
     CHECK(wait.size() == 7 && wait.back() == "0");
     const std::vector<std::string> local =

@@ -1333,7 +1333,7 @@ void test_job_reply_keeps_the_last_byte() {
                   "bench1]\n" + tail);
 }
 
-// The script is v1.0.80's byte for byte, but for one named difference: its template read from the v1 tree as data (never compiled). Here, in the
+// The script is v1.0.80's byte for byte, but for two named differences: its template read from the v1 tree as data (never compiled). Here, in the
 // unified build, because the app's own legs check out no v1 tree.
 void test_the_script_is_v1s() {
     std::ifstream in(std::string(NEXUS_REPO_ROOT) + "/drivers/rpc/nexus_rpc/broker_tools.py", std::ios::binary);
@@ -1348,9 +1348,11 @@ void test_the_script_is_v1s() {
                                                                               {"@DRAIN_SECONDS@", "5"}}) {
         for (std::size_t p = v1.find(k); p != std::string::npos; p = v1.find(k)) v1.replace(p, k.size(), v);
     }
-    // The one difference (ssh_job.cpp, at its template): the hangup ignored by the shell, not by nohup.
+    // The differences (ssh_job.cpp, at its template): the hangup ignored by the shell, not by nohup, and what the shell
+    // says of its own as it starts the job sent nowhere.
     for (const auto& [was, is] : std::vector<std::pair<std::string, std::string>>{
-             {"    $s nohup /bin/sh -c ", "    ( trap '' HUP; exec $s /bin/sh -c "}, {"\"$cap\" > /dev/null", "\"$cap\" ) > /dev/null"}}) {
+             {"    $s nohup /bin/sh -c ", "    { ( trap '' HUP; exec $s /bin/sh -c "},
+             {"\"$cap\" > /dev/null 2>&1 < /dev/null &\n", "\"$cap\" ) > /dev/null 2>&1 < /dev/null & } 2>/dev/null\n"}}) {
         const std::size_t p = v1.find(was);
         CHECK(p != std::string::npos);
         if (p != std::string::npos) v1.replace(p, was.size(), is);

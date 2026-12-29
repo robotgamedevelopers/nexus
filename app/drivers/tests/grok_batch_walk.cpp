@@ -2,7 +2,7 @@
 // workers' ends, the host's ends by turn_end and host_end, and the batch ledger: save_ledger, attach_ledger, restore
 // and the sweep of left children) with a seeded random walk, and writes its trace as a TLA+ module
 // (GrokChildBatchTraceData.tla) for models/GrokChildBatchTrace.tla, under which TLC checks the trace is a behaviour of
-// models/GrokChildBatch.tla. Ported from v1's drivers/rpc/grok_batch_walk.py (main, 1.0.73).
+// models/GrokChildBatch.tla. Ported from v1's drivers/rpc/grok_batch_walk.py (v1.0.80).
 //
 //   app_drivers_grok_batch_walk <seed> <steps> <out.tla> [--faulty-<fault>]
 //
@@ -19,7 +19,7 @@
 // restart keeps nothing); clear-reason (the driver before turn_end: a failed turn or an ended host told "conversation
 // cleared"); no-sweep (a restore leaves the old driver's children running); malformed (the child session/new the
 // harness refuses for its params, 2026-12-14); cancel-unstarted (a cancel's refill promotes a task but no child is
-// started for it).
+// started for it); finish-any-stop (a child's turn Grok cancelled taken as its result).
 
 #include "grok_batch.h"
 
@@ -64,6 +64,7 @@ std::string why_of(const BatchTask& t) {
     if (t.state != TaskState::Refused && t.state != TaskState::Cancelled) return "";
     const std::string& r = t.reason;
     if (r == "missing or empty prompt") return "invalid";
+    if (r.rfind("worker failed: " + std::string(kWorkerStopped), 0) == 0) return "stopped";
     if (r.rfind("worker failed:", 0) == 0) return r.find("Invalid params") != std::string::npos ? "params" : "failed";
     if (r.rfind("lost:", 0) == 0) return "lost";
     if (r.rfind("its Grok host ended:", 0) == 0 || r == kHostEnded) return "host";
@@ -199,7 +200,7 @@ private:
         }
         std::vector<Choice> c = {{"read", {""}, 0.6},      {"crash", {""}, 0.25},     {"submit", fresh, 3.0},
                                  {"bad", fresh, 0.3},      {"again", again, 0.3},     {"wait", running, 1.0},
-                                 {"finish", live_run, 3.0}, {"refuse", live_run, 0.7}, {"cancel", cancellable, 0.5}};
+                                 {"finish", live_run, 3.0}, {"refuse", live_run, 0.7}, {"stopped", live_run, 0.7}, {"cancel", cancellable, 0.5}};
         for (const char* e : {"stop", "driver", "error", "host", "cleared"}) c.push_back({"end", {e}, 0.12});
         std::vector<Choice> out;
         for (auto& x : c) {
@@ -282,6 +283,20 @@ private:
         } else if (op == "finish") {
             host_->live.erase(a);
             runner_->worker_finished(a, "result of " + a);
+        } else if (op == "stopped") {
+            // The worker's own conversation, its turn ended by Grok: what it says of its task goes to the runner.
+            host_->live.erase(a);
+            GrokWorkerSession worker("/room", std::nullopt, {}, "", "", "work");
+            (void)worker.begin();
+            std::vector<std::string> out;
+            (void)worker.feed(R"({"id":1,"result":{}})", out);
+            (void)worker.feed(R"({"id":2,"result":{"sessionId":"w"}})", out);
+            const auto ev = worker.feed(R"({"id":3,"result":{"stopReason":"cancelled"}})", out);
+            if (ev.kind == GrokWorkerSession::Event::Kind::Finished || faulty_ == "finish-any-stop") {
+                runner_->worker_finished(a, ev.text);
+            } else {
+                runner_->worker_failed(a, ev.text);
+            }
         } else if (op == "refuse") {
             host_->live.erase(a);
             runner_->worker_failed(a, faulty_ == "malformed" ? kParams : kFailed);
@@ -363,7 +378,7 @@ int main(int argc, char** argv) {
     const std::string out = argv[3];
     std::string faulty;
     static const std::set<std::string> kFaults = {"no-persist", "clear-reason", "no-sweep", "malformed",
-                                                  "cancel-unstarted"};
+                                                  "cancel-unstarted", "finish-any-stop"};
     for (int i = 4; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg.rfind("--faulty-", 0) == 0 && kFaults.count(arg.substr(9))) {

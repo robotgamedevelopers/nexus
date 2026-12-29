@@ -112,6 +112,7 @@ add_library(nexus_app_broker STATIC
     broker/duty_tool.cpp
     broker/bus_mcp.cpp
     broker/bus_duty_host.h
+    broker/ledger_view.h
     broker/board_tools.h
     broker/board_tools.cpp
     broker/git_routes.h
@@ -351,15 +352,15 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
-    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger, its asks through the
-    # async job coordinator (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
+    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger
+    # (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
     add_library(nexus_app_ssh_job_sweep STATIC
         broker/ssh_job_sweep.h
         broker/ssh_job_sweep.cpp)
     target_include_directories(nexus_app_ssh_job_sweep PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core)
-    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs nexus_app_async_jobs)
+    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs)
     target_compile_options(nexus_app_ssh_job_sweep PRIVATE ${app_warnings})
 
     add_library(nexus_app_engine STATIC
@@ -389,6 +390,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine_grants.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
+        engine/job_sweeps.h
+        engine/job_sweeps.cpp
         engine/project_shell.h
         engine/project_shell.cpp
         engine/git_gateway.h
@@ -557,6 +560,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_runtime
         nexus_app_broker
         nexus_app_board_host
+        nexus_app_ssh_job_sweep
         nexus_app_store
         nexus_app_vault
         nexus_app_vault_platform
@@ -823,7 +827,8 @@ if(NEXUS_UNIFIED_ENGINE)
             "-framework IOSurface"
             "-framework QuartzCore"
             "-framework CoreGraphics"
-            "-framework Foundation")
+            "-framework Foundation"
+            "-framework Security")
         target_compile_options(nexus_unified_client_app PRIVATE ${app_warnings})
         set_target_properties(nexus_unified_client_app PROPERTIES
             OUTPUT_NAME "Nexus"
@@ -849,6 +854,14 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/$<TARGET_FILE_NAME:application_window>"
                 COMMENT "Staging the window module into Nexus.app/Contents/MacOS")
         endif()
+        # The source it is made from, sealed with the rest. A new commit relinks the application module (its commit is in
+        # engine_status.cpp), and so the app.
+        add_custom_command(TARGET nexus_unified_client_app POST_BUILD
+            COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/.."
+                "-DDEST=$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/Resources/drivers/source"
+                "-DVERSION=${nexus_engine_version}" -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/stage_source.cmake"
+            COMMENT "Staging the source into Nexus.app/Contents/Resources"
+            VERBATIM)
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
@@ -872,6 +885,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_app_launch_test.py"
                     "$<TARGET_FILE:nexus_unified_client_app>" /tmp)
             set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 400)
+
+            # tools/nexus-update: one update of an installed nexus and the ways back, with states and copies of its own.
+            add_test(NAME macos_nexus_update
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_test.py"
+                    "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>" "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(macos_nexus_update PROPERTIES LABELS "functional" TIMEOUT 600)
 
             # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
             add_test(NAME macos_update_client_test
@@ -1099,6 +1118,24 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
+        # process left over, a v2 that hangs or comes late, and a full disk.
+        if(NOT WIN32)
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again broken stuck
+                    drive_away stop_fails)
+                add_test(NAME app_engine_nexus_switch_${case}_test
+                         COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
+                                 $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                                 /tmp ${case})
+                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "functional" TIMEOUT 120)
+            endforeach()
+            # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
+            add_test(NAME app_nexus_update_faults_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
         target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
@@ -1755,12 +1792,12 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
         set_tests_properties(app_engine_house_walk_test PROPERTIES LABELS unit TIMEOUT 60)
 
-        # nexus_source, and the tell that a rough edge is fixed, read the source v1's setup stages into each build
-        # (src/server/setup.cpp:700-740). No step of v2's install does (row 1.8), so neither works in an installed v2.
+        # nexus_source, and the tell that a rough edge is fixed, read the source in the build: Nexus.app has it from
+        # engine/stage_source.cmake, run here on this checkout. (Core's own `place` stages none.)
         add_test(NAME app_package_source_test COMMAND ${CMAKE_COMMAND}
-                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
-        set_tests_properties(app_package_source_test PROPERTIES LABELS "unit;expected-fail" TIMEOUT 30
-            PASS_REGULAR_EXPRESSION "PACKAGE-SOURCE staged V1-NOT-MET")
+                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_package_source_test
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
+        set_tests_properties(app_package_source_test PROPERTIES LABELS unit TIMEOUT 120)
 
         # Row 1.3: the closing lane's trace walk (engine/models/EngineSeatCloser.tla), over the real SeatCloser.
         find_package(Threads REQUIRED)
@@ -1784,6 +1821,21 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_async_jobs_walk PRIVATE ${app_warnings})
         if(MSVC)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        # Row 1.19: the sweeps of the AIs' nexus_ssh jobs and what each is told of them (app/engine/job_sweeps.h).
+        add_executable(app_job_sweeps_test tests/job_sweeps_test.cpp)
+        target_link_libraries(app_job_sweeps_test PRIVATE nexus_app_engine)
+        target_compile_options(app_job_sweeps_test PRIVATE ${app_warnings})
+        add_test(NAME app_job_sweeps_test COMMAND app_job_sweeps_test)
+        set_tests_properties(app_job_sweeps_test PROPERTIES LABELS unit TIMEOUT 30)
+        if(NOT WIN32)
+            add_executable(app_engine_job_sweeps_functional_test tests/engine_job_sweeps_functional_test.cpp)
+            target_link_libraries(app_engine_job_sweeps_functional_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_job_sweeps_functional_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_job_sweeps_functional_test COMMAND app_engine_job_sweeps_functional_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_job_sweeps_functional_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
 
         # Row 1.11 with 3.8: the trace walk of engine/models/DescriptorSlots.tla over the real coordinator; run here too.
@@ -1969,7 +2021,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
                     offered=each_harness_is_offered_v1s_tools
                     called=every_field_v1_had_reaches_its_handler,tools_from_a_session,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
-                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart)
+                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
                 add_test(NAME app_${name}_test COMMAND app_${name}_test
@@ -1981,6 +2033,22 @@ if(NEXUS_UNIFIED_ENGINE)
             LABELS "unit;expected-fail"
             PASS_REGULAR_EXPRESSION "SWAP-TOOLS held-driver V1-NOT-MET"
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+        # The person's switch of account by the sign-in's card, against v1.0.80.
+        add_executable(app_parity_item05b_sign_in_card_test tests/parity_item05b_sign_in_card_test.cpp)
+        target_link_libraries(app_parity_item05b_sign_in_card_test PRIVATE nexus_app_engine)
+        target_include_directories(app_parity_item05b_sign_in_card_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_parity_item05b_sign_in_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_parity_item05b_sign_in_card_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_parity_item05b_sign_in_card_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(TARGET nexus-wall-exec)
+            add_dependencies(app_parity_item05b_sign_in_card_test nexus-wall-exec)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05b_sign_in_card_test)
+        add_test(NAME app_parity_item05b_sign_in_card_test COMMAND app_parity_item05b_sign_in_card_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05b_sign_in_card_test)
+        set_tests_properties(app_parity_item05b_sign_in_card_test PROPERTIES LABELS functional TIMEOUT 120)
 
         add_executable(app_engine_seat_endpoint_functional_test tests/engine_seat_endpoint_functional_test.cpp)
         target_link_libraries(app_engine_seat_endpoint_functional_test PRIVATE nexus_app_engine)

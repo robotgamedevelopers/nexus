@@ -162,6 +162,9 @@ struct ChildAgents {
     bool wake_required = false;
     std::vector<std::string> models;
     std::vector<std::string> efforts;
+    // Beside `labels`: 1 for a background program of the harness's own (Claude's shells and monitors), 0 for an agent. Empty
+    // when every one is an agent. As replaced_group, the adapter's alone: no line carries it.
+    std::vector<std::uint8_t> programs{};
     // Local adapter evidence only. Every previous task ID left in one roster update.
     bool replaced_group = false;
 };

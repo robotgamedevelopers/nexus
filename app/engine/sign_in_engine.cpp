@@ -248,14 +248,14 @@ std::string UnifiedServerEngine::login_home_taken(const std::string& ai, drivers
     return other;
 }
 
-// Another of the session's AI's accounts, of any provider, as its sign-in turned out: the same change the person makes with
-// /account (session_life.cpp choose_account), with nothing said of it here, since the sign-in's own card does. Each account's
-// login is in its own home, or in the vault (Claude's), so nothing of a login moves. A turn that runs is not cut: the tab
-// goes there when it has ended.
+// Another of the session's AI's accounts, of any provider, as its sign-in turned out: the change the person makes with
+// /account, with its line in the conversation and its word to an idle AI to go on (session_life.cpp choose_account; v1
+// src/sync/hub.cpp:4811-4822 Hub::switchTo). Each account's login is in its own home, or in the vault (Claude's), so nothing
+// of a login moves. A turn that runs is not cut: the tab goes there when it has ended.
 bool UnifiedServerEngine::switch_session_account(const std::string& session_id, const std::string& account) {
     const auto* s = drivers_ ? drivers_->session(session_id) : nullptr;
     if (s == nullptr || !account_linked(s->config.ai_name, account)) return false;
-    auto launch = account_launch(s->config.ai_name, account);
+    const auto launch = account_launch(s->config.ai_name, account);
     if (!launch) return false;
     drivers::SessionConfig next = s->config;
     next.account = account;
@@ -264,18 +264,13 @@ bool UnifiedServerEngine::switch_session_account(const std::string& session_id, 
     next.account_home = launch->account_home;
     std::string why = tab_start_refusal(launch_roster_, next);
     if (why.empty()) {
-        drivers::DriverSessionManager::AccountChange change;
-        change.next = std::move(*launch);
-        change.pinned = true;   // named by the person
-        const auto moved = drivers_->set_account(session_id, std::move(change), bus_clock_ ? bus_clock_->now_ms() : 0);
+        const auto moved = choose_account(session_id, account, {}, bus_clock_ ? bus_clock_->now_ms() : 0);
         if (!moved.is_ok()) why = moved.message();
+        else if (drivers_->session(session_id)->shown_account() != account) why = "account_choice.star refused it";
     }
-    if (!why.empty()) {
-        std::fprintf(stderr, "nexus engine: session %s was not moved to %s: %s\n", session_id.c_str(), account.c_str(), why.c_str());
-        return false;
-    }
-    account_chosen(session_id);  // the person's own switch asks what is left of it
-    return true;
+    if (why.empty()) return true;
+    std::fprintf(stderr, "nexus engine: session %s was not moved to %s: %s\n", session_id.c_str(), account.c_str(), why.c_str());
+    return false;
 }
 
 }  // namespace nexus::app::engine
