@@ -671,9 +671,9 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                 v1s, v2s, before = tree(kept), tree(installed), set((root / "work").glob("app-*.app"))
                 r = subprocess.run([sys.executable, "-I", refuse, source / "tools/nexus-switch", which, "back", "--work", root / "work", *ways],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                stops((r.returncode, r.stdout), "could not be renamed to", "Operation not permitted", f"v1's is whole in {kept}",
-                      "NO NEXUS RUNS NOW")
+                stops((r.returncode, r.stdout), "could not be renamed to", "Operation not permitted", "Both apps are whole", "NO NEXUS RUNS NOW")
                 new = set((root / "work").glob("app-*.app")) - before
+                assert f"v1's is {kept}, v2's {next(iter(new), installed)}. " in r.stdout, r.stdout
                 assert len(new) == (which == "second") and installed.exists() == (which == "first"), new
                 assert tree(kept) == v1s and tree(new.pop() if new else installed) == v2s, "an app is not whole"
                 assert not held(root / "v1/store")

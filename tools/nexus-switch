@@ -1353,8 +1353,9 @@ class Run:
             try:
                 os.rename(at, to)
             except OSError as e:
-                raise Stop("%s could not be renamed to %s (%s). No app was changed: v1's is whole in %s. Type `back` again; is it refused "
-                           "again, SWITCH-STEPS.md, G, from 3 on, is the way by hand" % (at, to, e.strerror, kept))
+                raise Stop("%s could not be renamed to %s (%s). Both apps are whole: v1's is %s, v2's %s. Type `back` "
+                           "again; is it refused again, SWITCH-STEPS.md, G, from 3 on, is the way by hand" % (
+                               at, to, e.strerror, kept, moves[0][0] if at != kept else moves[0][1] if len(moves) > 1 else "was not there"))
         os.sync()
         say("  %s is version %s again" % (self.installed, self.version(self.installed)))
 
