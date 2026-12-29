@@ -4413,9 +4413,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     if (opener_waits(rt)) return Status::ok();  // the turn has not begun: Muse's model (muse_host.cpp) or the
                                                 // Grok/Antigravity setting (session_settings.cpp) is unanswered
     // A Grok/Antigravity setting held while the harness ran its own turn goes when that turn has ended, ahead of
-    // the prompt that waits for its answer (session_settings.cpp), whatever an earlier turn was told. It is the
-    // choice the turn opened on: one made since waits for the next turn.
-    if (!rt.unsent_prompt.empty() && std::exchange(rt.settings.held_back, false)) {
+    // the prompt that waits for its answer (session_settings.cpp), whatever an earlier turn was told. Only when
+    // nothing was told for this turn yet: a choice changed while the first was unanswered waits for the next turn, so
+    // after an answer the held prompt leaves on what was told instead of re-telling the new choice ahead of it.
+    if (!rt.unsent_prompt.empty() &&
+        (std::exchange(rt.settings.held_back, false) || (rt.settings.model.empty() && rt.settings.effort.empty()))) {
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
         if (opener_waits(rt)) {
             // A setting first sent after the harness's own turn starts its 45 s wait now: with no start
