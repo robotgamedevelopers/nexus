@@ -49,6 +49,7 @@ def run(binary, repo, engine, seed):
             print("OPEN", opened[:180], flush=True)
             if "ais=held" not in opened:
                 raise RuntimeError("first open did not keep the import hold")
+            print("HOMES", invoke(engine, "import", "--check-homes", *args).strip()[:160], flush=True)
             codes = []
             for phase in ("morning", "after"):
                 r = subprocess.run([binary, repo, v2, seed, phase], cwd=work, env=env)

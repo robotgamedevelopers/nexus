@@ -41,6 +41,8 @@
     for (unsigned i = 0; i < 5; ++i) {
         S seat = seats[i];
         auto tab = win->tab("ai-" + seat);
+        win->select(tab);
+        win->pump();
         auto *live = shell.tab_sessions(tab.tab_id);
         expect(id(seat) == i+1 && live && live->size() == 2, seat + "_live", std::to_string(id(seat)));
         auto archive = sync::read_replicated_archived_sessions(*win->window_sync(), "ai-" + seat);
@@ -48,6 +50,9 @@
                seat + "_archived", archive.empty() ? "empty" : archive.front().name);
         for (unsigned row = 0; row < 2; ++row) {
             unsigned sid = 1 + i + row * 5;
+            require(shell.select_session(tab.tab_id, sid, 0).is_ok(), "visit imported session");
+            win->pump();
+            live = shell.tab_sessions(tab.tab_id);
             S desc = std::to_string(sid);
             auto fact = sync::read_replicated_session_info(*win->window_sync(), sid);
             expect(live && std::find(live->begin(), live->end(), sid) != live->end() && fact &&
@@ -57,6 +62,8 @@
             expect(name(sid) == (after && sid == 1 ? "July harvest" : label(sid)), desc + "_title", name(sid));
             expect(day_view(*win, sid).find(history_key(sid)) != S::npos, desc + "_history");
         }
+        require(shell.select_session(tab.tab_id, i+1, 0).is_ok(), "back to main session");
+        win->pump();
         if (!after) expect(io(seat).empty(), seat + "_held");
     }
     auto goal = sync::read_replicated_session_goal(*win->window_sync(), 6);
@@ -67,6 +74,7 @@
     if (!after) {
         write_fixture(state / engine::kImportGoFile, "");
         advance(1200);
+        require(!server.import_held(), "move on after release and home comparison");
         check(cut_ai, "continue", [&]{ return writes(cut_ai, again) && idle(cut_ai); });
         check(child_ai, "child", [&]{ return writes(child_ai, again) && idle(child_ai); });
         check(peer, "three", [&]{ return writes(peer, "PEER_2_ROSES") && idle(peer); });
@@ -107,6 +115,9 @@
             auto *picker = shell.picker();
             std::cerr << "PICK " << pick << " " << (picker ? picker->kind + " " + picker->value : "none") << std::endl;
             expect(picker && picker->kind == pick, "picker_" + pick);
+            if (picker && pick == "load")
+                std::cerr << "TRACE archive " << picker->value << " rows=" <<
+                    sync::read_replicated_archived_sessions(*win->window_sync(), "ai-codex").size() << std::endl;
             key(0xff1b);
             win->pump();
         }
