@@ -1021,7 +1021,7 @@ void test_acp_late_answer_after_give_up_is_ignored() {
     for (int i = 0; i < 12 && r.snap().open_turn != 0 && r.count("\"session/prompt\"") == 1; ++i)
         CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.count("\"session/prompt\"") == 2);  // "two" left right behind "one"
-    CHECK(r.snap().open_turn == 1 && r.snap().queue.empty());
+    CHECK(r.snap().open_turn == 3 && r.snap().queue.empty());  // one failed, one recovered, now two
     CHECK(r.shown().find("P:one|") != std::string::npos && r.shown().find("P:two|") != std::string::npos);
     end_acp_turn(r);
     CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; the rest runs on the second
