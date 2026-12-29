@@ -3955,6 +3955,34 @@ void test_command_w_on_the_only_session_and_on_no_session() {
     CHECK(frame.cmds[frame.cmd_count - 1].text == "Clear Fix CI?");
 }
 
+void test_unnamed_session_asks_with_the_unnamed_word() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState tab;
+    tab.tab_id = 41;
+    tab.session_id = 101;
+    tab.title = "Emma";
+    CHECK(shell.open_tab(tab).is_ok());
+    bool clear = false;
+    shell.set_session_archive_handlers(
+        [&](std::uint64_t, std::uint64_t) {
+            return SessionArchiveTarget{101, "", true, clear};
+        },
+        [](std::uint64_t, std::uint64_t) { return true; });
+    KeyEvent close{KeyCode::CharW};
+    close.super_or_cmd = true;
+    CHECK(shell.key_press(close, 1.0).action_id == "ask_archive_session");
+    auto frame = shell.render_active_frame();
+    CHECK(frame.cmd_count >= 1);
+    CHECK(frame.cmds[frame.cmd_count - 1].text == "Archive new session?");
+
+    clear = true;
+    KeyEvent enter{KeyCode::Enter};
+    CHECK(shell.key_press(enter, 1.0).action_id == "ask_archive_session");
+    frame = shell.render_active_frame();
+    CHECK(frame.cmd_count >= 1);
+    CHECK(frame.cmds[frame.cmd_count - 1].text == "Clear new session?");
+}
+
 void test_new_session_shortcut() {
     WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 60.0, false);
     CHECK(shell.open_ai_named_session(1, 101, "Emma", "test").is_ok());
@@ -3994,6 +4022,7 @@ int main() {
     test_command_w_archives_sessions_without_closing_the_ai_tab();
     test_archive_question_asks_again_when_yes_would_clear();
     test_command_w_on_the_only_session_and_on_no_session();
+    test_unnamed_session_asks_with_the_unnamed_word();
     test_new_session_shortcut();
     test_session_menu_renders_and_selects_visible_rows();
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
