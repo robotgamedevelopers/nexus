@@ -12,6 +12,7 @@
 //   (the clock is an argument), the person's queued prompt is not in the driver's queue, and nothing is given to a
 //   driver from v1's held mail (the gate releases them once v1 is confirmed stopped: engine_import_release_test.cpp)
 // - a second open keeps the same server id
+#include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/broker/board_bus_host.h"
 #include "app/bus/traits.h"
@@ -20,6 +21,7 @@
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 
+#include <fstream>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -68,6 +70,7 @@ int main() {
     {
         nexus::app::bus::ManualClock clock(mig::testing::kT0 + 60'000);  // no real time in a unit test
         nexus::app::engine::EngineConfig cfg;
+        std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
         cfg.state_dir = to;
         cfg.clock_override = &clock;
         nexus::app::engine::UnifiedServerEngine eng(cfg);

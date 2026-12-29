@@ -1,0 +1,60 @@
+{
+  "version": 2,
+  "accounts": [
+    {
+      "name": "moon",
+      "provider": "claude",
+      "billing": "subscription"
+    },
+    {
+      "name": "sun",
+      "provider": "claude",
+      "billing": "subscription"
+    },
+    {
+      "name": "dew",
+      "provider": "claude",
+      "billing": "subscription"
+    },
+    {
+      "name": "wind",
+      "provider": "codex",
+      "billing": "subscription"
+    },
+    {
+      "name": "rain",
+      "provider": "codex",
+      "billing": "subscription"
+    },
+    {
+      "name": "snow",
+      "provider": "grok",
+      "billing": "subscription"
+    },
+    {
+      "name": "frost",
+      "provider": "grok",
+      "billing": "subscription"
+    },
+    {
+      "name": "hail",
+      "provider": "muse",
+      "billing": "subscription"
+    },
+    {
+      "name": "mist",
+      "provider": "muse",
+      "billing": "subscription"
+    },
+    {
+      "name": "leaf",
+      "provider": "antigravity",
+      "billing": "subscription"
+    },
+    {
+      "name": "bark",
+      "provider": "antigravity",
+      "billing": "subscription"
+    }
+  ]
+}

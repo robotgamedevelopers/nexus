@@ -17,13 +17,17 @@
 //               does not start (the plan refuses a grant inside a denied directory).
 //   agent ...   (internal) the probe driver real-wall starts: it reads the two start lines, probes, and exits.
 #include "claude_token_fixture.h"
+#include "app/broker/policy.h"
 #include "app/engine/engine.h"
+#include "app/engine/imported_memory.h"
+#include "app/engine/roster_settings.h"
 #include "app/wall/wall.h"
 #include "app/drivers/memory_loader.h"
 #include "app/drivers/tests/muse_answers.h"
 #include "app/drivers/startup_text.h"
 #include "committed_definition_rig.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -524,6 +528,98 @@ void every_setting_every_harness() {
         const std::string mu1 = session_of(eng, "mu1");
         CHECK(!mu1.empty() && eng.drivers().session(mu1)->config.memory_dir == (s.root / "notes-mu1").string());
     }
+    eng.close();
+}
+
+// The memory an import brought, through the engine: every session of the AI has the one place, before and after it moves,
+// and after ais.json names another home. Two AIs that work in one home each keep their own where it is.
+void one_memory() {
+    Scratch s;
+    std::error_code ec;
+    const fs::path one = s.root / "homes/one", two = s.root / "homes/two", both = s.root / "homes/both";
+    for (const fs::path& d : {one, two, both}) fs::create_directories(d, ec);
+    const auto files = [&](const fs::path& ivy_home) {
+        const auto seat = [&](const char* name, const fs::path& dir) {
+            return std::string(R"({"name":")") + name + R"(","accounts":["grok-sub"],"instances":[{"name":"main","machine":")" +
+                   short_host_name() + R"(","dir":")" + dir.string() + R"("}]})";
+        };
+        write_file(s.state / "nexus-config/accounts.json",
+                   R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"}]})");
+        write_file(s.state / "nexus-config/ais.json",
+                   R"({"version":2,"ais":[{"name":"boss","accounts":["grok-sub"],"admin":true},)" + seat("ivy", ivy_home) +
+                       "," + seat("jan", both) + "," + seat("kim", both) + "]}");
+        write_file(s.state / "nexus-config/driver-launch.json",
+                   R"({"version":1,"binaries":{"grok":")" + true_binary() + R"("}})");
+    };
+    files(one);
+    for (const char* ai : {"ivy", "jan", "kim"}) {
+        const fs::path ours = s.state / "ais" / ai;
+        fs::create_directories(ours / "memory", ec);
+        write_file(ours / "memory/MEMORY.md", std::string(ai) + " remembers\n");
+        write_file(ours / engine::kImportedMemoryMark, "");
+    }
+    RecordingHost host;
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    const std::string moved = (one / "working-memory").string();
+    std::string ivy, tab_id;
+    for (int open = 0; open < 3; ++open) {
+        if (open == 2) files(two);
+        engine::UnifiedServerEngine eng(config);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) return;
+        ivy = session_of(eng, "ivy");
+        const auto* first = eng.drivers().session(ivy);
+        CHECK(first != nullptr && first->config.memory_dir == moved);
+        CHECK(first != nullptr && first->config.project_dir == (open == 2 ? two : one).string());
+        CHECK(read_file(fs::path(moved) / "MEMORY.md") == "ivy remembers\n");
+        for (const char* ai : {"jan", "kim"}) {
+            const auto* snap = eng.drivers().session(session_of(eng, ai));
+            CHECK(snap != nullptr && snap->config.memory_dir == (s.state / "ais" / ai / "memory").string());
+        }
+        if (first != nullptr && open == 0) {
+            // A second tab from before the move, as one opened while the memory was still in the state directory.
+            std::uint64_t sid = 0;
+            CHECK(eng.bus().open_session("ivy", sid, {}, "local", true).ok);
+            tab_id = std::to_string(sid);
+            drv::SessionConfig tab = first->config;
+            tab.session_id = tab_id;
+            tab.memory_dir = (s.state / "ais/ivy/memory").string();
+            CHECK(eng.drivers().create_or_update_session(tab).is_ok());
+        } else {
+            const auto* tab = eng.drivers().session(tab_id);
+            CHECK(tab != nullptr && tab->config.memory_dir == moved);
+        }
+#if !defined(_WIN32)  // no AI is walled there yet, and no link refused
+        if (open == 2) {
+            // The second tab still writes in the first home. It puts a link to another AI's memory in this one's place:
+            // the server neither reads it nor grants it to the session in the second home.
+            fs::rename(moved, one / "aside", ec);
+            fs::create_directory_symlink(s.state / "ais/jan/memory", moved, ec);
+            const auto linked = eng.drivers().start_driver(ivy);
+            CHECK(!linked.is_ok() && linked.message().find("working-memory is a link") != std::string::npos);
+            CHECK(host.launches.empty());
+            fs::remove(moved, ec);
+            fs::rename(one / "aside", moved, ec);
+            const auto written = eng.drivers().written_dirs("ivy");
+            CHECK(std::find(written.begin(), written.end(), one.string()) != written.end());
+            CHECK(first != nullptr && eng.drivers().session(ivy)->former_dirs == std::vector<std::string>{one.string()});
+        }
+#endif
+        eng.close();
+    }
+    // The person moves the first home; ais.json names the new place.
+    const fs::path three = s.root / "homes/three";
+    fs::rename(one, three, ec);
+    files(three);
+    engine::UnifiedServerEngine eng(config);
+    CHECK(eng.open().ok());
+    for (const std::string& id : {ivy, tab_id}) {
+        const auto* snap = eng.drivers().session(id);
+        CHECK(snap != nullptr && snap->config.memory_dir == (three / "working-memory").string());
+    }
+    CHECK(read_file(three / "working-memory/MEMORY.md") == "ivy remembers\n");
     eng.close();
 }
 
@@ -1275,14 +1371,14 @@ void committed_from_the_registry() {
 #if defined(__linux__)
 std::string g_self_exe;
 
-// The probe driver (started as Grok: argv[1] == "agent"). Its orders are in probe.txt in its working directory:
-// "<a file in an old home> <a file in a keep-out> <result file>".
-int probe_driver_main() {
-    // First the two lines the engine writes as it starts a Grok driver (initialize, session/new): exiting before
+// The probe driver (started as Grok: argv[1] == "agent"; as Codex: "app-server"). Its orders are in probe.txt in its working directory:
+// "<a file in an old home> <a file in a keep-out> <result file>", then any number of files to try to make.
+int probe_driver_main(int lines) {
+    // First the lines the engine writes as it starts a driver (Grok: initialize, session/new; Codex: initialize): exiting before
     // them makes start_driver's write fail (EPIPE), which is the race this avoids. Bounded: SIGALRM after 20 s.
     ::alarm(20);
     std::string line;
-    for (int i = 0; i < 2 && std::getline(std::cin, line); ++i) {
+    for (int i = 0; i < lines && std::getline(std::cin, line); ++i) {
     }
     std::ifstream in("probe.txt");
     std::string visible, kept, result;
@@ -1297,6 +1393,11 @@ int probe_driver_main() {
     int err = 0;
     out << "OLD_HOME=" << (try_read(visible, err) ? 1 : 0) << " errno=" << err << "\n";
     out << "KEEP_OUT=" << (try_read(kept, err) ? 1 : 0) << " errno=" << err << "\n";
+    for (std::string make; in >> make;) {
+        const int fd = ::open(make.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        out << "MAKE " << make << (fd >= 0 ? " yes" : " no") << "\n";
+        if (fd >= 0) ::close(fd);
+    }
     out.flush();
     return 0;
 }
@@ -1317,16 +1418,33 @@ void real_wall_keep_out() {
     write_file(old_home_dir / "note.txt", "OLD_HOME_NOTE\n");
     write_file(s.kept / "inner" / "note.txt", "OLD_HOME_NOTE\n");
     write_file(s.state / "nexus-config/accounts.json",
-               R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"}]})");
+               R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"},)"
+               R"({"name":"codex-sub","provider":"codex","billing":"subscription"}]})");
     write_file(s.state / "nexus-config/ais.json",
                R"({"version":2,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)"
                R"({"name":"boss","accounts":["grok-sub"],"admin":true},)"
                R"({"name":"walt","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
                    old_home_dir.string() + R"("]},)"
                R"({"name":"wanda","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
-                   (s.kept / "inner").string() + R"("]}]})");
+                   (s.kept / "inner").string() + R"("]},)"
+               // willa works in a home of her own outside the state directory, reached through a link; an import brought
+               // her memory. wendy works in the home beside it, her memory named inside it. Codex starts there itself (Grok, in a
+               // room of its account's home).
+               R"({"name":"willa","accounts":["codex-sub"],"old_homes":[")" + exe_dir.string() + R"("],)"
+               R"("instances":[{"name":"main","machine":")" + short_host_name() + R"(","dir":")" +
+                   (s.root / "homes/willa").string() + R"("}]},)"
+               R"({"name":"wendy","accounts":["codex-sub"],"memory":")" + (s.root / "homes/wendy/working-memory").string() +
+                   R"(","old_homes":[")" + exe_dir.string() + R"("],"instances":[{"name":"main","machine":")" +
+                   short_host_name() + R"(","dir":")" + (s.root / "homes/wendy").string() + R"("}]}]})");
+    const fs::path willa_home = s.root / "homes/willa-real", wendy_home = s.root / "homes/wendy";
+    fs::create_directories(willa_home, ec);
+    fs::create_directories(wendy_home / "working-memory", ec);
+    fs::create_directory_symlink(willa_home, s.root / "homes/willa", ec);
+    fs::create_directories(s.state / "ais/willa/memory", ec);
+    write_file(s.state / "ais/willa/memory/MEMORY.md", "- willa remembers\n");
+    write_file(s.state / "ais/willa" / engine::kImportedMemoryMark, "");
     write_file(s.state / "nexus-config/driver-launch.json",
-               R"({"version":1,"binaries":{"grok":")" + probe + R"("}})");
+               R"({"version":1,"binaries":{"grok":")" + probe + R"(","codex":")" + probe + R"("}})");
 
     engine::EngineConfig config;
     config.state_dir = s.state.string();
@@ -1379,6 +1497,50 @@ void real_wall_keep_out() {
             std::fprintf(stderr, "%s probe said:\n%s\n", name, out.c_str());
         }
     }
+    const std::string willa = session_of(eng, "willa"), wendy = session_of(eng, "wendy");
+    CHECK(!willa.empty() && !wendy.empty());
+    if (!willa.empty() && !wendy.empty()) {
+        const auto& w = eng.drivers().session(willa)->config;
+        CHECK(w.project_dir == willa_home.string());
+        CHECK(w.memory_dir == (willa_home / "working-memory").string());
+        CHECK(read_file(willa_home / "working-memory/MEMORY.md") == "- willa remembers\n");
+        CHECK(!fs::exists(s.state / "ais/willa/memory"));
+        CHECK(eng.drivers().session(wendy)->config.project_dir == wendy_home.string());
+        // nexus_ssh copy and the board land in the home too.
+        const auto roots = nexus::app::broker::ssh_copy_roots_for(
+            eng.broker().directory(),
+            nexus::app::broker::CallerContext{"willa", "pat", "", false, "s", false, {}, {}, ""});
+        CHECK(!roots.empty() && roots.front().path == willa_home.string());
+
+        // Each writes her home and the memory in it, and never the other's, the state directory or their parent.
+        const auto run = [&](const std::string& sid, const fs::path& own, const fs::path& other) {
+            const fs::path result = own / "probe-result.txt";
+            write_file(own / "probe.txt", "/none /none " + result.string() + " " + (own / "made").string() + " " +
+                                              (own / "working-memory/made").string() + " " + (other / "stray").string() +
+                                              " " + (other / "working-memory/stray").string() + " " +
+                                              (s.root / "homes/stray").string() + " " + (s.state / "stray").string() +
+                                              "\n");
+            const auto st = eng.drivers().start_driver(sid);
+            CHECK(st.is_ok());
+            if (!st.is_ok()) std::fprintf(stderr, "%s start: %s\n", own.c_str(), st.message().c_str());
+            for (int i = 0; st.is_ok() && i < 500; ++i) {
+                (void)eng.drivers().poll_session(sid, 20, static_cast<std::uint64_t>(200000 + i * 30));
+                const auto* snap = eng.drivers().session(sid);
+                if (snap != nullptr && !snap->driver_alive) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            const std::string out = read_file(result);
+            std::size_t yes = 0, no = 0;
+            for (std::size_t at = 0; (at = out.find(" yes\n", at)) != std::string::npos; ++at) ++yes;
+            for (std::size_t at = 0; (at = out.find(" no\n", at)) != std::string::npos; ++at) ++no;
+            CHECK(yes == 2 && no == 4);
+            CHECK(fs::exists(own / "made") && fs::exists(own / "working-memory/made"));
+            CHECK(!fs::exists(other / "stray") && !fs::exists(other / "working-memory/stray"));
+            if (yes != 2 || no != 4) std::fprintf(stderr, "probe said:\n%s\n", out.c_str());
+        };
+        run(willa, willa_home, wendy_home);
+        run(wendy, wendy_home, willa_home);
+    }
     eng.close();
 }
 #endif
@@ -1388,7 +1550,7 @@ void real_wall_keep_out() {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
 #if defined(__linux__)
-    if (mode == "agent") return probe_driver_main();
+    if (mode == "agent" || mode == "app-server") return probe_driver_main(mode == "agent" ? 2 : 1);
     char exe[4096];
     const ssize_t en = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (en > 0) {
@@ -1396,7 +1558,9 @@ int main(int argc, char** argv) {
         g_self_exe = exe;
     }
 #endif
-    if (mode == "acp-model") {
+    if (mode == "one-memory") {
+        one_memory();
+    } else if (mode == "acp-model") {
         acp_model();
     } else if (mode == "api-billed") {
         api_billed_at_every_open();

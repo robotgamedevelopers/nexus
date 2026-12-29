@@ -340,6 +340,41 @@ void test_writes_that_are_not_kept() {
     CHECK(b.store->list(kTranscriptEntryKind).size() == 2);
 }
 
+// No transaction has more of the transcripts than a piece, however much changed and in however many sessions: the store
+// takes only so much in one (Journal::kMaxPayloadBytes).
+void test_no_transaction_is_a_whole_conversation() {
+    Bench b;
+    SessionRecords records(*b.store, 2000);
+    std::vector<SessionSnapshot> many(20);
+    std::vector<const SessionSnapshot*> all;
+    for (std::size_t s = 0; s < many.size(); ++s) {
+        many[s].config.session_id = std::to_string(s + 1);
+        many[s].config.ai_name = "emma";
+        for (int i = 0; i < 3; ++i) many[s].transcript.push_back(entry(std::string(500, 'w')));   // under a piece
+        all.push_back(&many[s]);
+    }
+    b.store->set_max_payload_for_test(28000);
+    CHECK(records.commit(all).is_ok());                              // 40 KB of them together
+    for (int i = 0; i < 100; ++i) many[0].transcript.push_back(entry(std::to_string(i) + std::string(500, 'v')));
+    CHECK(records.commit(many[0]).is_ok());                          // 50 KB more in one
+    many[0].transcript.erase(many[0].transcript.begin() + 1);        // and one gone near its beginning
+    CHECK(records.commit(many[0]).is_ok());
+    const auto refuse = [](st::Transaction&) { return Status::refused("not now"); };
+    SessionSnapshot lost = many[0];
+    lost.transcript.erase(lost.transcript.begin());
+    CHECK(!records.commit(lost, refuse).is_ok());                    // its pieces are nobody's
+    b.store->set_max_payload_for_test(0x7FFFFFFFu);
+    b.reopen_store();
+    SessionRecords again(*b.store);
+    for (const auto& s : many) {
+        SessionSnapshot read;
+        bool move_over = false;
+        CHECK(again.load(*b.store->get(DriverSessionManager::kSessionKind, s.config.session_id), read, move_over).is_ok());
+        CHECK(encode_session_record(read) == encode_session_record(s));
+    }
+    CHECK(again.sweep().is_ok() && b.store->list(kTranscriptEntryKind).size() == 102 + 19 * 3);
+}
+
 // After a rollback an older build found the session corrupt and set it aside, its log left where it was.
 void test_set_aside_by_an_older_build() {
     Bench b;
@@ -452,6 +487,7 @@ int main() {
     test_a_fresh_conversation();
     test_an_empty_one_set_aside();
     test_writes_that_are_not_kept();
+    test_no_transaction_is_a_whole_conversation();
     test_set_aside_by_an_older_build();
     test_an_unreadable_log_stops_nothing();
     test_an_id_with_a_slash();

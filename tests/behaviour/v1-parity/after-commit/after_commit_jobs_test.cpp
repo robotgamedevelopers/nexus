@@ -857,14 +857,7 @@ mig::HandoverOptions build_v1039_tree_linux(const std::string& root) {
                     "{\"who\":\"operator\",\"ai\":\"bruno\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
                     0600);
     write_file_mode(cli + "/tab-order.txt", "nexus tab order 1\nalba\nbruno\ncleo\ndara\n", 0600);
-    write_file_mode(cli + "/tab-layout.json", R"({
-  "selected": "ai:bruno",
-  "tabs": [
-    { "key": "ai:alba", "group": "main" },
-    { "key": "ai:bruno", "group": "main" },
-    { "key": "term:1", "group": "shells", "detail": "/tmp/bruno-v2-handover" }
-  ]
-}
+    write_file_mode(cli + "/tab-layout.json", R"({"version":1,"selected":"ai:bruno","tabs":[["ai:alba","ais",""],["ai:bruno","ais",""],["terminal:1","terminals","/tmp/bruno-v2-handover"]]}
 )", 0600);
     write_file_mode(cli + "/selected-tab.txt", "nexus selected tab 2\nai bruno\n", 0600);
     write_file_mode(cli + "/text-scale.txt", "nexus text scale 1\n1.15\n", 0600);

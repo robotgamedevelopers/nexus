@@ -11,10 +11,25 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
 namespace nexus::app::engine {
+
+// The `machine` line of <state_dir>/config: the name this machine has in the roster (v1.0.80 src/server/home.h
+// ServerSettings::machine). Empty when there is none, or no config: the caller then takes the host name's.
+inline std::string configured_machine(const std::string& state_dir) {
+    std::ifstream in(state_dir + "/config", std::ios::binary);
+    for (std::string line; std::getline(in, line);) {
+        const auto first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || line.compare(first, 7, "machine") != 0) continue;
+        const auto from = line.find_first_not_of(" \t", first + 7);
+        if (from == std::string::npos || from == first + 7) continue;
+        return line.substr(from, line.find_last_not_of(" \t\r") + 1 - from);
+    }
+    return {};
+}
 
 inline store::Status publish_server_dashboards(store::Store& store, const std::string& state_dir) {
     const std::string path = state_dir + "/config";

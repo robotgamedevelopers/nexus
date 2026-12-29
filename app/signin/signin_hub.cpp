@@ -335,6 +335,7 @@ void SignInHub::report_signed_in(const std::string& name, bool in) {
         need_sign_in(name);
         return;
     }
+    if (runner_ && runner_->held && runner_->held()) return;  // offered at the person's word (set_runner)
     // No sign-in here for its provider: nexus itself asks for the login by one paste, unless a request for it is open
     // or its value held already.
     if (!env_.pastes_sign_in || keeper_ == nullptr || loginFile(a->provider).empty() || desk_.busy(name)) return;
