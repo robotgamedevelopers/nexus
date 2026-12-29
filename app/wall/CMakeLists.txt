@@ -54,6 +54,13 @@ if(NEXUS_WALL_TESTS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/wall_test)
     add_test(NAME app_wall_test COMMAND wall_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/wall_test)
     set_tests_properties(app_wall_test PROPERTIES TIMEOUT 120)
+    # nexus_dirs_gen.h and the other copies are what policy/wall_floor.txt says, where the whole tree is checked out.
+    set(wall_floor_gen "${CMAKE_CURRENT_SOURCE_DIR}/../../policy/wall_floor_gen.py")
+    find_program(NEXUS_WALL_PYTHON3 python3)
+    if(NEXUS_WALL_PYTHON3 AND EXISTS "${wall_floor_gen}" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/policy/wall.star")
+        add_test(NAME app_wall_floor_copies_test COMMAND ${NEXUS_WALL_PYTHON3} -I "${wall_floor_gen}" --check)
+        set_tests_properties(app_wall_floor_copies_test PROPERTIES LABELS unit TIMEOUT 30)
+    endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         add_library(wall_map_fixture SHARED tests/wall_map_fixture.cpp)
