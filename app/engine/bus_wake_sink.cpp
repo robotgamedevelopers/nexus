@@ -113,6 +113,16 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
                                 req.includes_self_wake && req.peer_mail};
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
+            // A cut can return an unwritten steer directly to the driver's queue.
+            // It keeps its original give, without a bus replay rank. Fresh mail
+            // must not steer past it into the restored opener.
+            if (std::any_of(snap->queue.begin(), snap->queue.end(), [](const auto& prompt) {
+                    return prompt.is_peer && prompt.give != 0 && !prompt.timer_only;
+                })) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+                out.detail = "waiting for queued mail to be sent: " + sid;
+                return out;
+            }
             using Failure = drivers::DriverSessionManager::SteerFailure;
             Failure failure = Failure::Other;
             const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown, &failure);

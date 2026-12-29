@@ -1175,6 +1175,7 @@ void test_idle_muse_exit_before_model_answer_keeps_the_peer_opener() {
 void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     constexpr auto person = "PERSON-BEFORE-STEER";
     constexpr auto body = "MAIL-STEERED-BEFORE-FIRST-WRITE";
+    constexpr auto fresh = "FRESH-MAIL-AFTER-REOPEN";
     constexpr auto later = "PERSON-AFTER-STEER";
     constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
     store::MemFs mem;
@@ -1209,10 +1210,14 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     const auto* waiting = box.eng->drivers().session(sid);
     CHECK(waiting && waiting->deferred_person_prompt && !waiting->deferred_person_prompt->resumes_stopped_session);
     if (box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
-    const auto id = mid_of(box.eng->handle_rpc(
-        "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + body + R"("})"));
-    CHECK(!id.empty());
-    box.settle();
+    const auto send = [&](const char* text) {
+        auto id = mid_of(box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + text + R"("})"));
+        CHECK(!id.empty());
+        box.settle();
+        return id;
+    };
+    const auto id = send(body);
     CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
     const auto& unwritten = box.eng->drivers().session(sid)->unwritten_turn_gives;
     CHECK(unwritten.size() == 1);
@@ -1240,17 +1245,39 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     const auto* recovered = box.eng->drivers().session(sid);
     if (recovered && recovered->open_turn_is_wake) out(result);
     CHECK(box.count_from(0, person) == 1 && box.count_from(0, body) == 0);
+    // Send while the restored person turn is open. The original steer is
+    // already delivered to the queue, but has not reached Claude yet.
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    const auto fresh_id = send(fresh);
+    CHECK(box.eng->bus().delivery_status("ivy", fresh_id).find("QUEUED") != std::string::npos);
+    CHECK(box.count_from(0, fresh) == 0 && box.count_from(0, body) == 0);
+    CHECK(box.eng->drivers().has_queued_bus_attempt(attempt));
     out(result);
     box.settle();
     CHECK(box.count_from(0, body) == 1 && box.count_from(0, later) == 0);
+    CHECK(box.count_from(0, fresh) == 1);
+    bool saw_original = false;
+    std::string fresh_uuid;
     for (const auto& line : box.host.writes()) {
+        if (line.find(fresh) != std::string::npos) {
+            CHECK(saw_original);
+            dr::JsonValue frame;
+            CHECK(dr::parse_json(line, frame).is_ok());
+            fresh_uuid = frame.get_str("uuid").value_or("");
+        }
         if (line.find(body) == std::string::npos) continue;
+        saw_original = true;
         CHECK(line.find(id) != std::string::npos && line.find(kAgain) == std::string::npos);
         CHECK(line.find(body, line.find(body) + 1) == std::string::npos);
     }
     CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
-    out(result);
+    CHECK(box.eng->bus().delivery_status("ivy", fresh_id).find("DELIVERED") != std::string::npos);
+    CHECK(!fresh_uuid.empty());
+    const auto ack = std::string(R"({"type":"result","subtype":"success","is_error":false,"user_message_uuid":")") +
+                     fresh_uuid + R"("})";
+    out(ack.c_str());
     box.settle();
+    CHECK(box.count_from(0, fresh) == 1);
     CHECK(box.count_from(0, person) == 1 && box.count_from(0, body) == 1 && box.count_from(0, later) == 1);
 }
 
