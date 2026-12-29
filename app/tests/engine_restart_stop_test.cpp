@@ -236,19 +236,16 @@ struct Box {
         c.ai_name = ai;
         c.harness = harness;
         c.binary = "/bin/mock";
-        if (harness == dr::Harness::Muse) {
-            c.include_project_tools = false;
-            c.account_home = project;
-            c.model = "model-a";
-        }
         c.project_dir = project;
         std::error_code ec;
         std::filesystem::create_directories(c.project_dir, ec);
-        if (harness == dr::Harness::Antigravity) {
+        if (harness == dr::Harness::Muse || harness == dr::Harness::Antigravity) {
+            c.binary = "/bin/sh";  // the wall gets a real program path; Host supplies the vendor protocol
             c.include_project_tools = false;
-            c.account_home = (std::filesystem::path(project) / "account").string();
+            c.account_home = (dir / "harness" / dr::harness_name(harness) / ai).string();
             std::filesystem::create_directories(c.account_home, ec);
         }
+        if (harness == dr::Harness::Muse) c.model = "model-a";
         if (const auto created = eng->drivers().create_or_update_session(c); !created.is_ok()) {
             std::fprintf(stderr, "could not create fixture session: %s\n", created.message().c_str());
             return {};
@@ -1141,14 +1138,22 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_die
     cfg.session_id = sid;
     cfg.ai_name = "wren";
     cfg.harness = dr::Harness::Muse;
-    cfg.binary = "/bin/mock";
+    cfg.binary = "/bin/sh";
     cfg.project_dir = (box.dir / "work/wren").string();
     cfg.account_home = (box.dir / "harness/muse/wren").string();
     cfg.include_project_tools = false;
     std::filesystem::create_directories(cfg.project_dir);
     std::filesystem::create_directories(cfg.account_home);
-    if (!box.eng->drivers().create_or_update_session(cfg).is_ok() ||
-        !box.eng->drivers().start_driver(sid).is_ok()) { CHECK(false); return; }
+    if (const auto created = box.eng->drivers().create_or_update_session(cfg); !created.is_ok()) {
+        std::fprintf(stderr, "could not create fixture session: %s\n", created.message().c_str());
+        CHECK(false);
+        return;
+    }
+    if (const auto started = box.eng->drivers().start_driver(sid); !started.is_ok()) {
+        std::fprintf(stderr, "could not start fixture driver: %s\n", started.message().c_str());
+        CHECK(false);
+        return;
+    }
     box.sessions.push_back(sid);
     for (int i = 0; i < dr::muse_answers::kStartPolls; ++i) box.settle();
     CHECK(!box.eng->drivers().driver_not_ready(sid));
