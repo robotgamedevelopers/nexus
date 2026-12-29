@@ -152,15 +152,13 @@ public:
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;
         if (const Status st = read_v1_roster(v1, kKind, roster_, has_roster_); !st.ok()) return st;
+        for (const auto& [id, entries] : store_.of_no_ai) {
+            read_notices_.push_back(kCameWithout + std::string("session ") + std::to_string(id) + (id == 0 ? " has no number" : " names no AI") +
+                                    ", so no AI can show it: its " + std::to_string(entries) + " entries stay in v1");
+        }
         for (auto it = store_.sessions.begin(); it != store_.sessions.end();) {
             V1Session& s = it->second;
             const std::string who = "session " + std::to_string(it->first);
-            if (it->first == 0 || s.info.ai_name.empty()) {
-                read_notices_.push_back(kCameWithout + who + (it->first == 0 ? std::string(" has no number") : std::string(" names no AI")) +
-                                        ", so no AI can show it: its " + std::to_string(s.transcript.size()) + " entries stay in v1");
-                it = store_.sessions.erase(it);
-                continue;
-            }
             if (!drivers::parse_harness(s.info.harness)) {
                 // Its words come over, to be read; there is no program to go on with it.
                 read_notices_.push_back(kCameWithout + who + " of " + s.info.ai_name + " ran on \"" + s.info.harness +

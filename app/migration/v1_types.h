@@ -336,6 +336,8 @@ struct V1StoreState {
     std::map<std::string, V1Presence> latest_presence;
     std::vector<V1BusReceipt> bus_receipts;
     std::map<std::string, std::uint64_t> client_counters;
+    // Sessions no AI could show, taken out of `sessions` for every kind of the import (importer_v1_state.h): how many entries each has.
+    std::map<std::uint64_t, std::size_t> of_no_ai;
 };
 
 // ---- server/notes (wakes, timers, board + attached files) ----

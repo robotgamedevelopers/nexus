@@ -540,6 +540,41 @@ void goals_go_on() {
     }
 }
 
+// A session of no AI, with a turn open, prompts and ended work in it and a message held for it: none of it is taken along, so the
+// release, with v1 stopped already, does not look for a session that is not there.
+void of_no_ai() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState from = fixture_store_for_gate();
+    V1Session& nobodys = from.sessions[9] = from.sessions[2];
+    nobodys.id = 9;
+    nobodys.info.ai_name.clear();
+    nobodys.driver.open_turn = 2;
+    nobodys.driver.ended_work = {"a build"};
+    nobodys.transcript.push_back(fixture_held_entry());
+    from.raw_applied[std::string("nexus:held:9:") + kHeldMessageId] = 1;
+    from.next_session = 10;
+    make_v1_from(v1, from);
+    ImportOptions o;
+    o.from = v1;
+    o.to = to;
+    o.home_dir = v1 + "-home";
+    o.client_dir = v1 + "-home-window";
+    fs::create_directories(o.home_dir);
+    fs::create_directories(o.client_dir);
+    ImportReport irep;
+    const Status in = run_import(o, irep);
+    check(in.ok() && std::any_of(irep.notices.begin(), irep.notices.end(),
+                                 [](const auto& n) { return n.second.find("session 9 names no AI") != std::string::npos; }),
+          "the import names it: " + in.message);
+    for (const auto& [key, value] : records_of(to)) {
+        check(key.size() < 2 || key.compare(key.size() - 2, 2, "\t9") != 0, "nothing is kept for it: " + key);
+    }
+    GateReport rep;
+    const Status st = release(v1, to, rep);
+    check(st.ok() && rep.sessions == 2, "and the release goes through: " + st.message);
+}
+
 void said_once() {
     for (const bool stopped : {false, true}) {
         TempDir t;
@@ -887,6 +922,7 @@ int main() {
     refused_stale();
     as_v1_starts();
     said_once();
+    of_no_ai();
     goals_go_on();
     long_sessions();
     store_gone();

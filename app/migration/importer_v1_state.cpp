@@ -57,6 +57,14 @@ Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& 
     if (const Status st = parse_v1_store_bytes(bytes_of(snap), has_snap, bytes_of(log), has_log, out); !st.ok()) {
         return refused(kind, "v1's session store", st);
     }
+    for (auto it = out.sessions.begin(); it != out.sessions.end();) {
+        if (it->first != 0 && !it->second.info.ai_name.empty()) {
+            ++it;
+            continue;
+        }
+        out.of_no_ai[it->first] = it->second.transcript.size();
+        it = out.sessions.erase(it);
+    }
     v1.keep_session_store(std::make_shared<const V1StoreState>(out));
     return Status::Ok();
 }

@@ -471,6 +471,11 @@ int counts(const std::string& dir, bool quick = false) {
         secrets += list.size();
     }
     std::printf("secrets %zu sha256 %s\n", secrets, mig::sha256_hex_str(all_names).c_str());
+    for (const auto& [seat, list] : kept) {
+        std::string names;
+        for (const auto& name : list) names += name + "\n";
+        if (!list.empty()) std::printf("secrets_of %s %zu sha256 %s\n", seat.c_str(), list.size(), mig::sha256_hex_str(names).c_str());
+    }
     mig::JsonValue launch;
     std::string programs;
     if (const std::string text = slurp(dir + "/nexus-config/driver-launch.json"); !text.empty()) {
