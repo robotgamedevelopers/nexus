@@ -141,6 +141,10 @@ def compare(state, requests):
         else:
             fact = expected_fail.get(name, facts.get(name, ""))
             check(key, bool(text) and err == (name in expected_fail) and fact in text, repr(text[:120]))
+            if name == "nexus_bus_send" and not err:
+                check("mail/receipt", "DELIVERED at " in text and "ai-" + peer + " was given it in a turn." in text)
+            if name == "nexus_health":
+                check("health/facts", "0 messages waiting for this turn." in text and "Sub-agents: none running" in text)
             if name == "nexus_version":
                 check("client/version", "client: " in text and "version not reported" not in text, repr(text[:155]))
             if name in ("project_shell", "nexus_source", "nexus_ssh", "nexus_github", "nexus_sprint",
@@ -151,9 +155,12 @@ def compare(state, requests):
 
 def notices(state):
     received = (state / "recipient").read_text()
-    check("tool/mail", sum("TOOL_BODY" in line for line in received.splitlines()) == 1)
+    delivered = [json.loads(line.split(" ", 6)[6]) for line in received.splitlines()
+                 if line.startswith("TURN ") and "TOOL_BODY" in line]
+    check("tool/mail", len(delivered) == 1 and any("TOOL_BODY " + words in value for value in strings(delivered[0])))
+    sender_id = (state / "sender").read_text()
     prev = ""
-    for stage in "reply note timer repeat peer batch compact account restart goal later child ended".split():
+    for stage in "reply note timer repeat peer batch compact account restart goal later child recovery ended".split():
         view = (state / ("view-" + stage)).read_text()
         wire = (state / ("wire-" + stage)).read_text()
         frames = [json.loads(s.split(" ", 6)[6]) for s in wire[len(prev):].splitlines() if s.startswith("TURN ")]
@@ -164,7 +171,7 @@ def notices(state):
         if stage == "reply":
             check("reply/prose", words in view, repr(view[-120:]))
         elif stage == "note":
-            check("note/prose", words in lines)
+            check("note/prose", "DAY_NOTE " + words in lines)
         elif stage in ("timer", "repeat", "peer", "batch"):
             check(stage + "/prose", sum(max((s.count(plain) for s in strings(f)), default=0) for f in frames)
                   == (3 if stage == "batch" else 1))
@@ -176,16 +183,21 @@ def notices(state):
                       "which cancel takes to stop it)" in lines and "DAY_REPEAT" in lines)
             elif stage == "peer":
                 print("HEADER", seat, repr(lines[lines.find("Nexus message from "):][:195]))
-                for part in ["Nexus message from ai-" + peer + " (id ", "Sent: ", "Reply address: nexus-ai-" + peer,
+                for part in ["Nexus message from ai-" + peer + " (id ", "Sent: ", "Reply address: nexus-ai-" + peer + "-" + sender_id + "\n",
                              "What ai-" + peer + " wrote is between the two lines", "DAY_PEER"]:
                     check(stage + "/" + part, part in lines)
             else:
                 batch = [x for x in fields if "DAY_BATCH_" in x]
                 check("batch/one", len(batch) == 1, len(batch))
-                check("batch/prefix", "3 messages from other AIs waited for you." in lines)
+                check("batch/prefix", ("3 messages from other AIs waited for you. They are given here together, "
+                                       "oldest first, each with the time it was sent. nexus does not decide whether a "
+                                       "later one replaces an earlier one: each stands as written, unless its own "
+                                       "words say otherwise.") in lines)
                 parts = [s for i in range(1, 4) for s in (f"[{i} of 3]", f"DAY_BATCH_{i}")]
                 pos = [lines.find(p) for p in parts]
-                check("batch/order", min(pos) >= 0 and pos == sorted(pos), pos)
+                check("batch/dividers", min(pos) >= 0 and pos == sorted(pos), pos)
+                order = pos[1::2]
+                check("batch/order", min(order) >= 0 and order == sorted(order), order)
         elif stage == "compact":
             check(stage, "The person compacted this conversation at " in lines)
         elif stage == "account":
@@ -195,10 +207,21 @@ def notices(state):
             check(stage, "ready for your next prompt" in view and "AFTER_restart" in lines)
         elif stage == "goal":
             check(stage, "DAY_GOAL" in lines)
+            if seat == "codex":
+                check("goal/set", "thread/goal/set" in lines)
+            if seat in ("claude", "grok"):
+                check("goal/command", "/goal DAY_GOAL" in lines)
         elif stage == "later":
             check("goal/reminder", sum("DAY_GOAL" in frame for frame in fields) == int(seat in ("muse", "antigravity")))
+        elif stage == "recovery":
+            check("restart/continuation", sum("The session was interrupted. Please continue" in f for f in fields) == 1)
+            check("child/notice", "[nexus: notice ended-work-" in lines and "of your harness:" in lines and
+                  "nexus started none of it again for you" in lines and "outcome unknown" in lines)
+            print("RECOVERY", mode, seat, "notice", "notice ended-work-" in lines, "continuation",
+                  sum("The session was interrupted. Please continue" in f for f in fields))
         elif stage == "ended":
-            check(stage, "of your harness:" in lines and "outcome unknown" in lines)
+            check("restart/once", "The session was interrupted. Please continue" not in lines and
+                  "notice ended-work-" not in lines and "AFTER_CHILD" in lines)
 
 
 with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
@@ -245,6 +268,8 @@ with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
     env = dict(HOME=tmp, TMPDIR=tmp, PATH=str(helpers), LANG="C", XDG_CONFIG_HOME=str(root / "config"))
     status = subprocess.run([binary, repo, state, str(index + 1), "first"], cwd=root, env=env, timeout=100)
     check("engine", status.returncode == 0, status.returncode)
+    if not (state / "view-ended").exists():
+        raise SystemExit("Day stopped before the last capture")
     compare(state, requests)
     notices(state)
     print("RESULT", mode, seat, "expected", len(catalog), "calls", len(requests)-1, "failures", len(bad))
