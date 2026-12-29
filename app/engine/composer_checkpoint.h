@@ -25,10 +25,15 @@ namespace nexus::app::engine {
 class ComposerCheckpoint {
 public:
     using Drafts = std::map<std::uint64_t, window::DraftState>;
+    struct LeftOut {
+        std::uint64_t session = 0;
+        std::string line;
+    };
     struct Snapshot {
         Drafts drafts;
         store::Bytes command_recovery;
         sync::CommandCheckpointRange commands;
+        std::vector<LeftOut> left_out;
     };
 
     static constexpr std::size_t kMaxBytes = 64u * 1024u * 1024u;
@@ -92,6 +97,7 @@ public:
         auto recovery = format == kFormat ? store::Bytes{} : reader.bytes();
         if (!reader.ok() || !reader.done()) return {Code::invalid, 0, "invalid composer checkpoint contents"};
         snapshot = {std::move(restored), std::move(recovery), {}};
+        read_left_out(snapshot.left_out);
         return {};
     }
 
@@ -165,14 +171,17 @@ private:
 
     static constexpr std::uint32_t kFormatWithCommands = 0x3250434Eu;  // NCP2
     static constexpr std::uint32_t kFormatWithHeld = 0x3350434Eu;      // NCP3: each draft's held text, and the commands
+    static constexpr std::uint32_t kLostFormat = 0x314C434Eu;          // NCL1: names left out of the draft, beside the file
 
     [[nodiscard]] core::platform::Status write(const Snapshot& snapshot) {
         using core::platform::Code;
         // Loading and failed chips are left out. A later window would otherwise read them as ready and empty.
         Drafts kept;
+        std::vector<LeftOut> left_out;
         for (const auto& [id, draft] : snapshot.drafts) {
             if (id == 0) continue;
             auto saved = window::draft_as_saved(draft);
+            for (auto& line : saved.left_out) left_out.push_back(LeftOut{id, std::move(line)});
             if (!window::composer::unsent(saved.draft)) continue;
             kept.emplace(id, std::move(saved.draft));
         }
@@ -212,17 +221,62 @@ private:
         core::platform::Lock lock;
         if (auto status = core::platform::Lock::try_acquire(path_ + ".lock", lock); !status.ok()) return status;
         auto status = core::platform::durable_replace(path_, writer.out().data(), writer.out().size());
-        if (status.ok()) return status;
-        // It may have replaced the file and failed only then (its directory could not be synced). A window that starts now
-        // reads what is there, so that is what the file has, whatever the write said.
-        std::string there;
-        if (core::platform::read_file(path_, kMaxBytes, there).ok() && there.size() == writer.out().size() &&
-            std::equal(there.begin(), there.end(), writer.out().begin(),
-                       [](char a, std::uint8_t b) { return static_cast<std::uint8_t>(a) == b; })) {
+        if (!status.ok()) {
+            // It may have replaced the file and failed only then (its directory could not be synced). A window that starts now
+            // reads what is there, so that is what the file has, whatever the write said.
+            std::string there;
+            if (core::platform::read_file(path_, kMaxBytes, there).ok() && there.size() == writer.out().size() &&
+                std::equal(there.begin(), there.end(), writer.out().begin(),
+                           [](char a, std::uint8_t b) { return static_cast<std::uint8_t>(a) == b; })) {
             std::fprintf(stderr, "nexus window: composer checkpoint: written, but: %s\n", status.what.c_str());
+                status = {};
+            }
+        }
+        if (!status.ok()) return status;
+        return write_left_out(left_out);
+    }
+
+    // Names of chips the draft file does not hold. An older window never opens this file. The next one says them once.
+    [[nodiscard]] core::platform::Status write_left_out(const std::vector<LeftOut>& left_out) {
+        const std::string side = path_ + ".lost";
+        if (left_out.empty()) {
+            std::error_code error;
+            std::filesystem::remove(side, error);
             return {};
         }
-        return status;
+        store::Writer side_writer;
+        side_writer.u32(kLostFormat);
+        side_writer.u32(static_cast<std::uint32_t>(left_out.size()));
+        for (const auto& lost : left_out) {
+            side_writer.u64(lost.session);
+            side_writer.str(lost.line);
+        }
+        side_writer.u32(store::crc32c(store::ByteSpan(side_writer.out())));
+        return core::platform::durable_replace(side, side_writer.out().data(), side_writer.out().size());
+    }
+
+    void read_left_out(std::vector<LeftOut>& out) {
+        out.clear();
+        std::string data;
+        if (!core::platform::read_file(path_ + ".lost", kMaxBytes, data).ok()) return;
+        const store::ByteSpan bytes(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+        if (bytes.size() < 4) return;
+        const auto payload = bytes.subspan(0, bytes.size() - 4);
+        if (store::crc32c(payload) != store::get_u32(bytes.data() + payload.size())) return;
+        store::Reader reader(payload);
+        if (reader.u32() != kLostFormat) return;
+        const auto count = reader.u32();
+        if (!reader.ok() || count > 4096u) return;
+        std::vector<LeftOut> lines;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            LeftOut lost;
+            lost.session = reader.u64();
+            lost.line = reader.str();
+            if (!reader.ok()) return;
+            lines.push_back(std::move(lost));
+        }
+        if (!reader.ok() || !reader.done()) return;
+        out = std::move(lines);
     }
 
     void write_loop() {

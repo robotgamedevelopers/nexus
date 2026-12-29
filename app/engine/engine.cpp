@@ -6231,6 +6231,11 @@ bool UnifiedWindowEngine::start_from_checkpoint(ComposerCheckpoint& checkpoint, 
     }
     if (!start) return usable;
     shell_.restore_composer_drafts(std::move(saved.drafts));
+    for (const auto& lost : saved.left_out) {
+        if (lost.session == 0 || lost.line.empty()) continue;
+        if (shell_.problem_lines().of(lost.session).empty()) shell_.problem_lines().say(lost.session, lost.line);
+        else shell_.problem_lines().say_too(lost.session, lost.line);
+    }
     // What could be read of a file set aside is written again, under its own name, by the first save.
     if (status.ok()) checkpoint_revision_ = shell_.composer_revision();
     if (synchronizer != nullptr && usable) {
@@ -6863,24 +6868,6 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     return true;
 }
 
-void UnifiedWindowEngine::say_unsaved_prompt_files() {
-    for (const auto& [sid, draft] : shell_.composer_drafts()) {
-        if (sid == 0) continue;
-        for (const auto& image : draft.quoted_images) {
-            if (image.file_state != window::QuotedFileState::Loading &&
-                image.file_state != window::QuotedFileState::Failed) continue;
-            const std::string line = window::unsaved_chip_line(image);
-            const std::string key = std::to_string(sid) + "\n" + std::to_string(image.file_load) + "\n" +
-                                     image.path + "\n" + line;
-            if (std::find(unsaved_chips_said_.begin(), unsaved_chips_said_.end(), key) != unsaved_chips_said_.end())
-                continue;
-            unsaved_chips_said_.push_back(key);
-            if (shell_.problem_lines().of(sid).empty()) shell_.problem_lines().say(sid, line);
-            else shell_.problem_lines().say_too(sid, line);
-        }
-    }
-}
-
 void UnifiedWindowEngine::checkpoint_composers() {
     if (!composer_checkpoint_ || awaiting_window_handover_) return;
     const auto commands = win_sync_ ? win_sync_->command_checkpoint_range() : sync::CommandCheckpointRange{};
@@ -6889,7 +6876,6 @@ void UnifiedWindowEngine::checkpoint_composers() {
         checkpoint_commands_.acked_through == commands.acked_through &&
         !composer_checkpoint_->retry_due()) return;
 
-    say_unsaved_prompt_files();
     ComposerCheckpoint::Snapshot snapshot{kept_drafts(), {}, commands};
     // Commands that were let go unkept are in no file: a window that starts from it finds none, and takes a lineage of its own.
     if (commands.last_sequence != 0 && !commands_unkept_) {
@@ -7291,7 +7277,6 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     for (auto& [sid, upload] : std::exchange(draft_uploads_, {})) take_back_upload(sid, std::move(upload));
     for (auto& [sid, waiting] : std::exchange(after_uploads_, {}))
         for (auto& next : waiting) take_back_waiting(shell_.draft_for_session(sid), std::move(next));
-    say_unsaved_prompt_files();
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {
         out = std::move(shell_bytes);

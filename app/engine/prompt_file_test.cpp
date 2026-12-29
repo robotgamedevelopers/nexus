@@ -1025,6 +1025,60 @@ void readers_run_while_chips_change(const char* repo_root, ae::AnimationClock::C
 
 }  // namespace
 
+
+// A drop with a checkpoint path says nothing. The next window says the file was still loading.
+void a_loading_file_is_quiet_until_the_next_window(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-quiet");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path notes = tmp.path / "nexus-pf-quiet.txt";
+    CHECK(write_file(notes, "quiet"));
+    const std::string line =
+        "nexus-pf-quiet.txt was still loading, so it was not saved with the draft.";
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    config.composer_checkpoint_path = (tmp.path / "composers.bin").string();
+    std::vector<std::uint8_t> handover;
+    {
+        ae::UnifiedWindowEngine engine(config);
+        if (!open_prompt(engine)) return;
+        auto& draft = engine.shell().draft_for_session(101);
+        draft.text = "keep";
+        draft.caret = draft.selection_anchor = draft.text.size();
+        engine.route_input(file_drop({notes.string()}));
+        const auto* chip = find_chip(draft.quoted_images, "nexus-pf-quiet.txt");
+        CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Loading);
+        CHECK(engine.shell().problem_lines().of(101).empty());
+        CHECK(engine.save_handover(handover).ok());
+        CHECK(engine.shell().problem_lines().of(101).empty());
+        CHECK(engine.flush_composer_checkpoint_for_test().ok());
+    }
+
+    {
+        ae::EngineConfig restored_config;
+        arm(restored_config, repo_root, at);
+        ae::UnifiedWindowEngine restored(restored_config);
+        CHECK(restored.open().ok());
+        CHECK(restored.restore_handover(handover).ok());
+        CHECK(has_line(restored.shell().problem_lines().of(101), line));
+        const auto found = restored.shell().composer_drafts().find(101);
+        CHECK(found != restored.shell().composer_drafts().end());
+        CHECK(found != restored.shell().composer_drafts().end() && found->second.text == "keep");
+        CHECK(found != restored.shell().composer_drafts().end() && found->second.quoted_images.empty());
+    }
+
+    ae::EngineConfig again;
+    arm(again, repo_root, at);
+    again.composer_checkpoint_path = config.composer_checkpoint_path;
+    ae::UnifiedWindowEngine next(again);
+    CHECK(next.open().ok());
+    CHECK(has_line(next.shell().problem_lines().of(101), line));
+    const auto loaded = next.shell().composer_drafts().find(101);
+    CHECK(loaded != next.shell().composer_drafts().end() && loaded->second.text == "keep");
+    CHECK(loaded != next.shell().composer_drafts().end() && loaded->second.quoted_images.empty());
+}
+
 int main(int argc, char** argv) {
     files_then_image_then_text();
     if (argc != 2) {
@@ -1049,6 +1103,7 @@ int main(int argc, char** argv) {
     symlink_is_read(argv[1], t0 + std::chrono::seconds(140));
     a_failed_chip_is_not_held(argv[1], t0 + std::chrono::seconds(150));
     lock_during_a_load_drops_the_chip(argv[1], t0 + std::chrono::seconds(160));
+    a_loading_file_is_quiet_until_the_next_window(argv[1], t0 + std::chrono::seconds(170));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

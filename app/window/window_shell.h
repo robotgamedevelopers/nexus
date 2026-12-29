@@ -69,6 +69,11 @@ struct SessionArchiveTarget {
     bool dirty = false;
 };
 
+struct LostPromptFile {
+    std::uint64_t session = 0;
+    std::string line;
+};
+
 struct WindowHandoverState {
     bool lock_enabled = true;
     bool locked = true;
@@ -86,6 +91,7 @@ struct WindowHandoverState {
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits;
     std::optional<int> text_steps;
     std::vector<TabPlace> tab_places;
+    std::vector<LostPromptFile> lost_prompt_files;
 };
 
 [[nodiscard]] store::Bytes encode_window_handover(const WindowHandoverState& st);
