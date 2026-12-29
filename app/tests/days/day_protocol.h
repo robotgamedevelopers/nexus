@@ -101,7 +101,11 @@ struct DayMock {
                             .dump(),
                         J(J::Object{{"type", "system"},
                                     {"subtype", "init"},
+#ifdef MORNING
+                                    {"session_id", "0a51aaaa-1111-4aaa-8aaa-000000000001"},
+#else
                                     {"session_id", "day-claude-" + seat},
+#endif
                                     {"claude_code_version", "2.1.322"}})
                             .dump()};
             }
@@ -159,8 +163,12 @@ struct DayMock {
     std::string codex_turn_id_;
     std::string codex_reply_;
 
+#ifdef MORNING
+    std::string codex_thread_id() const { return "019a53cc-3333-7ccc-8ccc-000000000003"; }
+#else
     std::string codex_thread_id() const { return "codex-thread-" + std::string(seat); }
 
+#endif
     static std::string codex_event(const char *method, nexus::app::drivers::JsonValue::Object params) {
         return nexus::app::drivers::JsonValue(nexus::app::drivers::JsonValue::Object{
                                                   {"jsonrpc", "2.0"},
