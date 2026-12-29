@@ -5,6 +5,7 @@
 #include "common/structural_scan.h"
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <tuple>
 
@@ -75,13 +76,15 @@ Redactor::~Redactor() { clear(); }
 
 std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const { std::lock_guard<std::mutex> lk(mu_); return table_; }
 
-void Redactor::add_secret(std::string_view name, const SecretBytes& value) { add_secret_view(name, value.view_utf8()); }
+void Redactor::add_secret(std::string_view name, const SecretBytes& value, std::string_view scope) {
+    add_secret_view(name, value.view_utf8(), scope);
+}
 
 void Redactor::add_candidates(std::string_view name, std::string_view value, std::vector<Candidate>& added) const {
     if (name.empty() || value.size() < cfg_.min_secret_len) return;
     const std::string tag = "<" + std::string(name) + ">";
     auto add_cand = [&](std::string n) {
-        if (n.size() >= cfg_.min_secret_len || n == value) added.push_back({std::move(n), tag});
+        if (n.size() >= cfg_.min_secret_len || n == value) added.push_back({std::move(n), tag, {}, {}, 0, false});
         else wipe_str(n);
     };
     add_cand(std::string(value));
@@ -140,47 +143,102 @@ void Redactor::add_candidates(std::string_view name, std::string_view value, std
     }
 }
 
-void Redactor::add_secret_view(std::string_view name, std::string_view value) {
+void Redactor::add_secret_view(std::string_view name, std::string_view value, std::string_view scope) {
+    if (name.empty() || (value.size() < cfg_.min_secret_len && scope.empty())) return;
     std::vector<Candidate> added;
-    add_candidates(name, value, added);
-    if (added.empty()) return;
-    put(std::move(added), {});
+    add_candidates(name, value, added);  // none of one too short to scrub: it still takes the old one's place
+    add_rules(std::move(added), name, value, scope, {});
 }
 
 void Redactor::set_secret_views(std::string_view name, const std::vector<std::string_view>& values) {
     std::vector<Candidate> added;
     for (const std::string_view value : values) add_candidates(name, value, added);
-    put(std::move(added), "<" + std::string(name) + ">");
+    add_rules(std::move(added), {}, {}, {}, "<" + std::string(name) + ">");
 }
 
-void Redactor::put(std::vector<Candidate> added, const std::string& instead_of) {
+void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
+    if (name.empty() || value.empty()) return;
+    std::vector<Candidate> added;
+    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">", {}, {}, 0, false});
+    add_rules(std::move(added), {}, {}, {}, {});
+}
+
+void Redactor::add_rules(std::vector<Candidate> added, std::string_view name, std::string_view value, std::string_view scope,
+                         const std::string& instead_of) {
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
+    const std::string seat(scope);
+    const std::string of = seat.empty() ? std::string() : seat + "/" + std::string(name);
+    const std::uint64_t now = ++adds_;
+    if (!of.empty()) current_[of] = now;
+    // The same value given again is the new one: its old rules go.
+    std::vector<std::uint64_t> gone;
+    struct Replaced {
+        std::size_t bytes = 0, rules = 0;
+        std::string of;
+    };
+    std::map<std::uint64_t, Replaced, std::greater<>> replaced;    // this seat's, newest first
+    if (!of.empty()) {
+        for (const Candidate& c : table_->rules) {
+            if (c.of == of && c.raw && c.needle == value) gone.push_back(c.added);
+        }
+        for (const Candidate& c : table_->rules) {
+            if (c.scope != seat || current_[c.of] == c.added || std::find(gone.begin(), gone.end(), c.added) != gone.end()) continue;
+            Replaced& r = replaced[c.added];
+            r.bytes += c.needle.size();
+            ++r.rules;
+            r.of = c.of;
+        }
+        std::map<std::string, std::size_t> of_name;
+        std::size_t bytes = 0, rules = 0;
+        bool full = false;
+        for (const auto& [number, r] : replaced) {
+            full = full || bytes + r.bytes > kReplacedBytes || rules + r.rules > kReplacedRules;
+            if (full || ++of_name[r.of] > kReplacedValues) {
+                gone.push_back(number);
+                continue;
+            }
+            bytes += r.bytes;
+            rules += r.rules;
+        }
+    }
     next->rules.reserve(table_->rules.size() + added.size());  // never moved: a move of a short needle leaves its bytes
     bool shrank = false;
-    for (const Candidate& r : table_->rules) {
-        const bool goes = !instead_of.empty() && r.replacement == instead_of &&
-                          std::none_of(added.begin(), added.end(), [&](const Candidate& c) { return c.needle == r.needle; });
-        if (!goes) next->rules.push_back(r);
-        shrank = shrank || goes;
+    for (const Candidate& c : table_->rules) {
+        if (!instead_of.empty() && c.scope.empty() && c.replacement == instead_of &&
+            std::none_of(added.begin(), added.end(), [&](const Candidate& a) { return a.needle == c.needle; })) {
+            shrank = true;
+            continue;
+        }
+        if (c.scope.empty() || std::find(gone.begin(), gone.end(), c.added) == gone.end()) next->rules.push_back(c);
     }
-    // A needle the table already has (the same secret added again, or an encoding equal to the value itself) is wiped
-    // and dropped here, never left to an erase that would free its bytes unwiped.
+    // A needle this value's name has already (the same secret given again, an encoding equal to the value itself, or one of
+    // an older value) stays the one rule, now the new value's; the copy is wiped here, never left to an erase that would
+    // free its bytes unwiped.
     bool grew = false;
     for (auto& c : added) {
-        const bool known = std::any_of(next->rules.begin(), next->rules.end(),
-                                       [&](const Candidate& r) { return r.needle == c.needle; });
-        if (known) {
+        const bool raw = c.needle == value;
+        const auto known = std::find_if(next->rules.begin(), next->rules.end(),
+                                        [&](const Candidate& r) { return r.of == of && r.needle == c.needle; });
+        if (known != next->rules.end()) {
+            if (known->added != now) known->raw = false;
+            known->added = now;
+            known->raw = known->raw || raw;
             wipe_str(c.needle);
             continue;
         }
+        c.scope = seat;
+        c.of = of;
+        c.added = now;
+        c.raw = raw;
         next->rules.push_back(std::move(c));
         grew = true;
     }
-    if (!grew && !shrank) return;  // `next`, a copy of the table, is wiped as it goes (~NeedleTable)
+    if (of.empty() && !grew && !shrank) return;    // `next`, a copy of the table, is wiped as it goes (~NeedleTable)
     std::sort(next->rules.begin(), next->rules.end(), [](const Candidate& a, const Candidate& b) {
         if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
-        return a.needle < b.needle;
+        if (a.needle != b.needle) return a.needle < b.needle;
+        return a.of != b.of ? a.of < b.of : a.added > b.added;
     });
     for (std::size_t r = 0; r < next->rules.size(); ++r) {
         const std::string& needle = next->rules[r].needle;
@@ -190,16 +248,13 @@ void Redactor::put(std::vector<Candidate> added, const std::string& instead_of) 
     table_ = std::move(next);
 }
 
-void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
-    if (name.empty() || value.empty()) return;
-    std::vector<Candidate> added;
-    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">"});
-    put(std::move(added), {});
-}
-
 RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl); }
 
-void Redactor::clear() { std::lock_guard<std::mutex> lk(mu_); table_ = std::make_shared<NeedleTable>(); }
+void Redactor::clear() {
+    std::lock_guard<std::mutex> lk(mu_);
+    table_ = std::make_shared<NeedleTable>();
+    current_.clear();
+}
 
 void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                                std::string& out, std::vector<std::size_t>* cuts, bool at_end) const {

@@ -815,7 +815,8 @@ void ReplyDrawer::Draw::image(PrLayoutNode parent, const ChatParagraph& p, std::
     }
     if (!held.picture) held.picture = d.loads_.want(held.bytes, f.images, f.textures);
     d.loads_.poll();   // a load that ended at once (a test's runner)
-    // The place in the key: the same image named twice is two boxes. v1.0.80 keyed both alike, and drew neither.
+    // The place in the key: the same image named twice shows twice, as v1.0.80 shows it. v1 keyed both alike; here two
+    // boxes under one key drew neither picture.
     PrLayoutNode box = kPrLayoutNodeNone;
     if (!draw_picture(f, parent, held.picture.get(), facts.width_px, facts.height_px, room(), at,
                       prHashMixKeys(prHashMixKeys(key_of(p.image), m.session), index), &box)) {
@@ -880,12 +881,21 @@ bool draw_picture(Frame& f, PrLayoutNode parent, const PictureLoads::Picture* pi
     return true;
 }
 
+PictureLoads::Handle ReplyDrawer::sent_picture(Frame& f, const std::shared_ptr<const std::string>& bytes) {
+    auto& held = sent_[bytes.get()];
+    if (!held.picture) held = {bytes, loads_.want(bytes, f.images, f.textures)};
+    loads_.poll();
+    return held.picture;
+}
+
 // ---- The drawer -----------------------------------------------------------------------------------------------------
 
 ReplyDrawer::ReplyDrawer() = default;
 ReplyDrawer::~ReplyDrawer() = default;
 
 void ReplyDrawer::begin(Frame& f) {
+    // A sent image's picture is kept as long as the window keeps the image: this and the picture alone have its bytes then.
+    std::erase_if(sent_, [](const auto& held) { return held.second.bytes.use_count() <= 2; });
     links_.clear();
     asking_ = false;
     loads_.poll();

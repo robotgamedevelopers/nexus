@@ -109,6 +109,16 @@ std::string key_name(const core::interface::Input& input, KeyPlatform platform) 
     return character(code);
 }
 
+bool modifier_alone(const core::interface::Input& input, KeyPlatform platform) {
+    const std::uint32_t code = input.key_sym;
+    if (platform == KeyPlatform::Windows) {
+        return (code >= 0x10 && code <= 0x12) || code == 0x14 || code == 0x5B || code == 0x5C || code == 0x90 ||
+               (code >= 0xA0 && code <= 0xA5);
+    }
+    // X11's names, which core gives a Mac's too: Shift_L to Hyper_R, the third-level shift, Num_Lock.
+    return (code >= 0xFFE1 && code <= 0xFFEE) || code == 0xFE03 || code == 0xFF7F;
+}
+
 std::string key_chord(const core::interface::Input& input, KeyPlatform platform) {
     namespace mod = core::interface::mod;
     const std::string key = key_name(input, platform);
