@@ -479,6 +479,10 @@ std::string utc_of(std::int64_t unix_seconds) {
 bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& what, const std::string& until,
                               const std::string& how_to_stop, std::string& out_id, std::string& why,
                               std::uint64_t session) {
+    if (stopped_ && stopped_(ai_name)) {
+        why = "Declare from a live nexus session, after its last turn and not while it is being stopped.";
+        return false;
+    }
     const std::int64_t now = clock_.now_seconds();
     constexpr std::int64_t kMostAhead = 7 * 24 * 3600;  // for a time from now, as v1 src/sync/ledger.cpp:157-165
     std::int64_t until_unix = 0;
@@ -501,6 +505,10 @@ bool StoredOwnedWork::declare_ssh_job(const std::string& ai_name, const std::str
                                       const std::string& host, const std::string& job, std::string& out_id, std::string& why,
                                       std::uint64_t session) {
     (void)how_to_stop;  // the ledger's own words for a job are the same
+    if (stopped_ && stopped_(ai_name)) {
+        why = "Declare from a live nexus session, after its last turn and not while it is being stopped.";
+        return false;
+    }
     const std::string bare = "nexus_ssh job " + job + " on " + host + ": ";
     jobs::OwnedEntry made;
     const Status st = ledger_.note_ssh_job_started(

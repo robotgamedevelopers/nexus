@@ -4,6 +4,7 @@
 #include "app/jobs/jobs.h"
 #include "app/store/store.h"
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -68,7 +69,9 @@ core::platform::Status save_ended_ssh_jobs(store::Store& store, const std::strin
 // loop, as every broker call. A sprint claim (OwnedEntry::origin) is listed, and only the sprint takes it back.
 class StoredOwnedWork final : public broker::OwnedWorkHost {
 public:
-    StoredOwnedWork(jobs::OwnedLedger& ledger, jobs::Clock& clock) noexcept : ledger_(ledger), clock_(clock) {}
+    using StoppedFn = std::function<bool(const std::string&)>;
+    StoredOwnedWork(jobs::OwnedLedger& ledger, jobs::Clock& clock, StoppedFn stopped = {}) noexcept
+        : ledger_(ledger), clock_(clock), stopped_(std::move(stopped)) {}
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until, const std::string& how_to_stop,
                  std::string& out_id, std::string& why, std::uint64_t session) override;
     bool declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
@@ -86,6 +89,7 @@ public:
 private:
     jobs::OwnedLedger& ledger_;
     jobs::Clock& clock_;
+    StoppedFn stopped_;
     std::set<std::string> asked_;  // by AI and line
 };
 
