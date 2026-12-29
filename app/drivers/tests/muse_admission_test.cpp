@@ -314,6 +314,9 @@ void setmodel_waits_then_sends_again() {
     r.say(muse_answers::result(r.last_id("session/setModel"), "{}"));
     r.polls(2);
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "two");
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t2"})"));
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+}
 
 // Steady refusals back off: each wait paces further out (0.25 s, 0.5 s,
 // 1 s, ...), never 4 sends a second for ever.
@@ -358,9 +361,6 @@ void setmodel_repeated_refusals_back_off() {
     r.say(muse_answers::result(r.last_id("session/setModel"), "{}"));
     r.polls(2);
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "two");
-}
-    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t2"})"));
-    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
 }
 
 const char* const kRoot = "0190a000-0000-7000-8000-00000000r00t";
