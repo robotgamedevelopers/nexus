@@ -457,10 +457,13 @@ void test_walled_start_keeps_the_descriptor() {
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
     CHECK(eng.open().ok());
     CHECK(!eng.seat_is_admin("noor"));
-    // No shell guard is registered with it: they are the admin's, whom no wall holds.
-    bool guards_registered = false;
-    host.set_reply_handler([&guards_registered](std::string_view line) {
-        if (line.find("nexus_admin_guards") != std::string_view::npos) guards_registered = true;
+    // v1 hooked a limited Claude too (wall.ts wallHooks). Here its hook is for the two tools whose work would outlive the
+    // person's stop, and no other: its wall holds the rest.
+    std::string registered;
+    std::vector<std::string> answers;
+    host.set_reply_handler([&](std::string_view line) {
+        if (line.find("\"PreToolUse\":[") != std::string_view::npos) registered = line;
+        if (line.find("\"control_response\"") != std::string_view::npos) answers.emplace_back(line);
         return std::vector<std::string>{};
     });
 
@@ -469,7 +472,9 @@ void test_walled_start_keeps_the_descriptor() {
     const drv::Status st = start(eng, host, scfg, kSharedToken, freed);
     if (!st.is_ok()) std::fprintf(stderr, "walled start: %s\n", st.message().c_str());
     CHECK(st.is_ok());
-    CHECK(!guards_registered);
+    CHECK(registered.find("nexus_admin_guards") != std::string::npos);
+    CHECK(registered.find("\"matcher\":\"CronCreate|RemoteTrigger\"") != std::string::npos);
+    CHECK(registered.find("\"onFailure\":\"block\"") != std::string::npos);
     const Handed h = host.last;
     CHECK(h.spawned);
     CHECK(h.env_fd >= 3);
@@ -486,6 +491,19 @@ void test_walled_start_keeps_the_descriptor() {
     if (freed != 0) std::fprintf(stderr, "freed blocks holding the token: %u\n", freed);
     CHECK(freed == 0);
 #endif
+    // A cron that outlives the session and a remote trigger are refused; a session's own cron goes.
+    const auto asked = [&](const std::string& id, const std::string& tool, const std::string& input) {
+        answers.clear();
+        host.enqueue_stdout_all(R"({"type":"control_request","request_id":")" + id +
+                                R"(","request":{"subtype":"hook_callback","callback_id":"nexus_admin_guards","input":{"tool_name":")" +
+                                tool + R"(","tool_input":)" + input + "}}}");
+        CHECK(eng.drivers().poll_session("s-walled", 0, 1).is_ok());
+        CHECK(answers.size() == 1 && answers.front().find("\"" + id + "\"") != std::string::npos);
+        return answers.empty() ? std::string() : answers.front();
+    };
+    CHECK(asked("h-1", "CronCreate", R"({"cron":"0 8 * * *","durable":true})").find("nexus refuses durable crons") != std::string::npos);
+    CHECK(asked("h-2", "RemoteTrigger", "{}").find("nexus refuses remote triggers") != std::string::npos);
+    CHECK(asked("h-3", "CronCreate", R"({"cron":"0 8 * * *"})").find("deny") == std::string::npos);
     eng.close();
 }
 
