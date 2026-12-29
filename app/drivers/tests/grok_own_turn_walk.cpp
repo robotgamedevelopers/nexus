@@ -3,6 +3,7 @@
 // Usage: walk <seed> <steps> <out.tla> [--faulty-<fault>]. Faults, both in what the code is given to read: unread, Grok's word
 // that it begins a turn of its own never comes (what the code did with that line before it read it); neverends, that
 // turn's end never comes.
+// The lostcancel fault removes one observed cancellation from the trace only.
 #include "grok_rig.h"
 
 #include <cstdio>
@@ -20,7 +21,7 @@ struct Record {
     std::string op, open;
     bool unsent = false, stopped = false, mine_in = false, own_runs = false;
     std::size_t queued = 0;
-    std::set<int> held, shown;
+    std::set<int> held, shown, cancelled, pending_cancelled;
 };
 
 std::set<int> owns_in(const std::string& text) {
@@ -43,7 +44,7 @@ int main(int argc, char** argv) {
     std::uint64_t rng = std::strtoull(argv[1], nullptr, 10) * 0x9e3779b97f4a7c15ULL + 1;
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const std::string faulty = argc > 4 ? std::string(argv[4]).substr(sizeof("--faulty-") - 1) : "";
-    if (!faulty.empty() && faulty != "unread" && faulty != "neverends") return 2;
+    if (!faulty.empty() && faulty != "lostcancel" && faulty != "unread" && faulty != "neverends") return 2;
     const auto roll = [&rng](std::uint64_t n) {
         rng ^= rng << 13;
         rng ^= rng >> 7;
@@ -59,6 +60,8 @@ int main(int argc, char** argv) {
     int results = 0, own = 0, children = 0, prompts = 0;
     std::size_t begun = 0;  // of r.prompts, those Grok has begun or ended
     std::vector<Record> trace;
+    bool mutated = false;
+    std::set<int> discarded;
     const auto own_id = [&] { return "subagent-completed-child-" + std::to_string(own); };
     const auto record = [&](const char* op) {
         const SessionSnapshot& s = r.snap();
@@ -75,6 +78,26 @@ int main(int argc, char** argv) {
         for (const auto& l : a.held_own_turn_lines()) held += l;
         rec.held = owns_in(held);
         rec.shown = owns_in(r.ai_text());
+        // The adapter consumes each stopped child ID when its prompt begins.
+        // Keep those observations and any held lines actually discarded at stop.
+        for (const auto& child : a.stopped_result_ids()) {
+            if (child.rfind("child-", 0) == 0) rec.pending_cancelled.insert(std::stoi(child.substr(6)));
+        }
+        if (!trace.empty()) {
+            const auto& prev = trace.back();
+            if (rec.op == "ownbegins" && prev.pending_cancelled.count(own) && !rec.pending_cancelled.count(own))
+                discarded.insert(own);
+            if (rec.op == "stop") {
+                for (int id : prev.held)
+                    if (!rec.held.count(id) && !rec.shown.count(id)) discarded.insert(id);
+            }
+        }
+        rec.cancelled = discarded;
+        rec.cancelled.insert(rec.pending_cancelled.begin(), rec.pending_cancelled.end());
+        if (faulty == "lostcancel" && !mutated && !rec.cancelled.empty()) {
+            rec.cancelled.erase(rec.cancelled.begin());
+            mutated = true;
+        }
         trace.push_back(std::move(rec));
     };
     // The driver boots with the first prompt; its first turn ends before the walk so that every step has a session.
@@ -151,6 +174,7 @@ int main(int argc, char** argv) {
         if (op) record(op);
     }
 
+    if (faulty == "lostcancel" && !mutated) return 1;
     std::ofstream f(argv[3]);
     const auto b = [](bool v) { return v ? "TRUE" : "FALSE"; };
     f << "------------------------ MODULE GrokOwnTurnTraceData ------------------------\n"
@@ -163,7 +187,8 @@ int main(int argc, char** argv) {
         f << "    [op |-> \"" << t.op << "\", open |-> \"" << t.open << "\", unsent |-> " << b(t.unsent)
           << ", queued |-> " << t.queued << ", stopped |-> " << b(t.stopped) << ", held |-> " << set_tla(t.held)
           << ", shown |-> " << set_tla(t.shown) << ", mineIn |-> " << b(t.mine_in) << ", ownRuns |-> "
-          << b(t.own_runs) << "]" << (i + 1 < trace.size() ? ",\n" : "\n");
+          << b(t.own_runs) << ", cancelled |-> " << set_tla(t.cancelled)
+          << ", pendingCancelled |-> " << set_tla(t.pending_cancelled) << "]" << (i + 1 < trace.size() ? ",\n" : "\n");
         ++kinds[t.op + (t.held.empty() ? "" : "+held") + (t.unsent ? "+waits" : "")];
     }
     f << ">>\n=============================================================================\n";
