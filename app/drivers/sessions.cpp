@@ -3629,11 +3629,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
                 // Do not send younger steers while the old host is being reaped, even in this read.
                 rt.closing_since_ms = now_ms > 0 ? now_ms : last_now_ms_;
                 kill_and_reap(rt);
-                if (give != 0) {
-                    // Keep the receipt for reconciliation, but do not replay this failed frame on a cut.
-                    forget_turn_give(rt.snap, give);
-                    return records_.commit(rt.snap);
-                }
+                // Keep a peer's committed give. Only a server cut can replay it,
+                // with the warning that the previous turn may have read it.
                 return Status::ok();
             }
             // The harness accepted no bytes. Close it now: reset_dead_driver puts the already
