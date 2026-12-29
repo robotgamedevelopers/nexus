@@ -506,11 +506,14 @@ void test_a_snapshot_that_could_not_be_read_blanks_no_window() {
     };
     for (int i = 0; i < 6; ++i) put("c" + std::to_string(i));
 
-    bool moving = false;
+    bool moving = false, writing = false;
     int more = 0;
     sync_ns::ServerOptions opt;
     opt.expose_kind = [&](std::string_view) {
-        for (int i = 0; moving && i < 4; ++i) put("more" + std::to_string(more++));
+        if (!moving || writing) return true;    // the server's own watcher asks this of what is written here
+        writing = true;
+        for (int i = 0; i < 4; ++i) put("more" + std::to_string(more++));
+        writing = false;
         return true;
     };
     sync_ns::MemoryChannelPair channels;
