@@ -786,7 +786,7 @@ void run_functional_suite() {
             (void)::waitpid(child, &status, 0);
             return text;
         };
-        for (const fs::path& at : {state, home9 / ".nexus" / "server"})
+        for (const fs::path& at : {state, home9 / ".nexus"})
         for (const auto kind : {drv::Harness::Codex, drv::Harness::Antigravity, drv::Harness::Grok, drv::Harness::Muse}) {
             const std::string name(drv::harness_name(kind));
             CHECK_F(::chmod(at.c_str(), 0700) == 0);
@@ -800,8 +800,9 @@ void run_functional_suite() {
             const fs::path second = drv::harness_home(at.string(), kind, "emma", "spare");
             const fs::path beside = second.parent_path() / ".signin-spare";
             std::vector<fs::path> others = {first, drv::harness_home(at.string(), kind, "emma", "third"),
-                                            drv::harness_home(at.string(), kind, "ada", "spare"), beside};
-            for (const fs::path& home : {others[0], others[1], others[2], others[3], second}) {
+                                            drv::harness_home(at.string(), kind, "ada", "spare"), beside,
+                                            drv::harness_home(at.string(), kind, "ada")};
+            for (const fs::path& home : {others[0], others[1], others[2], others[3], others[4], second}) {
                 write_text_file(home / login_file, "LOGIN\n", 0600);
                 for (fs::path p = (home / login_file).parent_path(); p != at; p = p.parent_path()) CHECK_F(::chmod(p.c_str(), 0700) == 0);
             }
@@ -823,13 +824,10 @@ void run_functional_suite() {
                     lo.wall.cwd = fs::canonical(home / "room").string();
                 }
                 std::vector<std::string> argv = {"/bin/sh", "-c",
-                    "f=$1; shift; cat \"$1/$f\" || echo NO-LOGIN; echo x > \"$1/tmp/mine\" && echo WROTE; shift; "
+                    "f=$1; shift; cat \"$1/$f\" || echo NO-LOGIN; echo x > \"$1/$f.mine\" && echo WROTE; shift; "
                     "for h in \"$@\"; do (cat \"$h/$f\") 2>/dev/null && echo \"READ $h\"; "
-                    "(echo x > \"$h/tmp/theirs\") 2>/dev/null && echo \"WROTE $h\"; done; exit 0", "_", login_file.string(), home.string()};
-                for (const fs::path& k : kept) {
-                    fs::create_directories(k / "tmp", ec);
-                    argv.push_back(k.string());
-                }
+                    "(echo x > \"$h/$f.theirs\") 2>/dev/null && echo \"WROTE $h\"; done; exit 0", "_", login_file.string(), home.string()};
+                for (const fs::path& k : kept) argv.push_back(k.string());
                 std::vector<int> fds;
                 const auto st = wall.wrap_driver(dc, lo, argv, fds);
                 if (!st.is_ok()) return "refused: " + st.message();
@@ -840,7 +838,7 @@ void run_functional_suite() {
             const std::string ran = driver(second, "spare", others);
             if (ran != "LOGIN\nWROTE\n") std::fprintf(stderr, "9 %s, second account: %s\n", name.c_str(), ran.c_str());
             CHECK_F(ran == "LOGIN\nWROTE\n");
-            const std::string before = driver(first, "main", {second, others[1], others[2], beside});
+            const std::string before = driver(first, "main", {second, others[1], others[2], beside, others[4]});
             if (before != "LOGIN\nWROTE\n") std::fprintf(stderr, "9 %s, first account: %s\n", name.c_str(), before.c_str());
             CHECK_F(before == "LOGIN\nWROTE\n");
             CHECK_F(driver(others[1], "spare", {}).rfind("refused: ", 0) == 0);      // another account's
@@ -942,6 +940,9 @@ void run_functional_suite() {
         if (!helped.ok) std::fprintf(stderr, "9 helper: %s\n", helped.stderr_text.c_str());
         CHECK_F(helped.ok && helped.stdout_text == "helper-ok\n");
         configured = {(home9 / "other").string()};
+        CHECK_F(!shell().ok);
+        // No folder of an account's home is the AI's configuration's to give its shell.
+        configured = {(state / "harness-accounts" / "codex" / "emma" / "spare" / ".codex").string()};
         CHECK_F(!shell().ok);
         coord.shutdown();
     }

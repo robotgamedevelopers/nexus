@@ -18,6 +18,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -65,8 +66,10 @@ struct Process {
     std::string home;
     std::string renewed;    // held in memory, not stored yet
     bool asked = false;     // its input was closed
+    std::uint64_t asked_ms = 0;
     bool gone = false;
     std::vector<std::string> says;
+    std::string turn;       // the one it runs, by its own name
     void store() {
         if (!renewed.empty()) put(fs::path(home) / kLogin, std::exchange(renewed, {}));
     }
@@ -77,6 +80,7 @@ public:
     std::map<std::int64_t, std::shared_ptr<Process>> all;
     bool ends_when_asked = false;   // the server ends: nobody plays "ended" for it
     int threads = 0;
+    std::function<std::uint64_t()> now_ms;
 
     drv::Status spawn(const drv::HarnessLaunchSpec& spec, const std::vector<int>&, std::unique_ptr<drv::ProcessHandle>& out) override {
         auto p = std::make_shared<Process>();
@@ -104,13 +108,14 @@ private:
             if (method == "account/read") result = R"({"account":{"type":"chatgpt","planType":"plus"}})";
             else if (method == "thread/start") result = "{\"thread\":{\"id\":\"th-" + std::to_string(++host_.threads) + "\"}}";
             else if (method == "thread/resume") result = "{\"thread\":{\"id\":\"" + (doc.get("params") ? doc.get("params")->get_str("threadId").value_or("") : "") + "\"}}";
-            else if (method == "turn/start") result = R"({"turn":{"id":"t"}})";
+            else if (method == "turn/start") result = "{\"turn\":{\"id\":\"" + (p_->turn = "turn-" + std::to_string(++host_.threads)) + "\"}}";
             else if (method != "initialize") return drv::Status::ok();
             p_->says.push_back("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}");
             return drv::Status::ok();
         }
         drv::Status close_stdin() override {
             p_->asked = true;
+            p_->asked_ms = host_.now_ms ? host_.now_ms() : 0;
             if (host_.ends_when_asked) {
                 p_->store();
                 p_->gone = true;
@@ -168,8 +173,12 @@ int main(int argc, char** argv) {
     Provider provider;
     bus::ManualClock clock(1'800'000'000'000ULL);
     std::unique_ptr<engine::UnifiedServerEngine> eng;
+    host.now_ms = [&] { return clock.now_ms(); };
     const auto tick = [&](int n) {
-        for (int i = 0; i < n; ++i) (void)eng->tick_bus();
+        for (int i = 0; i < n; ++i) {
+            clock.advance(1);
+            (void)eng->tick_bus();
+        }
     };
     const auto start = [&] {
         engine::EngineConfig cfg;
@@ -259,6 +268,13 @@ int main(int argc, char** argv) {
         a.ai = ai;
         return eng->secrets()->hub().act("window", a);
     };
+    const auto end_one = [&](const std::string& t) {
+        const auto p = ending(t);
+        p->store();
+        p->gone = true;
+        tick(2);
+        record("ended", t, "");
+    };
     bool faulted = false;
     for (int tries = 0; static_cast<int>(records.size()) - 1 < args.steps && tries < args.steps * 200; ++tries) {
         const std::string t = rnd.below(2) == 0 ? "t1" : "t2";
@@ -266,6 +282,15 @@ int main(int argc, char** argv) {
         const std::string mine = snap(t).config.account;
         const auto live = running(t);
         const bool turn = snap(t).open_turn != 0;
+        // One asked to end is given its seconds (driver_ending.h) and is over well within them.
+        std::string late;
+        for (const auto& [name, sid] : tabs) {
+            if (const auto p = ending(name); p != nullptr && clock.now_ms() - p->asked_ms > 1000) late = name;
+        }
+        if (!late.empty()) {
+            end_one(late);
+            continue;
+        }
         switch (rnd.below(10)) {
             case 0: {   // the person signs `account` in
                 if (held(account)) break;
@@ -295,9 +320,9 @@ int main(int argc, char** argv) {
                 if (!turn) break;
                 if (!live) fail("a turn with no driver");
                 live->says.push_back(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + snap(t).vendor_session_id +
-                                     R"(","turn":{"id":"t","status":"completed"}}})");
+                                     "\",\"turn\":{\"id\":\"" + live->turn + "\",\"status\":\"completed\"}}}");
                 for (int i = 0; i < 40 && snap(t).open_turn != 0; ++i) tick(1);
-                if (snap(t).open_turn != 0) fail("the turn did not end");
+                if (snap(t).open_turn != 0) fail("the turn did not end: record " + std::to_string(records.size()) + ", last " + records.back());
                 record("answer", t, "");
                 break;
             }
@@ -325,12 +350,10 @@ int main(int argc, char** argv) {
                 break;
             }
             default:
-                if (const auto p = ending(t); p != nullptr && rnd.below(4) != 0) {
-                    p->store();
-                    p->gone = true;
-                    tick(2);
-                    record("ended", t, "");
-                } else if (rnd.below(8) == 0) {
+                if (ending(t) != nullptr && rnd.below(4) != 0) {
+                    end_one(t);
+                } else if (rnd.below(3) != 0 && snap("t1").open_turn == 0 && snap("t2").open_turn == 0) {
+                    // Between turns: one that is cut is told to go on at once, which is the restart's own walk to check.
                     host.ends_when_asked = true;
                     for (const auto& [pid, old] : host.all) {       // those asked already end with the server
                         if (!old->asked || old->gone) continue;
@@ -342,10 +365,6 @@ int main(int argc, char** argv) {
                     worn.clear();
                     start();
                     tick(4);
-                    for (const auto& [name, sid] : tabs) {
-                        // A turn that was cut is told to go on by itself, which is a prompt like any other.
-                        if (snap(name).open_turn != 0) fail("a turn before the record");
-                    }
                     record("restart", "", "");
                 }
                 break;

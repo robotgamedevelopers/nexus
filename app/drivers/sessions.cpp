@@ -2068,9 +2068,10 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     return it->second.proc->pid();
 }
 
-Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness) {
+Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness, const std::string& home) {
     for (auto& [id, rt] : sessions_) {
         if (rt.snap.config.ai_name != ai_name || rt.snap.config.harness != harness) continue;
+        if (!rt.snap.config.account_home.empty() && rt.snap.config.account_home != home) continue;  // held elsewhere
         if (rt.proc != nullptr) return Status::conflict("session " + id + " has a running driver");
         if (rt.snap.vendor_session_id.empty()) continue;
         SessionSnapshot next = rt.snap;

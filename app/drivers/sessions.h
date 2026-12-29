@@ -525,7 +525,7 @@ public:
     std::set<std::string> seats_with_live_processes() const;
     // Every session of `ai_name` on `harness`, closed ones too, starts its next conversation afresh: the harness's home
     // it was held in is no longer the AI's. Refused while one of them runs.
-    Status forget_conversations(const std::string& ai_name, Harness harness);
+    Status forget_conversations(const std::string& ai_name, Harness harness, const std::string& home);
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
