@@ -1424,14 +1424,14 @@ void a_late_stat_is_passed_after_a_second(const char* repo_root, ae::AnimationCl
     if (first == nullptr || second == nullptr) return;
     std::uint64_t reserved = 0;
     engine.deliver_prompt_file_stat_for_test(second->file_load, 4);
-    const auto* late = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
-    CHECK(late != nullptr && late->file_state == nexus::app::window::QuotedFileState::Loading);
+    const auto* late_chip = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
+    CHECK(late_chip != nullptr && late_chip->file_state == nexus::app::window::QuotedFileState::Loading);
     frame(engine);
     CHECK(!engine.prompt_file_reserved_for_test(2, reserved));
     g_at += std::chrono::seconds(1);
     frame(engine);      // nothing more is dropped or read: a frame alone lets the later one go
-    late = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
-    CHECK(late != nullptr && late->file_state == nexus::app::window::QuotedFileState::Loading);
+    late_chip = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
+    CHECK(late_chip != nullptr && late_chip->file_state == nexus::app::window::QuotedFileState::Loading);
     CHECK(engine.prompt_file_reserved_for_test(2, reserved) && reserved == 4);
     CHECK(!engine.prompt_file_reserved_for_test(1, reserved));
 }

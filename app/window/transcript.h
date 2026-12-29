@@ -132,7 +132,7 @@ struct QuotedImageRef {
     std::string file_error{};
     std::uint64_t file_load = 0;
     // A pasted or dropped file's bytes, shared with its upload. A quoted image has none and keeps original_bytes.
-    std::shared_ptr<const std::vector<std::uint8_t>> file_bytes;
+    std::shared_ptr<const std::vector<std::uint8_t>> file_bytes{};
 };
 
 inline const std::vector<std::uint8_t>& quoted_bytes(const QuotedImageRef& image) {
