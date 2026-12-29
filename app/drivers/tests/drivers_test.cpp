@@ -4536,6 +4536,7 @@ void test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium
     for (const auto& entry : fs::directory_iterator(agents)) {
         if (entry.path().extension() == ".md") ++md;
     }
+    if (md != 45u) std::fprintf(stderr, "room md count=%zu typed=%zu\n", md, typed);
     CHECK(md == 45u);
     // With the catalog read, a definition of a model or effort no longer offered is removed, as v1 does.
     write_text_file(agents / "muse-retired-9-9.md", "stale");
