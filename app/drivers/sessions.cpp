@@ -3317,6 +3317,10 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
     s.queue.push_front({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
     s.queue.front().command = rt.settings.command_turn == s.open_turn;
     s.queue.front().unfinished = s.turn_request && s.turn_request->unfinished;
+    // It keeps the give the bus knows it by: the queue has it, and nothing is unknown of it.
+    s.queue.front().give = std::exchange(s.opening_give, 0);
+    forget_queued_gives(s);
+    take_back_ended_notice(rt);
     s.open_turn = 0;
     s.open_turn_is_peer = false;
     s.return_carried = false;  // one it was given is owed still
