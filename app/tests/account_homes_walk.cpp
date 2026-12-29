@@ -12,6 +12,7 @@
 #include "app/drivers/json.h"
 #include "app/engine/engine.h"
 #include "app/engine/secret_service.h"
+#include "app/signin/login_run.h"
 #include "walk.h"
 
 #include <chrono>
