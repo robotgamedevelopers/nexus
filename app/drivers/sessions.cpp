@@ -5039,9 +5039,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             if (rt.snap.open_turn == 0 && rt.snap.stopped_by_person) arm_stop_deadline(rt);
         }
         // A later turn can start fresh work before the cancelled children report zero.
-        // A rising count is evidence of new work. A flat count or a decline is not.
-        else if (ca->count > prev_count && rt.snap.open_turn != 0 && !rt.snap.stopped_by_person &&
-                 rt.snap.stopped_open_turn != rt.snap.open_turn)
+        // Claude can also prove that every previous task ID was replaced at once.
+        else if ((ca->count > prev_count || ca->replaced_group) && rt.snap.open_turn != 0 &&
+                 !rt.snap.stopped_by_person && rt.snap.stopped_open_turn != rt.snap.open_turn)
             rt.snap.stopped_children = false;
         rt.snap.child_labels = ca->labels;
         rt.snap.child_models = ca->models;

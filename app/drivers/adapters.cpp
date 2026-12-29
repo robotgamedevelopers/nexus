@@ -3112,6 +3112,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         if (record_child_end(id)) changed = true;
                         claude_runs_.task_ended(id);
                     }
+                    // One roster can remove every old task and add replacements
+                    // without ever reporting zero. Labels and counts can be identical.
+                    const bool retired_group = !to_remove.empty() && active_children_.empty();
                     for (const auto& t : *tasks->as_array()) {
                         if (t.get_bool("ambient").value_or(false)) continue;
                         const auto tid = t.get_str("task_id").value_or("");
@@ -3134,7 +3137,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     if (changed) {
                         // A background result can reach Claude without a task summary.
                         if (ended_bg && claude_finished_.empty()) claude_finished_stopped_ = stopped_children;
-                        events_out.push_back(make_child_agents_msg());
+                        auto children = make_child_agents_msg();
+                        children.replaced_group = retired_group && children.count != 0 && !predates_prompt;
+                        events_out.push_back(std::move(children));
                     }
                 }
                 return Status::ok();

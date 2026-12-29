@@ -161,6 +161,8 @@ struct ChildAgents {
     bool wake_required = false;
     std::vector<std::string> models;
     std::vector<std::string> efforts;
+    // Local adapter evidence only. Every previous task ID left in one roster update.
+    bool replaced_group = false;
 };
 
 enum class Outcome { Ok, Stopped, Error };
