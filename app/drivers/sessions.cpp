@@ -6241,7 +6241,11 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     }
     const bool claude = c.harness == Harness::Claude;
     std::string text = launcher_startup_text(rt.committed_prompt, c.project_dir);
-    if (c.native_bus_sender && !claude) {
+    // The tools its own endpoint serves, in this conversation: what it is told of them is true of any, stored or new.
+    const std::set<std::string> served = served_tools_ ? served_tools_(c) : std::set<std::string>{};
+    const bool sends = c.native_bus_sender || served.count("nexus_bus_send") != 0;
+    if (const std::string table = tool_table(served); !table.empty()) text += (text.empty() ? "" : "\n\n") + table;
+    if (sends && !claude) {
         text += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
                 "conversation unless the person asks.";
     }
@@ -6269,11 +6273,11 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     }
     rt.standing_text = text;
     // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
-    const bool child_batches = c.harness == Harness::Grok && c.include_project_tools && served_tools_ &&
-                               served_tools_(c).count(std::string(grok_batch::kToolName)) > 0;
+    const bool child_batches = c.harness == Harness::Grok && c.include_project_tools &&
+                               served.count(std::string(grok_batch::kToolName)) > 0;
     text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches);
     text += child_choice_line(c.harness);
-    if (claude && c.native_bus_sender) {
+    if (claude && sends) {
         text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "
                 "and their receipts out of the conversation unless the person asks.";
     }

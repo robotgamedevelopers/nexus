@@ -134,6 +134,29 @@ bool valid_utf8(std::string_view in) {
     return !invalid;
 }
 
+std::string tool_table(const std::set<std::string>& served) {
+    struct Row {
+        std::string_view command, tool;
+    };
+    static constexpr Row kRows[] = {
+        {"nova-bus send", "nexus_bus_send"},      {"nova-bus who", "nexus_bus_status"},
+        {"nova-bus pending", "nexus_bus_status"}, {"nova-bus show", "nexus_bus_status"},
+        {"nova-cairn", "nexus_cairn"},            {"nova-roadmap", "nexus_roadmap"},
+        {"nova-reserve set", "nexus_reserve"},    {"nova-secrets exec", "nexus_secrets"},
+        {"nova-config", "nexus_registry"},        {"nova-sprint", "nexus_sprint"},
+        {"nova-fleet", "nexus_fleet"},            {"nova-sandbox", "nexus_sandbox"},
+        {"nova-go-cache-clean", "nexus_go_cache_clean"},
+    };
+    std::string rows;
+    for (const Row& row : kRows) {
+        if (served.count(std::string(row.tool)) == 0) continue;
+        rows += "\n- `" + std::string(row.command) + "` -> " + std::string(row.tool);
+    }
+    if (rows.empty()) return {};
+    return "Inside nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that does "
+           "its work:" + rows;
+}
+
 const std::string_view kAiSetupGuide =
     "When the person asks to create a new nexus AI, offer two ways to begin. They can set up the AI "
     "directly or start with Nova Seed, a guide to choosing a name, keeping written memory, and shaping a "
