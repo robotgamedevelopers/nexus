@@ -3158,6 +3158,7 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
     s.pending_steers.clear();
     s.in_flight_steers.clear();
     s.queue.push_front({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
+    s.queue.front().command = rt.settings.command_turn == s.open_turn;
     s.open_turn = 0;
     s.open_turn_is_peer = false;
     s.return_carried = false;  // one it was given is owed still

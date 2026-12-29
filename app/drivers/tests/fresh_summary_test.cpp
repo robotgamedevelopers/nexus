@@ -95,6 +95,9 @@ SessionSnapshot owing() {
     return s;
 }
 
+// The open turn's line had it, or the driver has spoken of that turn since and it is owed no more.
+bool goes_with_the_turn(const SessionSnapshot& s) { return s.summary_carried || !s.summary_owed; }
+
 void carried() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -221,7 +224,7 @@ void another_account() {
                   w.find("Water them.") != std::string::npos;
     }
     CHECK(old_id == 0 && started == 1 && summed == 1);
-    CHECK(!mgr->session("7")->summary_owed && mgr->session("7")->vendor_session_id == "new-one");
+    CHECK(goes_with_the_turn(*mgr->session("7")) && mgr->session("7")->vendor_session_id == "new-one");
 }
 
 void lost(Harness harness, bool is_peer) {
@@ -285,13 +288,13 @@ void lost(Harness harness, bool is_peer) {
     CHECK(mgr->submit_prompt("7", "Water them.", nullptr, is_peer, now).is_ok());
     pump();
     const SessionSnapshot* after = mgr->session("7");
-    if (after->vendor_session_id != "new-one" || after->summary_owed || after->driver_down) {
+    if (after->vendor_session_id != "new-one" || !goes_with_the_turn(*after) || after->driver_down) {
         std::fprintf(stderr, "%s, %s: id %s owed %d down %d queue %zu: %s\n", std::string(harness_name(harness)).c_str(),
                      is_peer ? "another AI's" : "the person's", after->vendor_session_id.c_str(), after->summary_owed,
                      after->driver_down, after->queue.size(), after->last_error_message.c_str());
         for (const std::string& w : writes) std::fprintf(stderr, "  wrote %s\n", w.substr(0, 200).c_str());
     }
-    CHECK(after->vendor_session_id == "new-one" && !after->summary_owed && !after->driver_down);
+    CHECK(after->vendor_session_id == "new-one" && goes_with_the_turn(*after) && !after->driver_down);
     CHECK(after->open_turn != 0 && after->open_turn_is_peer == is_peer && after->queue.empty() && after->return_owed == 0);
     CHECK(count("session/new") + count("thread/start") + count("session/start") == 1);
     CHECK(!writes.empty() && count("fresh harness session") == 1);
@@ -306,7 +309,7 @@ void lost(Harness harness, bool is_peer) {
 
 // Claude says it only once it has been given the prompt, and here another AI's message steered in behind it: both go into the
 // new conversation, once each, the prompt first and after the summary.
-void lost_by_claude() {
+void lost_by_claude(bool goal_opens) {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(mem, "lost-claude", st::OpenOptions{}, store).is_ok());
@@ -333,14 +336,29 @@ void lost_by_claude() {
     const auto pump = [&]() {
         for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
     };
-    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, now).is_ok());
+    if (goal_opens) {   // the goal's command is the turn's own prompt: the summary is not put before it, and waits for the next one
+        CHECK(mgr->set_goal("7", "Keep the garden.", 0, now).is_ok() && mgr->session("7")->open_turn != 0);
+    } else {
+        CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, now).is_ok());
+    }
     CHECK(mgr->steer_open_turn("7", "And the kale.", false, nullptr, now).is_ok());
+    if (!goal_opens) CHECK(mgr->set_goal("7", "Keep the garden.", 0, now).is_ok());
     const std::size_t to_the_lost_one = writes.size();
     host.enqueue_stderr_bytes_all("No conversation found with session ID: 0a51aaaa-1111-4aaa-8aaa-000000000001\n");
     host.exit_all(1);
+    std::size_t commands = 0;
+    for (int i = 0; i < 20 && host.spawned_specs().size() < 2; ++i) {
+        (void)mgr->poll_session("7", 0, now += 10);
+        for (const auto& q : mgr->session("7")->queue) {
+            if (q.text != "/goal Keep the garden.") continue;
+            CHECK(q.command && !q.is_peer);     // given back as the harness's command, and not as words
+            ++commands;
+        }
+    }
+    CHECK(goal_opens || commands != 0);
     pump();
     CHECK(host.spawned_specs().size() == 2 && !mgr->session("7")->driver_down);
-    for (int turn = 0; turn < 3; ++turn) {
+    for (int turn = 0; turn < 5; ++turn) {
         host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"new-one"})");
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"new-one"})");
         pump();
@@ -352,10 +370,11 @@ void lost_by_claude() {
         for (std::size_t at = after.find(what); at != std::string::npos; at = after.find(what, at + 1)) ++n;
         return n;
     };
-    if (times("Water them.") != 1 || times("And the kale.") != 1) std::fprintf(stderr, "%s", after.c_str());
-    CHECK(times("Water them.") == 1 && times("And the kale.") == 1 && times("fresh harness session") == 1);
-    CHECK(after.find("fresh harness session") < after.find("Water them.") &&
-          after.find("Water them.") < after.find("And the kale."));
+    if ((!goal_opens && times("Water them.") != 1) || times("And the kale.") != 1) std::fprintf(stderr, "%s", after.c_str());
+    CHECK(times("Water them.") == (goal_opens ? 0u : 1u) && times("And the kale.") == 1 && times("fresh harness session") == 1);
+    CHECK(after.find("fresh harness session") < after.find("And the kale."));
+    CHECK(goal_opens || (after.find("fresh harness session") < after.find("Water them.") && after.find("Water them.") < after.find("And the kale.")));
+    CHECK(times(R"("content":"/goal Keep the garden.")") == 1 && times("Keep the garden.") == 1);  // as Claude's command, alone
     CHECK(mgr->session("7")->queue.empty() && mgr->session("7")->return_owed == 0);
 }
 
@@ -390,7 +409,7 @@ int main() {
     for (const bool is_peer : {false, true}) {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }
-    lost_by_claude();
+    for (const bool goal_opens : {false, true}) lost_by_claude(goal_opens);
     record();
     std::printf("fresh_summary_test: all passed\n");
     return 0;

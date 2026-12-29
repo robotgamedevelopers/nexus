@@ -754,9 +754,13 @@ class Run:
                 continue
             folder, name = self.held_open(own, rel), os.path.basename(rel)
             if folder is None:
+                n -= 1
                 say("  %s: %s is not brought, for a link is on its way in v1's memory; v2's is in %s" % (ai, rel, os.path.join(place, rel)))
                 continue
+            part = None
             try:
+                if os.path.islink(os.path.join(own, rel)):
+                    raise OSError(errno.ELOOP, "v1 has a link of that name")
                 if has[1] is not None and has[1] != has[2]:
                     name += ".from-v2"
                 elif has[1] is not None:
@@ -769,6 +773,14 @@ class Run:
                         open(os.path.join(place, rel), "rb") as new:
                     shutil.copyfileobj(new, f)
                 os.rename(part, name, src_dir_fd=folder, dst_dir_fd=folder)
+            except OSError as e:  # one file's: the others come
+                n -= 1
+                say("  %s: %s is not brought: %s; v2's is in %s" % (ai, rel, e.strerror or e, os.path.join(place, rel)))
+                if part:
+                    try:
+                        os.unlink(part, dir_fd=folder)
+                    except OSError:
+                        pass
             finally:
                 os.close(folder)
         return n
@@ -896,8 +908,9 @@ class Run:
         for n in self.s.get("came", []):
             kind = n.split(":")[0]
             known.update(COUNTED[kind].split("|") if kind in COUNTED else ())
-            if kind == "secrets":
-                known.update("secrets_of " + w for w in re.findall(r"[A-Za-z0-9_-]+", n))
+            seat = re.match(r"secrets: ([A-Za-z0-9_-]+)'s secrets for ", n)  # another form frees none, and the switch stops
+            if seat:
+                known.add("secrets_of " + seat[1])
         return known
 
     def counts(self):
@@ -986,7 +999,7 @@ class Run:
         """v2 as it is after its release and first open, against v1. The mail v1 held was given to the bus, so its entry has
         gone from the conversation until it is delivered: each session has as many entries less as it had held."""
         def table(text):
-            return {l.split(" ", 1)[0] if not l.startswith("session ") else " ".join(l.split()[:2]): l for l in text.splitlines()}
+            return {" ".join(l.split()[:2 if l.startswith(("session ", "secrets_of ", "files ")) else 1]): l for l in text.splitlines()}
         if not os.path.isfile(self.path("v1.counts")):
             raise Stop("v1 was not counted, so v2 cannot be compared with it")
         a, b = table(open(self.path("v1.counts")).read()), table(self.tool("app_engine_import_accept", "counts", self.to, "--quick", out="after.counts"))
@@ -1014,7 +1027,7 @@ class Run:
         self.logins()
         said = self.said_missing()
         for key in ("sessions", "tabs", "notes", "wakes", "roster", "stopped", "duty", "own_work", "credits", "secrets", "memories",
-                    "conversations", "identities", "left_behind"):
+                    "conversations", "identities", "left_behind", *(k for k in sorted(set(a) | set(b)) if k.startswith(("secrets_of ", "files ")))):
             if key in ("memories",) and a.get(key) != b.get(key):
                 continue  # moved into the AIs' homes: counted there below
             if a.get(key) != b.get(key) and key not in said:
