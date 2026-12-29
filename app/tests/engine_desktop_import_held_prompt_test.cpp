@@ -148,13 +148,13 @@ void other_conversations(const char* repo_root) {
     };
     const auto kept = [&] { require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written"); };
     const auto type = [&](const char* text, bool enter) {
-        core::interface::Input in;
-        in.kind = core::interface::InputKind::text;
+        nexus::core::interface::Input in;
+        in.kind = nexus::core::interface::InputKind::text;
         in.text = text;
         desktop->window().route_input(in);
         for (int i = 0; enter && i < 2; ++i) {      // Enter holds it, and Enter again sends it
-            core::interface::Input key;
-            key.kind = core::interface::InputKind::key_down;
+            nexus::core::interface::Input key;
+            key.kind = nexus::core::interface::InputKind::key_down;
             key.key_sym = 13;
             desktop->window().route_input(key);
         }
