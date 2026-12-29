@@ -124,14 +124,7 @@ struct Rig {
                 return std::vector<std::string>{muse_answers::result(id, roster)};
             return muse_answers::at_start(line, "root", "model-a");
         });
-        CHECK(st::Store::open(mem, "muse-host", st::OpenOptions{}, store).is_ok());
-        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
-        mgr->set_admin_authority([](const std::string&) { return true; });
-        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
-                                 std::vector<std::string>& argv, std::vector<int>&) {
-            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
-            return Status::ok();
-        });
+        open();
         SessionConfig cfg;
         cfg.session_id = "s";
         cfg.ai_name = "ada";
@@ -146,6 +139,16 @@ struct Rig {
         cfg.model = model;
         cfg.include_project_tools = tools;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    void open(std::uint64_t now_ms = 0) {
+        CHECK(st::Store::open(mem, "muse-host", st::OpenOptions{}, store).is_ok());
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr, {}, now_ms).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
+                                 std::vector<std::string>& argv, std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
     }
     const SessionSnapshot& snap() const { return *mgr->session("s"); }
     void polls(int n = muse_answers::kStartPolls) {
@@ -482,9 +485,7 @@ void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
         r.mgr->shutdown();
         r.mgr.reset();
         r.store.reset();
-        CHECK(st::Store::open(r.mem, "muse-host", st::OpenOptions{}, r.store).is_ok());
-        CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr, {}, r.now).is_ok());
-        r.mgr->set_admin_authority([](const std::string&) { return true; });
+        r.open(r.now);
         r.answers = true;
 
         // Complete each recovery or user turn so the following queued prompt can go.
@@ -606,9 +607,7 @@ void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
             r.mgr.reset();
             r.store.reset();
             r.mem.clean_reboot();
-            CHECK(st::Store::open(r.mem, "muse-host", st::OpenOptions{}, r.store).is_ok());
-            CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr, {}, r.now).is_ok());
-            r.mgr->set_admin_authority([](const std::string&) { return true; });
+            r.open(r.now);
         }
         if (known) {
             CHECK(r.mgr->driver_pid("s") != pid && r.snap().open_turn == 0);
