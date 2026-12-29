@@ -166,7 +166,9 @@ std::string permission_ask(const std::string& harness, const std::string& sessio
 // MCP requests: they all go to the tools at once, and each answer is written, a line each, to $HOME/tmp/answers.
 int stand_in_harness() {
     const char* home = std::getenv("HOME");
-    const std::string answers = std::string(home != nullptr ? home : "") + "/tmp/answers";
+    // Grok's wall leaves it .grok alone to write in its home, the others' their tmp.
+    const std::string own = std::string(home != nullptr ? home : "");
+    const std::string answers = own + (has_word(own.c_str(), "/grok/") ? "/.grok/tmp/answers" : "/tmp/answers");
     std::string held, session = "11111111-2222-3333-4444-555555555555";
     JsonValue server;
     Bridge mcp;
@@ -274,6 +276,7 @@ int stand_in_harness() {
 
 struct Rig {
     fs::path root, project, home;
+    [[nodiscard]] fs::path home_tmp() const { return home.string().find("/grok/") != std::string::npos ? home / ".grok" / "tmp" : home / "tmp"; }
     std::string state, sid;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::uint64_t seq = 0, next_id = 0;
@@ -375,7 +378,7 @@ struct Rig {
         return queued;
     }
     void read_answers() {
-        const std::string all = slurp(home / "tmp" / "answers");
+        const std::string all = slurp(home_tmp() / "answers");
         while (true) {
             const std::size_t nl = all.find('\n', read_to);
             if (nl == std::string::npos) return;
@@ -514,7 +517,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         const auto* snap = rig.eng->drivers().session(rig.sid);
         std::fprintf(stderr, "no answer: driver alive %d down %d open turn %llu queue %zu conversation '%s' exit %d error '%s'; the stand-in heard:\n%.6000s\n",
                      snap->driver_alive, snap->driver_down, static_cast<unsigned long long>(snap->open_turn), snap->queue.size(),
-                     snap->vendor_session_id.c_str(), snap->last_exit_status.value_or(-99), snap->last_error_message.c_str(), slurp(rig.home / "tmp" / "heard").c_str());
+                     snap->vendor_session_id.c_str(), snap->last_exit_status.value_or(-99), snap->last_error_message.c_str(), slurp(rig.home_tmp() / "heard").c_str());
         return;
     }
     CHECK(has(rig.answers[1], R"("tools":[{"name":"project_shell","description":"Run a shell command in your home)"));
@@ -542,7 +545,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
                       has(a.text, "[project_shell: the wall's grants (its WALL line, "));
     }
     a = rig.one("echo x > " + (rig.root / "proj" / "wren" / "x").string() + "; echo x > " + (rig.home / "x").string() +
-                "; ls " + (rig.home / "tmp").string());
+                "; ls " + rig.home_tmp().string());
     EXPECT(a, a.error && !fs::exists(rig.root / "proj" / "wren" / "x") && !fs::exists(rig.home / "x"));
     a = rig.one("ssh somewhere true");
     EXPECT(a, a.error && starts(a.text, "Exit 255\n") && has(a.text, "nexus_ssh"));
@@ -675,7 +678,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         which.set("requestId", JsonValue::make_int(id));
         rig.turn({Rig::call_of(id, "echo $$ > given-up; sleep 777", 0)});
         CHECK(rig.until([&]() { return std::atol(slurp(rig.project / "given-up").c_str()) > 1; }, 20));
-        write_file(rig.home / "tmp" / "say", broker::dump_json(Rig::request(0, "notifications/cancelled", std::move(which))));
+        write_file(rig.home_tmp() / "say", broker::dump_json(Rig::request(0, "notifications/cancelled", std::move(which))));
         CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }, 20));
         CHECK(std::chrono::steady_clock::now() - t1 < std::chrono::seconds(15));
         const auto given = rig.answer(id);
