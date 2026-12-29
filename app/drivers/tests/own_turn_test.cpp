@@ -763,6 +763,49 @@ void muse_interrupts_a_stopped_result() {
     CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake);
 }
 
+void muse_distinguishes_overlapping_child_results(bool cancelled_first) {
+    Rig r(Harness::Muse);
+    const auto start_child = [&](const std::string& child, const std::string& turn) {
+        r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":")" + child +
+              R"(","kind":"subagent","status":"inProgress","controlStatus":"running","turnId":")" + turn + R"("}}})");
+    };
+    const auto finish_child = [&](const std::string& child, const std::string& turn, const std::string& text) {
+        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":")" + child +
+              R"(","kind":"subagent","status":"inProgress","controlStatus":"resultReady","turnId":")" + turn +
+              R"(","result":{"summary":")" + text + R"("}}}})");
+    };
+    r.person("start the old child");
+    r.takes("t1");
+    start_child("c1", "t1");
+    stop_then_lift(r);
+
+    const auto turn = r.person("start the fresh child");
+    r.takes("t2");
+    start_child("c2", "t2");
+    CHECK(turn != 0 && r.snap().open_turn == turn);
+    CHECK(r.snap().child_count == 2 && !r.snap().stopped_children);
+
+    if (cancelled_first) finish_child("c1", "t1", "CANCELLED-RESULT");
+    else finish_child("c2", "t2", "FRESH-RESULT");
+    CHECK(r.snap().open_turn == turn && r.snap().child_count == 1);
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0);
+
+    if (cancelled_first) finish_child("c2", "t2", "FRESH-RESULT");
+    else finish_child("c1", "t1", "CANCELLED-RESULT");
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    const auto interrupts = r.count("turn/interrupt");
+    r.begins("own-result");
+    CHECK(r.snap().open_turn_is_wake && r.snap().open_turn != 0);
+    CHECK(r.count("turn/interrupt") == interrupts);
+    for (const auto& item : r.snap().transcript) {
+        CHECK(item.text.find("CANCELLED-RESULT") == std::string::npos);
+    }
+    r.says("own-result", "FRESH-ANSWER");
+    r.ends("own-result");
+    CHECK(r.ai_text() == "FRESH-ANSWER|");
+}
+
 // Stopped by the person: a turn the harness begins itself is interrupted and shows nothing (v1 driver.ts stopOwn).
 void a_stopped_ais_own_turn_is_interrupted(Harness h) {
     Rig r(h);
@@ -817,6 +860,8 @@ int main(int argc, char** argv) {
     RUN(codex_status_from_the_stopped_turn_cannot_restart_an_agent());
     RUN(codex_wait_on_a_new_turn_only_observes_a_stopped_agent());
     RUN(muse_interrupts_a_stopped_result());
+    RUN(muse_distinguishes_overlapping_child_results(true));
+    RUN(muse_distinguishes_overlapping_child_results(false));
     RUN(codex_results_open_a_wake());
     RUN(codex_results_go_ahead_of_a_prompt());
     RUN(results_the_ai_waited_for_open_nothing());
