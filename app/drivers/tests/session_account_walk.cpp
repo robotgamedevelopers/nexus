@@ -213,10 +213,13 @@ private:
                 return record("send");
             case 2: case 3:
                 return choose();
-            case 4:
+            case 4: {
                 if (!open) return;
+                const bool chosen = s.next_account.has_value();
                 say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
+                if (chosen && snap().child_count == 0) agents_.clear();     // the choice is taken here
                 return record("done");
+            }
             case 5:
                 if (!open || below(3) != 0) return;
                 say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})");
