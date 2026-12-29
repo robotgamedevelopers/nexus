@@ -126,9 +126,8 @@ Status MemFs::step(const char* what, const std::string& path) {
         fail_sync_at_ = 0;
         return Status::failed(std::string("memfs: injected sync I/O error on ") + path);
     }
-    if (fail_sync_dir_ && std::string_view(what) == "syncdir") {
-        fail_sync_dir_ = false;
-        return Status::failed(std::string("memfs: injected directory sync I/O error on ") + path);
+    if (fails_ && fails_(what, path)) {
+        return Status::failed(std::string("memfs: injected ") + what + " error on " + path);
     }
     if (fail_truncate_ && std::string_view(what) == "truncate") {
         fail_truncate_ = false;
@@ -387,7 +386,7 @@ void MemFs::crash(const CrashPlan& plan) {
     fail_half_ = false;
     fail_sync_ = 0;
     fail_sync_at_ = 0;
-    fail_sync_dir_ = false;
+    fails_ = {};
     fail_truncate_ = false;
 
     // Replay chosen subset of pending directory operations over durable_entries.
@@ -467,7 +466,7 @@ void MemFs::clear_faults() {
     fail_write_ = 0;
     fail_sync_ = 0;
     fail_sync_at_ = 0;
-    fail_sync_dir_ = false;
+    fails_ = {};
     fail_truncate_ = false;
 }
 

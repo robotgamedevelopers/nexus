@@ -165,7 +165,8 @@ public:
     void fail_sync_at(std::uint64_t call_no) { fail_sync_at_ = call_no; }
     void fail_next_sync(int count = 1) { fail_sync_ = count; }
     void fail_next_truncate(bool fail = true) { fail_truncate_ = fail; }
-    void fail_next_sync_dir() { fail_sync_dir_ = true; }
+    // Every step this says yes to fails, with nothing of it done.
+    void set_fail(std::function<bool(const char*, const std::string&)> fails) { fails_ = std::move(fails); }
     void mark_dir_removed(const std::string& dir);
     void set_unlockable(bool v) { unlockable_ = v; }
     void clear_faults();
@@ -210,7 +211,7 @@ private:
     std::uint64_t calls_ = 0;
     std::uint64_t fail_sync_at_ = 0;
     bool fail_truncate_ = false;
-    bool fail_sync_dir_ = false;
+    std::function<bool(const char*, const std::string&)> fails_;
     std::function<void(const char*, const std::string&)> on_step_;
 };
 
