@@ -424,6 +424,14 @@ UnifiedWindowEngine::NewSession* UnifiedWindowEngine::new_page(std::uint64_t ses
 
 namespace {
 
+// A typed stop, whatever stands after it (scripts/views/workspace.star).
+bool is_stop(const std::string& text) {
+    std::istringstream words(text);
+    std::string command;
+    words >> command;
+    return command == "/stop";
+}
+
 // What stood in one prompt, after what stands in the other.
 void join_draft(window::DraftState& to, window::DraftState from, std::uint64_t order) {
     if (!composer::unsent(to)) {
@@ -447,7 +455,7 @@ void UnifiedWindowEngine::give_back_page(const NewSession& made, window::DraftSt
             auto message = *one.files;
             (void)composer::hold(message);
             composer::hold_again(to, pressed_now(), std::move(message.held_text), std::move(message.quoted_images));
-        } else if (one.act.empty() && !(one.slash_position && one.text.rfind("/stop", 0) == 0)) {     // a stop is nobody's words
+        } else if (one.act.empty() && !(one.slash_position && is_stop(one.text))) {     // a stop is nobody's words
             composer::hold_again(to, pressed_now(), one.text);
         }
     }
@@ -578,7 +586,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
             } else if (waits || !begin_draft_send_with_images(sid, one.interrupt)) {
                 (void)composer::hold(shell_.draft_for_session(sid));
             }
-        } else if (waits) {
+        } else if (waits && !(one.slash_position && is_stop(one.text))) {     // a stop waits for nobody's files
             AfterUpload next;
             next.text = std::move(one.text);
             next.position = one.slash_position;

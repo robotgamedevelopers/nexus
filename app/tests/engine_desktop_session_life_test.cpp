@@ -166,6 +166,26 @@ struct Rig {
         press(kEnter);
         press(kEnter);
     }
+    void put_file(const char* name) {
+        window::QuotedImageRef file;
+        file.path = name;
+        file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+        desktop->shell().draft_for_session(desktop->window().shown_session()).quoted_images = {file};
+    }
+    // A message to the other AI whose file goes up until the link lets it: what it answers with.
+    std::uint64_t other_ai_uploads() {
+        desktop->link().hold_window_to_server(sync::kChannelBlob, true);
+        desktop->select(desktop->tab("beta"));
+        const auto beta = desktop->tab("beta").session_id;
+        put_file("other.txt");
+        send("for the other one");
+        desktop->select(desktop->tab("alpha"));
+        require(desktop->window().draft_upload_pending(beta), "the other AI's file goes up");
+        return beta;
+    }
+    bool given(const char* text) const {
+        return std::any_of(prompts.begin(), prompts.end(), [&](const auto& line) { return line.find(text) != std::string::npos; });
+    }
     const window::DraftState& draft(std::uint64_t sid) const { return desktop->shell().draft_for_session(sid); }
     void act(const char* command, std::uint64_t sid, const std::string& text = {}) {
         require(desktop->window().send_session_action(command, sid, text).is_ok(), "send the act");
@@ -602,6 +622,29 @@ void commands_that_wait_on_its_page(const char* root) {
     require(at("second with a file") < at("second line"), "in the order pressed too");
 }
 
+// A stop typed on that page goes as soon as the session is there, though another AI's file is still going up, which what is
+// entered after it waits for (v1.0.80 src/frame_host.cpp stop and stopAll).
+void a_stop_there_waits_for_no_file(const char* root, const char* stop) {
+    Rig r(root);
+    r.answer = true;
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    r.press('n', kCommand);
+    const auto beta = r.other_ai_uploads();
+    r.type(stop);
+    r.press(kEnter);
+    r.type("/goal after the stop");
+    r.press(kEnter);
+    r.type("still typed");
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    require(r.desktop->pump_until([&] { return r.server->bus().stopped("alpha"); }), "the AI is stopped while the file goes up");
+    r.desktop->pump(20);
+    require(r.desktop->window().draft_upload_pending(beta) && !r.given("after the stop"), "and what came after it waits");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
+    require(r.desktop->pump_until([&] { return r.given("after the stop"); }, 400), "until the file is up");
+    require(r.draft(r.shown()).text == "still typed" && r.draft(r.shown()).held_text.empty(), "the prompt is as it was");
+}
+
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
 void closed_before_it_is_made(const char* root) {
     Rig r(root);
@@ -980,6 +1023,8 @@ int main(int argc, char** argv) {
         stopped_before_it_is_made(argv[1]);
         closed_before_it_is_made(argv[1]);
         commands_that_wait_on_its_page(argv[1]);
+        a_stop_there_waits_for_no_file(argv[1], "/stop");
+        a_stop_there_waits_for_no_file(argv[1], "/stop all");
         pressed_while_it_loads(argv[1]);
         restarted_while_it_loads(argv[1]);
         where_it_works(argv[1], false);
