@@ -146,7 +146,6 @@ void UnifiedServerEngine::open_claude_renewals() {
 void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
     if (!claude_desk_ || claude_desk_->stopping.load()) return;
     ClaudeRenewalDesk& desk = *claude_desk_;
-    answer_usage(desk.asks.waited_out(now_ms, session_account()));
     if (roster_account_emails_.empty()) return;
     desk.out.erase(std::remove_if(desk.out.begin(), desk.out.end(), [](const auto& o) { return o->over.load(); }),
                    desk.out.end());
@@ -306,13 +305,16 @@ void UnifiedServerEngine::claude_sign_in_stored(const std::string& account) {
 
 // ---- What an account has used, for the person who asks (claude_usage.h) ----
 
-bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_ms) {
-    if (claude_desk_) claude_desk_->asks.asks_anew(sid);
-    account_chosen(sid);
+drivers::Status UnifiedServerEngine::usage_asked(const std::string& sid) {
     const auto* snap = drivers_->session(sid);
-    if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->shown_account())) return false;
-    claude_desk_->asks.waits(sid, now_ms);
-    return true;
+    if (snap == nullptr) return drivers::Status::not_found("unknown session: " + sid);
+    const std::string account = snap->shown_account();
+    std::uint64_t card = 0;
+    if (const auto shown = drivers_->show_usage(sid, card); !shown.is_ok()) return shown;
+    account_chosen(sid);
+    if (claude_desk_ && claude_desk_->asks.on_its_way(account)) claude_desk_->asks.shows(account, sid, card);
+    else if (card == 0) std::fprintf(stderr, "nexus engine: /usage in session %s: no usage percentage known; no card shown\n", sid.c_str());
+    return drivers::Status::ok();
 }
 
 std::function<std::string(const std::string&)> UnifiedServerEngine::session_account() const {
@@ -415,18 +417,16 @@ void UnifiedServerEngine::usage_after_renewal(const std::string& account) {
     begin_claude_usage(account, now_ms);
 }
 
+// Each card asked on the account gets the figures its lookup read, where it stands (AGENTS.md "The usage card").
 void UnifiedServerEngine::usage_over(const std::string& account, std::optional<std::uint64_t> reset_s) {
-    answer_usage(claude_desk_->asks.over(account, reset_s, bus_clock_ ? bus_clock_->now_ms() : 0ULL, session_account()));
-}
-
-// The usage card, or nothing at all (AGENTS.md "The usage card").
-void UnifiedServerEngine::answer_usage(const std::vector<std::string>& sessions) {
-    for (const std::string& sid : sessions) {
-        if (drivers_->usage_report(sid).empty()) {
-            std::fprintf(stderr, "nexus engine: /usage in session %s: no usage percentage known; no card shown\n", sid.c_str());
-        } else if (const auto told = drivers_->submit_user_command(sid, "/usage"); !told.is_ok()) {
-            std::fprintf(stderr, "nexus engine: /usage in session %s was not answered: %s\n", sid.c_str(),
+    for (const auto& [sid, card] : claude_desk_->asks.over(account, reset_s, session_account())) {
+        std::uint64_t drawn = card;
+        const auto told = card != 0 ? drivers_->update_usage(sid, card, account) : drivers_->show_usage(sid, drawn);
+        if (!told.is_ok()) {
+            std::fprintf(stderr, "nexus engine: the usage card of session %s was not written: %s\n", sid.c_str(),
                          told.message().c_str());
+        } else if (drawn == 0) {
+            std::fprintf(stderr, "nexus engine: /usage in session %s: no usage percentage known; no card shown\n", sid.c_str());
         }
     }
 }
