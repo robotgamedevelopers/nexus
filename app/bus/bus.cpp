@@ -2491,11 +2491,26 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 }
                 scratch.combined += overdue_prompt(items, now_ms);
             }
+            // Other AIs' messages that waited together, given in the turn they open (v1 src/server/supervisor.cpp:2450-2496).
+            const auto from_others = [](const BusMessage& m) { return !m.from_timer; };
+            const auto several = drv.turn_open ? 0 : static_cast<std::size_t>(std::count_if(
+                batch.begin() + static_cast<std::ptrdiff_t>(overdue.size()), batch.end(),
+                [&](const BusMessage* m) { return from_others(*m); }));
+            std::size_t nth = 0;
             for (std::size_t i = 0; i < batch.size(); ++i) {
                 BusMessage* m = batch[i];
                 const bool is_overdue = i < overdue.size();
                 if (!is_overdue) {
                     if (i > 0) scratch.combined += "\n\n";
+                    if (several > 1 && from_others(*m)) {
+                        if (nth++ == 0) {
+                            scratch.combined += std::to_string(several) +
+                                " messages from other AIs waited for you. They are given here together, oldest first, each with "
+                                "the time it was sent. nexus does not decide whether a later one replaces an earlier one: each "
+                                "stands as written, unless its own words say otherwise.\n\n";
+                        }
+                        scratch.combined += "[" + std::to_string(nth) + " of " + std::to_string(several) + "]\n";
+                    }
                     if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                     if (m->given_again) scratch.combined += kGivenAgainNote;

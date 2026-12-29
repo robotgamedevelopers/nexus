@@ -1123,6 +1123,13 @@ void test_ack_identity_after_commit_retry() {
         if (sink.delivered.empty()) continue;
         const auto& req = sink.delivered.front();
         check(req.message_ids == std::vector<std::string>{a.message_id, b.message_id}, "ordered batch identities");
+        // v1's heading over several, and each one's place (src/server/supervisor.cpp:2470-2479).
+        const auto first = req.prompt.find("\n\n[1 of 2]\nNexus message from alpha"), second = req.prompt.find("\n\n[2 of 2]\nNexus message from alpha");
+        check(req.prompt.rfind("2 messages from other AIs waited for you. They are given here together, oldest first, each with the "
+                               "time it was sent. nexus does not decide whether a later one replaces an earlier one: each stands as "
+                               "written, unless its own words say otherwise.", 0) == 0 &&
+                  first != std::string::npos && second != std::string::npos && first < second,
+              "several messages come under one heading, each numbered");
         BusEngine reopened(store, clock, scanner, sink);
         const auto msgs = reopened.messages_for_session(to);
         check(msgs.size() == 2, "both receipts survived reopening");
@@ -1135,6 +1142,10 @@ void test_ack_identity_after_commit_retry() {
         }
         check(ids == std::set<std::string>{a.message_id, b.message_id}, "exact persisted identities");
         check(reopened.dispatch_session(to).attempted_messages == 0, "no accepted message replayed");
+        clock.advance(1000);
+        check(reopened.send(SendRequest{from, {}, "beta", "c", "three", {}, {}}).status.ok && reopened.dispatch_session(to).delivered_messages == 1 &&
+                  sink.delivered.back().prompt.find(" of ") == std::string::npos,
+              "one alone has none");
     }
 }
 
