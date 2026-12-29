@@ -480,6 +480,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
                 }
             }
             if (!whole && blocks_swallow(rest)) {
+                cuts_.deliver_past(emit_len);
                 std::string suffix(rest);
                 WipeGuard suffix_wipe{suffix};
                 wipe_memory(buffer_.data() + emit_len, suffix.size());
