@@ -447,9 +447,29 @@ void registry_row_as_v1_writes_it() {
         std::fprintf(stderr, "row:\n%s\n", r.done[0].result.prompt_text.c_str());
 }
 
+void which_git() {
+    const std::vector<std::string> reach = {"/usr", "/bin", "/opt/homebrew", "/opt/local"};
+    const auto of = [&](const std::string& path, std::vector<std::string> there) {
+        return engine::git_of(path, reach, [there = std::move(there)](const std::string& p) {
+            for (const auto& t : there) if (t == p) return true;
+            return false;
+        });
+    };
+    const std::string own = "/Users/pat/bin:/Users/pat/.shims:/usr/bin:/bin:/opt/local/bin";
+    // The person's own git, which no walled AI may run, is not taken, wherever his shell puts it.
+    CHECK(of(own, {"/Users/pat/bin/git", "/Users/pat/.shims/git", "/usr/bin/git"}) == "/usr/bin/git");
+    CHECK(of(own, {"/Users/pat/bin/git", "/usr/bin/git", "/opt/homebrew/bin/git"}) == "/opt/homebrew/bin/git");
+    CHECK(of(own, {"/usr/bin/git", "/usr/local/bin/git"}) == "/usr/local/bin/git");
+    CHECK(of(own, {"/usr/bin/git", "/opt/local/bin/git"}) == "/opt/local/bin/git");
+    CHECK(of("", {"/usr/bin/git"}) == "/usr/bin/git");
+    CHECK(of("/usrs/bin:/usr/../Users/pat/bin", {"/usrs/bin/git", "/usr/../Users/pat/bin/git"}).empty());
+    CHECK(of(own, {"/Users/pat/bin/git"}).empty());
+}
+
 }  // namespace
 
 int main() {
+    which_git();
     whole_load_walled_and_off_the_loop();
     the_same_text_as_the_reader_itself();
     registry_row_as_v1_writes_it();

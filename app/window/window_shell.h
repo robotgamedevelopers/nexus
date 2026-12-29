@@ -257,6 +257,8 @@ public:
     // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
     void observe_prompt();
     std::size_t prompt_history_position(std::uint64_t session_id) const;
+    // How many of the prompts the window has now stand before it.
+    std::size_t prompts_before(std::uint64_t session_id, std::size_t position) const;
     void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo = {});
 
     // Core L7 Engine swap handover:
@@ -496,6 +498,7 @@ private:
         std::size_t older_prompts = 0;
         std::size_t older_entries = 0;
         std::vector<std::string> older_texts{};     // the person's in them, for Up in the prompt meanwhile
+        std::vector<std::uint64_t> prompt_numbers{};    // the server's number of each sealed prompt of the person's here
     };
     std::map<std::uint64_t, SyncedTranscript> synced_transcripts_;
 public:

@@ -7,11 +7,15 @@
 //  6. Mid-run `on_async_connection_closed(conn_id)` with a live walled child + grandchild: group killed (`ESRCH`),
 //     `0` replies delivered, and `has_active_async_work()` drains cleanly to `false`.
 #include "app/drivers/startup_text.h"
+#include "app/signin/vendor_login.h"
+#include "app/drivers/rooms.h"
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/engine/walled_runner.h"
 #include "core/platform/platform.h"
 
+#include <sys/wait.h>
+#include <fcntl.h>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -756,6 +760,112 @@ void run_functional_suite() {
 
         CHECK_F(all_start);
 
+        // A second account of the AI's has a home of its own beside the first (drivers/rooms.h harness_home). Its driver,
+        // run in its real wall, works there, and reaches neither the first account's login, nor a third's, nor another
+        // AI's, nor what a sign-in is making beside it; nor does the first account's driver reach the second's.
+        const auto run_walled = [&](const std::vector<std::string>& argv, const std::vector<int>& fds) {
+            int out[2];
+            CHECK_F(::pipe(out) == 0);
+            const pid_t child = ::fork();
+            if (child == 0) {
+                ::dup2(out[1], 1);
+                ::dup2(out[1], 2);
+                (void)!::chdir("/");
+                for (const int fd : fds) ::fcntl(fd, F_SETFD, 0);
+                std::vector<char*> args;
+                for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+                args.push_back(nullptr);
+                ::execv(args[0], args.data());
+                ::_exit(127);
+            }
+            ::close(out[1]);
+            std::string text;
+            char buf[512];
+            for (ssize_t n; (n = ::read(out[0], buf, sizeof buf)) > 0;) text.append(buf, static_cast<std::size_t>(n));
+            ::close(out[0]);
+            int status = 0;
+            (void)::waitpid(child, &status, 0);
+            return text;
+        };
+        for (const fs::path& at : {state, home9 / ".nexus"})
+        for (const auto kind : {drv::Harness::Codex, drv::Harness::Antigravity, drv::Harness::Grok, drv::Harness::Muse}) {
+            const std::string name(drv::harness_name(kind));
+            CHECK_F(::chmod(at.c_str(), 0700) == 0);
+            const engine::PlatformWallEnforcer wall(at.string(), wall_bin);
+            const auto file = nexus::app::signin::vendor_login_file(name);      // where its program keeps its login
+            CHECK_F(file.has_value());
+            fs::path login_file;
+            for (const auto& d : file->dirs) login_file /= d;
+            login_file /= file->name;
+            const fs::path first = drv::harness_home(at.string(), kind, "emma");
+            const fs::path second = drv::harness_home(at.string(), kind, "emma", "spare");
+            const fs::path beside = second.parent_path() / ".signin-spare";
+            std::vector<fs::path> others = {first, drv::harness_home(at.string(), kind, "emma", "third"),
+                                            drv::harness_home(at.string(), kind, "ada", "spare"), beside,
+                                            drv::harness_home(at.string(), kind, "ada")};
+            for (const fs::path& home : {others[0], others[1], others[2], others[3], others[4], second}) {
+                write_text_file(home / login_file, "LOGIN\n", 0600);
+                for (fs::path p = (home / login_file).parent_path(); p != at; p = p.parent_path()) CHECK_F(::chmod(p.c_str(), 0700) == 0);
+            }
+            const auto driver = [&](const fs::path& home, const std::string& account, std::vector<fs::path> kept) -> std::string {
+                drv::SessionConfig dc;
+                dc.session_id = "desk-" + name;
+                dc.ai_name = "emma";
+                dc.harness = kind;
+                dc.account = account;
+                dc.account_home = home.string();
+                dc.project_dir = project.string();
+                drv::HarnessLaunchOptions lo;
+                lo.wall.admin = false;
+                if (drv::uses_project_shell(kind)) {
+                    for (const fs::path& d : {home / "room", home / "tmp"}) {
+                        fs::create_directories(d, ec);
+                        CHECK_F(::chmod(d.c_str(), 0700) == 0);
+                    }
+                    lo.wall.cwd = fs::canonical(home / "room").string();
+                }
+                std::vector<std::string> argv = {"/bin/sh", "-c",
+                    "f=$1; shift; cat \"$1/$f\" || echo NO-LOGIN; echo x > \"$1/$f.mine\" && echo WROTE; shift; "
+                    "for h in \"$@\"; do (cat \"$h/$f\") 2>/dev/null && echo \"READ $h\"; "
+                    "(echo x > \"$h/$f.theirs\") 2>/dev/null && echo \"WROTE $h\"; done; exit 0", "_", login_file.string(), home.string()};
+                for (const fs::path& k : kept) argv.push_back(k.string());
+                std::vector<int> fds;
+                const auto st = wall.wrap_driver(dc, lo, argv, fds);
+                if (!st.is_ok()) return "refused: " + st.message();
+                const std::string said = run_walled(argv, fds);
+                close_all(fds);
+                return said;
+            };
+            const std::string ran = driver(second, "spare", others);
+            if (ran != "LOGIN\nWROTE\n") std::fprintf(stderr, "9 %s, second account: %s\n", name.c_str(), ran.c_str());
+            CHECK_F(ran == "LOGIN\nWROTE\n");
+            const std::string before = driver(first, "main", {second, others[1], others[2], beside, others[4]});
+            if (before != "LOGIN\nWROTE\n") std::fprintf(stderr, "9 %s, first account: %s\n", name.c_str(), before.c_str());
+            CHECK_F(before == "LOGIN\nWROTE\n");
+            CHECK_F(driver(others[1], "spare", {}).rfind("refused: ", 0) == 0);      // another account's
+            CHECK_F(driver(others[2], "spare", {}).rfind("refused: ", 0) == 0);      // another AI's
+            CHECK_F(driver(second.parent_path(), "spare", {}).rfind("refused: ", 0) == 0);  // what holds them all
+
+            // A sign-in to it runs beside it, as a seat of its own.
+            const fs::path stage = beside / "stage-0123456789abcdef";
+            fs::create_directories(stage, ec);
+            CHECK_F(::chmod(stage.c_str(), 0700) == 0);
+            engine::PlatformWallEnforcer::LoginWall login;
+            login.seat_name = ".signin-spare";
+            login.harness = kind;
+            login.account = "spare";
+            login.account_home = beside.string();
+            login.stage = stage.string();
+            std::vector<std::string> argv = {"/bin/sh", "-c",
+                "echo x > \"$1/new\" && echo MADE; (cat \"$2\") 2>/dev/null && echo READ; exit 0", "_", stage.string(), (second / login_file).string()};
+            std::vector<int> fds;
+            const auto signs = wall.wrap_login(login, argv, fds);
+            const std::string made = signs.is_ok() ? run_walled(argv, fds) : "refused: " + signs.message();
+            close_all(fds);
+            if (made != "MADE\n") std::fprintf(stderr, "9 %s, sign-in to the second account: %s\n", name.c_str(), made.c_str());
+            CHECK_F(made == "MADE\n");
+        }
+
         // Its state in the kept-out home, and outside it, as a rehearsal's is: then nothing of the AI's own is in the home.
         for (const fs::path& at : {state, base / "desk_state"}) {
             fs::create_directories(at, ec);
@@ -837,6 +947,9 @@ void run_functional_suite() {
             if (!helped.ok) std::fprintf(stderr, "9 helper: %s\n", helped.stderr_text.c_str());
             CHECK_F(helped.ok && helped.stdout_text == "helper-ok\n");
             configured = {(home9 / "other").string()};
+            CHECK_F(!shell().ok);
+            // No folder of an account's home is the AI's configuration's to give its shell.
+            configured = {(state / "harness-accounts" / "codex" / "emma" / "spare" / ".codex").string()};
             CHECK_F(!shell().ok);
             coord.shutdown();
             // A place the server names is never a credential's, nor the kept-out place itself.

@@ -20,6 +20,7 @@
 #include "transcript_list.h"
 #include "wall_spec.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -261,6 +262,10 @@ struct SessionSnapshot {
         bool compaction = false;
         std::uint32_t detail_start = 0;
         std::uint32_t account_email_end = 0;
+        // A usage card a lookup may still write again (update_usage), by its number; 0: not one. In memory only, as the
+        // lookup is.
+        std::uint64_t usage_card = 0;
+        Harness usage_harness = Harness::Mock;  // of a usage card: whose it is, for its lines (format_usage_report)
     };
     TranscriptList<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
@@ -565,7 +570,7 @@ public:
     std::set<std::string> seats_with_live_processes() const;
     // Every session of `ai_name` on `harness`, closed ones too, starts its next conversation afresh: the harness's home
     // it was held in is no longer the AI's. Refused while one of them runs.
-    Status forget_conversations(const std::string& ai_name, Harness harness);
+    Status forget_conversations(const std::string& ai_name, Harness harness, const std::string& home);
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
@@ -826,6 +831,12 @@ public:
     Status apply_antigravity_quota_json(const std::string& session_id, std::string_view quota_json,
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
+    // The usage card at the end of the session, of the account it is on; `card` is its number, 0 when no percentage is
+    // known and nothing was drawn.
+    Status show_usage(const std::string& session_id, std::uint64_t& card);
+    // The same card with what is known of `account` now, where it stands. Nothing when it is gone (a cleared conversation)
+    // or says so already.
+    Status update_usage(const std::string& session_id, std::uint64_t card, const std::string& account);
     // A lookup read what `account` has used (v1 Hub::usageLooked): percentages, -1 for a window it did not say.
     // `beyond`: it runs on past its included usage. `models`: the windows of one model each.
     Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms,
@@ -928,6 +939,7 @@ private:
         // Where a start that waits for something stands (start_gate.cpp).
         DefinitionWait definition = DefinitionWait::None;
         bool login_wait = false;
+        bool old_driver_wait = false;   // the driver of the account it left ends first (end_for_account_change)
         // Initialize, then ReadAccount (Codex and Muse: v1 backends.py:1736-1745, muse_account.py:444-457; sign_in.cpp),
         // then OpenThread, then for Muse Settle (muse_boot.h). models/CodexBoot.tla, models/MuseHost.tla.
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
@@ -1192,7 +1204,8 @@ private:
     bool login_changes(const Runtime& rt) const;
     void end_refused_driver(Runtime& rt, bool adopt = false);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
-    Status open_go_on(Runtime& rt, std::uint64_t now_ms);
+    Status wait_if_out(Runtime& rt, std::uint64_t now_ms);
+    Status open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.
     Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);
@@ -1253,9 +1266,11 @@ private:
     static void end_start_wait(Runtime& rt) {
         rt.definition = DefinitionWait::None;
         rt.login_wait = false;
+        rt.old_driver_wait = false;
     }
     static bool waits_to_start(const Runtime& rt) {
-        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait;
+        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait ||
+               rt.old_driver_wait;
     }
     bool needs_definition(const Runtime& rt) const;
     // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
@@ -1272,6 +1287,11 @@ private:
     static bool setting_needs_new_driver(const Runtime& rt);
     // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
     void replace_host_without_tools(Runtime& rt);
+    // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
+    // KILL: driver_ending.h), so that one storing a login it has just renewed is not cut: that token is good once.
+    void end_for_account_change(Runtime& rt);
+    // One that left this session's account, for this AI, still ends: from this tab or another of the AI's.
+    bool account_driver_ends(const Runtime& rt) const;
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
@@ -1339,6 +1359,8 @@ private:
     // v1's one prompt for a turn its harness cut, once the session may go on (supervisor.h:100, kInterruptedPrompt).
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
+    static constexpr std::string_view kSignInResumes = "Sign-in restored; resuming pending work.";
+    static constexpr std::string_view kCreditsResume = "Credits have reset; resuming queued/pending work.";
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
     static constexpr std::uint64_t kLoginRetryMs[] = {5000, 30000, 120000};
     static constexpr std::size_t kMaxCutsSaid = 3;  // v1's three recoveries (drivers.h, recoveryBackoff)
@@ -1482,6 +1504,7 @@ private:
         std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
         bool force_stop_accepted = false;
         bool immediate_shutdown = false;  // this handle owns the closing session's live mark
+        std::string left_ai, left_account;  // whose it was, when its session went to another account (end_for_account_change)
     };
 
     struct JobSweep {
@@ -1499,6 +1522,8 @@ private:
     std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
+    std::string usage_report_of(const SessionSnapshot& s, const std::string& account, Harness harness) const;
+    std::uint64_t usage_cards_ = 0;  // the number of the last usage card
     UsageBook usage_book_; // usage per account, in memory and in the store (usage_book.h)
     std::map<std::string, Runtime> sessions_;
     std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn

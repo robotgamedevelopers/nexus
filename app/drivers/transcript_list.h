@@ -66,6 +66,15 @@ public:
         changed(i);
         items_[i].text.append(text);
     }
+    template <class Harness>
+    void mark_usage_card(std::size_t i, std::uint64_t card, Harness harness) {  // never stored
+        items_[i].usage_card = card;
+        items_[i].usage_harness = harness;
+    }
+    void set_text(std::size_t i, std::string text) {
+        changed(i);
+        items_[i].text = std::move(text);
+    }
     void resize(std::size_t n) {
         changed(n);
         items_.resize(n);

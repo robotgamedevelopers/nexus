@@ -1056,7 +1056,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     auto pending = std::exchange(rt.snap.pending_steers, {});
     for (auto& steer : pending) steer.text = scrub_text(steer.text);
     const bool stopped_turn = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
-    (void)give_back_steers(rt.snap, stopped_turn, {}, std::move(pending));
+    (void)give_back_steers(rt.snap, stopped_turn, {}, std::move(pending), harness_holds_goals(rt.snap.config.harness));
     bool prompt_staged = stage_prompt();
     transfer_gives(prompt_staged);
     const bool all_fit = encode_session_head(rt.snap).size() <= store::kMaxValueBytes;
@@ -1840,7 +1840,7 @@ Status DriverSessionManager::recover_from_store(
             // Moving the give with its body keeps an already accepted peer steer out of bus replay.
             auto steers = std::move(s.pending_steers);
             s.pending_steers.clear();
-            (void)give_back_steers(s, stopped_turn || s.stopped_by_person, {}, std::move(steers));
+            (void)give_back_steers(s, stopped_turn || s.stopped_by_person, {}, std::move(steers), harness_holds_goals(s.config.harness));
             forget_queued_gives(s);
             // Only the cold path takes the prompt from its turn. A live handover still
             // owns the pending frame. The recovery commit moves it into the queue once.
@@ -2144,9 +2144,10 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     return it->second.proc->pid();
 }
 
-Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness) {
+Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness, const std::string& home) {
     for (auto& [id, rt] : sessions_) {
         if (rt.snap.config.ai_name != ai_name || rt.snap.config.harness != harness) continue;
+        if (!rt.snap.config.account_home.empty() && rt.snap.config.account_home != home) continue;  // held elsewhere
         if (rt.proc != nullptr) return Status::conflict("session " + id + " has a running driver");
         if (rt.snap.vendor_session_id.empty()) continue;
         SessionSnapshot next = rt.snap;
@@ -2203,7 +2204,9 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                                 " has an open turn: a change to what its wall depends on is refused until it ends");
     }
     // Stop the old driver first, under its old config (reset_dead_driver rebuilds the adapter from it).
-    if (restart) stop_for_wall_change(live);
+    const bool leaves_account = restart && live.snap.config.account != cfg.account;
+    if (leaves_account) end_for_account_change(live);
+    else if (restart) stop_for_wall_change(live);
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
@@ -2276,6 +2279,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     Status ps = persist_session(it->second.snap);
     if (!ps.is_ok()) return ps;
+    // The next account's starts for what waits, once the old one has gone.
+    if (leaves_account) {
+        start_what_waits(it->second);
+        return Status::ok();
+    }
     // The driver that ran under the old decision is gone; its replacement starts through the gates, or not at all.
     if (restart) return start_driver(cfg.session_id);
     return Status::ok();
@@ -3529,11 +3537,13 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // The goal the person's stop ended is cleared in the harness right before their next prompt, as its own command,
         // once to a driver before each prompt: until the harness has carried it out it is owed before the one after too.
         // Another AI's message does not wait for it; nexus's own "go on" does, or the AI would go on with that goal.
-        const bool goes_on = rt.snap.queue.front().is_wake && rt.snap.queue.front().text == kInterruptedPrompt;
+        const auto& front = rt.snap.queue.front();
+        const bool goes_on = front.is_wake && (front.text == kInterruptedPrompt || front.text == kSignInResumes || front.text == kCreditsResume);
         if (rt.snap.goal_clear_owed && !rt.goal_clear_tried && (persons || goes_on) &&
             !(rt.snap.queue.front().command && rt.snap.queue.front().text == kGoalClear)) {
             SessionSnapshot::QueuedPrompt clear{std::string(kGoalClear), false, false, true};
             clear.command = true;
+            clear.resumes_stopped_session = true;   // and nothing replayed at a start goes before it
             rt.snap.queue.push_front(std::move(clear));
         }
         // The driver starts before the prompt leaves the queue: a start stores the session, and what it stores must
@@ -4979,7 +4989,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
         // prompt behind the rest).
         if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
         if (rt.snap.wake_pending) {
-            return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
+            return open_go_on(rt, kSignInResumes, now_ms);
         }
         return go_on_if_due(rt, now_ms);
     }
@@ -5022,7 +5032,8 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
             }
             (void)drain_queue_internal(rt, now_ms);
             if (rt.snap.open_turn == 0 && rt.snap.wake_pending && rt.snap.queue.empty()) {
-                (void)send_automated_wake(sid, "Sign-in restored; resuming pending work.", now_ms);
+                if (rt.snap.goal_clear_owed) (void)open_go_on(rt, kSignInResumes, now_ms);
+                else (void)send_automated_wake(sid, std::string(kSignInResumes), now_ms);
             }
         }
         // Released: its own hold lifted (its turn may open only once the refused driver is reaped), or a turn opened.
@@ -6009,6 +6020,23 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     (void)persist_session(rt.snap);
 }
 
+void DriverSessionManager::end_for_account_change(Runtime& rt) {
+    if (!rt.proc) return;
+    const bool agents = rt.snap.child_count > 0;
+    park_stopped_driver(rt, last_now_ms_, /*graceful=*/true);
+    reaping_.back().left_ai = rt.snap.config.ai_name;
+    reaping_.back().left_account = rt.snap.config.account;
+    rt.started_key.clear();
+    reset_dead_driver(rt);
+    rt.snap.driver_down = false;
+    rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
+    if (agents) {
+        if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
+        rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: the session went to another account.";
+    }
+}
+
 void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     if (!rt.proc || !rt.adapter || rt.snap.open_turn != 0 || rt.closing_since_ms ||
         rt.codex_boot != Runtime::CodexBoot::Ready || !rt.adapter->tool_link().lost(last_now_ms_))
@@ -6286,8 +6314,7 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
             rt.snap.queue.push_front(std::move(wake));
             return drain_queue_internal(rt, now_ms);
         }
-        return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
-                                  true, now_ms, nullptr);
+        return open_go_on(rt, kCreditsResume, now_ms);
     }
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
     // The prompts kept while the credits were out.
@@ -6351,18 +6378,47 @@ Status DriverSessionManager::apply_antigravity_quota_json(const std::string& ses
 std::string DriverSessionManager::usage_report(const std::string& session_id) const {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return {};
-    const auto& s = it->second.snap;
-    if (s.shown_account().empty()) return {};
+    const SessionSnapshot& s = it->second.snap;
+    return usage_report_of(s, s.shown_account(), s.shown_harness());
+}
+
+std::string DriverSessionManager::usage_report_of(const SessionSnapshot& s, const std::string& account,
+                                                  Harness harness) const {
+    if (account.empty()) return {};
     // The account's readings, whichever of its sessions or lookups they came from (v1 Hub::quota_).
-    if (const auto known = usage_book_.account(s.shown_account())) {
-        SessionMeter account;
+    if (const auto known = usage_book_.account(account)) {
+        SessionMeter meter;
         for (const UsageWindow& w : known->windows) {
-            if (w.minutes != UsageBook::kLimitMinutes) account.quota.push_back({w.minutes, double(w.used_percent), w.model});
+            if (w.minutes != UsageBook::kLimitMinutes) meter.quota.push_back({w.minutes, double(w.used_percent), w.model});
         }
-        if (auto card = format_usage_report(s.shown_harness(), account); !card.empty()) return card;
+        if (auto card = format_usage_report(harness, meter); !card.empty()) return card;
     }
-    // The meter is of the account the driver runs on: it says nothing of one that waits.
-    return s.next_account ? std::string() : format_usage_report(s.config.harness, s.meter);
+    // The meter is of the account the driver runs on: it says nothing of another, or of one that waits.
+    return account == s.config.account ? format_usage_report(harness, s.meter) : std::string();
+}
+
+Status DriverSessionManager::show_usage(const std::string& session_id, std::uint64_t& card) {
+    card = 0;
+    if (usage_report(session_id).empty()) return seal_growing_text(session_id);
+    const auto it = sessions_.find(session_id);
+    const Status shown = submit_user_command(session_id, "/usage");
+    if (!shown.is_ok()) return shown;
+    card = ++usage_cards_;
+    it->second.snap.transcript.mark_usage_card(it->second.snap.transcript.size() - 1, card, it->second.snap.shown_harness());
+    return shown;
+}
+
+Status DriverSessionManager::update_usage(const std::string& session_id, std::uint64_t card, const std::string& account) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::ok();
+    SessionSnapshot& s = it->second.snap;
+    const auto at = std::find_if(s.transcript.begin(), s.transcript.end(),
+                                 [&](const auto& item) { return item.usage_card == card; });
+    if (at == s.transcript.end()) return Status::ok();
+    const std::string text = scrub_text(usage_report_of(s, account, at->usage_harness));
+    if (text.empty() || text == at->text) return Status::ok();
+    s.transcript.set_text(static_cast<std::size_t>(at - s.transcript.begin()), text);
+    return persist_session(s);
 }
 
 Status DriverSessionManager::usage_looked_up(const std::string& account, int weekly, int fable, int short_window,

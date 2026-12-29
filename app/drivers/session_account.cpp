@@ -160,11 +160,8 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
                        !rt.snap.stopped_by_person && !rt.snap.await_person && !change.go_on.empty();
     const std::string before = cfg.account;
     if (Status as = apply_next_account(rt, now_ms); !as.is_ok()) return as;
-    // As the server opens the account may be out until a time ahead: what waits goes at that reset, or behind the person's
-    // next prompt (v1 supervisor.cpp:205-220).
-    if (change.at_open && cfg.account != before && !rt.proc && rt.snap.credits.held_out(now_ms)) {
-        rt.snap.driver_down = true;
-        if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    if (change.at_open && cfg.account != before) {
+        if (Status ps = wait_if_out(rt, now_ms); !ps.is_ok()) return ps;
     }
     if (go_on && cfg.account != before && !rt.snap.driver_down) {
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(change.go_on), false, true});
@@ -189,7 +186,9 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     }
     if (rt.proc) {
         const bool agents = rt.snap.child_count != 0;
-        stop_for_wall_change(rt);
+        // Its input is closed and it has its seconds: it may be storing a login it renewed. Nothing starts on that account
+        // before it has gone (account_driver_ends); the next account's driver need not wait.
+        end_for_account_change(rt);
         if (agents) rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: their account was out, "
                                                  "and the person switched to another.";
         release_runtime_seat_mcp(rt);
@@ -197,6 +196,11 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
     rt.start_refused = rt.start_failed = false;     // the start that was refused was the old account's
     end_start_wait(rt);     // a start that waited did so for the old account's login, or the old harness's definition
+    // What the network says of the old login, the go on its refusal owed, and the model it refused are nothing to the new one.
+    rt.reach = {};
+    rt.go_on_owed = false;
+    rt.muse_refused_model.clear();
+    rt.snap.instructions_carried = false;   // the next conversation is given them as a new one is
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();
@@ -312,8 +316,17 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
 
 Status DriverSessionManager::take_chosen_account(const std::string& session_id) {
     const auto it = sessions_.find(session_id);
-    return it == sessions_.end() ? Status::not_found("unknown session: " + session_id)
-                                 : apply_next_account(it->second, last_now_ms_);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    if (Status taken = apply_next_account(it->second, last_now_ms_); !taken.is_ok()) return taken;
+    return wait_if_out(it->second, last_now_ms_);
+}
+
+// As the server opens the account may be out until a time ahead: what waits goes at that reset, or behind the person's next
+// prompt (v1 supervisor.cpp:205-220).
+Status DriverSessionManager::wait_if_out(Runtime& rt, std::uint64_t now_ms) {
+    if (rt.proc || rt.snap.driver_down || !rt.snap.credits.held_out(now_ms)) return Status::ok();
+    rt.snap.driver_down = true;
+    return persist_session(rt.snap);
 }
 
 Status DriverSessionManager::take_back_session(const std::string& session_id) {

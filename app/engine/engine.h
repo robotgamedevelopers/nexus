@@ -641,10 +641,6 @@ private:
     // sign-in is going there now; empty: none. A home with no login in it is nobody's, whatever the record says.
     std::string login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
                                  const std::string& account) const;
-    // Makes the home `account`'s before its sign-in starts: a server that ends in the middle knows whose login may be there.
-    // False: it is another's. settle: a sign-in that left no login gives the home back.
-    bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
-    void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(std::uint64_t window, const std::string& blob_id);
@@ -908,13 +904,6 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
-    struct ClaimedHome {
-        std::string key;
-        std::string was;        // whose it was before
-        std::string home;
-        drivers::Harness harness{};
-    };
-    std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
@@ -939,9 +928,9 @@ private:
     void open_claude_renewals();
     [[nodiscard]] std::shared_ptr<std::atomic<int>> claude_sign_ins_saving() const;
     void open_login_reach();
-    // A person's look at an account's usage (claude_usage.h, vendor_usage.h). usage_waits: /usage in `sid`; true when it is answered
-    // once the lookup ends.
-    bool usage_waits(const std::string& sid, std::uint64_t now_ms);
+    // A person's look at an account's usage (claude_usage.h, vendor_usage.h). usage_asked: /usage in `sid`,
+    // answered at once; usage_over writes that card again.
+    drivers::Status usage_asked(const std::string& sid);
     void begin_claude_usage(const std::string& account, std::uint64_t now_ms);
     void begin_vendor_usage(const std::string& sid, std::uint64_t now_ms);  // Codex's and Antigravity's (vendor_usage_engine.cpp)
     void run_vendor_usage(const std::string& sid, std::shared_ptr<struct VendorLookup> lookup);
@@ -949,7 +938,6 @@ private:
     void log_usage(const std::string& account, const std::string& text) const;
     void usage_after_renewal(const std::string& account);
     void usage_over(const std::string& account, std::optional<std::uint64_t> reset_s);
-    void answer_usage(const std::vector<std::string>& sessions);
     [[nodiscard]] std::function<std::string(const std::string&)> session_account() const;
     void tick_claude_renewals(std::uint64_t now_ms);
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);

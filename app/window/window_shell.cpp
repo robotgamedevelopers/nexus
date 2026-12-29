@@ -1142,11 +1142,13 @@ void WindowShell::hear_transcript(const sync::WindowSync& win, std::uint64_t ses
     if (!change.whole) {
         synced.older_prompts += prompts_in(change.older);
         std::vector<std::string> texts;
-        for (const auto& e : change.older)
-            if (e.kind == sync::SyncedTranscriptKind::Person && !e.text.empty()) texts.push_back(e.text);
-        // A command given meanwhile stays behind what is put in front of it.
-        if (const auto given = slash_submissions_.find(session_id); given != slash_submissions_.end())
-            for (auto& command : given->second) command.position += texts.size();
+        std::vector<std::uint64_t> numbers;
+        for (const auto& e : change.older) {
+            if (e.kind != sync::SyncedTranscriptKind::Person || e.text.empty()) continue;
+            texts.push_back(e.text);
+            numbers.push_back(e.entry_seq);
+        }
+        synced.prompt_numbers.insert(synced.prompt_numbers.begin(), numbers.begin(), numbers.end());
         synced.older_entries += change.older.size();
         synced.older_texts.insert(synced.older_texts.begin(), std::make_move_iterator(texts.begin()), std::make_move_iterator(texts.end()));
     }
@@ -1194,6 +1196,8 @@ void WindowShell::hear_transcript(const sync::WindowSync& win, std::uint64_t ses
     synced.entries = base + next.committed_entries().size();
     synced.next_id = next.next_id();
     synced.prompts += prompts_in(change.newer);
+    for (const auto& e : change.newer)
+        if (e.kind == sync::SyncedTranscriptKind::Person && !e.text.empty()) synced.prompt_numbers.push_back(e.entry_seq);
     for (const auto& e : change.tail) append(e);
     const std::size_t prompts = synced.prompts + prompts_in(change.tail);
     for (; shown.count < prompts; ++shown.count) {
@@ -1771,6 +1775,10 @@ void WindowShell::end_prompt_history() noexcept {
     prompt_recall_.end();
 }
 
+namespace {
+constexpr unsigned kAheadBits = 16;
+}
+
 std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const {
     std::size_t count = 0;
     if (const auto* transcript = find_transcript_for_session(session_id)) {
@@ -1778,10 +1786,26 @@ std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const
             if (entry.kind == TranscriptEntryKind::Person && !entry.text.empty()) ++count;
         }
     }
-    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) count += synced->second.older_texts.size();
+    std::uint64_t through = 0;      // the newest prompt before the command, by the server's number: older pages do not change it
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
+        const auto& numbers = synced->second.prompt_numbers;
+        count += synced->second.older_texts.size();
+        count -= std::min(count, numbers.size());
+        if (!numbers.empty()) through = numbers.back();
+    }
     const auto queue = prompt_queues_.find(session_id);
     if (queue != prompt_queues_.end()) count += queue->second.prompts.size();
-    return count;
+    // And how many more were ahead of it, which had none yet (v1 src/prompt_history.h PromptCommands::Position).
+    return (static_cast<std::size_t>(through) << kAheadBits) | std::min<std::size_t>(count, (std::size_t{1} << kAheadBits) - 1);
+}
+
+std::size_t WindowShell::prompts_before(std::uint64_t session_id, std::size_t position) const {
+    std::size_t seen = 0;
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) {
+        const auto& numbers = synced->second.prompt_numbers;
+        seen = static_cast<std::size_t>(std::upper_bound(numbers.begin(), numbers.end(), position >> kAheadBits) - numbers.begin());
+    }
+    return seen + (position & ((std::size_t{1} << kAheadBits) - 1));
 }
 
 void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo) {
@@ -1805,7 +1829,7 @@ std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) c
     const auto slash = slash_submissions_.find(session_id);
     if (slash != slash_submissions_.end()) {
         for (const auto& command : slash->second) {
-            const auto at = std::min(command.position, prompts.size());
+            const auto at = std::min(prompts_before(session_id, command.position), prompts.size());
             commands.emplace(at, command.text);
             // A goal shows as its words alone: what is brought back is what was typed (v1 src/prompt_history.h).
             if (!command.echo.empty() && at < prompts.size() && prompts[at] == command.echo) prompts[at] = {};

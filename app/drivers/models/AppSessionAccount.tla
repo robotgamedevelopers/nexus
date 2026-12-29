@@ -15,12 +15,22 @@
    is found to be back; nexus's own "go on" waits. The session whose turn hit
    the limit sends nothing until it is on another account.
 
+   The driver that is left is not cut: it is asked to end and has its
+   seconds, since it may be storing a login it renewed
+   (end_for_account_change). Until it has gone no driver starts on its
+   account: what would go there waits in the queue, and goes in the step
+   that finds it gone (account_driver_ends, start_after_old_driver). Another
+   account's driver waits for nothing. It always goes: it is killed when its
+   seconds are over (DriverEnding), which is the fairness of Gone.
+
    Fault selects a broken variant for the reversed witnesses:
      "cut"    the choice is taken at once, whatever runs
      "relabel" the session's account changes at once, its running driver not
      "forget" a restart of the server loses a choice not taken yet
      "stuck"  a choice not taken at the turn's end is never taken
-     "compact" the person's /compact ends an open turn *)
+     "compact" the person's /compact ends an open turn
+     "together" a driver starts on an account while the one that left it ends
+     "asleep"  what waits for a driver to go is not looked at when it has *)
 EXTENDS Naturals
 
 CONSTANTS Accounts, MaxQueue, MaxKids, Fault
@@ -35,17 +45,19 @@ VARIABLES
     had,     \* the session has had a turn
     book,    \* the accounts known to be out (CreditsBook)
     down,    \* the session's own turn hit the limit: nothing goes (SessionSnapshot::driver_down)
-    own,     \* what is queued is nexus's "go on", not the person's
+    own,     \* the oldest queued is nexus's "go on", not the person's
+    live,    \* a driver runs, on acct
+    left,    \* the accounts whose driver was left, asked to end, and has not gone (ReapingDriver::left_account)
     real,    \* ghost: the account the running driver really bills
     want,    \* ghost: the person's last choice
     asked,   \* ghost: the choice standing when the open turn opened, 0 under a child agent
     hit,     \* ghost: the accounts whose limit was really hit
     cuts     \* ghost: a choice ended a turn or a child agent
 
-vars == <<acct, next, turn, kids, q, out, had, book, down, own, real, want, asked, hit, cuts>>
+vars == <<acct, next, turn, kids, q, out, had, book, down, own, live, left, real, want, asked, hit, cuts>>
 
 Now == [acct |-> acct, next |-> next, turn |-> turn, kids |-> kids, q |-> q, out |-> out, had |-> had, real |-> real,
-        asked |-> asked, book |-> book, down |-> down, own |-> own]
+        asked |-> asked, book |-> book, down |-> down, own |-> own, live |-> live, left |-> left]
 
 Known(x, a) == IF a \in x.book THEN a ELSE 0
 
@@ -53,27 +65,34 @@ Known(x, a) == IF a \in x.book THEN a ELSE 0
 Taken(x) ==
     IF x.next # 0 /\ ((~x.turn /\ (x.kids = 0 \/ x.out # 0) /\ Fault # "stuck") \/ Fault = "cut")
     THEN [x EXCEPT !.acct = x.next, !.next = 0, !.turn = FALSE, !.kids = 0,
-                        !.out = Known(x, x.next), !.down = FALSE, !.real = x.next]
+                        !.out = Known(x, x.next), !.down = FALSE, !.real = x.next,
+                        !.left = IF x.live THEN @ \cup {x.acct} ELSE @, !.live = FALSE]
     ELSE x
 
-Opened(x) == [x EXCEPT !.turn = TRUE, !.had = TRUE,
+Opened(x) == [x EXCEPT !.turn = TRUE, !.had = TRUE, !.live = TRUE,
                        !.asked = IF x.kids # 0 THEN 0 ELSE IF x.next # 0 THEN x.next ELSE x.acct]
 
-\* With no turn open the choice is taken, then the oldest queued prompt opens its turn, unless a limit holds it.
-Goes(x) == x.out = 0 \/ (~x.down /\ ~x.own)
+\* Whether a limit lets one of those queued go: on an account that is out, one of the person's.
+Goes(x) == x.out = 0 \/ (~x.down /\ x.q > (IF x.own THEN 1 ELSE 0))
+
+\* The driver it needs cannot start yet: the one that left this account has not gone.
+Waits(x) == ~x.live /\ x.acct \in x.left /\ Fault # "together"
+
+\* With no turn open the choice is taken, then the oldest queued prompt that may go opens its turn.
 
 Settle(x) ==
     LET y == Taken(x) IN
-    IF ~y.turn /\ y.q > 0 /\ Goes(y) THEN Opened([y EXCEPT !.q = @ - 1, !.own = FALSE]) ELSE y
+    IF ~y.turn /\ y.q > 0 /\ Goes(y) /\ ~Waits(y)
+    THEN Opened([y EXCEPT !.q = @ - 1, !.own = IF y.out = 0 THEN FALSE ELSE @]) ELSE y
 
 Set(x) ==
     /\ acct' = x.acct /\ next' = x.next /\ turn' = x.turn /\ kids' = x.kids /\ q' = x.q
     /\ out' = x.out /\ had' = x.had /\ real' = x.real /\ asked' = x.asked
-    /\ book' = x.book /\ down' = x.down /\ own' = x.own
+    /\ book' = x.book /\ down' = x.down /\ own' = x.own /\ live' = x.live /\ left' = x.left
 
 Init ==
     /\ acct = 1 /\ next = 0 /\ turn = FALSE /\ kids = 0 /\ q = 0 /\ out = 0 /\ had = FALSE
-    /\ book = {} /\ down = FALSE /\ own = FALSE
+    /\ book = {} /\ down = FALSE /\ own = FALSE /\ live = FALSE /\ left = {}
     /\ real = 1 /\ want = 1 /\ asked = 0 /\ hit = {} /\ cuts = FALSE
 
 \* The person's prompt: into the queue behind a turn, else its own turn.
@@ -83,7 +102,7 @@ Send ==
     /\ UNCHANGED <<want, hit, cuts>>
 
 \* The person's choice. An idle AI that has had a turn is told to go on, on the new account; on
-\* one known to be out, that waits.
+\* one known to be out, or one whose last driver has not gone, that waits.
 Choose(a) ==
     LET shown == IF next # 0 THEN next ELSE acct
         chosen == [Now EXCEPT !.next = IF a = acct THEN 0 ELSE a]
@@ -91,7 +110,7 @@ Choose(a) ==
         go == ~turn /\ q = 0 /\ had /\ y.acct # acct /\ ~y.turn /\ Fault # "relabel"
     IN
     /\ a # shown
-    /\ Set(IF ~go THEN y ELSE IF y.out = 0 THEN Opened(y) ELSE [y EXCEPT !.q = 1, !.own = TRUE])
+    /\ Set(IF ~go THEN y ELSE IF y.out = 0 /\ ~Waits(y) THEN Opened(y) ELSE [y EXCEPT !.q = 1, !.own = TRUE])
     /\ want' = a
     /\ cuts' = (cuts \/ (turn /\ ~y.turn) \/ (y.kids < kids /\ out = 0))
     /\ UNCHANGED hit
@@ -127,6 +146,7 @@ AgentEnds ==
 Restart ==
     /\ q = 0 /\ out = 0
     /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct, !.q = IF turn THEN 1 ELSE 0, !.own = turn,
+                              !.live = FALSE, !.left = {},
                               !.next = IF Fault = "forget" THEN 0 ELSE @]))
     /\ UNCHANGED <<want, hit, cuts>>
 
@@ -135,20 +155,29 @@ Restart ==
 Compact ==
     /\ ~turn \/ Fault = "compact"
     /\ q = 0
-    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct]))
+    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct, !.live = FALSE]))
     /\ cuts' = (cuts \/ turn)
     /\ UNCHANGED <<want, hit>>
 
-Next == Send \/ Compact \/ Done \/ Limit \/ AgentStarts \/ AgentEnds \/ Restart \/ \E a \in Accounts : Choose(a)
+\* The driver that was left on `a` has gone, by itself or killed at the end of its seconds: what waited for it goes.
+Gone(a) ==
+    /\ a \in left
+    /\ LET x == [Now EXCEPT !.left = @ \ {a}] IN Set(IF Fault = "asleep" THEN x ELSE Settle(x))
+    /\ UNCHANGED <<want, hit, cuts>>
+
+Next == Send \/ Compact \/ Done \/ Limit \/ AgentStarts \/ AgentEnds \/ Restart
+        \/ \E a \in Accounts : Choose(a) \/ Gone(a)
 
 Spec == Init /\ [][Next]_vars
+FairSpec == Spec /\ \A a \in Accounts : WF_vars(Gone(a))
 
 TypeOK ==
     /\ acct \in Accounts /\ next \in Accounts \cup {0} /\ next # acct
     /\ turn \in BOOLEAN /\ had \in BOOLEAN /\ cuts \in BOOLEAN
     /\ kids \in 0..MaxKids /\ q \in 0..MaxQueue
     /\ out \in Accounts \cup {0} /\ hit \subseteq Accounts
-    /\ book \subseteq Accounts /\ down \in BOOLEAN /\ own \in BOOLEAN
+    /\ book \subseteq Accounts /\ down \in BOOLEAN /\ own \in BOOLEAN /\ (own => q > 0)
+    /\ live \in BOOLEAN /\ left \subseteq Accounts /\ (turn \/ kids > 0 => live)
 
 \* Only the person's own stop ends their work: a choice of account never does.
 NothingCut == ~cuts
@@ -170,4 +199,14 @@ BillsWhatItSays == real = acct
 
 \* With nothing running that could go on, the choice has been taken.
 TakenWhenIdle == ~turn /\ (kids = 0 \/ out # 0) => next = 0
+
+\* No driver runs on an account while the one that left it still ends: it may be storing the login the next would use.
+NeverTwoOnOneLogin == live => acct \notin left
+
+\* What may go is held by nothing but such a driver.
+Held == ~turn /\ q > 0 /\ Goes(Now)
+HeldByTheOldDriverOnly == Held => acct \in left
+
+\* And not for ever: it goes, unless the person puts the session on an account whose limit holds it.
+NeverWaitsForEver == Held ~> (turn \/ ~Goes(Now))
 =============================================================================

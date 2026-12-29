@@ -76,6 +76,13 @@ struct Rig {
         poll();
     }
     void poll() { CHECK(mgr->poll_session("1", 0, ++now).is_ok()); }
+    // The driver that left an account gets its seconds, and nothing starts on that account before it has gone.
+    void old_driver_ends() {
+        for (int i = 0; i < 3; ++i) {
+            now += 3000;
+            poll();
+        }
+    }
     void choose(const std::string& account, Harness harness = Harness::Claude) {
         const std::string name(harness_name(harness));
         CHECK(mgr->set_account("1", {{account, harness, "/bin/" + name, "/srv/harness/" + name + "/ada", {}, {}},
@@ -193,6 +200,7 @@ void test_another_harness_is_told() {
                              ++r.now).is_ok());
     CHECK(r.snap().summary_text == first);
     r.send("two");
+    r.old_driver_ends();
     CHECK(r.lines.back().find("The person: one") != std::string::npos && r.lines.back().find("two") != std::string::npos);
     CHECK(r.shown().find("fresh harness session") == std::string::npos);
     r.say(kResult);
@@ -351,8 +359,11 @@ void test_mail_at_the_turns_end_asks_the_new_account() {
     CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().credits.out());
     // What the bus asks before it gives a message (bus_wake_sink.cpp).
     CHECK(r.snap().open_turn == 0 && !r.snap().credits.can_auto_send(r.now, Harness::Claude, false));
+    // The driver that left this account a moment ago may still be storing its login: the prompt is kept until it has gone.
     r.send("mine");
-    CHECK(r.snap().open_turn != 0 && r.lines.back().find("mine") != std::string::npos);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.lines.back().find("mine") == std::string::npos);
+    r.old_driver_ends();
+    CHECK(r.snap().open_turn != 0 && r.snap().queue.empty() && r.lines.back().find("mine") != std::string::npos);
 }
 
 // The limit and the billing are the account's: they come with it, over a server's end too, before its first driver starts.

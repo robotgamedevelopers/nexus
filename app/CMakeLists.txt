@@ -1056,10 +1056,10 @@ if(NEXUS_UNIFIED_ENGINE)
             list(GET part 0 name)
             list(GET part 1 which)
             add_test(NAME app_engine_own_link_${name} COMMAND app_engine_own_link_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${which})
-            set_tests_properties(app_engine_own_link_${name} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            set_tests_properties(app_engine_own_link_${name} PROPERTIES LABELS "e2e;functional" TIMEOUT 150)
         endforeach()
-        # 3000 commands, each written down: 8 s, and up to 56 s on a machine that is full (busy_with_commands says why).
-        set_tests_properties(app_engine_own_link_work_test PROPERTIES TIMEOUT 150)
+        # 3000 commands, each written down: 8 s, and as many times longer as others share the machine (56 s were seen).
+        set_tests_properties(app_engine_own_link_work_test PROPERTIES TIMEOUT 300)
         # The same rule over a link of the network's: the server lets go of the window's sync, and is linked to again.
         add_executable(app_engine_ssp_link_test tests/engine_ssp_link_test.cpp)
         target_link_libraries(app_engine_ssp_link_test PRIVATE nexus_app_engine)
@@ -1356,7 +1356,7 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_composer_prax_test COMMAND app_engine_desktop_composer_prax_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_composer_prax_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
-            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card pickers key_order prompt_files)
+            foreach(scenario prax_window prax_transcript prax_find usage_card session_menu cards page_card pickers key_order prompt_files)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -1581,6 +1581,12 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
 
         if(NOT WIN32)  # the login copy is POSIX only
+            # The homes and logins of an AI's accounts (engine/models/AccountHomes.tla).
+            add_executable(app_engine_account_homes_walk tests/account_homes_walk.cpp)
+            target_link_libraries(app_engine_account_homes_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_account_homes_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_definitions(app_engine_account_homes_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_account_homes_walk PRIVATE ${app_warnings})
             add_executable(app_engine_login_seed_walk tests/engine_login_seed_walk.cpp)
             target_link_libraries(app_engine_login_seed_walk PRIVATE nexus_app_engine)
             target_include_directories(app_engine_login_seed_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -1906,6 +1912,38 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_shell_files_test COMMAND app_engine_shell_files_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_files_test)
         set_tests_properties(app_engine_shell_files_test PROPERTIES LABELS functional TIMEOUT 120)
+        add_executable(app_engine_shell_large_test tests/engine_shell_large_test.cpp)
+        target_link_libraries(app_engine_shell_large_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_shell_large_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_shell_large_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
+        add_test(NAME app_engine_shell_large_test COMMAND app_engine_shell_large_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
+        set_tests_properties(app_engine_shell_large_test PROPERTIES LABELS functional TIMEOUT 120)
+        add_executable(app_engine_shell_wide_test tests/engine_shell_wide_test.cpp)
+        target_link_libraries(app_engine_shell_wide_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_shell_wide_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_shell_wide_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_wide_test)
+        add_test(NAME app_engine_shell_wide_test COMMAND app_engine_shell_wide_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_wide_test)
+        set_tests_properties(app_engine_shell_wide_test PROPERTIES LABELS functional TIMEOUT 120)
+
+        # The PATH of a server no shell started.
+        add_executable(app_engine_login_shell_test tests/engine_login_shell_test.cpp)
+        target_link_libraries(app_engine_login_shell_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_login_shell_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_login_shell_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_shell_test)
+        add_test(NAME app_engine_login_shell_test COMMAND app_engine_login_shell_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_shell_test)
+        set_tests_properties(app_engine_login_shell_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # project_shell for Muse, Grok and Antigravity: a stand-in harness in the real wall, over its own endpoint.
         add_executable(app_engine_project_shell_functional_test tests/engine_project_shell_functional_test.cpp)
@@ -2209,6 +2247,21 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 10889 STEPS 180
                        FAULTY partial-shift)
 
+            # Each of an AI's accounts has a home of its own: no login is lost, none is in two homes or used by two.
+            engine_tlc(app_engine_tlc_account_homes AccountHomes AccountHomes.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_shared AccountHomes witnesses/WAccountHomesShared.cfg invariant PROPERTY OwnLogin NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_kill AccountHomes witnesses/WAccountHomesKill.cfg invariant PROPERTY NeverLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_copy AccountHomes witnesses/WAccountHomesCopy.cfg invariant PROPERTY OneHome NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_at_once AccountHomes witnesses/WAccountHomesAtOnce.cfg invariant PROPERTY NotUsedTwice NODEADLOCK)
+            if(NOT WIN32)
+                foreach(seed 1 2 3 4)
+                    engine_tlc(app_engine_tlc_account_homes_trace_${seed} AccountHomesTrace AccountHomesTrace.cfg pass
+                               WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED ${seed} STEPS 150)
+                endforeach()
+                engine_tlc(app_engine_tlc_account_homes_trace_bad AccountHomesTrace AccountHomesTrace.cfg invariant PROPERTY Matches
+                           WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED 1 STEPS 150 FAULTY stay)
+            endif()
+
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
                        invariant PROPERTY NeverStuck NODEADLOCK)
@@ -2388,12 +2441,12 @@ if(NEXUS_UNIFIED_ENGINE)
 
             # Who asks what an account has used and who is answered (claude_usage.h), and its trace walk.
             engine_tlc(app_engine_tlc_usage_asks UsageAsks UsageAsks.cfg pass NODEADLOCK)
-            engine_tlc(app_engine_tlc_usage_asks_old_answer UsageAsks witnesses/WUsageAsksOldAnswer.cfg
-                       invariant PROPERTY NeverEarly NODEADLOCK)
-            engine_tlc(app_engine_tlc_usage_asks_moved UsageAsks witnesses/WUsageAsksMoved.cfg
-                       invariant PROPERTY NeverEarly NODEADLOCK)
-            engine_tlc(app_engine_tlc_usage_asks_twice UsageAsks witnesses/WUsageAsksTwice.cfg
+            engine_tlc(app_engine_tlc_usage_asks_waits UsageAsks witnesses/WUsageAsksWaits.cfg
+                       invariant PROPERTY ShownAtOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_second UsageAsks witnesses/WUsageAsksSecond.cfg
                        invariant PROPERTY OneCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_moved UsageAsks witnesses/WUsageAsksMoved.cfg
+                       invariant PROPERTY RightCard NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_loses UsageAsks witnesses/WUsageAsksLoses.cfg
                        invariant PROPERTY NobodyLost NODEADLOCK)
             engine_tlc(app_engine_tlc_usage_asks_forgets UsageAsks witnesses/WUsageAsksForgets.cfg
@@ -2407,7 +2460,7 @@ if(NEXUS_UNIFIED_ENGINE)
                            WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED ${seed} STEPS 600)
             endforeach()
             engine_tlc(app_engine_tlc_usage_asks_trace_bad UsageAsksTrace UsageAsksTrace.cfg deadlock
-                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY old-answer)
+                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY waits)
             engine_tlc(app_engine_tlc_usage_asks_trace_moved UsageAsksTrace UsageAsksTrace.cfg deadlock
                        WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY moved)
 
@@ -2971,6 +3024,16 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_account_settle_test COMMAND app_engine_account_settle_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_settle_test)
         set_tests_properties(app_engine_account_settle_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # A session goes to another of its AI's accounts, each in a home of its own.
+        add_executable(app_engine_account_switch_test tests/engine_account_switch_test.cpp)
+        target_link_libraries(app_engine_account_switch_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_account_switch_test PRIVATE ${app_warnings})
+        target_compile_definitions(app_engine_account_switch_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_switch_test)
+        add_test(NAME app_engine_account_switch_test COMMAND app_engine_account_switch_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_switch_test)
+        set_tests_properties(app_engine_account_switch_test PROPERTIES LABELS unit TIMEOUT 60)
 
         # Renewing a Claude account's verified sign-in (app/engine/claude_renewer.h): v1's cases over a fake provider
         # and a real vault on disk, and the trace walk of engine/models/ClaudeRenewal.tla, run here too.

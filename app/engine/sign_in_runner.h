@@ -54,7 +54,7 @@ bool same_directory(const std::string& a, const std::string& b);
 class SignInRunner {
 public:
     struct Target {
-        std::string home;           // harness/<provider>/<seat>
+        std::string home;           // the account's own (drivers/rooms.h harness_home)
         std::string ai;             // whose home it is
         std::string binary;         // the provider's program
     };
