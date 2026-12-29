@@ -3429,7 +3429,16 @@ Status UnifiedServerEngine::open_components(
     // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
     // restart_driver, which do not keep the person's stop as v1's adminRestart does.
     session_tools_ = std::make_unique<broker::BusSessionTools>(
-        *bus_, tab_settings, broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
+        *bus_, tab_settings,
+        broker::BusSessionTools::Names{
+            [this](std::uint64_t session, const std::string& name) {
+                const auto kept = store_->transact([&](store::Transaction& tx) {
+                    return tx.put(sync::kKindSessionName, std::to_string(session), str_to_bytes(name));
+                });
+                return kept.is_ok() ? std::string() : kept.message();
+            },
+            [this](std::uint64_t session) { return sync::read_session_name(*store_, std::to_string(session)); }},
+        broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
     bcfg.session_tools = session_tools_.get();
     bcfg.async_nova_bridge = [this](const broker::CallerContext& caller,
                                     const std::string& tool_name,

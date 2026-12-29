@@ -4,6 +4,7 @@
 // told, or told twice.
 //
 // Unit test: no real time (the bus clock is the test's), no sockets (synthetic seat endpoints), no processes.
+#include "app/sync/prompt_outbox.h"
 #include "app/tests/claude_token_fixture.h"
 #include "app/tests/v1_tool_fields.h"
 #include "app/broker/house.h"
@@ -586,6 +587,29 @@ void test_the_ledger_names_the_ais_other_conversations() {
     eng.close();
 }
 
+// The name an AI gives its session is the one the window's menu shows (sync kKindSessionName), and is there after a restart; a
+// session with none is listed by the first words of its first prompt (v1 src/sync/hub.cpp:943-955, tab_sessions.cpp:86-103).
+void test_a_sessions_name_is_kept() {
+    Rig rig;
+    const auto shown = [&](engine::UnifiedServerEngine& eng) { return rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "show sessions"}}); };
+    {
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        rig.sessions(eng);
+        CHECK(has(shown(eng), "\temma\tnew session\t"));
+        CHECK(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "name"}, {"text", "Night Build"}}) ==
+              "This session is named \"night build\": its AI's session menu shows it.");
+        CHECK(nexus::app::sync::read_session_name(eng.store(), std::to_string(rig.emma)) == "night build");
+        CHECK(has(shown(eng), "\temma\tnight build\tnexus-emma-"));
+        eng.close();
+    }
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    CHECK(has(shown(eng), "\temma\tnight build\tnexus-emma-"));
+    eng.close();
+}
+
 // Whether a listed tool is v1.0.80's, word for word and field for field, but for what is agreed here. The comparison is
 // Stella's (app/tests/days/tool_day.py).
 bool says_and_takes_v1s(const broker::JsonValue& tool, const broker::JsonValue* v1) {
@@ -693,6 +717,7 @@ int main() {
     test_the_boards_files_are_the_ais_own();
     test_what_an_ai_declared_is_there_after_a_restart();
     test_the_ledger_names_the_ais_other_conversations();
+    test_a_sessions_name_is_kept();
     test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();
     test_tools_from_a_session();

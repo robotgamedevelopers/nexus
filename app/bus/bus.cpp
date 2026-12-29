@@ -1984,31 +1984,6 @@ void BusEngine::set_notify_off(std::string ai_name, std::uint32_t kinds_off) {
     friend_notes_.turned_off(key, kinds_off);
 }
 
-Status BusEngine::set_menu_name(std::uint64_t session_id, std::string name) {
-    std::lock_guard<std::mutex> lock(mu_);
-    BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
-    const SessionEndpoint* found = nullptr;
-    for (const auto& session : st.sessions) {
-        if (session.id == session_id) {
-            found = &session;
-            break;
-        }
-    }
-    if (found == nullptr || found->archived) {
-        return Status::Refused("no_session", "This conversation is not a live session.",
-                               "name the session you are in");
-    }
-    menu_names_[session_id] = std::move(name);
-    return Status::Ok();
-}
-
-std::string BusEngine::menu_name(std::uint64_t session_id) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = menu_names_.find(session_id);
-    return it == menu_names_.end() ? std::string{} : it->second;
-}
-
 std::optional<DriverSessionState> BusEngine::driver_state(std::uint64_t session_id) const {
     std::lock_guard<std::mutex> lock(mu_);
     const auto it = drivers_.find(session_id);
