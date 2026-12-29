@@ -205,7 +205,14 @@ def main(engine, accept, source, scratch, *names):
                 assert held(root / "v2/store") and not held(root / "v1/store")
             pids = re.search(r"\(pids ([0-9 ]+)\)", result[1])[1]
             assert len(pids.split()) == 2, pids
+            # One that is gone from the list of processes, while its lock is let go only two seconds later.
+            lock = subprocess.Popen([sys.executable, "-I", "-c", "import fcntl, os, sys, time; os.chdir(sys.stdin.readline().strip()); "
+                                     "f = os.open('store', os.O_RDONLY); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(2)"],
+                                    stdin=subprocess.PIPE, text=True)
+            lock.stdin.write(f"{root / 'v2'}\n")
+            lock.stdin.close()
             right(switch("back", "--stop-v2", "kill -9 " + pids), "BACK on v1")
+            lock.wait()
             (root / "deaf").unlink()
             back_on_v1()
             print("ok   back with a v2 that hangs", flush=True)
@@ -374,12 +381,15 @@ def main(engine, accept, source, scratch, *names):
             nonlocal was
             right(switch("go"), "SWITCHED")
             for name in ("store/by-v1", "accounts/by-v1"):
+                made = not (root / "v1" / name).parent.exists()
                 (root / "v1" / name).parent.mkdir(exist_ok=True)
                 (root / "v1" / name).write_text("new")
                 result = switch("lift", "--accept", "v1-changed")
                 stops(result, "its store or its logins are not as they were", name, "`back`, then `go` brings it")
                 assert "[accepted]" not in result[1] and (root / "v2/store").is_dir(), result[1]
                 (root / "v1" / name).unlink()
+                if made:
+                    (root / "v1" / name).parent.rmdir()
             (root / "v1/by-hand").write_text("new")
             right(switch("lift", "--accept", "v1-changed"), "by-hand   [accepted]", "LIFTED: v2 took the word")
             was = picture()

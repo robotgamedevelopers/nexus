@@ -1118,7 +1118,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 if(case MATCHES "^(late|full|stuck)$")
                     list(APPEND switch_labels nightly)
                 endif()
-                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 120)
+                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
             endforeach()
             # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
             add_test(NAME app_nexus_update_faults_test
