@@ -38,11 +38,18 @@ int main(int argc, char** argv) {
         const auto v = book.view(kAccount, now);
         records.push_back(std::string("[op |-> \"") + op + "\", running |-> " + walk::boolean(v.running) + ", forced |-> " +
                           walk::boolean(v.forced) + ", asked |-> " + walk::boolean(v.asked) + ", owed |-> " +
-                          walk::boolean(v.owed) + ", caught |-> " + walk::boolean(v.caught) + ", start |-> " + walk::boolean(v.start) + ", startNow |-> " + walk::boolean(v.start_now) + ", replaced |-> " +
+                          walk::boolean(v.owed) + ", caught |-> " + walk::boolean(v.caught) + ", start |-> " + walk::boolean(v.start) + ", startNow |-> " + walk::boolean(v.start_now) + ", looked |-> " + walk::boolean(v.looked) + ", replaced |-> " +
                           walk::boolean(v.replaced) + ", answers |-> " + std::to_string(v.answers) + ", then |-> \"" + then +
                           "\", waits |-> " + walk::boolean(book.waits(kAccount)) + "]");
     };
     emit("init", "none");
+    // First what chance alone seldom reaches: a look's own run, no driver on the account, that finds the login lost.
+    book.look(kAccount);
+    emit("look", "none");
+    if (book.due({}, now).empty()) return 1;
+    next_look = now + ClaudeRenewals::kLookMs;
+    emit("run", "none");
+    emit("bad", told(book.ended(kAccount, RenewalOutcome::revoked, now).then));
     while (static_cast<int>(records.size()) <= args.steps) {
         const auto v = book.view(kAccount, now);
         switch (random.below(11)) {
@@ -63,7 +70,10 @@ int main(int argc, char** argv) {
                 break;
             case 4:
             case 5: {
-                const auto runs = book.due({{kAccount, random.below(2) == 0}}, now);
+                // Without a driver on the account now and then: then only what is asked for runs.
+                std::vector<ClaudeRenewals::Use> uses;
+                if (random.below(v.start_now ? 2 : 3) != 0) uses.push_back({kAccount, random.below(2) == 0});
+                const auto runs = book.due(uses, now);
                 if (runs.empty()) break;
                 next_look = now + (deferred >= ClaudeRenewals::kDeferredSlow ? ClaudeRenewals::kSlowMs : ClaudeRenewals::kLookMs);
                 emit("run", "none");
@@ -80,7 +90,8 @@ int main(int argc, char** argv) {
                 static constexpr RenewalOutcome kEnds[] = {
                     RenewalOutcome::renewed, RenewalOutcome::not_due, RenewalOutcome::revoked, RenewalOutcome::interrupted,
                     RenewalOutcome::deferred, RenewalOutcome::no_settings, RenewalOutcome::other_email, RenewalOutcome::none};
-                const unsigned i = random.below(8);
+                // A look's own run often finds the login lost: what it then says is what is walked for.
+                const unsigned i = v.looked && random.below(2) == 0 ? 2 + random.below(2) : random.below(8);
                 // A bad answer about a login since replaced is none (ended).
                 const bool replaced = v.replaced && kEnds[i] != RenewalOutcome::renewed;
                 deferred = kEnds[i] == RenewalOutcome::deferred && !replaced ? deferred + 1 : 0;
@@ -97,7 +108,6 @@ int main(int argc, char** argv) {
                 emit("nobody", "none");
                 break;
             case 9:
-                if (random.below(3) != 0) break;
                 book.look(kAccount);
                 emit("look", "none");
                 break;
@@ -107,6 +117,9 @@ int main(int argc, char** argv) {
                     next_look = now;
                     deferred = 0;
                     emit("signed-in", "release");
+                } else if (!v.start && !v.asked && !v.owed) {     // a look with nothing else owed
+                    book.look(kAccount);
+                    emit("look", "none");
                 }
                 break;
         }

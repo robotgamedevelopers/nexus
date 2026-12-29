@@ -3,6 +3,7 @@
 // process & connection preservation, handover transfer, power-loss recovery, crash-loop -> Rescue + recovery out of
 // Rescue, and ALL 7 acceptance failure modes from docs/design/nexus-2.md. Zero real time, sockets, or child processes.
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -83,6 +84,7 @@ public:
     int drain_requests = 0;
     bool terminal = false;
     bool fail_next_start = false;
+    std::function<void()> on_stop;
     bool terminal_handover(supervisor::PairId) const override { return terminal; }
     supervisor::PairId presented_pair = 0;
     std::uint64_t presented_surface = 0;
@@ -125,6 +127,7 @@ public:
     platform::Status stop_pair(supervisor::PairId pair) override {
         stopped_history.push_back(pair);
         live.erase(pair);
+        if (on_stop) on_stop();
         return platform::Status{};
     }
 
@@ -881,6 +884,46 @@ void test_refused_open_never_shuns() {
 
 // A server that says it opens its store has the time for the check from when it said so last: however long it opens, it is
 // neither restarted nor shunned, and the wait is told. One that falls silent has that time once, and is judged.
+// A pair that is stopped may be waited for, while its server saves a login: nobody is heard meanwhile, and that is held
+// against no other pair.
+void test_a_long_stop_is_no_silence_of_the_other_pair() {
+    std::printf("-- a long stop of one pair is no silence of the other\n");
+    Env e("sup_long_stop");
+    const auto lg = e.sup.snapshot().last_good_pair;
+    std::string bad;
+    CHECK_OK(e.sup.place(make_pkg("fails_slowly"), bad));
+    CHECK_OK(e.sup.swap(bad));
+    e.peer.on_stop = [&] { e.clock.sleep_ms(20000); };
+    e.peer.push(e.sup.snapshot().candidate_pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::self_check_failed);
+    CHECK_OK(e.sup.step());
+    e.peer.on_stop = nullptr;
+    CHECK(e.sup.is_shunned(bad));
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().last_good_pair == lg && e.peer.pair_alive(lg));
+    e.clock.sleep_ms(5000);     // but its own silence is
+    CHECK_OK(e.sup.step());
+    CHECK(!e.peer.pair_alive(lg));
+}
+
+// Nor in the time a restart has: a pair started after a long stop has all of its own.
+void test_a_long_stop_takes_nothing_from_the_next_start() {
+    std::printf("-- a long stop takes nothing from the next start\n");
+    Env e("sup_long_stop_restart");
+    using Kind = supervisor::AppEvent::Kind;
+    for (int n = 0; n < 2; ++n) {       // the running pair fails, then its restart does
+        const auto failed = e.sup.snapshot().last_good_pair;
+        e.peer.on_stop = [&] { e.clock.sleep_ms(40000); };
+        e.peer.push(failed, supervisor::AppRole::window, Kind::exited);
+        CHECK_OK(e.sup.step());
+        e.peer.on_stop = nullptr;
+        const auto next = e.sup.snapshot().last_good_pair;
+        CHECK(next != failed && e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+        e.clock.sleep_ms(static_cast<int>(e.opts.check_timeout_ms - 1));
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().last_good_pair == next && e.peer.pair_alive(next));
+    }
+}
+
 void test_slow_open_is_waited_for() {
     std::printf("-- a store that opens slowly is waited for\n");
     using Kind = supervisor::AppEvent::Kind;
@@ -1311,6 +1354,8 @@ int main() {
     test_power_loss_and_rescue();
     test_persistent_store_fault_steps_back_then_rescues();
     test_refused_open_never_shuns();
+    test_a_long_stop_is_no_silence_of_the_other_pair();
+    test_a_long_stop_takes_nothing_from_the_next_start();
     test_slow_open_is_waited_for();
     test_unreadable_record_not_clobbered();
     test_large_handover_round_trip();

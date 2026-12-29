@@ -1,11 +1,13 @@
-// What a Claude account has used, looked up when a person asks (/usage, or their own switch to the account), as v1.0.81
+// What a Claude account has used (Codex's and Antigravity's: vendor_usage.h), looked up when a person asks (/usage, or their own switch to the account), as v1.0.81
 // does it (src/server/nexus-claude-auth `usage`, src/server/server.cpp refreshSubscriptionUsage, src/sync/hub.cpp
 // usageState and answerPendingUsage, src/sync/credit_checks.h).
 //
 // The rules (AGENTS.md, "nexus puts no load on a provider's paid account that no person asked for"): one lookup at a time
 // for an account, at most one in kEveryMs, and one more once its reset time has come; never on a timer, at a start or at the
-// server's own switch. A /usage with a reading is answered at once; one with none when the lookup ends, or after
-// kAnswerMs with nothing drawn. Its end is one line in the log, and never shown.
+// server's own switch. A /usage that starts a lookup, or asks while one is on its way, is answered once, when it ends or
+// after kAnswerMs, with what is known then; an older reading never answers first (Glenn, 2026-12-28: "first one was 0%
+// (stale) and i had to do it again to get the real values."). With none on its way the last reading answers at once. A
+// lookup's end is one line in the log, and never shown.
 //
 // Unlike v1, an access token that has ended is renewed first, by the one renewer (claude_renewals.h look): an account that
 // nobody used for a day has one, and v1 then showed nothing until an AI started on the account. The lookup itself renews
@@ -17,6 +19,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -67,7 +70,8 @@ private:
 // Over this build's TLS library. With none linked every lookup fails, and says why.
 std::shared_ptr<UsageEndpoint> make_system_usage_endpoint();
 
-// Who asked, and what each account's lookup is at. Pure, on the engine's loop; time is an argument.
+// Who asked, and what each account's lookup is at. Pure, on the engine's loop; time is an argument. models/UsageAsks.tla
+// is the model, bound by app/tests/usage_asks_walk.cpp.
 class ClaudeUsageAsks {
 public:
     static constexpr std::uint64_t kEveryMs = 5ULL * 60 * 1000;  // v1 kLookupEveryMs
@@ -81,12 +85,23 @@ public:
     bool waits_for_renewal(const std::string& account) const;
     bool in_flight(const std::string& account) const;             // the provider is being asked
     bool on_its_way(const std::string& account) const;
-    // `session`'s /usage has nothing to show until the lookup ends.
-    void waits(const std::string& account, const std::string& session, std::uint64_t now_ms);
-    // The lookup ended, however: the sessions to answer. `reset_s` is the reading's, nothing when there is none.
-    std::vector<std::string> over(const std::string& account, std::optional<std::uint64_t> reset_s);
-    // The sessions that have waited kAnswerMs: they wait no more.
-    std::vector<std::string> waited_out(std::uint64_t now_ms);
+    // `session` asks: whatever /usage of its own still waits is this one now. Said before ask(), whose lookup may end
+    // within the call. Then waits(), if a lookup is on its way; if none is, it is answered at once and never again.
+    void asks_anew(const std::string& session);
+    // `session`'s /usage waits for its account's lookup, from now_ms. It has one entry and is answered once, whatever
+    // accounts it is moved to.
+    void waits(const std::string& session, std::uint64_t now_ms);
+    bool waiting(const std::string& session) const;  // for the walk
+    // The account a session is on now: the answers below are drawn from it.
+    using On = std::function<std::string(const std::string& session)>;
+    // `account`'s lookup ended, however: the sessions to answer. `reset_s` is the reading's, nothing when there is none.
+    // Every session that waits is looked at, for it may have been moved since it asked. One whose account has a lookup on
+    // its way waits on: an older reading never answers first. One on `account`, or on an account asked within kEveryMs, is
+    // answered, as its /usage would be at once. One on an account that was not asked is not, and waits no more.
+    std::vector<std::string> over(const std::string& account, std::optional<std::uint64_t> reset_s, std::uint64_t now_ms,
+                                  const On& on);
+    // The sessions that have waited kAnswerMs: they wait no more, and are answered by the same rule but for the wait.
+    std::vector<std::string> waited_out(std::uint64_t now_ms, const On& on);
 
 private:
     enum class At : std::uint8_t { rest, renewing, sent };
@@ -94,9 +109,10 @@ private:
         At at = At::rest;
         std::optional<std::uint64_t> last_ms;  // when the provider was last asked
         std::uint64_t reset_ms = 0;
-        std::vector<std::pair<std::string, std::uint64_t>> waiting;
     };
+    bool asked_lately(const std::string& account, std::uint64_t now_ms) const;
     std::map<std::string, Account> accounts_;
+    std::map<std::string, std::uint64_t> waiting_;  // by session: when it last asked
 };
 
 }  // namespace nexus::app::engine
