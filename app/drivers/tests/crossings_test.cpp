@@ -1080,6 +1080,8 @@ void a_refused_steer_goes_back() {
     CHECK(r.snap().open_turn != 0);
     CHECK(r.mgr->steer_open_turn("s", "ANOTHER-AIS-MAIL", false, nullptr, 15).is_ok());
     CHECK(r.mgr->poll_session("s", 0, 16).is_ok());
+    CHECK(r.count("ANOTHER-AIS-MAIL") == 0);
+    r.out(R"({"id":)" + r.id_of("turn/start") + R"(,"result":{"turn":{"id":"t"}}})", 16);
     CHECK(r.count("ANOTHER-AIS-MAIL") == 1);
     r.out(R"({"id":)" + r.id_of("turn/steer") + R"(,"error":{"code":-32600,"message":"no active turn to steer"}})", 17);
     CHECK(r.snap().open_turn != 0);

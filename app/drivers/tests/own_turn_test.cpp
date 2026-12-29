@@ -268,6 +268,8 @@ void codex_waits_for_the_steered_turn() {
     CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{42});
     r.begins("t1");
     CHECK(r.snap().open_turn == turn && r.count("turn/steer") == 0);
+    r.begins("fresh-goal");  // a new goal can race the prompt, too
+    CHECK(r.snap().open_turn == turn && r.count("turn/steer") == 0);
     r.answer("turn/start", R"({"turn":{"id":"t2"}})");
     CHECK(r.count("turn/steer") == 1 && r.snap().pending_steers.empty());
     CHECK(r.last("turn/steer").get("params")->get_str("expectedTurnId") == "t2");
@@ -279,7 +281,7 @@ void codex_waits_for_the_steered_turn() {
 }
 
 // Antigravity can answer the original prompt and the steer in either order.
-void a_steer_antigravity_refuses_goes_back(bool end_first) {
+void a_steer_antigravity_refuses_goes_back(bool end_first, const char* cause = "no") {
     Rig r(Harness::Antigravity);
     const std::uint64_t first = r.person("work");
     const std::string parent = r.last("session/prompt").get("id")->dump();
@@ -290,7 +292,7 @@ void a_steer_antigravity_refuses_goes_back(bool end_first) {
     CHECK(r.count("MAIL-FROM-BO") == 1);
     const std::string steer = r.last("session/prompt").get("id")->dump();
     const std::string done = R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":"end_turn"}})";
-    const std::string refused = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":"no"}})";
+    const std::string refused = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":")" + cause + R"("}})";
     r.out(end_first ? done : refused);
     CHECK(r.snap().open_turn == first && r.count("MAIL-FROM-BO") == 1);
     r.out(end_first ? refused : done);
@@ -300,6 +302,30 @@ void a_steer_antigravity_refuses_goes_back(bool end_first) {
     CHECK(r.snap().open_turn == first + 1 && r.snap().refused_steers.empty());
     r.ends("retry");
     CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("MAIL-FROM-BO") == 2);
+}
+
+// The old answer neither delivers anything to the fresh turn nor opens its gate for another steer.
+void antigravity_ignores_an_old_steer_success() {
+    Rig r(Harness::Antigravity);
+    r.person("work");
+    const std::string parent = r.last("session/prompt").get("id")->dump();
+    r.peer_steer("MAIL-FROM-BO");
+    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+    r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+    r.poll();
+    CHECK(r.count("MAIL-FROM-BO") == 1);
+    const std::string steer = r.last("session/prompt").get("id")->dump();
+    const auto done = [](const std::string& id) {
+        return R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"stopReason":"end_turn"}})";
+    };
+    r.out(done(parent));
+    r.out(done(steer));
+    CHECK(r.snap().open_turn == 0);
+    const auto fresh = r.person("fresh");
+    r.out(done(steer));
+    CHECK(r.snap().open_turn == fresh && r.snap().delivered_steers.empty());
+    r.peer_steer("SECOND-MAIL");
+    CHECK(r.count("SECOND-MAIL") == 0 && r.snap().pending_steers.size() == 1);
 }
 
 // v1 supervisor.cpp:1684-1728: what Claude never took in goes back as whose words it is.
@@ -752,6 +778,8 @@ int main(int argc, char** argv) {
     RUN(codex_waits_for_the_steered_turn());
     RUN(a_steer_antigravity_refuses_goes_back(false));
     RUN(a_steer_antigravity_refuses_goes_back(true));
+    RUN(a_steer_antigravity_refuses_goes_back(true, "The driver failed the turn: late"));
+    RUN(antigravity_ignores_an_old_steer_success());
     RUN(a_message_claude_never_took_stays_another_ais());
     RUN(a_stops_answer_is_no_event_of_the_turn());
     RUN(codex_drops_a_stopped_result());
