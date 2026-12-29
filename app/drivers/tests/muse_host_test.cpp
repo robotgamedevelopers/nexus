@@ -437,6 +437,38 @@ void idle_with_a_new_model(Rig& r) {
     r.answers = false;
 }
 
+// Staging the unwritten replacement at shutdown must recover exactly as a power cut does.
+// The only child belongs to the stopped turn, so neither path owes a "go on".
+void a_stopped_child_cannot_resume_an_unwritten_replacement() {
+    for (bool power_cut : {true, false}) {
+        Rig r("model-a");
+        idle_with_a_new_model(r);
+        r.say(R"({"method":"item/started","params":{"sessionId":"root","item":{"kind":"subagent","itemId":"child","controlStatus":"running"}}})");
+        CHECK(r.snap().child_count == 1 && !r.snap().open_turn);
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        CHECK(r.mgr->end_stop_by_person("s", r.now += 10).is_ok());
+        r.prompt("replacement");
+        CHECK(r.snap().stopped_children && r.snap().deferred_person_prompt);
+        CHECK(r.count("turn/start") == 1 && r.snap().queue.empty());
+
+        if (power_cut) r.mem.kill();
+        else r.mgr->shutdown();
+        r.mgr.reset();
+        r.store.reset();
+        if (power_cut) r.mem.clean_reboot();
+        r.open(r.now);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "replacement");
+        r.answers = true;
+        r.polls(16);
+        CHECK(r.count("turn/start") == 2);
+        // A cold cut can prefix the prompt with RETURNED.
+        const auto sent = r.last("turn/start").get("params")->get_str("displayText").value_or("");
+        const std::string suffix = "\n\nreplacement";
+        CHECK(sent == "replacement" || (sent.size() >= suffix.size() &&
+              sent.compare(sent.size() - suffix.size(), suffix.size(), suffix) == 0));
+    }
+}
+
 // A person's /restart cancels the pending prompt even when the store refuses
 // its stop checkpoint. A later successful write must not revive that prompt.
 void refused_restart_checkpoint_drops_the_deferred_person_prompt() {
@@ -1280,6 +1312,7 @@ int main() {
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
     RUN(a_refused_model_keeps_the_prompt());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
+    RUN(a_stopped_child_cannot_resume_an_unwritten_replacement());
     RUN(refused_restart_checkpoint_drops_the_deferred_person_prompt());
     RUN(a_driver_exit_returns_the_person_prompt_waiting_for_the_model());
     RUN(a_model_timeout_returns_the_persons_prompt_once());

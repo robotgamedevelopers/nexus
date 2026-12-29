@@ -986,7 +986,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
         forget_queued_gives(rt.snap);
         if (prompt_staged && rt.snap.pending_steers.empty() &&
             rt.snap.turn_gives.empty() && rt.snap.unwritten_turn_gives.empty() &&
-            rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) {
+            (rt.snap.child_count == 0 || rt.snap.stopped_children) && !rt.adapter->own_turn_running()) {
             rt.snap.open_turn = 0;
             rt.snap.opening_give = 0;
         }
@@ -5561,7 +5561,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         // The turn was the person's to end: they had stopped it, so the AI is not told to go on with it.
         const bool at_work = had_open && !turn_stopping(rt) &&
                              ((!rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt && rt.unsent_peer_text.empty()) ||
-                              had_children || rt.adapter->own_turn_running());
+                              (had_children && !rt.snap.stopped_children) || rt.adapter->own_turn_running());
         rt.proc.reset();
         reset_dead_driver(rt);
         if (!quiet_end) {
@@ -5907,7 +5907,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     const bool had_work = had_open || rt.snap.child_count > 0 || rt.snap.durable_live;
     const bool at_work = had_open && !turn_stopping(rt) &&
                          ((!rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt && rt.unsent_peer_text.empty()) ||
-                          rt.snap.child_count > 0 || rt.adapter->own_turn_running());
+                          (rt.snap.child_count > 0 && !rt.snap.stopped_children) || rt.adapter->own_turn_running());
     reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;
