@@ -220,56 +220,20 @@ std::optional<drivers::SessionConfig> UnifiedServerEngine::on_account(const driv
     return next;
 }
 
-std::pair<std::string, std::size_t> UnifiedServerEngine::account_switched_words(const std::string& ai,
-                                                                                const std::string& account) const {
-    std::string email, label = account;
-    if (ai_facts_) {
-        for (const auto& linked : ai_facts_->record(ai).accounts) {
-            if (linked.name != account) continue;
-            email = linked.email;
-            if (!linked.label.empty()) label = linked.label;
-        }
-    }
-    if (!starlark_) return {};
-    const auto said = starlark_->call("scripts/views/session_labels.star", "account_switched",
-                                      "[" + jl::json_escape(email) + "," + jl::json_escape(label) + "]");
-    jl::JsonValue value;
-    std::string bad;
-    if (!said.ok || !jl::parse_json(said.result_json, value, bad)) return {};
-    const auto* parts = value.as_array();
-    if (parts == nullptr || parts->size() != 2 || (*parts)[0].as_string() == nullptr || (*parts)[1].as_string() == nullptr) return {};
-    return {*(*parts)[0].as_string() + *(*parts)[1].as_string(), (*parts)[0].as_string()->size()};
-}
-
 // Another of the session's AI's accounts, of any provider, as its person chose or its sign-in turned out. Each account's
 // login is in its own home, or in the vault (Claude's), so nothing of a login moves: the driver starts again there.
 bool UnifiedServerEngine::switch_session_account(const std::string& session_id, const std::string& account) {
     const auto* s = drivers_ ? drivers_->session(session_id) : nullptr;
-    if (s == nullptr) return false;
-    const std::string from = s->config.account;
-    const auto next = on_account(s->config, account);
+    const auto next = s != nullptr ? on_account(s->config, account) : std::nullopt;
     if (!next) return false;
-    const auto [text, mark] = account_switched_words(next->ai_name, account);
-    const auto moved = drivers_->switch_account(*next, text, mark, bus_clock_ ? bus_clock_->now_ms() : 0);
+    const auto moved = drivers_->create_or_update_session(*next);
     if (!moved.is_ok()) {
         std::fprintf(stderr, "nexus engine: session %s was not moved to %s: %s\n", session_id.c_str(), account.c_str(),
                      moved.message().c_str());
         return false;
     }
-    // The person's own switch asks what is left of it; one that waits for its turn's end asks then.
-    if (from != account && s->config.account == account) account_chosen(session_id);
+    account_chosen(session_id);  // the person's own switch asks what is left of it
     return true;
-}
-
-void UnifiedServerEngine::carry_out_account_switches() {
-    if (!drivers_) return;
-    for (const std::string& sid : drivers_->accounts_to_switch()) {
-        const auto* s = drivers_->session(sid);
-        if (s == nullptr || switch_session_account(sid, std::string(s->next_account))) continue;
-        std::fprintf(stderr, "nexus engine: session %s stays on %s: its AI no longer has the account it was to go to\n",
-                     sid.c_str(), s->config.account.c_str());
-        (void)drivers_->drop_account_switch(sid);
-    }
 }
 
 }  // namespace nexus::app::engine

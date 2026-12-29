@@ -29,19 +29,6 @@ def login_seed_failed_notice(failed):
         parts.append(it.get("ai", "") + " (" + it.get("provider", "vendor") + " " + it.get("account", "") + ")")
     return "nexus could not copy saved sign-ins into per-AI homes (" + ", ".join(parts) + "); sign each in again."
 
-def account_switched(email, label):
-    """What a conversation shows when it goes to another account (v1 Hub::switchNotice): the part a window draws, then the
-    rest of the stored line."""
-    if email:
-        return ["Switched to " + email, " (" + label + ")"]
-    return ["Switched to ", label]
-
-def test_account_switched():
-    if account_switched("a@example.test", "work") != ["Switched to a@example.test", " (work)"]:
-        fail("an account with an email")
-    if account_switched("", "work") != ["Switched to ", "work"]:
-        fail("an account with none")
-
 def test_migration_notices():
     if import_fix_words("roster_files_pair") != "both roster files must be there together, or neither":
         fail("unexpected roster_files_pair words")

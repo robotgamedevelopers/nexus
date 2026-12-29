@@ -1,6 +1,6 @@
-// The person moves a session between two of its AI's accounts, /account (v1.0.80 Hub::set, src/sync/hub.cpp:3075-3205;
-// Supervisor::setAccount, src/server/supervisor.cpp:648-691): two accounts of one harness and two harnesses, the AI's main
-// tab and another. Each account has a home of its own, with its login; none is moved, and no driver starts in another's.
+// A session goes to another of its AI's accounts, as its person chose in the sign-in card (v1.0.80 Hub::set,
+// src/sync/hub.cpp:3075-3205; Supervisor::setAccount, src/server/supervisor.cpp:648-691): two accounts of one harness and
+// two harnesses, the AI's main tab and another. Each account has a home of its own, with its login; none is moved, and no driver starts in another's.
 // Made-up names and logins, a stand-in process host, the clock given, everything under the test's own directory.
 #include "app/drivers/json.h"
 #include "app/engine/engine.h"
@@ -123,6 +123,7 @@ struct Server {
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto st = eng->open();
         CHECK_MSG(st.ok(), st.what);
+        for (const char* account : {"one", "two", "sun", "moon", "others"}) eng->secrets()->hub().report_signed_in(account, true);
     }
     std::string tab_of(const std::string& ai) {
         for (const auto& id : eng->drivers().session_ids()) if (snap(id).config.ai_name == ai) return id;
@@ -160,17 +161,10 @@ struct Server {
         run();
         CHECK_MSG(snap(id).open_turn == 0, "the turn did not end");
     }
-    std::size_t notices(const std::string& id, const std::string& text) {
-        std::size_t n = 0;
-        for (const auto& item : snap(id).transcript) n += item.text == text ? 1u : 0u;
-        return n;
-    }
     void logins_stay() {
         CHECK(read(base / login("one")) == "of-one" && read(base / login("two")) == "of-two");
     }
 };
-
-const std::string kGoOn = "Switched to another account. Please continue";
 
 // Two Codex accounts, on the AI's main tab: there and back.
 void between_two_of_one_kind() {
@@ -184,45 +178,35 @@ void between_two_of_one_kind() {
 
     CHECK(s.choose(id, "two").empty());
     CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two"));
-    CHECK_MSG(s.notices(id, "Switched to two") == 1, "the conversation says where it went");
-    s.run();
+    CHECK_MSG(s.host.running() == 1, "the old driver is asked to end: it may be storing a login it renewed");
+    s.prompt(id, "second-words");
     CHECK(s.host.spawned_specs().size() == started + 1);
     CHECK_MSG(s.host.home() == s.home("two"), s.host.home());
-    // A fresh conversation there, told what was said, and to go on, once.
-    CHECK(s.snap(id).vendor_session_id == "thread-2" && s.host.sent(kGoOn) == 1);
-    CHECK(s.host.line_with(kGoOn).find("The person: first-words") != std::string::npos);
+    // A fresh conversation there, told what was said.
+    CHECK(s.snap(id).vendor_session_id == "thread-2");
+    CHECK(s.host.line_with("second-words").find("The person: first-words") != std::string::npos);
     s.answer(id);
-    s.run();
-    CHECK(s.host.sent(kGoOn) == 1);
     s.logins_stay();
 
     s.start();      // the next server keeps it there
     CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two"));
     CHECK(s.choose(id, "one").empty());
-    s.run();
+    s.prompt(id, "third-words");
     CHECK(s.snap(id).config.account == "one" && s.host.home() == s.home("one"));
     s.logins_stay();
 }
 
-// While a turn runs the choice waits for its end, and what the person sends meanwhile goes on the new account.
-void a_turn_runs_to_its_end() {
-    for (const bool restart : {false, true}) {
-        Server s(restart ? "turn-restart" : "turn");
-        const std::string id = s.tab_of("bo");
-        s.prompt(id, "first-words");
-        const auto turn = s.snap(id).open_turn;
-        CHECK(s.choose(id, "two").empty());
-        s.run();
-        CHECK(s.snap(id).open_turn == turn && s.snap(id).config.account == "one");      // not cut
-        CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
-        if (restart) s.start();
-        else s.answer(id);
-        s.run();
-        CHECK(s.snap(id).config.account == "two" && s.host.home() == s.home("two"));
-        CHECK_MSG(s.host.sent("second-words") == 1, "sent " + std::to_string(s.host.sent("second-words")) + " times");
-        CHECK(s.notices(id, "Switched to two") == 1 && s.snap(id).next_account.empty());
-        s.logins_stay();
-    }
+// A turn that runs is not cut for it, and nothing of the choice is half done.
+void a_turn_is_not_cut() {
+    Server s("turn");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");
+    const auto turn = s.snap(id).open_turn;
+    (void)s.choose(id, "two");
+    s.run();
+    CHECK(s.snap(id).open_turn == turn && s.snap(id).config.account == "one" && s.snap(id).config.account_home == s.home("one"));
+    s.answer(id);
+    s.logins_stay();
 }
 
 // Two tabs of one AI on two accounts of one kind work beside each other, each in its own account's home.
@@ -253,42 +237,39 @@ void between_kinds() {
     s.answer(id);
     for (const char* account : {"sun", "moon", "two"}) {
         CHECK_MSG(s.choose(id, account).empty(), account);
-        s.run();
+        s.prompt(id, std::string("words-for-") + account);
         CHECK_MSG(s.snap(id).config.account == account, s.snap(id).config.account);
         CHECK_MSG(s.host.home() == s.home(account), s.host.home());
         CHECK(s.snap(id).config.harness == (std::string(account) == "two" ? drv::Harness::Codex : drv::Harness::Claude));
         s.answer(id);
     }
-    CHECK(s.host.sent(kGoOn) == 3);
     CHECK(!s.choose(id, "others").empty() && !s.choose(id, "nobodys").empty());
     CHECK(s.snap(id).config.account == "two");
     s.logins_stay();
 }
 
-// A stopped AI goes to the account and stays stopped; a new tab with nothing said is told nothing.
-void nothing_is_sent_to_a_stopped_ai() {
+// A stopped AI goes to the account and stays stopped, with another AI's message kept for it.
+void a_stopped_ai_stays_stopped() {
     Server s("stopped");
     const std::string id = s.tab_of("bo");
     s.prompt(id, "first-words");
     s.answer(id);
     CHECK(s.eng->drivers().blank_slate(id, nullptr).is_ok());
+    CHECK(s.eng->drivers().submit_prompt(id, "mail-words", nullptr, true, s.clock.now_ms()).is_ok());
+    const std::size_t started = s.host.spawned_specs().size();
     CHECK(s.choose(id, "two").empty());
     s.run();
-    CHECK(s.snap(id).config.account == "two" && s.snap(id).open_turn == 0 && s.host.sent(kGoOn) == 0);
-    Server t("new");
-    const std::string fresh = t.tab_of("bo");
-    CHECK(t.choose(fresh, "two").empty());
-    t.run();
-    CHECK(t.snap(fresh).config.account == "two" && t.host.sent(kGoOn) == 0 && t.host.spawned_specs().empty());
+    CHECK(s.snap(id).config.account == "two" && s.snap(id).open_turn == 0 && s.snap(id).stopped_by_person);
+    CHECK(s.host.spawned_specs().size() == started && s.snap(id).queue.size() == 1);
 }
 
 }  // namespace
 
 int main() {
     between_two_of_one_kind();
-    a_turn_runs_to_its_end();
+    a_turn_is_not_cut();
     two_tabs_beside_each_other();
     between_kinds();
-    nothing_is_sent_to_a_stopped_ai();
+    a_stopped_ai_stays_stopped();
     return check::finish("engine_account_switch_test");
 }

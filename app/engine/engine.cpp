@@ -5106,7 +5106,6 @@ std::size_t UnifiedServerEngine::tick_bus() {
         feed_driver_holds(*bus_, *drivers_, now_ms);
     }
     if (drivers_) tick_claude_renewals(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
-    carry_out_account_switches();
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();

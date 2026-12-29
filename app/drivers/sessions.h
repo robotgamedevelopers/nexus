@@ -125,9 +125,6 @@ struct SessionSnapshot {
     // DriverState::working, supervisor.cpp markWorking).
     bool go_on_owed = false;
     bool wake_pending = false;
-    // Another of the AI's accounts, chosen while a turn ran: the turn ends on its own, then the session goes there and what
-    // waits goes with it (switch_account). Empty: none.
-    std::string next_account;
     std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
     // The driver's own wake (a Wake, or its children ending with wakeRequired) kept through a credits hold, its
     // prompt; sent as that wake once the hold ends, taken by any turn that opens first (v1 Supervisor heldWake_).
@@ -731,16 +728,6 @@ public:
     // A notice that answers the person's own command or act (v1 src/sync/hub.cpp answer): hide mode shows it.
     Status append_answer(const std::string& session_id, std::string text);
     // v1's account switch notice (Hub::switchNotice): the account's email ends at byte email_end (0: it names none).
-    // account_switch.cpp: the session goes to another of its AI's accounts, as the person chose (v1 Hub::set and
-    // Supervisor::setAccount, supervisor.cpp:648-691). `to` is its settings there. The idle driver is asked to end, as v1
-    // asks, and may still store a login it has just renewed; the next one starts in the other account's own home once it
-    // has gone. The harness's conversation starts afresh with a summary, what waits is kept, and an AI with nothing waiting
-    // is told to go on. `text` and `email_end`: the line the conversation shows of it. While a turn is open the choice is
-    // stored, and accounts_to_switch() names the session once the turn has ended.
-    Status switch_account(const SessionConfig& to, const std::string& text, std::size_t email_end, std::uint64_t now_ms);
-    std::vector<std::string> accounts_to_switch() const;
-    // The choice cannot be carried out any more: the session goes on where it is.
-    Status drop_account_switch(const std::string& session_id);
     Status append_account_switch(const std::string& session_id, const std::string& text, std::size_t email_end);
     Status apply_model_effort_command(const std::string& session_id, bool model_command,
                                       std::string_view model, std::string_view effort);
@@ -1098,8 +1085,6 @@ private:
     // A driver whose first line could not be written is ended, and marked down.
     Status end_unspoken_driver(Runtime& rt, Status why);
     void say_start_refused(Runtime& rt, const Status& why);
-    // A line that says which account the session went to.
-    [[nodiscard]] SessionSnapshot::TranscriptItem account_switch_item(std::string_view text, std::size_t email_end) const;
     Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
@@ -1107,6 +1092,9 @@ private:
     static bool setting_needs_new_driver(const Runtime& rt);
     // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
     void replace_host_without_tools(Runtime& rt);
+    // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
+    // KILL: driver_ending.h), so that one storing a login it has just renewed is not cut: that token is good once.
+    void end_for_account_change(Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
@@ -1169,7 +1157,6 @@ private:
         "session record with this turn would exceed the store's max value bytes";
     static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";
     // v1's one prompt for a turn its harness cut, once the session may go on (supervisor.h:100, kInterruptedPrompt).
-    static constexpr std::string_view kSwitchedGoOn = "Switched to another account. Please continue";  // supervisor.h:107
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;

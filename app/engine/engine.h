@@ -584,12 +584,8 @@ private:
     void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
                        const std::map<std::string, std::string>& driver_env);
     bool switch_session_account(const std::string& session_id, const std::string& account);
-    // Those chosen while a turn ran, once it has ended.
-    void carry_out_account_switches();
     // The session's settings on another of its AI's accounts; none when it may not start there.
     [[nodiscard]] std::optional<drivers::SessionConfig> on_account(const drivers::SessionConfig& cfg, const std::string& account) const;
-    // What a conversation shows of the account it goes to, and where its first part ends.
-    [[nodiscard]] std::pair<std::string, std::size_t> account_switched_words(const std::string& ai, const std::string& account) const;
     // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
     std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
     // Another account whose login a sign-in of `account` into the AI's `home` (empty: the AI's own) would replace, or whose

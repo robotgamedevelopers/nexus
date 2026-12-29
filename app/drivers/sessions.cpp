@@ -182,7 +182,6 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     o["stopped_by_person"] = s.stopped_by_person;
     o["await_person"] = s.await_person;
     o["wake_pending"] = s.wake_pending;
-    if (!s.next_account.empty()) o["next_account"] = s.next_account;
     if (!s.goal.empty()) o["goal"] = s.goal;
     if (!s.held_wake.empty()) o["held_wake"] = s.held_wake;
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
@@ -375,7 +374,6 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.await_person = doc.get_bool("await_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
-    out.next_account = doc.get_str("next_account").value_or("");
     out.goal = doc.get_str("goal").value_or("");
     out.held_wake = doc.get_str("held_wake").value_or("");
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
@@ -1450,8 +1448,8 @@ void SessionSnapshot::disown_conversation() {
     vendor_session_id.clear();
     vendor_session_dir.clear();
     summary_owed = summary_owed || (next_turn > 1 && !transcript.empty());
-    // The standing instructions are given to the new one again. The goal stays the session's (v1 docs/goals.md), until
-    // the harness says that it holds none.
+    // What the conversation held: the harness's goal, and the standing instructions a new one is given again.
+    goal = {};
     instructions_carried = false;
 }
 
@@ -1927,7 +1925,9 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                                 " has an open turn: a change to what its wall depends on is refused until it ends");
     }
     // Stop the old driver first, under its old config (reset_dead_driver rebuilds the adapter from it).
-    if (restart) stop_for_wall_change(live);
+    const bool leaves_account = restart && live.snap.config.account != cfg.account;
+    if (leaves_account) end_for_account_change(live);
+    else if (restart) stop_for_wall_change(live);
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
@@ -1999,6 +1999,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     Status ps = persist_session(it->second.snap);
     if (!ps.is_ok()) return ps;
+    // The next account's starts for what waits, once the old one has gone.
+    if (leaves_account) {
+        start_what_waits(it->second);
+        return Status::ok();
+    }
     // The driver that ran under the old decision is gone; its replacement starts through the gates, or not at all.
     if (restart) return start_driver(cfg.session_id);
     return Status::ok();
@@ -3106,7 +3111,6 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     // with a notice the person sees, and the next one is tried, so it never holds up the prompts behind it.
     while (true) {
         settle_take(rt);
-        if (!rt.snap.next_account.empty()) return Status::ok();  // it goes on the account the person chose (switch_account)
         // What waits goes first; then a held wake, when nothing holds it any more (v1 Supervisor::tick).
         if (rt.snap.queue.empty()) return send_held_wake(rt, effective_now);
         if (rt.closing_since_ms || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held ||
@@ -3355,7 +3359,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
 
     // With a turn open, the prompt goes behind the queue; one that could never be sent is refused now, before it
     // is queued. A failed persist takes it back out, so a prompt the caller is told failed is never sent later.
-    if (rt.closing_since_ms || !rt.snap.next_account.empty() || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
+    if (rt.closing_since_ms || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown});
@@ -4089,7 +4093,7 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         if (Status ps = hold_wake(); !ps.is_ok()) return ps;
         return Status::refused("OutOfCredits hold active before reset_at; refusing automated wake");
     }
-    if (rt.snap.open_turn != 0 || !rt.snap.next_account.empty() || turn_waits_for_network(rt)) return hold_wake();
+    if (rt.snap.open_turn != 0 || turn_waits_for_network(rt)) return hold_wake();
     // The wake lifts the down mark with its open, in one commit; an open that fails before or at its commit puts it
     // back, as the store still has it. The out itself stays until a turn answers.
     const bool prev_driver_down = rt.snap.driver_down;
@@ -5294,6 +5298,21 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     (void)persist_session(rt.snap);
 }
 
+void DriverSessionManager::end_for_account_change(Runtime& rt) {
+    if (!rt.proc) return;
+    const bool agents = rt.snap.child_count > 0;
+    park_stopped_driver(rt, last_now_ms_, /*graceful=*/true);
+    rt.started_key.clear();
+    reset_dead_driver(rt);
+    rt.snap.driver_down = false;
+    rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
+    if (agents) {
+        if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
+        rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: the session went to another account.";
+    }
+}
+
 void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     if (!rt.proc || !rt.adapter || rt.snap.open_turn != 0 || rt.closing_since_ms ||
         rt.codex_boot != Runtime::CodexBoot::Ready || !rt.adapter->tool_link().lost(last_now_ms_))
@@ -5683,24 +5702,18 @@ Status DriverSessionManager::append_answer(const std::string& session_id, std::s
     return persist_session(rt.snap);
 }
 
-SessionSnapshot::TranscriptItem DriverSessionManager::account_switch_item(std::string_view text, std::size_t email_end) const {
-    // Each side redacted by itself, so the mark still stands where the email ends.
-    std::string shown = scrub_text(text.substr(0, email_end));
-    const auto end = static_cast<std::uint32_t>(shown.size());
-    shown += scrub_text(text.substr(email_end));
-    SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, 0, std::move(shown)};
-    item.account_email_end = end;
-    return item;
-}
-
 Status DriverSessionManager::append_account_switch(const std::string& session_id, const std::string& text,
                                                    std::size_t email_end) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     if (email_end > text.size()) return Status::refused("the account email's end is past the notice's");
     Runtime& rt = it->second;
-    auto item = account_switch_item(text, email_end);
-    item.turn = rt.snap.open_turn;
+    // Each side redacted by itself, so the mark still stands where the email ends.
+    std::string shown = scrub_text(std::string_view(text).substr(0, email_end));
+    const auto end = static_cast<std::uint32_t>(shown.size());
+    shown += scrub_text(std::string_view(text).substr(email_end));
+    SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, std::move(shown)};
+    item.account_email_end = end;
     append_items_internal(rt, {std::move(item)});
     return persist_session(rt.snap);
 }
