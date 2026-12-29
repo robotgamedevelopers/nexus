@@ -28,7 +28,11 @@ def run(binary, repo, engine, seed):
             return r.stdout
 
         invoke(binary, repo, root, seed, "make")
+        old = os.environ.get("MORNING_V1_READER")
         original = image(v1), image(client)
+        if old:
+            rows = invoke(old, v1 / "store", "inspect")
+            print("V1 BEFORE", seed, len(rows.splitlines()), "rows", rows.splitlines()[0], flush=True)
         attachment = next((root / "projects").glob("*/incoming/morning/beans.txt"))
         saved = attachment.read_bytes()
         args = ["--from", v1, "--to", v2]
@@ -59,6 +63,10 @@ def run(binary, repo, engine, seed):
             if codes != [0, 0]:
                 raise RuntimeError(f"seed {seed} launches {codes}")
         finally:
+            if old:
+                if invoke(old, v1 / "store", "back") != rows:
+                    raise RuntimeError("v1 reads different sessions after rollback")
+                print("V1 BACK", seed, "15/15 rows unchanged", flush=True)
             current = image(v1), image(client)
             for scope, before, after in zip(("v1", "client"), original, current):
                 diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))

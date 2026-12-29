@@ -72,6 +72,14 @@
          &queued = seats[(seed+2)%5], &timer_ai = seats[(seed+3)%5];
     const S again(migration::kV1InterruptedPrompt);
     if (!after) {
+        win->select(win->tab("ai-codex"));
+        win->pump();
+        command("/load");
+        const auto *menu = shell.picker();
+        std::cerr << "TRACE held load " << (menu ? menu->kind + " " + menu->rows.substr(0, 200) : "none") << std::endl;
+        expect(menu && menu->kind == "load" && menu->rows.find("Winter 12") != S::npos, "held_load");
+        key(0xff1b);
+        win->pump();
         write_fixture(state / engine::kImportGoFile, "");
         advance(1200);
         require(!server.import_held(), "move on after release and home comparison");
@@ -113,13 +121,19 @@
         for (const S pick : {"account", "load", "model"}) {
             command("/" + pick);
             auto *picker = shell.picker();
-            std::cerr << "PICK " << pick << " " << (picker ? picker->kind + " " + picker->value : "none") << std::endl;
+            std::cerr << "PICK " << pick << " " << (picker ? picker->kind + " " + picker->value + " " + picker->rows.substr(0, 230) : "none") << std::endl;
             expect(picker && picker->kind == pick, "picker_" + pick);
             if (picker && pick == "load")
                 std::cerr << "TRACE archive " << picker->value << " rows=" <<
                     sync::read_replicated_archived_sessions(*win->window_sync(), "ai-codex").size() << std::endl;
             key(0xff1b);
             win->pump();
+        }
+        for (unsigned i = 0; i < 5; ++i) {
+            auto listed = sync::read_replicated_archived_sessions(*win->window_sync(), "ai-" + seats[i]);
+            expect(listed.size() == 1 && listed.front().session_id == i+11, seats[i]+"_released_archive_id");
+            expect(listed.size() == 1 && listed.front().name == label(i+11),
+                   seats[i]+"_released_archive_name", listed.empty() ? "empty" : listed.front().name);
         }
         expect(!writes(cut_ai, "LATER_WATER"), "not_early");
         for (int minute = 1; minute <= 60; ++minute) {
