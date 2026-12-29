@@ -167,6 +167,7 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         // Its driver starts with the account's renewed login, which a job looks at first, on its own thread.
         for (int i = 0; i < 10'000 && wake_sends == 0u; ++i) {
             (void)server.tick_bus();
+            (void)server.drain_async_completions();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         require(wake_sends == 1u, "engine dispatched one wake at the reset deadline");
