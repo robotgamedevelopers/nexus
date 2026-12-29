@@ -2144,9 +2144,10 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     return it->second.proc->pid();
 }
 
-Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness) {
+Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness, const std::string& home) {
     for (auto& [id, rt] : sessions_) {
         if (rt.snap.config.ai_name != ai_name || rt.snap.config.harness != harness) continue;
+        if (!rt.snap.config.account_home.empty() && rt.snap.config.account_home != home) continue;  // held elsewhere
         if (rt.proc != nullptr) return Status::conflict("session " + id + " has a running driver");
         if (rt.snap.vendor_session_id.empty()) continue;
         SessionSnapshot next = rt.snap;
@@ -2203,7 +2204,9 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                                 " has an open turn: a change to what its wall depends on is refused until it ends");
     }
     // Stop the old driver first, under its old config (reset_dead_driver rebuilds the adapter from it).
-    if (restart) stop_for_wall_change(live);
+    const bool leaves_account = restart && live.snap.config.account != cfg.account;
+    if (leaves_account) end_for_account_change(live);
+    else if (restart) stop_for_wall_change(live);
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
@@ -2276,6 +2279,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     Status ps = persist_session(it->second.snap);
     if (!ps.is_ok()) return ps;
+    // The next account's starts for what waits, once the old one has gone.
+    if (leaves_account) {
+        start_what_waits(it->second);
+        return Status::ok();
+    }
     // The driver that ran under the old decision is gone; its replacement starts through the gates, or not at all.
     if (restart) return start_driver(cfg.session_id);
     return Status::ok();
@@ -6010,6 +6018,23 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
         rt.snap.last_return_notice = "RETURNED: your driver was restarted because what its wall depends on changed.";
     }
     (void)persist_session(rt.snap);
+}
+
+void DriverSessionManager::end_for_account_change(Runtime& rt) {
+    if (!rt.proc) return;
+    const bool agents = rt.snap.child_count > 0;
+    park_stopped_driver(rt, last_now_ms_, /*graceful=*/true);
+    reaping_.back().left_ai = rt.snap.config.ai_name;
+    reaping_.back().left_account = rt.snap.config.account;
+    rt.started_key.clear();
+    reset_dead_driver(rt);
+    rt.snap.driver_down = false;
+    rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
+    if (agents) {
+        if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
+        rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: the session went to another account.";
+    }
 }
 
 void DriverSessionManager::replace_host_without_tools(Runtime& rt) {

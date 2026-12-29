@@ -186,7 +186,9 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     }
     if (rt.proc) {
         const bool agents = rt.snap.child_count != 0;
-        stop_for_wall_change(rt);
+        // Its input is closed and it has its seconds: it may be storing a login it renewed. Nothing starts on that account
+        // before it has gone (account_driver_ends); the next account's driver need not wait.
+        end_for_account_change(rt);
         if (agents) rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: their account was out, "
                                                  "and the person switched to another.";
         release_runtime_seat_mcp(rt);
@@ -198,6 +200,7 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     rt.reach = {};
     rt.go_on_owed = false;
     rt.muse_refused_model.clear();
+    rt.snap.instructions_carried = false;   // the next conversation is given them as a new one is
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();

@@ -2,13 +2,14 @@
 // the person's prompts and choices of account, the driver's turns, limits and child agents, and restarts of the server,
 // and writes what the manager shows after each step as AppSessionAccountTraceData.tla, for TLC to check against
 // models/AppSessionAccount.tla (models/AppSessionAccountTrace.tla). Each account has a program of its own, so the account
-// a driver really runs on is read from its launch. No process, clock, socket or file of its own but the trace.
+// a driver really runs on is read from its launch. A driver asked to end goes when the walk says so. No process, clock, socket or file of its own but the trace.
 //
 //   app_drivers_session_account_walk <seed> <steps> <out.tla> [--faulty-relabel]
 //
 // The fault, which TLC must reject: the session's record is given the account at once, its running driver not.
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -42,6 +44,70 @@ std::size_t number(const std::string& name) {
     return name.empty() ? 0 : std::strtoull(name.substr(name.rfind('-') + 1).c_str(), nullptr, 10);
 }
 
+// The number of the walk's program a driver was started with.
+std::size_t program_of(const HarnessLaunchSpec& spec) {
+    for (const auto& arg : spec.argv) {
+        if (arg.rfind("/bin/driver-", 0) == 0) return number(arg);
+    }
+    fail("a driver was started with no program of the walk's");
+}
+
+struct Proc {
+    std::size_t account = 0;
+    bool asked = false;             // its input was closed
+    ProcessHandle* handle = nullptr; // null once it has gone
+};
+
+// Each driver as it is, whatever the manager says of it: which run, which were asked to end and have not.
+class Host final : public MockProcessHost {
+public:
+    std::vector<std::shared_ptr<Proc>> all;
+
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds, std::unique_ptr<ProcessHandle>& out) override {
+        std::unique_ptr<ProcessHandle> inner;
+        if (Status s = MockProcessHost::spawn(spec, fds, inner); !s.is_ok()) return s;
+        auto p = std::make_shared<Proc>();
+        p->account = program_of(spec);
+        p->handle = inner.get();
+        all.push_back(p);
+        out = std::make_unique<Handle>(std::move(inner), std::move(p));
+        return Status::ok();
+    }
+
+private:
+    class Handle final : public ProcessHandle {
+    public:
+        Handle(std::unique_ptr<ProcessHandle> inner, std::shared_ptr<Proc> p) : inner_(std::move(inner)), p_(std::move(p)) {}
+        ~Handle() override { p_->handle = nullptr; }
+        Status write_line(std::string_view line) override { return inner_->write_line(line); }
+        Status close_stdin() override {
+            p_->asked = true;
+            return inner_->close_stdin();
+        }
+        Status read_lines(int timeout_ms, std::vector<std::string>& out, bool& eof) override {
+            return inner_->read_lines(timeout_ms, out, eof);
+        }
+        ProcessExit poll_exit() override { return inner_->poll_exit(); }
+        Status terminate(bool force) override {
+            const Status s = inner_->terminate(force);
+            p_->handle = nullptr;
+            return s;
+        }
+        bool holds_pid() const override { return inner_->holds_pid(); }
+        std::int64_t pid() const override { return inner_->pid(); }
+        void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { inner_->take_oversized_lines(out); }
+        std::size_t stdout_line_limit() const override { return inner_->stdout_line_limit(); }
+        void take_stderr_lines(std::vector<std::string>& lines, std::vector<proto::OversizedLine>& over) override {
+            inner_->take_stderr_lines(lines, over);
+        }
+        void finish_stderr() override { inner_->finish_stderr(); }
+
+    private:
+        std::unique_ptr<ProcessHandle> inner_;
+        std::shared_ptr<Proc> p_;
+    };
+};
+
 class Walk {
 public:
     Walk(std::uint64_t seed, bool faulty) : rng_(seed * 0x9E3779B97F4A7C15ULL + 1), faulty_(faulty) {
@@ -60,9 +126,10 @@ public:
         while (trace_.size() < steps) step();
     }
 
-    // A choice waited for a turn and for a child agent, lifted a limit, came through a restart, and an AI was told to go on.
+    // A choice waited for a turn and for a child agent, lifted a limit, came through a restart, an AI was told to go on,
+    // and what was sent back to an account waited for the driver that had left it, and went when that had gone.
     bool fired() const {
-        return faulty_ ? fault_fired_ : waited_turn_ && waited_agent_ && lifted_ && restarted_ && went_on_ && compacted_;
+        return faulty_ ? fault_fired_ : waited_turn_ && waited_agent_ && lifted_ && restarted_ && went_on_ && compacted_ && held_ && let_go_;
     }
 
     void write(const std::string& path) const {
@@ -78,7 +145,7 @@ public:
 
 private:
     void open() {
-        host_ = std::make_unique<MockProcessHost>();
+        host_ = std::make_unique<Host>();
         ok(DriverSessionManager::open(*store_, *host_, "srv1", "/srv", mgr_), "open");
         mgr_->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                                   std::vector<int>&) {
@@ -138,7 +205,7 @@ private:
         const auto& s = snap();
         const bool open = s.open_turn != 0;
         const bool out = s.credits.out();
-        switch (below(10)) {
+        switch (below(12)) {
             case 0: case 1:
                 if (out || s.queue.size() >= kMaxQueue) return;
                 ok(mgr_->submit_prompt(kSid, "p" + std::to_string(++prompts_), nullptr, false, ++now_), "send");
@@ -187,6 +254,17 @@ private:
                 poll();
                 return record("compact");
             }
+            case 9: case 10: {
+                std::vector<std::shared_ptr<Proc>> ending;
+                for (const auto& p : host_->all) if (p->asked && p->handle != nullptr) ending.push_back(p);
+                if (ending.empty()) return;
+                const auto p = ending[below(ending.size())];
+                const bool held = !open && !s.queue.empty();
+                (void)std::exchange(p->handle, nullptr)->terminate(true);
+                poll();
+                let_go_ = let_go_ || (held && snap().open_turn != 0);
+                return record("gone", p->account);
+            }
             default: {
                 if (out || !s.queue.empty() || below(3) != 0) return;
                 restarted_ = restarted_ || s.next_account.has_value();
@@ -201,14 +279,7 @@ private:
     }
     void open_again() { open(); }
 
-    std::size_t launched() const {
-        const auto& specs = host_->spawned_specs();
-        if (specs.empty()) return 0;
-        for (const auto& arg : specs.back().argv) {
-            if (arg.rfind("/bin/driver-", 0) == 0) return number(arg);
-        }
-        fail("a driver was started with no program of the walk's");
-    }
+    std::size_t launched() const { return host_->all.empty() ? 0 : host_->all.back()->account; }
 
     void record(const std::string& op, std::size_t to = 0) {
         const auto& s = snap();
@@ -216,20 +287,29 @@ private:
             fail(op + ": the manager counts " + std::to_string(s.child_count) + " child agents, the walk " +
                  std::to_string(agents_.size()));
         }
+        std::size_t running = 0;
+        std::string left;
+        for (const auto& p : host_->all) {
+            if (p->handle == nullptr) continue;
+            if (p->asked) left += (left.empty() ? "" : ", ") + std::to_string(p->account);
+            else ++running;
+        }
+        if (running > 1) fail(op + ": " + std::to_string(running) + " drivers of one session run");
+        held_ = held_ || (s.open_turn == 0 && !s.queue.empty() && !s.credits.out());
         trace_.push_back("[op |-> \"" + op + "\", to |-> " + std::to_string(to) + ", acct |-> " +
                          std::to_string(number(s.config.account)) + ", next |-> " +
                          std::to_string(s.next_account ? number(s.next_account->account) : 0) + ", turn |-> " +
                          (s.open_turn != 0 ? "TRUE" : "FALSE") + ", kids |-> " + std::to_string(s.child_count) +
                          ", q |-> " + std::to_string(s.queue.size()) + ", out |-> " +
                          std::to_string(s.credits.out() ? number(s.credits.out_account()) : 0) + ", real |-> " +
-                         std::to_string(launched()) + "]");
+                         std::to_string(launched()) + ", live |-> " + (running != 0 ? "TRUE" : "FALSE") + ", left |-> {" + left + "}]");
     }
 
     std::uint64_t rng_;
     bool faulty_;
     st::MemFs mem_;
     std::unique_ptr<st::Store> store_;
-    std::unique_ptr<MockProcessHost> host_;
+    std::unique_ptr<Host> host_;
     std::unique_ptr<DriverSessionManager> mgr_;
     std::uint64_t now_ = 1000;
     std::size_t prompts_ = 0;
@@ -241,6 +321,8 @@ private:
     bool restarted_ = false;
     bool went_on_ = false;
     bool compacted_ = false;    // with child agents at work
+    bool held_ = false;         // a prompt waited for the driver that had left its account
+    bool let_go_ = false;       // and went when that had gone
     bool fault_fired_ = false;
     std::vector<std::string> trace_;
 };
@@ -256,8 +338,8 @@ int main(int argc, char** argv) {
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     // A walk that never did what its check is about would pass for the wrong reason: the seed's next attempts are tried.
-    for (std::uint64_t attempt = 0; attempt < 200; ++attempt) {
-        Walk walk(seed * 1000 + attempt, faulty);
+    for (std::uint64_t attempt = 0; attempt < 5000; ++attempt) {
+        Walk walk(seed * 10000 + attempt, faulty);
         walk.run(steps);
         if (!walk.fired()) continue;
         walk.write(argv[3]);
