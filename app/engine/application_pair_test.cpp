@@ -273,6 +273,7 @@ void run(const std::string& self, const std::string& root) {
     command("/quit");
     nexus.until([&] { return nexus.life(Child::window) == Life::none && nexus.life(Child::next) == Life::none; }, "the window ends");
     require(!nexus.there(), "the native window goes with it");
+    require(!nexus.pair().window_ready(), "there is no window to show");
     for (int i = 0; i < 100; ++i) nexus.turn();
     require(nexus.life(Child::window) == Life::none, "no other window comes by itself");
     require(nexus.pid(Child::server) == second && nexus.life(Child::server) == Life::up, "the server goes on");
@@ -280,6 +281,7 @@ void run(const std::string& self, const std::string& root) {
     nexus.pair().open_window();
     require(nexus.there(), "the native window is back");
     nexus.settled("opened again");
+    require(nexus.pair().window_ready(), "there is one again");
     nexus.type("last");
     nexus.drafts("last", "after opening again");
 

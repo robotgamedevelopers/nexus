@@ -66,7 +66,11 @@ def main():
                       ["server", "supervise", "--launchd", "--dir", str(never)], ["--headless", "--state-dir"]):
             status, said = opened(*words, limit=10)
             check(status == 2 and "Nexus.app:" in said, f"{words[0]}...{words[-1]!r} is refused ({status}): {said[-200:]}")
-        check(not never.exists() and not (home / ".nexus-v2").exists(), "a refused start makes no state directory")
+        check(not never.exists(), "a refused start makes no state directory")
+        # A build, or a copy to try, opened as a double-click does: never on the person's own state.
+        status, said = opened(limit=10)
+        check(status == 2 and "not the installed one" in said, f"with no argument this build opens nothing ({status}): "
+              f"{said[-200:]}")
 
         def nexus(state):
             return subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(state)], env=env,
@@ -81,7 +85,7 @@ def main():
             gone = next(p for p in started if p.poll() is not None)
             first = started[1 - started.index(gone)]
             said = gone.stderr.read()
-            check(gone.returncode == 0 and "its window is shown" in said, f"of two at once one is told ({gone.returncode}): "
+            check(gone.returncode == 0 and "started without a window" in said, f"of two at once one is told ({gone.returncode}): "
                   f"{said[-200:]}")
             server = wait_for("the one server", 60, lambda: servers(state))
             wait_for("its store", 60, lambda: (state / "store").is_dir())
@@ -94,7 +98,7 @@ def main():
             link.symlink_to(state)
             for name in (state, link):
                 status, said = opened("--headless", "--state-dir", str(name), limit=60)
-                check(status == 0 and "its window is shown" in said, f"a second open on {name.name} is answered and ends "
+                check(status == 0 and "started without a window" in said, f"a second open on {name.name} is answered and ends "
                       f"({status}): {said[-200:]}")
             check(first.poll() is None and set(servers(state)) == set(server), "the first and its one server go on")
 

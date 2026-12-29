@@ -42,6 +42,11 @@ foreach(signed IN LISTS programs ITEMS "${APP}")
     if(NOT code EQUAL 0 OR NOT CMAKE_MATCH_2 STREQUAL ID)
         list(APPEND fails "${signed} is signed as '${CMAKE_MATCH_2}', not '${ID}'")
     endif()
+    # Signed by an Apple team: with the hardened runtime and library validation, as v1's.
+    if(shown MATCHES "TeamIdentifier=[A-Z0-9]+\n" AND
+            NOT (shown MATCHES "flags=[^\n]*library-validation" AND shown MATCHES "flags=[^\n]*runtime"))
+        list(APPEND fails "${signed} is signed by a team without the hardened runtime and library validation")
+    endif()
 endforeach()
 if(NOT shown MATCHES "Info.plist entries=")
     list(APPEND fails "the bundle's signature does not hold its Info.plist")

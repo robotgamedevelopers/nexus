@@ -67,6 +67,10 @@ public:
 
     bool done() const { return keeper_.done(); }
     // Asked to quit, and not taken back: nothing opens a window here any more.
+    // A window of nexus's is on the screen, or may be hidden and shown: its process is up and an overlay has its settings.
+    bool window_ready() const {
+        return keeper_.life(AppKeeper::Child::window) == AppKeeper::Life::up && (!options_.overlay || overlay_configured_);
+    }
     bool quitting() const { return leave_ == AppKeeper::Goal::quit || keeper_.goal() == AppKeeper::Goal::quit; }
     const AppKeeper& keeper() const { return keeper_; }
     // Called before a connection of connections() is closed (Presenter::unwatch).
@@ -135,6 +139,7 @@ private:
     double window_beat_deadline_ = 0, server_beat_deadline_ = 0, next_server_beat_ = 0;
     core::window::OverlaySettingsWait overlay_wait_;
     bool overlay_configured_ = false;
+    bool show_when_configured_ = false;  // opened again with no window: an overlay comes hidden, and is shown once it can be
 };
 
 // The command line's word for a child that is given a handover.

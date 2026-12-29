@@ -169,11 +169,24 @@ def main():
         run(str(updater), "--keep", str(kept), str(s1_v1), str(v1), env=env)
         assert marker(v1) == "s1-v1\n" and marker(kept) == "v1\n"
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(kept))
+        # Said again, as after a cut that hid the end, it touches nothing.
+        again = run(str(updater), "--keep", str(kept), str(s1_v1), str(v1), env=env)
+        assert "Already installed" in again.stdout and marker(v1) == "s1-v1\n" and marker(kept) == "v1\n", again
         # A kept app is never written over, and the way back is the same step.
         fail = run(str(updater), "--keep", str(kept), str(s1_v2), str(v1), env=env, check=False)
         assert fail.returncode != 0 and marker(v1) == "s1-v1\n" and marker(kept) == "v1\n", fail
         run(str(updater), "--keep", str(tmp / "kept-v2.app"), str(kept), str(v1), env=env)
         assert marker(v1) == "v1\n" and marker(tmp / "kept-v2.app") == "s1-v1\n"
+        # The switch again: v1 is kept there already.
+        run(str(updater), "--keep", str(kept), str(s1_v1), str(v1), env=env)
+        assert marker(v1) == "s1-v1\n" and marker(kept) == "v1\n"
+        run(str(updater), "--keep", str(tmp / "kept-v2.app"), str(kept), str(v1), env=env)
+        assert marker(v1) == "v1\n" and marker(tmp / "kept-v2.app") == "s1-v1\n"
+        # Cut before the two change places, the new app lies where the old one goes: the same command goes on.
+        cut = tmp / "cut.app"
+        run("/usr/bin/ditto", str(s1_v1), str(cut))
+        run(str(updater), "--keep", str(cut), str(s1_v1), str(v1), env=env)
+        assert marker(v1) == "s1-v1\n" and marker(cut) == "v1\n"
         assert not tcc_log.exists()
 
     print("update_client_test: all 7 macOS upgrade/TCC cases passed")

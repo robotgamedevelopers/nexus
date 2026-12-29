@@ -374,6 +374,10 @@ add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=wi
 set_tests_properties(core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
     PROPERTIES LABELS check)
 
+add_test(NAME core_macos_team_signing COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/macos_team_signing_check.cmake")
+set_tests_properties(core_macos_team_signing PROPERTIES LABELS unit TIMEOUT 30)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_test(NAME core_macos_signing_check COMMAND ${CMAKE_COMMAND}
         "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/macos_signing_test"

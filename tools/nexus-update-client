@@ -6,6 +6,7 @@ that is there: the new one has its signer or is refused, never takes its place, 
 """
 import argparse
 import ctypes
+import fcntl
 import os
 from pathlib import Path
 import plistlib
@@ -73,59 +74,104 @@ def another_installed(destination):
     return False
 
 
+def content_hash(app):
+    """What the signature seals: the same for two copies of one build and for nothing else."""
+    shown = checked("/usr/bin/codesign", "-dv", "--verbose=4", app).stderr
+    return next(line for line in shown.splitlines() if line.startswith("CDHash="))
+
+
+def flush(tree):
+    """On the disk itself, so that a power cut after the exchange finds both apps whole."""
+    for top, _, names in os.walk(tree):
+        for path in [os.path.join(top, name) for name in names if not os.path.islink(os.path.join(top, name))] + [top]:
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    fd = os.open(tree.parent, os.O_RDONLY)
+    try:
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    finally:
+        os.close(fd)
+
+
+def exchange(one, other):
+    """The two paths change places at once. A failure leaves both as they were."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = libc.renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    if rename(os.fsencode(one), os.fsencode(other), 0x2):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def lay(source, place):
+    """A whole, verified and flushed copy at `place`, or nothing there."""
+    with tempfile.TemporaryDirectory(prefix=".nexus-install-", dir=place.parent) as temp:
+        staged = Path(temp) / "Nexus.app"
+        checked("/usr/bin/ditto", source, staged)
+        verify(staged)
+        flush(staged)
+        staged.rename(place)
+
+
 def install(source, destination, allow_resign=False, reset_tcc=True, beside=None, keep=None):
     if destination.is_symlink() or source.resolve() == destination.resolve():
         raise ValueError("choose a separate application directory as the install destination")
     if destination.suffix != ".app" or not source.is_dir():
         raise ValueError("expected a built .app and a destination .app")
+    verify(source)
     if beside is not None:
         verify(beside)
         # The file system may not tell nexus.app from Nexus.app.
         if destination.exists() and destination.samefile(beside):
             raise ValueError(f"{destination} is the app to install beside: choose another place")
         reset_tcc = False
-    if keep is not None and (keep.suffix != ".app" or os.path.lexists(keep)):
-        raise ValueError(f"--keep takes the path of a new .app: {keep}")
+        _, requirement = signer_info(beside)
+        if not requirement:
+            raise ValueError(f"could not read the signing requirement of {beside}")
+        try:
+            checked("/usr/bin/codesign", "--verify", "-R", "=" + requirement, source)
+        except subprocess.CalledProcessError:
+            raise ValueError(f"{source} is not signed by the signer of {beside}: macOS would ask for every permission "
+                             "again and take them from that app") from None
+    if not destination.exists():
+        lay(source, destination)
+        return "Installed"
+    verify(destination)
+    new = content_hash(source)
+    if keep is not None:
+        if keep.suffix != ".app" or keep.is_symlink():
+            raise ValueError(f"--keep takes the path of an .app: {keep}")
+        if keep.exists() and content_hash(destination) == new:
+            return "Already installed, with the one before it kept:"
+        if keep.exists() and content_hash(keep) == content_hash(destination):
+            keep = None  # kept there already, as after a way back: the one in place may go
+        elif keep.exists() and content_hash(keep) != new:
+            raise ValueError(f"another app is kept at {keep}, and is not written over: name another place")
+        elif keep.parent.stat().st_dev != destination.parent.stat().st_dev:
+            raise ValueError(f"{keep} is on another disk than {destination}: the two cannot change places")
+    elif major(destination) != major(source):
+        raise ValueError(f"{destination} is version {major(destination) or 'unknown'} and {source} is not: say with "
+                         "--keep PATH.app where the one there is to be kept")
+    inst_adhoc, inst_req, new_adhoc, new_req = same_signer(destination, source, allow_resign=allow_resign)
     with tempfile.TemporaryDirectory(prefix=".nexus-install-", dir=destination.parent) as temp:
-        staged = Path(temp) / "Nexus.app"
-        checked("/usr/bin/ditto", source, staged)
-        verify(staged)
-        if beside is not None:
-            _, requirement = signer_info(beside)
-            if not requirement:
-                raise ValueError(f"could not read the signing requirement of {beside}")
-            try:
-                checked("/usr/bin/codesign", "--verify", "-R", "=" + requirement, staged)
-            except subprocess.CalledProcessError:
-                raise ValueError(f"{source} is not signed by the signer of {beside}: macOS would ask for every permission "
-                                 "again and take them from that app") from None
-        if not destination.exists():
-            staged.rename(destination)
-            return
-        verify(destination)
-        inst_adhoc, inst_req, staged_adhoc, staged_req = same_signer(destination, staged, allow_resign=allow_resign)
-        if keep is None and major(destination) != major(staged):
-            raise ValueError(f"{destination} is version {major(destination) or 'unknown'} and {source} is not: say with "
-                             "--keep PATH.app where the one there is to be kept")
-        if keep is not None:
-            # A whole copy before the swap: cut here, the app in place is still the one there was.
-            with tempfile.TemporaryDirectory(prefix=".nexus-keep-", dir=keep.parent) as aside:
-                copy = Path(aside) / "Nexus.app"
-                checked("/usr/bin/ditto", destination, copy)
-                verify(copy)
-                copy.rename(keep)
-        # Both directory entries live on the same volume. A failed swap leaves the old client in place.
-        libc = ctypes.CDLL(None, use_errno=True)
-        rename = libc.renamex_np
-        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        if rename(os.fsencode(staged), os.fsencode(destination), 0x2):
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error))
-        # Upgrading from an ad-hoc build (cdhash-pinned) or across signers leaves stale TCC folder denies/mismatches;
-        # reset the four per-folder services best-effort (never Full Disk Access) so macOS grants persist hereafter.
-        if reset_tcc and not staged_adhoc and (inst_adhoc or inst_req != staged_req) \
-                and not another_installed(destination):
-            reset_folder_tcc()
+        # The new app is laid whole beside, or where the old one is to be kept, and then the two change places: cut before,
+        # nothing has changed; after, all has. The old app itself is what is kept, never a copy.
+        staged = keep or Path(temp) / "Nexus.app"
+        if not staged.exists():
+            lay(source, staged)
+        exchange(staged, destination)
+        for folder in {staged.parent, destination.parent}:
+            fd = os.open(folder, os.O_RDONLY)
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            os.close(fd)
+    # Upgrading from an ad-hoc build (cdhash-pinned) or across signers leaves stale TCC folder denies/mismatches;
+    # reset the four per-folder services best-effort (never Full Disk Access) so macOS grants persist hereafter.
+    if reset_tcc and not new_adhoc and (inst_adhoc or inst_req != new_req) and not another_installed(destination):
+        reset_folder_tcc()
+    return "Installed"
 
 
 if __name__ == "__main__":
@@ -139,13 +185,14 @@ if __name__ == "__main__":
     parser.add_argument("--beside", type=Path, metavar="APP",
                         help="an installed app this one runs beside: the same signer is required, and no grant is reset")
     parser.add_argument("--keep", type=Path, metavar="PATH.app",
-                        help="keep the app that is replaced here; required when the major version changes")
+                        help="where the replaced app goes, on the same disk; required when the major version changes. "
+                             "The same command can be run again after it was cut")
     args = parser.parse_args()
     try:
-        install(args.source, args.destination, allow_resign=args.allow_resign, reset_tcc=not args.no_tcc_reset,
-                beside=args.beside, keep=args.keep)
+        done = install(args.source, args.destination, allow_resign=args.allow_resign, reset_tcc=not args.no_tcc_reset,
+                       beside=args.beside, keep=args.keep)
     except subprocess.CalledProcessError as exc:
         parser.exit(1, exc.stderr or str(exc))
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
-    print(f"Installed {args.destination}")
+    print(f"{done} {args.destination}")
