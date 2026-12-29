@@ -33,6 +33,7 @@ class Host final : public drv::MockProcessHost {
 public:
     std::vector<std::string> lines;
     int threads = 0;
+    int turns = 0;          // each has an id of its own: the end of one that is over is not the next one's
     const std::thread::id loop = std::this_thread::get_id();
     std::string goal;       // what Codex answers its thread's goal is
     Host() {
@@ -45,7 +46,7 @@ public:
             if (method == "account/read") result = R"({"account":{"type":"chatgpt","planType":"plus"}})";
             else if (method == "thread/start") result = "{\"thread\":{\"id\":\"thread-" + std::to_string(++threads) + "\"}}";
             else if (method == "thread/resume") result = "{\"thread\":{\"id\":\"" + (doc.get("params") ? doc.get("params")->get_str("threadId").value_or("") : "") + "\"}}";
-            else if (method == "turn/start") result = R"({"turn":{"id":"t"}})";
+            else if (method == "turn/start") result = "{\"turn\":{\"id\":\"t-" + std::to_string(++turns) + "\"}}";
             else if (method != "initialize") return {};
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}"};
         });
@@ -179,7 +180,7 @@ struct Server {
             host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"x","session_id":"v"})");
         } else {
             host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + thread +
-                                    R"(","turn":{"id":"t","status":"completed"}}})");
+                                    "\",\"turn\":{\"id\":\"t-" + std::to_string(host.turns) + "\",\"status\":\"completed\"}}}");
         }
         run();
         CHECK_MSG(snap(id).open_turn == 0, "the turn did not end");
