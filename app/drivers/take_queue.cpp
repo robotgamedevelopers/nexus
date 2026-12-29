@@ -97,6 +97,14 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     const bool stopping = turn_stopping(rt);
 
     if (!stopping && nothing_first && untaken_steer_comes_back(rt.snap.config.harness)) {
+        std::string joined, entry;
+        if (join_persons_prompts(rt, join, joined, &entry) != 0 && !images_ready(rt, joined)) {
+            // Its pictures are read first, and then it is taken (images_read). Should the turn end before that, it is the next
+            // turn's, joined.
+            rt.take.join_next = rt.take.reads_pictures = true;
+            rt.take.join = std::string(join);
+            return Status::ok();
+        }
         bool written = false;
         Status ws = queue_into_turn(rt, session_id, join, now_ms, written);
         if (written) {

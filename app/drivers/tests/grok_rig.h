@@ -56,6 +56,7 @@ struct Rig {
     std::deque<std::string> prompts;  // the ids of the session/prompt requests Grok was given and has not answered
     std::uint64_t now = 1000;
     bool ok = false;
+    std::vector<std::unique_ptr<DriverSessionManager>> graveyard;
 
     Rig() {
         host.set_reply_handler([this](std::string_view line) {
@@ -68,7 +69,7 @@ struct Rig {
             if (method == "session/prompt") prompts.push_back(id);
             else if (method == "session/new")
                 out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":")" + kSid + R"("}})");
-            else if (method == "initialize") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
+            else if (method == "initialize") out.push_back(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"agentCapabilities":{"promptCapabilities":{"image":true}}}})");
             return out;
         });
         if (!store::Store::open(mem, "grok-rig", store::OpenOptions{}, store).is_ok()) return;
@@ -88,7 +89,17 @@ struct Rig {
         std::filesystem::create_directories(home);
         cfg.account_home = home.string();
         cfg.include_project_tools = false;
+        cfg.project_dir = room;
         ok = mgr->create_or_update_session(cfg).is_ok();
+    }
+    // The server dies, all it had only in memory with it, and another starts on the same store and a new Grok.
+    bool server_dies() {
+        DriverSessionManager* lost = mgr.release();  // its end is no orderly close
+        graveyard.emplace_back(lost);
+        prompts.clear();
+        if (!DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok()) return false;
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        return true;
     }
     const SessionSnapshot& snap() const { return *mgr->session("s"); }
     bool poll() { return mgr->poll_session("s", 0, now += 10).is_ok(); }
