@@ -119,6 +119,10 @@ public:
     // SIGTERM, or SIGKILL with `force`, to a process group, or to one process: only ever ids a look just read.
     virtual void signal_job_group(std::int64_t pgid, bool force) { (void)pgid; (void)force; }
     virtual void signal_job(std::int64_t pid, bool force) { (void)pid; (void)force; }
+    // Ends the Grok batch workers a server that died left running in this account's home (grok_batch.h
+    // end_orphaned_workers), away from the caller's thread: it reads the process table with a program. Returns 0: how
+    // many is not known yet.
+    virtual int end_left_grok_workers(const std::string& home) { (void)home; return 0; }
     // A moment's wait in a close, for the jobs told to stop to go. Nothing else calls it: the loop never waits.
     virtual void pause_at_close() {}
     virtual Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {

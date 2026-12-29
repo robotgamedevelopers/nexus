@@ -200,6 +200,7 @@ struct WalledPreparedSpawn {
     // WalledRunRequest::broker_stdio: the program's standard input and output, still the request's; -1: none.
     int stdio_fd = -1;
     // WalledRunRequest::own_command: one stream, in the order written, and an end that takes the whole process tree.
+    bool own_command = false;
     bool one_stream = false;
     bool whole_tree = false;
     std::string wall_line;

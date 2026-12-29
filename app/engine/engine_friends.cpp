@@ -5,6 +5,7 @@
 
 #include "app/bus/muted.h"
 #include "app/bus/presence.h"
+#include "app/sync/prompt_outbox.h"
 
 #include <charconv>
 #include <utility>
@@ -102,7 +103,7 @@ std::string UnifiedServerEngine::who(const std::string& caller, const std::strin
     for (const auto& id : drivers_->session_ids()) {
         const auto* snap = drivers_->session(id);
         const auto sid = session_number(id);
-        if (snap != nullptr && sid != 0) settings[sid] = {snap->config.model, snap->config.effort, bus_->menu_name(sid), friend_facts_->down(sid)};
+        if (snap != nullptr && sid != 0) settings[sid] = {snap->config.model, snap->config.effort, sync::read_session_name(*store_, id), friend_facts_->down(sid)};
     }
     const std::string text = bus_->who_for(caller, asked, friend_facts_->read(engine_now_ms()), settings);
     return shared_redactor_ ? shared_redactor_->scrub(text) : text;

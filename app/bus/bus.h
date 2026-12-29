@@ -139,9 +139,6 @@ public:
     // The whole of nexus_bus_status notify: a comma list of kinds to turn on or off, or neither to be told the choice.
     // The answer is v1's text.
     std::string notify(std::string_view ai_name, const std::string* on, const std::string* off);
-    // The session menu's name. Not the address slug, and not written into the SESS record.
-    Status set_menu_name(std::uint64_t session_id, std::string name);
-    std::string menu_name(std::uint64_t session_id) const;
     // Empty when this session's driver has never been reported.
     std::optional<DriverSessionState> driver_state(std::uint64_t session_id) const;
 
@@ -176,6 +173,23 @@ public:
     // restart history across other polls.
     void on_driver_poll(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
+    // What an AI left running, one line each, for its return summary (the engine's ledger). Asked and told with the bus
+    // locked: neither may call the bus.
+    using LeftRunningFn = std::function<std::vector<std::string>(const std::string& ai)>;
+    // `told`: the lines of it that a summary named, once the AI was given that summary.
+    using LeftRunningToldFn = std::function<void(const std::string& ai, const std::vector<std::string>& lines)>;
+    void set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
+    // What of it is past the time the AI gave, a sentence each, for what changed in the summary: one is
+    // reason enough for a summary. `told` is given every line the summary named, these among them.
+    void set_due_declarations_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
+    // Whether a turn whose prompt has a return summary waits a little for what the summary is to say: what waits for the
+    // session is then not taken yet. Asked with the bus locked, as the two above.
+    using SummaryWaitsFn = std::function<bool(const std::string& ai, std::uint64_t session_id)>;
+    void set_summary_waits_fn(SummaryWaitsFn fn);
+    // The return summary for a turn that the person's prompt opens; that `given`, what of it the turn's prompt
+    // had, is written to its driver ("" when there was none to give).
+    std::string return_summary(std::uint64_t session_id) const;
+    Status return_summary_given(std::uint64_t session_id, std::string_view given);
     void set_outside_relay_fn(OutsideRelayFn fn);
     void set_redactor(RedactorFn fn);
     // Friend notes (friends.cpp; presence.h FriendNotes; models/FriendPush.tla). The engine reads its drivers and gives
@@ -275,7 +289,16 @@ private:
         WakeDeliveryOutcome::Split split = WakeDeliveryOutcome::Split::None;
         bool new_mail = false;
         std::string summary;
+        std::vector<std::string> named;  // what the AI left running, as `summary` was built of it
     };
+    // The return summary, with what the AI left running (`lines`: all of it, none when there is no summary): each line whole
+    // in the first summary of the session that names it, and counted in later ones while it does not change (v1
+    // hub.cpp returnSummary; here kept in memory, so a restarted server names each once more).
+    std::string return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
+                                      bool woke_from_off_duty, std::uint64_t now_ms, std::vector<std::string>& lines) const;
+    // The AI was given a summary with these lines.
+    void told_running_locked(std::uint64_t session_id, const std::string& ai, const std::vector<std::string>& lines);
+    std::map<std::uint64_t, std::set<std::string>> told_running_;
     DispatchReport dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
                                   ReplayRetry& retry);
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
@@ -348,7 +371,6 @@ private:
     mutable std::mutex mu_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
-    std::map<std::uint64_t, std::string> menu_names_;
     std::map<std::string, DriverHolds> driver_holds_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // Session -> the clock millisecond before which dispatch_session does not try it (WakeDeliveryOutcome::retry_at_ms).
@@ -374,6 +396,11 @@ private:
     std::map<std::string, KindsOff> muted_;              // lower(ai) -> the kinds it turned off
     KeepMutedFn keep_muted_fn_;
     ReliesOnFn relies_on_fn_;
+    LeftRunningFn left_running_fn_;
+    LeftRunningToldFn left_running_told_fn_;
+    LeftRunningFn due_declarations_fn_;
+    LeftRunningToldFn due_told_fn_;
+    SummaryWaitsFn summary_waits_fn_;
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;
     BusFault fault_ = BusFault::None;

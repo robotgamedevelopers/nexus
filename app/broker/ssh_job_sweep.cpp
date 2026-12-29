@@ -51,13 +51,21 @@ const char* sweep_phase_name(SweepPhase phase) {
     return "idle";
 }
 
-MachineAnswer read_machine_answer(std::optional<int> /*code*/, std::string_view output) {
+MachineAnswer read_machine_answer(std::optional<int> /*code*/, std::string_view output, std::string_view job) {
     // v1 _call (broker_tools.py:1966-1975) and job_state (:1689-1704): the script's own line, among the first eight,
     // whatever ssh's code; a refused job, and no such line, are the machine not reached.
     std::size_t at = 0;
-    for (int line_no = 0; line_no < 8 && at <= output.size(); ++line_no) {
+    for (int line_no = 0; (line_no < 8 || !job.empty()) && at <= output.size(); ++line_no) {
         const std::size_t nl = output.find('\n', at);
         const std::string_view line = output.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at);
+        if (line_no >= 8) {
+            const std::vector<std::string_view> named = words_of(line);
+            if (named.size() < 2 || named[1] != job) {
+                if (nl == std::string_view::npos) break;
+                at = nl + 1;
+                continue;
+            }
+        }
         if (starts_with(line, "nexus-job-exit ")) {
             MachineAnswer a{MachineSays::exited, {}};
             const std::vector<std::string_view> said = words_of(line);
@@ -177,7 +185,8 @@ void JobSweeper::take(const SweepAsk& ask, const MachineAnswer& said, bool live)
     const bool done = done_with(said.says) && !(faults_.unknown_held && said.says == MachineSays::unknown);
     if (done) {
         const jobs::Status s = ledger_.release(owner_, ask.own_id);
-        if (s.ok() || s.code == jobs::Code::not_found) {
+        // Off it though its audit line was not written: that is off.
+        if (s.ok() || !on_ledger(ask.own_id)) {
             erase_id(asked_, ask.own_id);
             return;
         }
@@ -236,76 +245,6 @@ bool JobSweeper::answer(std::uint64_t ticket, const MachineAnswer& said, std::in
     take(ask, said, on_ledger(ask.own_id));
     go(now);
     return true;
-}
-
-// ---- The asks through the async job coordinator ----
-
-std::shared_ptr<MachineRunner> walled_machine_runner() { return nullptr; }
-
-std::string encode_machine_reply(const MachineReply& reply) {
-    return (reply.code.has_value() ? std::to_string(*reply.code) : std::string("-")) + "\n" + reply.output;
-}
-
-MachineAnswer decode_machine_reply(std::string_view payload) {
-    const std::size_t nl = payload.find('\n');
-    if (nl == std::string_view::npos) return {MachineSays::unreached, {}};
-    const std::string_view head = payload.substr(0, nl);
-    std::optional<int> code;
-    if (head != "-") {
-        int c = 0;
-        const auto r = std::from_chars(head.data(), head.data() + head.size(), c);
-        if (r.ec != std::errc{} || r.ptr != head.data() + head.size()) return {MachineSays::unreached, {}};
-        code = c;
-    }
-    return read_machine_answer(code, payload.substr(nl + 1));
-}
-
-SweepAsker::SweepAsker(engine::AsyncJobCoordinator& coordinator, engine::AsyncConnectionTag conn, std::string ai,
-                       std::shared_ptr<MachineRunner> runner, std::function<std::uint64_t()> now_ms)
-    : coordinator_(coordinator),
-      conn_(conn),
-      ai_(std::move(ai)),
-      runner_(std::move(runner)),
-      target_(std::make_shared<Target>()) {
-    target_->now_ms = std::move(now_ms);
-}
-
-SweepAsker::~SweepAsker() { target_->sweeper = nullptr; }
-
-void SweepAsker::bind(JobSweeper* sweeper) { target_->sweeper = sweeper; }
-
-JobSweeper::AskFn SweepAsker::fn() {
-    return [this](const SweepAsk& ask) { return (*this)(ask); };
-}
-
-bool SweepAsker::operator()(const SweepAsk& ask) {
-    if (!runner_ || !target_->now_ms) return false;
-    const std::uint64_t now_ms = target_->now_ms();
-    const std::uint64_t slack_ms = static_cast<std::uint64_t>(kSlackSeconds) * 1000u;
-    engine::AsyncJobSpec spec;
-    spec.ai_name = ai_;
-    spec.conn = conn_;
-    spec.tool_name = "nexus_ssh job sweep";
-    spec.started_at_ms = now_ms;
-    spec.deadline_ms = now_ms <= UINT64_MAX - slack_ms ? now_ms + slack_ms : UINT64_MAX;
-    spec.work = [runner = runner_, ai = ai_, host = ask.host,
-                 remote = job_command("wait", ask.job, 0)](const std::atomic<bool>& cancel) {
-        return encode_machine_reply(runner->run(ai, host, remote, kSlackSeconds, cancel));
-    };
-    std::weak_ptr<Target> weak = target_;
-    const std::uint64_t ticket = ask.ticket;
-    spec.on_reply = [weak, ticket](std::string payload) {
-        const std::shared_ptr<Target> t = weak.lock();
-        if (!t || t->sweeper == nullptr) return;
-        const auto now_s = static_cast<std::int64_t>(t->now_ms() / 1000u);
-        t->sweeper->answer(ticket, decode_machine_reply(payload), now_s);
-    };
-    // Ended other than by its work: no answer from the machine.
-    spec.make_timeout_reply = [] { return std::string("timed out"); };
-    spec.make_cancel_reply = [] { return std::string("cancelled"); };
-    spec.make_stop_reply = [] { return std::string("stopped"); };
-    spec.make_error_reply = [](const std::string&) { return std::string("failed"); };
-    return coordinator_.submit(std::move(spec)).ok();
 }
 
 }  // namespace nexus::app::broker::ssh_job

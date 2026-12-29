@@ -5,6 +5,7 @@
 //  (d) short (< 6 byte) secrets keep the 6-byte floor without crashing
 #include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
+#include "app/common/testing/plain_words.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1172,7 +1173,164 @@ void test_audit_starlark_and_forge_redaction() {
 }
 
 
+// Ordinary English and ordinary code go through every way out untouched; a secret in any form does not.
+void test_plain_words_stay_and_secrets_go() {
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_plain");
+    const fs::path base = tmp_guard.path;
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    const std::string page = nexus::app::testing::plain_page();
+    const std::string named = "ordinarylookingword";  // only its name in the vault says that it is one
+
+    const auto same = [](const std::string& got, const std::string& want, const char* where) {
+        if (got == want) return true;
+        std::size_t at = 0;
+        while (at < got.size() && at < want.size() && got[at] == want[at]) ++at;
+        std::fprintf(stderr, "%s, at %zu: ...%s\n", where, at, got.substr(at > 30 ? at - 30 : 0, 110).c_str());
+        return false;
+    };
+    // The redactor itself: whole, and cut in two at every place, as a stream may be.
+    {
+        vault::Redactor red;
+        red.add_secret_view("NAMED", named);
+        CHECK(same(red.scrub(page), page, "scrubbed whole"));
+        for (std::size_t cut = 0; cut <= page.size(); ++cut) {
+            vault::StreamRedactor stream(red);
+            std::string got = stream.feed(std::string_view(page).substr(0, cut));
+            got += stream.feed(std::string_view(page).substr(cut));
+            got += stream.finish();
+            if (!same(got, page, "streamed")) {
+                CHECK(false);
+                break;
+            }
+        }
+        for (const auto& form : nexus::app::testing::secret_forms()) {
+            const std::string text = "before " + form.text + " after";
+            const bool whole = red.scrub(text).find(form.secret) == std::string::npos;
+            if (!whole) std::fprintf(stderr, "not caught: %s\n", form.text.c_str());
+            CHECK(whole);
+            for (std::size_t cut = 0; cut <= text.size(); ++cut) {
+                vault::StreamRedactor stream(red);
+                std::string got = stream.feed(std::string_view(text).substr(0, cut));
+                got += stream.feed(std::string_view(text).substr(cut));
+                got += stream.finish();
+                const bool gone = got.find(form.secret) == std::string::npos;
+                if (!gone) std::fprintf(stderr, "not caught, cut at %zu: %s\n", cut, form.text.c_str());
+                CHECK(gone);
+            }
+            // An AI's own files: as they are, but for what the vault names.
+            CHECK(red.scrub_known(text) == text);
+            vault::StreamRedactor own(red, false);
+            std::string got;
+            for (const char c : text + named) got += own.feed(std::string_view(&c, 1));
+            got += own.finish();
+            CHECK(same(got, text + "<NAMED>", "an AI's own output"));
+        }
+        CHECK(red.scrub_known(named) == "<NAMED>");
+    }
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
+        CHECK(pre.accept_secret("emma", "NAMED", to_secret(named), emma_id).ok());
+    }
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;
+    cfg.driver_process_host_override = &mock_host;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+    CHECK(eng.bus().add_ai("rowan").ok && eng.bus().add_ai("emma").ok);
+    std::uint64_t sid = 0;
+    CHECK(eng.bus().open_session("rowan", sid, "main", "local", true).ok);
+
+    // The bus: a message, a timer and a note on the board.
+    const auto told = [&](const std::string& text, const char* what) {
+        nexus::app::bus::SendRequest send;
+        send.from_ai = "emma";
+        send.to = "rowan";
+        send.subject = "a word";
+        send.body = text;
+        nexus::app::bus::ScheduleRequest wake;
+        wake.author_ai = "emma";
+        wake.to = "rowan";
+        wake.subject = "a word";
+        wake.body = text;
+        wake.in = "60s";
+        nexus::app::bus::BoardPostRequest note;
+        note.author_ai = "emma";
+        note.to_ai = "rowan";
+        note.text = text;
+        const auto a = eng.bus().send(send).status;
+        const auto b = eng.bus().schedule(wake).status;
+        const auto c = eng.bus().board_post(note).status;
+        if (a.ok != b.ok || b.ok != c.ok || !a.ok) {
+            std::fprintf(stderr, "%s: message %d, timer %d, board %d: %s %s: %.80s\n", what, a.ok, b.ok, c.ok, a.message.c_str(),
+                         b.message.c_str(), text.c_str());
+        }
+        return (a.ok ? 1 : 0) + (b.ok ? 1 : 0) + (c.ok ? 1 : 0);
+    };
+    for (const std::string& line : nexus::app::testing::plain_lines()) CHECK(told(line, "refused, though plain") == 3);
+    CHECK(told("the word is " + named, "expected") == 0);
+    for (const auto& form : nexus::app::testing::secret_forms()) CHECK(told("see " + form.text, "expected") == 0);
+    for (const auto& form : nexus::app::testing::field_forms()) CHECK(told("see " + form.text, "expected") == 0);
+
+    // A reply, as the person reads it and as it is kept.
+    namespace drv = nexus::app::drivers;
+    drv::SessionConfig scfg;
+    scfg.session_id = "s-plain";
+    scfg.ai_name = "emma";
+    scfg.harness = drv::Harness::Mock;
+    scfg.binary = "/bin/mock";
+    CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+    std::uint64_t now = 1000;
+    const auto reply = [&](const std::string& text) {
+        std::uint64_t turn = 0;
+        const std::size_t before = eng.drivers().session("s-plain")->transcript.size();
+        const auto asked = eng.drivers().submit_prompt("s-plain", "go", nullptr, false);
+        for (int i = 0; i < 200 && turn == 0; ++i) {
+            CHECK(eng.drivers().poll_session("s-plain", 0, ++now).is_ok());
+            turn = eng.drivers().session("s-plain")->open_turn;
+        }
+        if (!asked.is_ok() || turn == 0) {
+            const auto* s = eng.drivers().session("s-plain");
+            std::fprintf(stderr, "no turn: %s; queue %zu, down %d, error %s\n", asked.message().c_str(), s->queue.size(), s->driver_down,
+                         s->last_error_message.c_str());
+        }
+        CHECK(asked.is_ok() && turn != 0);
+        for (std::size_t at = 0; at < text.size(); at += 7) {
+            drv::proto::Text tx;
+            tx.turn = turn;
+            tx.delta = text.substr(at, 7);
+            mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(tx));
+            CHECK(eng.drivers().poll_session("s-plain", 0, ++now).is_ok());
+        }
+        drv::proto::Done done;
+        done.turn = turn;
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(done));
+        CHECK(eng.drivers().poll_session("s-plain", 0, ++now).is_ok());
+        std::string shown;
+        std::size_t n = 0;
+        for (const auto& item : eng.drivers().session("s-plain")->transcript) {
+            if (n++ >= before && item.kind == drv::SessionSnapshot::TranscriptItem::Kind::AiText) shown += item.text;
+        }
+        return shown;
+    };
+    CHECK(same(reply(page + "end"), page + "end", "a reply"));
+    for (const auto& form : nexus::app::testing::secret_forms()) {
+        const std::string shown = reply("before " + form.text + " after");
+        const bool gone = shown.find(form.secret) == std::string::npos && shown.find("before ") == 0;
+        if (!gone) std::fprintf(stderr, "in a reply: %s\n", form.text.c_str());
+        CHECK(gone);
+    }
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
 int main() {
+    test_plain_words_stay_and_secrets_go();
     test_all_seats_and_live_observer();
     test_corrupt_seat_marks_unusable_without_bricking_open();
     test_concurrent_redactor_add_and_scrub();

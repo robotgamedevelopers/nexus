@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/broker/ask_secret_tool.h"
 #include "app/broker/duty_tool.h"
 #include "app/broker/bus_mcp.h"
 #include "app/broker/board_tools.h"
@@ -102,6 +103,13 @@ struct BrokerConfig {
     // Off-loop helper-bridge dispatcher (`WalledProcessRunner` `PinnedHelper`), invoked after native board/timer/bus
     // branches and synchronous validation/grant checks (`prepare_nova_bridge_call`).
     std::function<bool(const CallerContext&, const std::string&, NovaBridgePreparedCall, AsyncToolAnswer)> async_nova_bridge;
+    // nexus_ask_secret: asks the person for it, for the caller's own session. `done` is called once, at once or later, on
+    // the broker's owner thread and before the broker is destroyed, with the tool's words. Unset: the tool is not served.
+    using AskSecretDone = std::function<void(const std::string& said)>;
+    std::function<void(const CallerContext&, const AskSecretRequest&, AskSecretDone)> ask_secret;
+    // nexus_secrets set: the same for a named entry of the caller's own vault. The host keeps the value and never hands it
+    // here. Unset: vault_prompt_host answers.
+    std::function<void(const CallerContext&, const std::string& name, AskSecretDone)> ask_vault_secret;
     // Runs a planned nexus_ssh or nexus_github call off the loop (the engine's walled runner, row 1.12). True: `done`
     // is called once, on the broker's owner thread, before the broker is destroyed. False: nothing ran, and `why`
     // says what refused it. Unset: those tools take the synchronous process_runner path.
@@ -145,6 +153,10 @@ public:
     using Reply = std::function<void(std::string)>;
     std::string handle_json(const CallerContext& caller, std::string_view json_text, Reply reply = {});
 
+    // Looks at one of `caller`'s nexus_ssh jobs as its own `wait` of no seconds does, for the sweep (ssh_job_sweep.h): no
+    // reply, no ledger change. True: `done` is called once, on the owner thread; null when the machine was not asked.
+    bool look_at_ssh_job(const CallerContext& caller, const std::string& host, const std::string& job,
+                         std::function<void(const CommandOutput*)> done);
     // The connection (CallerContext::connection) closed: the request ids seen on it are forgotten.
     void forget_connection(const std::string& connection);
 
@@ -167,6 +179,8 @@ private:
                                    const CallerContext& caller, std::uint64_t start_ms);
     void emit_audit(const CallerContext& caller, const std::string& tool, const BrokerInfraResult& res,
                     const std::string& outcome, std::uint64_t duration_ms);
+    // Takes a fleet read into the directory a nexus_ssh call plans with. False: the call is refused with `why`.
+    bool take_fleet(FleetSnapshot snap, std::string& why);
     // Row 1.12: plans a nexus_ssh or nexus_github call and hands it to broker_run; the reply goes out when it ends.
     // Empty: deferred. Otherwise the reply now (a refusal).
     std::string plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,

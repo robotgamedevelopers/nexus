@@ -105,12 +105,17 @@ private:
 };
 
 // Generates `[nexus: since you were last here]` block when resuming after interruption.
-// Fresh sessions (!sess.has_replied) always return empty.
+// Fresh sessions (!sess.has_replied) always return empty. `left_running`: what the AI left running and no summary has
+// named yet, one line each, and `left_folded`: how many more were named before and are unchanged. After a long gap either
+// is reason enough for a summary (v1 src/sync/hub.cpp returnSummary); alone, with nothing changed, not. `due`: what is past the
+// time the AI gave it, a sentence each, which is always enough.
 std::string build_return_summary(const BusState& state, std::uint64_t session_id,
                                  const std::vector<FriendStatus>& friends,
                                  const std::map<std::string, RuntimeAvailability>& avail_map,
                                  const std::map<std::uint64_t, DriverSessionState>& drivers,
                                  const std::function<bool(const std::string&, const std::string&)>& relies_on,
-                                 bool woke_from_off_duty, std::uint64_t now_ms);
+                                 bool woke_from_off_duty, std::uint64_t now_ms,
+                                 const std::vector<std::string>& left_running = {}, std::size_t left_folded = 0,
+                                 const std::vector<std::string>& due = {});
 
 } // namespace nexus::app::bus
