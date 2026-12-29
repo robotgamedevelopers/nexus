@@ -78,8 +78,11 @@ bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     // A saved conversation still loading names its session already, but its options have not arrived: a set sent
-    // now would judge the effort by no levels, or tell a session not yet open. Settings wait for the boot.
-    if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
+    // now would judge the effort by no levels, or tell a session not yet open. Grok and Antigravity settings wait
+    // for the boot; the other harnesses keep the earlier behavior and mark the choice taken during it.
+    if (rt.codex_boot != Runtime::CodexBoot::Ready &&
+        (rt.snap.config.harness == Harness::Grok || rt.snap.config.harness == Harness::Antigravity))
+        return Status::ok();
     auto& cfg = rt.snap.config;
     auto& used = rt.settings;
     if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
