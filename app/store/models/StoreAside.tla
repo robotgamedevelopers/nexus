@@ -34,7 +34,7 @@
 (*                                                                         *)
 (* Not in it: a damaged snapshot and a newer build's format, which are     *)
 (* refused before anything is looked at. Nor a floor that is gone          *)
-(* altogether, which with nothing readable is told of, and beside a log    *)
+(* altogether, which with no header readable is told of, and beside a log  *)
 (* that reads whole cannot be told from a store that has just begun; nor a *)
 (* log put back by hand. store_aside_test.cpp has all of these. A copy or  *)
 (* a note takes its name only when it is whole, so there is no half one.   *)

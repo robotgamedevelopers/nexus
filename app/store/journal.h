@@ -146,6 +146,7 @@ private:
     std::vector<std::string> notes_;    // the note files behind Recovery::notice
     bool needs_floor_ = false;
     bool covered_log_ = false;          // every change in the log is in the snapshot too
+    bool covered_torn_ = false;         // and there is a torn end behind them
     bool has_floor_ = false;
 
     Fs& fs_;

@@ -348,7 +348,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     read_only_ = read_only;
     failed_ = false;
     notes_.clear();
-    has_snapshot_ = floor_bad_ = covered_log_ = false;
+    has_snapshot_ = floor_bad_ = covered_log_ = covered_torn_ = false;
     last_seq_ = durable_seq_ = log_bytes_ = durable_bytes_ = 0;
 
     std::vector<std::string> names;
@@ -568,7 +568,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     // The prefix does not reach the snapshot, or begins after what follows it: it is no continuation of the snapshot.
     const bool apart = first_kept != 0 && (kept_seq < out.snapshot_seq || first_kept > out.snapshot_seq + 1);
     // A store that has saved anything has a floor. With none, and nothing to read in the log, this is a very first write that was
-    // cut short, which its header or its size tells, or a store whose floor went too: then what is there is kept, and it is said.
+    // cut short, which its header or its size tells, or a store whose floor went too: with no header to read, what is there is
+    // kept, and it is said.
     // A header that was read and tells of a later change is no first write: changes came before it, and they are not there.
     const bool unread = !has_floor_ && out.snapshot_seq == 0 && kept_seq == 0 && log.size() >= kBatchHeaderBytes &&
                         break_seq != 1 && !hole;
@@ -632,6 +633,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         // (protect_recovered_log).
         out.truncated_tail_bytes = log.size() - cut;
         covered_log_ = true;
+        covered_torn_ = cut < log.size();
         parsed_batches.clear();
     } else if (cut < log.size()) {
         // Torn tail at EOF (power loss during a write nobody was told of): truncate cleanly to `cut`.
@@ -695,9 +697,19 @@ Status Journal::protect_recovered_log() {
         // open synced the directory, and with it the snapshot's name.
         Status size = check_log_size();
         if (!size.is_ok()) return size;
-        Status emptied = empty_log();
-        if (emptied.is_ok()) covered_log_ = false;
-        return emptied;
+        const Status emptied = empty_log();
+        if (failed_) return emptied;
+        covered_log_ = false;
+        if (emptied.is_ok()) return emptied;
+        // No room for a new file: it is cut in its own, which needs none. When that fails too the log is whole, and what is
+        // saved next follows it: only a torn end, which would come between them, is a reason not to open.
+        log_.reset();
+        const Status cut = fs_.truncate_and_sync(path("log"), 0);
+        if (!cut.is_ok() && covered_torn_) return cut;
+        Status oa = fs_.open_append(path("log"), log_, &log_bytes_);
+        durable_bytes_ = log_bytes_;
+        // Cut, and the disk did not say so: what it holds is not known, and nothing is saved on that.
+        return oa.is_ok() && !cut.is_ok() && log_bytes_ == 0 ? cut : oa;
     }
     if (!needs_floor_) return Status::ok();
     Status size = check_log_size();
