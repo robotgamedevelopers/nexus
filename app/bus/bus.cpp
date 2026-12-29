@@ -1406,10 +1406,12 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             msg.reply_to = req.reply_to;
             msg.subject = subj;
             msg.body = body;
-            const std::string from_disp = (req.from_session != 0)
-                ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
-                : from_addr;
-            const std::string head = "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
+            // v1 src/sync/hub.cpp:1758-1761: the sender by its AI's name; its tab's address when one tab wrote to another.
+            const std::string named = ascii_lower(req.to), peer = ascii_lower(target.ai_name);
+            const bool to_a_tab = req.from_session != 0 && named != peer && named != "nexus/" + peer;
+            const std::string head = "Nexus message from " + (req.from_session != 0 ? from_ai : from_addr) + " (id " + msg.id +
+                                     ")\nSent: " + utc_time(now_ms) +
+                                     (to_a_tab ? "\nReply address: nexus-" + from_ai + "-" + std::to_string(req.from_session) : std::string());
             std::string extra_note;
             if (target.via_moved_identity) {
                 extra_note = "Note: forwarded from archived session to " + target.canonical_address;
@@ -1997,31 +1999,6 @@ bool BusEngine::stopped(std::string_view ai_name) const {
     return st.stopped.count(ascii_lower(ai_name)) != 0;
 }
 
-Status BusEngine::set_menu_name(std::uint64_t session_id, std::string name) {
-    std::lock_guard<std::mutex> lock(mu_);
-    BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
-    const SessionEndpoint* found = nullptr;
-    for (const auto& session : st.sessions) {
-        if (session.id == session_id) {
-            found = &session;
-            break;
-        }
-    }
-    if (found == nullptr || found->archived) {
-        return Status::Refused("no_session", "This conversation is not a live session.",
-                               "name the session you are in");
-    }
-    menu_names_[session_id] = std::move(name);
-    return Status::Ok();
-}
-
-std::string BusEngine::menu_name(std::uint64_t session_id) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = menu_names_.find(session_id);
-    return it == menu_names_.end() ? std::string{} : it->second;
-}
-
 std::optional<DriverSessionState> BusEngine::driver_state(std::uint64_t session_id) const {
     std::lock_guard<std::mutex> lock(mu_);
     const auto it = drivers_.find(session_id);
@@ -2470,11 +2447,26 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 }
                 scratch.combined += overdue_prompt(items, now_ms);
             }
+            // Other AIs' messages that waited together, given in the turn they open (v1 src/server/supervisor.cpp:2450-2496).
+            const auto from_others = [](const BusMessage& m) { return !m.from_timer; };
+            const auto several = drv.turn_open ? 0 : static_cast<std::size_t>(std::count_if(
+                batch.begin() + static_cast<std::ptrdiff_t>(overdue.size()), batch.end(),
+                [&](const BusMessage* m) { return from_others(*m); }));
+            std::size_t nth = 0;
             for (std::size_t i = 0; i < batch.size(); ++i) {
                 BusMessage* m = batch[i];
                 const bool is_overdue = i < overdue.size();
                 if (!is_overdue) {
                     if (i > 0) scratch.combined += "\n\n";
+                    if (several > 1 && from_others(*m)) {
+                        if (nth++ == 0) {
+                            scratch.combined += std::to_string(several) +
+                                " messages from other AIs waited for you. They are given here together, oldest first, each with "
+                                "the time it was sent. nexus does not decide whether a later one replaces an earlier one: each "
+                                "stands as written, unless its own words say otherwise.\n\n";
+                        }
+                        scratch.combined += "[" + std::to_string(nth) + " of " + std::to_string(several) + "]\n";
+                    }
                     if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                     if (m->given_again) scratch.combined += kGivenAgainNote;

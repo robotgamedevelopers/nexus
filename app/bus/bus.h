@@ -139,9 +139,6 @@ public:
     // The whole of nexus_bus_status notify: a comma list of kinds to turn on or off, or neither to be told the choice.
     // The answer is v1's text.
     std::string notify(std::string_view ai_name, const std::string* on, const std::string* off);
-    // The session menu's name. Not the address slug, and not written into the SESS record.
-    Status set_menu_name(std::uint64_t session_id, std::string name);
-    std::string menu_name(std::uint64_t session_id) const;
     // Empty when this session's driver has never been reported.
     std::optional<DriverSessionState> driver_state(std::uint64_t session_id) const;
 
@@ -348,7 +345,6 @@ private:
     mutable std::mutex mu_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
-    std::map<std::uint64_t, std::string> menu_names_;
     std::map<std::string, DriverHolds> driver_holds_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // Session -> the clock millisecond before which dispatch_session does not try it (WakeDeliveryOutcome::retry_at_ms).

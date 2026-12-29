@@ -924,6 +924,7 @@ struct DriverContinuation {
         dst.child_labels = src.child_labels;
         dst.child_models = src.child_models;
         dst.child_efforts = src.child_efforts;
+        dst.child_programs = src.child_programs;
         dst.loaded_from_dirty_tree = src.loaded_from_dirty_tree;
         dst.open_turn_is_wake = src.open_turn_is_wake;
         dst.turn_errored = src.turn_errored;
@@ -4587,6 +4588,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
             rt.snap.child_labels.clear();
             rt.snap.child_models.clear();
             rt.snap.child_efforts.clear();
+            rt.snap.child_programs.clear();
         }
     }
 
@@ -5602,6 +5604,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.child_labels = ca->labels;
         rt.snap.child_models = ca->models;
         rt.snap.child_efforts = ca->efforts;
+        rt.snap.child_programs = ca->programs;
         if ((prev_count == 0) != (ca->count == 0) || cancelled != rt.snap.stopped_children) {
             if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
         }
@@ -6591,6 +6594,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_labels.clear();
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
+    rt.snap.child_programs.clear();
     rt.unsent_prompt.clear();
     rt.muse_model_req = 0;
     rt.muse_model.clear();

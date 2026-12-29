@@ -771,6 +771,9 @@ private:
     [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
     // engine_status.cpp: what the running server tells its own tools of itself.
     void fill_caller_from_server(broker::CallerContext& caller) const;
+    // What an AI declared, its other conversations than `session`, and the person's prompts that wait for it (v1
+    // src/sync/hub.cpp:6146-6182, 6120-6143).
+    void fill_ledger(const std::string& ai, std::uint64_t session, broker::LedgerView& view) const;
     void configure_house(broker::BrokerConfig& config) const;
     std::size_t pass_house(std::uint64_t now_ms);
     void tell_house_turn_ended(const drivers::SessionSnapshot& snap);

@@ -21,4 +21,8 @@ inline constexpr std::size_t kFreshSummaryBytes = 16 * 1024;
                                                 const std::vector<SessionSnapshot::TranscriptItem>& transcript,
                                                 std::string_view prompt, bool prompt_is_peer, bool prompt_shown);
 
+// The first line of a summary. When another AI's message stands in it, v1's words of whose request that is
+// (src/sync/bus_envelope.cpp:76): the entry has the message's text, without the envelope that said so when it came.
+[[nodiscard]] std::string summary_heading(std::string_view ai_name, bool has_bus);
+
 } // namespace nexus::app::drivers
