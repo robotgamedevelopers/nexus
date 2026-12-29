@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
                 const unsigned r = asks.in_flight(a) ? random.below(3) : 0;
                 if (r == 1) reset[a] = 0;
                 if (r == 2) reset[a] = now + 60000 + 1000 * random.below(600);
-                const bool figure = r != 0 && random.below(4) != 0;     // else a reading with no window in it
+                const bool figure = r != 0 && random.below(2) != 0;     // else a reading with no window in it
                 std::vector<std::string> left;     // no card yet, and gone
                 for (const std::string& who : kConversations) {
                     if (r != 0 && asks.open(a, who) && on[who] != a) left.push_back(who);
@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
                 pass(7000);
                 break;
             case 7:                                     // a turn on the account says a figure
-                if (known[a] || random.below(6) != 0) break;
+                if (known[a] || random.below(20) != 0) break;
                 known[a] = true;
                 emit("learns\", a |-> \"" + a + "\"");
                 break;
