@@ -2569,6 +2569,10 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish roster sessions: " + published.message()};
         }
     }
+    // The import's harness name and prompt name, copied once beside the person's name, which is left as stored.
+    if (const auto named = sync::note_imported_session_names(*store_); !named.is_ok()) {
+        return Status{Code::os, 0, "could not keep imported session names: " + named.message()};
+    }
     {
         AiFactsConfig facts;
         facts.registry = std::move(loaded.registry);

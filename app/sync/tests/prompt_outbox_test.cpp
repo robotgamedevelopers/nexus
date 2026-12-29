@@ -497,6 +497,54 @@ void test_lost_prompt_ack_survives_dedup_cap_and_restart() {
     CHECK(oldest_rows == 1u);
 }
 
+void test_opening_is_not_the_name_and_a_stored_name_stays() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> st;
+    CHECK(store_ns::Store::open(fs, "titles", store_ns::OpenOptions{}, st).is_ok());
+    if (!st) return;
+    SessionProjectionInput opening;
+    opening.session_id = 4;
+    opening.transcript_entries = {
+        {1u, 1u, SyncedTranscriptKind::Person, true, false, "Let's begin"},
+        {2u, 2u, SyncedTranscriptKind::Person, true, false, "Plan the window"},
+    };
+    CHECK(publish_session_projection(*st, opening).is_ok());
+    CHECK(read_session_name(*st, "4") == "Plan the window");
+    SessionProjectionInput only;
+    only.session_id = 5;
+    only.transcript_entries = {{1u, 1u, SyncedTranscriptKind::Person, true, false, "Let's begin"}};
+    CHECK(publish_session_projection(*st, only).is_ok());
+    CHECK(read_session_name(*st, "5").empty());
+
+    store_ns::AdditiveRecordBuilder harness(store_ns::SchemaVersion{1, 0, 1});
+    harness.add_str("").add_u64(0).add_u64(0).add_str("");
+    harness.add_str("From the harness").add_str("Let's begin");
+    store_ns::AdditiveRecordBuilder prompt(store_ns::SchemaVersion{1, 0, 1});
+    prompt.add_str("").add_u64(0).add_u64(0).add_str("");
+    prompt.add_str("").add_str("Sketch the door");
+    CHECK(st->transact([&](store_ns::Transaction& tx) {
+              auto st1 = tx.put("import.v1_session", "4", harness.finish());
+              if (!st1.is_ok()) return st1;
+              return tx.put("import.v1_session", "6", prompt.finish());
+          }).is_ok());
+    CHECK(!st->get(kKindSessionName, "4"));
+    CHECK(note_imported_session_names(*st).is_ok());
+    CHECK(!st->get(kKindSessionName, "4"));
+    CHECK(read_session_name(*st, "4") == "From the harness");
+    CHECK(read_session_name(*st, "6") == "Sketch the door");
+    const auto called = st->get(kKindSessionCalled, "4");
+    CHECK(called.has_value());
+    store_ns::Bytes kept{'K', 'e', 'p', 't'};
+    CHECK(st->transact([&](store_ns::Transaction& tx) { return tx.put(kKindSessionName, "4", kept); }).is_ok());
+    CHECK(note_imported_session_names(*st).is_ok());
+    CHECK(read_session_name(*st, "4") == "Kept");
+    CHECK(st->get(kKindSessionName, "4")->value == kept);
+    CHECK(st->get(kKindSessionCalled, "4")->value == called->value);
+    store_ns::Bytes opening_name(std::string("Let's begin").begin(), std::string("Let's begin").end());
+    CHECK(st->transact([&](store_ns::Transaction& tx) { return tx.put(kKindSessionName, "5", opening_name); }).is_ok());
+    CHECK(read_session_name(*st, "5") == "Let's begin");
+}
+
 void test_session_name_is_durable_silent_and_scoped() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> st;
@@ -574,6 +622,7 @@ int main() {
     test_crash_before_and_after_external_call();
     test_link_drop_dedup_and_validation_and_v1_transcript();
     test_lost_prompt_ack_survives_dedup_cap_and_restart();
+    test_opening_is_not_the_name_and_a_stored_name_stays();
     test_session_name_is_durable_silent_and_scoped();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_sync_prompt_outbox_test: %d/%d FAILED\n", g_failed, g_checks);
