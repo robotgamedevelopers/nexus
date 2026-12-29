@@ -17,8 +17,13 @@ bool mixed_muse(World& w, bool deferred) {
             return {};
         }
         if (method == "turn/start") {
+            const auto* params = call.get("params");
+            if (!params) return {};
+            const auto prompt = params->get_str("displayText");
+            if (!prompt) return {};
+            // Muse also includes the same text in input. Record one prompt per frame.
             w.wire_sizes.push_back(line.size());
-            w.prompts.emplace_back(line);
+            w.prompts.push_back(*prompt);
             const auto turn = std::to_string(++muse->turns);
             return {drivers::muse_answers::result(call.get("id")->dump(), R"({"turnId":"mixed-)" + turn + R"("})")};
         }
