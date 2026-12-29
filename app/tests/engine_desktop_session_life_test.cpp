@@ -1,11 +1,13 @@
 // A session closed by its key, loaded back, and put on another account, through the real window and server (rows 4.12 and
 // 4.15, piece D3; app/engine/session_life.cpp).
 #include "desktop_test_harness.h"
+#include "app/engine/claude_usage.h"
 #include "app/sync/picker_info.h"
 #include "app/sync/session_action.h"
 #include "app/sync/session_info.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -67,6 +69,15 @@ struct Rig {
     engine::EngineConfig config;
     std::unique_ptr<engine::UnifiedServerEngine> server;
     std::unique_ptr<Desktop> desktop;
+    // The provider's word on what an account has left: how often it was asked.
+    struct Usage final : engine::UsageEndpoint {
+        std::atomic<int> asked{0};
+        Answer usage(const nexus::vault::SecretBytes&, const std::atomic<bool>&) override {
+            ++asked;
+            return {200, R"({"five_hour":{"utilization":12.0}})", {}};
+        }
+    };
+    std::shared_ptr<Usage> usage = std::make_shared<Usage>();
 
     explicit Rig(const char* repo_root) {
         write_roster_fixtures(state.path, R"({"version":2,"ais":[)"
@@ -89,6 +100,7 @@ struct Rig {
         config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8d3";
         config.clock_override = &clock;
         config.driver_process_host_override = &host;
+        config.claude_usage_endpoint_override = usage;
         config.local_roster_window = true;
         open();
     }
@@ -333,6 +345,7 @@ void another_account(const char* root) {
     require(r.snap(sid).transcript.back().account_email_end == std::string_view("Switched to pat@example.com").size(), "marked where the email ends");
     require(info() == "home" && r.snap(sid).config.account == "fixture", "shown at once, and the turn goes on");
     require(r.host.spawned_specs().size() == spawned && r.snap(sid).open_turn != 0, "nothing is cut");
+    require(r.desktop->pump_until([&] { return r.usage->asked == 1; }), "and what is left of the one chosen is asked for, once");
     r.host.enqueue_stdout("alpha", kResult);
     require(r.desktop->pump_until([&] { return r.snap(sid).config.account == "home"; }), "taken at its end");
     r.answer = true;

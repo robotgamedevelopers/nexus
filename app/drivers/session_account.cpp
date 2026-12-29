@@ -101,6 +101,7 @@ void account_is_now(SessionSnapshot& snap, const SessionSnapshot::NextAccount& n
     snap.config.api_billed = next.api_billed;
     snap.credits.account_changed();
     snap.sign_in_held = false;
+    snap.sign_in_go_on_owed = false;
     snap.driver_down = false;
     if (!was_out) return;
     snap.turn_errored = false;
@@ -254,6 +255,7 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
             "RETURNED: your driver was ended with its child agents: the person compacted this conversation.";
     }
     next.return_carried = false;
+    next.sign_in_go_on_owed = false;
     next.go_on_owed = false;    // as /clear: a server that ends now tells the AI nothing to go on
     next.owe_cut_instructions();
     next.child_count = 0;
@@ -373,7 +375,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.work_owed = false;
     end_start_wait(rt);
     rt.recovery.settle();
-    snap.go_on_owed = false;
+    snap.go_on_owed = snap.sign_in_go_on_owed = false;
     rt.go_on_owed = false;      // a login that lands sends a closed session nothing, loaded again or not
     snap.closed = true;
     snap.await_person = false;

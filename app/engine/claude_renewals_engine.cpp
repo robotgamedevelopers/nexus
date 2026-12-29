@@ -89,12 +89,29 @@ void UnifiedServerEngine::hide_claude_sign_in(std::string_view account, std::str
     shared_redactor_->set_secret_views(name, all);
 }
 
+namespace {
+// What a server over a test's drivers asks its providers through, unless the test brings a stand-in: nothing leaves.
+constexpr const char* kNoProvider = "this server runs a test's drivers and reaches no provider";
+struct NoTokenEndpoint final : TokenEndpoint {
+    Answer refresh(const drivers::claude_renewal::OAuthSettings&, const ClaudeSignIn&, const std::function<bool()>&,
+                   const std::atomic<bool>&) override {
+        Answer none;
+        none.why = kNoProvider;
+        return none;
+    }
+};
+struct NoUsageEndpoint final : UsageEndpoint {
+    Answer usage(const vault::SecretBytes&, const std::atomic<bool>&) override { return {0, {}, kNoProvider}; }
+};
+}  // namespace
+
 void UnifiedServerEngine::open_claude_renewals() {
     claude_desk_ = std::make_shared<ClaudeRenewalDesk>();
-    claude_desk_->endpoint =
-        cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override : make_system_token_endpoint();
-    claude_desk_->usage =
-        cfg_.claude_usage_endpoint_override ? cfg_.claude_usage_endpoint_override : make_system_usage_endpoint();
+    const bool of_a_test = cfg_.driver_process_host_override != nullptr;
+    claude_desk_->endpoint = cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override
+                             : of_a_test ? std::make_shared<NoTokenEndpoint>() : make_system_token_endpoint();
+    claude_desk_->usage = cfg_.claude_usage_endpoint_override ? cfg_.claude_usage_endpoint_override
+                          : of_a_test ? std::make_shared<NoUsageEndpoint>() : make_system_usage_endpoint();
     const auto now = [this] { return static_cast<double>(bus_clock_ ? bus_clock_->now_ms() : 0ULL); };
     // The tokens inside each stored record (the vault feeds the redactor the record whole).
     for (const auto& [account, email] : roster_account_emails_) {

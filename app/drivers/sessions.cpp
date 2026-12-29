@@ -3117,7 +3117,6 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             waits.command = queued->command;
             waits.restored_opener = queued->restored_opener;
             waits.bus_shown = queued->bus_shown;
-            waits.command = queued->command;
             waits.resumes_stopped_session = queued->resumes_stopped_session;
         }
         waits.give = attempt;
