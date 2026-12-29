@@ -489,6 +489,57 @@ void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
     check_first_prompt_appears_once(r, original);
 }
 
+// Cut on either side of the transcript commit while Claude still holds the opener.
+// The display belongs to the original turn, even if the envelope goes out on a later one.
+void a_pending_bus_steer_keeps_its_display(bool cut_at_acceptance) {
+    Rig r(Harness::Claude);
+    const auto turn = submit_prompt_behind_claudes_own_turn(r);
+    const std::vector<std::string> display{"VISIBLE-FIRST", "VISIBLE-SECOND"};
+    bool accepted = false;
+    const auto watcher = r.store->watch({}, [&](const st::WatchBatch&) {
+        if (accepted) return;
+        accepted = true;
+        if (cut_at_acceptance) r.mem.kill();
+    });
+    const auto result = r.mgr->steer_bus_turn("s", "WIRE-ONLY", BusGive{17, 42}, display);
+    r.store->unwatch(watcher);
+    CHECK(accepted && r.count("WIRE-ONLY") == 0);
+    if (!cut_at_acceptance) {
+        CHECK(result.is_ok());
+        r.mem.kill();
+    }
+    const auto check_display = [&] {
+        std::vector<std::string> shown;
+        for (const auto& item : r.snap().transcript) {
+            CHECK(item.text.find("WIRE-ONLY") == std::string::npos);
+            if (item.kind != SessionSnapshot::TranscriptItem::Kind::Bus) continue;
+            CHECK(item.turn == turn && !item.peer);
+            shown.push_back(item.text);
+        }
+        CHECK(shown == display);
+    };
+    for (int cut = 0; cut != 2; ++cut) {
+        if (cut != 0) r.mem.kill();
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(r.mgr->has_queued_bus_attempt(42));
+        check_display();
+    }
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
+    CHECK(r.mgr->poll_session("s", 0, 2010).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, 2020).is_ok());
+    if (r.snap().open_turn_is_wake) r.out(kResult, 2030);
+    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count("WIRE-ONLY") == 0);
+    r.out(kResult, 2040);
+    r.out(kResult, 2050);
+    r.out(kResult, 2060);
+    CHECK(r.count("WIRE-ONLY") == 1 && r.count(kLaterQueuedPrompt) == 1);
+    check_display();
+}
+
 void cold_open_distinguishes_held_output_from_a_persons_answer() {
     enum class Cut { Unanswered, Closing, Buffered, Answered, Cancelled };
     for (const auto cut : {Cut::Unanswered, Cut::Closing, Cut::Buffered, Cut::Answered, Cut::Cancelled}) {
@@ -1023,6 +1074,8 @@ int main() {
     a_deferred_person_prompt_survives_power_loss();
     a_cut_steer_stays_after_the_restored_opener(false);
     a_cut_steer_stays_after_the_restored_opener(true);
+    a_pending_bus_steer_keeps_its_display(false);
+    a_pending_bus_steer_keeps_its_display(true);
     a_refused_write_checkpoint_sends_nothing();
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
