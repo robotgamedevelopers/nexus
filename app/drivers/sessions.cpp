@@ -3751,7 +3751,6 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         if (!written.status.is_ok()) {
             const auto id = ps.steer_id;
-            const auto give = ps.give;
             rt.adapter->forget_unsent_steer(id);
             if (written.definitely_unwritten) {
                 restore_originals();
@@ -3773,8 +3772,9 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             if (uncertain_steer) *uncertain_steer = id;
             rt.closing_since_ms = now_ms > 0 ? now_ms : last_now_ms_;
             kill_and_reap(rt);
-            forget_turn_give(rt.snap, give);
-            return records_.commit(rt.snap);
+            // Leave the committed peer give on the cut turn. Only a server cut
+            // may replay it, with a warning that the driver might have read it.
+            return Status::ok();
         }
         rt.jobs.finished.clear();  // as at a prompt: the harness is alive to tell the AI of those
         const std::uint64_t dispatched_id = ps.steer_id;
