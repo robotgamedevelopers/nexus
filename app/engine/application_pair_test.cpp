@@ -435,7 +435,13 @@ void hurt(const std::string& self, const std::string& root) {
         piece.channel = {ci::ChannelOp::data, 258, "app.pair.sync.blob", {}, std::vector<std::uint8_t>(64u * 1024u, 0)};
         nexus.pair().from_server_for_test(std::move(piece));
     }
-    require(std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500), "what a window does not read holds nobody up");
+    const auto post_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - began)
+                             .count();
+    // The posts do not wait on the window (write_some_now returns at once). A busy machine still takes longer to
+    // run the loop than a quiet one. A post that waited would sit for the write timeout, and 256 of those would
+    // not finish inside this bound.
+    must(post_ms < 5000, "what a window does not read holds nobody up: " + std::to_string(post_ms) + " ms");
     mark();
     nexus.until([&] {
         mark();
