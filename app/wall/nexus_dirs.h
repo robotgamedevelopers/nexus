@@ -3,9 +3,10 @@
 // Header only, for the broker, the engine, the jobs and the migration too.
 #pragma once
 
-#include "app/wall/nexus_dirs_gen.h"
+#include "nexus_dirs_gen.h"
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>

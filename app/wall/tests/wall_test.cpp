@@ -2940,7 +2940,7 @@ int main(int argc, char** argv) {
                     WallPolicySpec s = make_base_spec();
                     s.state_dir = (mroot / "elsewhere/state").string();
                     s.own_harness_home = (state / "harness/claude/emma").string();
-                    (write ? s.extra_write_dirs : s.extra_read_dirs) = {(state / in).string()};
+                    (write ? s.extra_write_dirs : s.extra_read_dirs) = std::vector<std::string>{(state / in).string()};
                     return build_plan(s, mac).ok() && build_plan(s, lin).ok();
                 };
                 fs::create_directories(state / "harness/claude/emma");

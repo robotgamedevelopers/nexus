@@ -1,5 +1,5 @@
 #include "jobs/jobs.h"
-#include "app/wall/nexus_dirs.h"
+#include "wall/nexus_dirs.h"
 
 #include <algorithm>
 #include <cctype>

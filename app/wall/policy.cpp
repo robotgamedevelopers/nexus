@@ -1,7 +1,7 @@
 // nexus engine, layer A5: OS-independent policy, wallFloor, command/path preflight, EnvArgvGuard, SSH stripping
 // & stand-ins, push-guard verification, Seatbelt profile generator, and Linux Landlock+seccomp planner.
 #include "wall.h"
-#include "app/wall/nexus_dirs.h"
+#include "nexus_dirs.h"
 
 #include <algorithm>
 #include <cctype>
