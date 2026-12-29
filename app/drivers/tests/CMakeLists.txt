@@ -572,6 +572,12 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_account_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_account COMMAND app_drivers_session_account_test)
     set_tests_properties(app_drivers_session_account PROPERTIES LABELS unit TIMEOUT 60)
+    # A session at a usage limit or a model's limit goes on, once (limit_moves.cpp).
+    add_executable(app_drivers_limit_moves_test limit_moves_test.cpp)
+    target_link_libraries(app_drivers_limit_moves_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_limit_moves_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_limit_moves COMMAND app_drivers_limit_moves_test)
+    set_tests_properties(app_drivers_limit_moves PROPERTIES LABELS unit TIMEOUT 60)
     # The person's /compact (session_account.cpp compact_session).
     add_executable(app_drivers_session_compact_test session_compact_test.cpp)
     target_link_libraries(app_drivers_session_compact_test PRIVATE nexus_app_drivers)
