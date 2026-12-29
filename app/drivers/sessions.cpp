@@ -907,15 +907,12 @@ void DriverSessionManager::park_at_shutdown(Runtime& rt, bool graceful) {
     // The turn stays open in the record for recovery. Parking drains and discards unread stdout.
     if (graceful && rt.snap.open_turn != 0) seal_growing_internal(rt, false);
     park_stopped_driver(rt, last_now_ms_, graceful);
-    if (graceful) {
-        // The driver can still be working. Checkpoint what waits and leave its live mark and pid for
-        // recovery if the server itself dies before poll_reaps observes the exit.
-        if (Status ps = persist_shutdown_session(rt); !ps.is_ok()) {
-            log_line("session " + rt.snap.config.session_id + ": stop checkpoint was not stored: " + ps.message());
-        }
-        return;
+    reaping_.back().immediate_shutdown = !graceful;
+    // TERM alone leaves the driver free to continue. Keep its live mark and pid until
+    // the reap pass observes exit or the host accepts a force stop.
+    if (Status ps = persist_shutdown_session(rt); !ps.is_ok()) {
+        log_line("session " + rt.snap.config.session_id + ": stop checkpoint was not stored: " + ps.message());
     }
-    store_driver_end(rt);
 }
 
 Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {

@@ -1202,6 +1202,7 @@ private:
         std::uint64_t looked_ms = 0;
         std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
         bool force_stop_accepted = false;
+        bool immediate_shutdown = false;  // this handle owns the closing session's live mark
     };
 
     struct JobSweep {
