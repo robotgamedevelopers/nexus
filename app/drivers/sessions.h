@@ -256,6 +256,7 @@ struct SessionSnapshot {
         // A usage card a lookup may still write again (update_usage), by its number; 0: not one. In memory only, as the
         // lookup is.
         std::uint64_t usage_card = 0;
+        Harness usage_harness = Harness::Mock;  // of a usage card: whose it is, for its lines (format_usage_report)
     };
     TranscriptList<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
@@ -1367,7 +1368,7 @@ private:
     std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
-    std::string usage_report_of(const SessionSnapshot& s, const std::string& account) const;
+    std::string usage_report_of(const SessionSnapshot& s, const std::string& account, Harness harness) const;
     std::uint64_t usage_cards_ = 0;  // the number of the last usage card
     UsageBook usage_book_; // usage per account, in memory and in the store (usage_book.h)
     std::map<std::string, Runtime> sessions_;

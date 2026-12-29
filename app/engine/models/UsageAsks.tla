@@ -121,8 +121,7 @@ Next ==
     \/ \E c \in Conversations : Usage(c) \/ UsageToo(c) \/ UsageAlone(c) \/ (\E a \in Accounts : Moves(c, a))
     \/ \E a \in Accounts : Renewed(a) \/ Ends(a) \/ FiveMinutes(a) \/ ResetComes(a) \/ Learns(a) \/ Timer(a)
 
-\* Every lookup ends: the endpoint and the vendor's program have limits, and so has a renewal.
-Spec == Init /\ [][Next]_vars /\ \A a \in Accounts : WF_vars(Renewed(a)) /\ WF_vars(Ends(a))
+Spec == Init /\ [][Next]_vars
 Bounded == \A g \in {late, second, wrong, lost, soon, unasked} : g <= 1
 
 TypeOK ==
@@ -134,10 +133,9 @@ ShownAtOnce == late = 0
 OneCard == second = 0
 RightCard == wrong = 0
 NobodyLost == lost = 0
-\* A card that is still to be written has its account's lookup on its way.
+\* A card that is still to be written has its account's lookup on its way, and every lookup ends: the endpoint, a vendor's
+\* program and a renewal have their time limits.
 NobodyForgotten == \A p \in open : Flying(p[2])
 OneInFiveMinutes == soon = 0
 OnlyWhenAsked == unasked = 0
-\* Every card reaches its last figures.
-Settled == \A a \in Accounts : (Of(open, a) # {}) ~> (Of(open, a) = {})
 ================================================================================

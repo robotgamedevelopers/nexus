@@ -6147,10 +6147,13 @@ Status DriverSessionManager::apply_antigravity_quota_json(const std::string& ses
 
 std::string DriverSessionManager::usage_report(const std::string& session_id) const {
     auto it = sessions_.find(session_id);
-    return it == sessions_.end() ? std::string() : usage_report_of(it->second.snap, it->second.snap.config.account);
+    if (it == sessions_.end()) return {};
+    const SessionConfig& now = it->second.snap.config;
+    return usage_report_of(it->second.snap, now.account, now.harness);
 }
 
-std::string DriverSessionManager::usage_report_of(const SessionSnapshot& s, const std::string& account) const {
+std::string DriverSessionManager::usage_report_of(const SessionSnapshot& s, const std::string& account,
+                                                  Harness harness) const {
     if (account.empty()) return {};
     // The account's readings, whichever of its sessions or lookups they came from (v1 Hub::quota_).
     if (const auto known = usage_book_.account(account)) {
@@ -6158,9 +6161,9 @@ std::string DriverSessionManager::usage_report_of(const SessionSnapshot& s, cons
         for (const UsageWindow& w : known->windows) {
             if (w.minutes != UsageBook::kLimitMinutes) meter.quota.push_back({w.minutes, double(w.used_percent), w.model});
         }
-        if (auto card = format_usage_report(s.config.harness, meter); !card.empty()) return card;
+        if (auto card = format_usage_report(harness, meter); !card.empty()) return card;
     }
-    return account == s.config.account ? format_usage_report(s.config.harness, s.meter) : std::string();
+    return account == s.config.account ? format_usage_report(harness, s.meter) : std::string();
 }
 
 Status DriverSessionManager::show_usage(const std::string& session_id, std::uint64_t& card) {
@@ -6170,7 +6173,7 @@ Status DriverSessionManager::show_usage(const std::string& session_id, std::uint
     const Status shown = submit_user_command(session_id, "/usage");
     if (!shown.is_ok()) return shown;
     card = ++usage_cards_;
-    it->second.snap.transcript.mark_usage_card(it->second.snap.transcript.size() - 1, card);
+    it->second.snap.transcript.mark_usage_card(it->second.snap.transcript.size() - 1, card, it->second.snap.config.harness);
     return shown;
 }
 
@@ -6180,8 +6183,9 @@ Status DriverSessionManager::update_usage(const std::string& session_id, std::ui
     SessionSnapshot& s = it->second.snap;
     const auto at = std::find_if(s.transcript.begin(), s.transcript.end(),
                                  [&](const auto& item) { return item.usage_card == card; });
-    const std::string text = scrub_text(usage_report_of(s, account));
-    if (at == s.transcript.end() || text.empty() || text == at->text) return Status::ok();
+    if (at == s.transcript.end()) return Status::ok();
+    const std::string text = scrub_text(usage_report_of(s, account, at->usage_harness));
+    if (text.empty() || text == at->text) return Status::ok();
     s.transcript.set_text(static_cast<std::size_t>(at - s.transcript.begin()), text);
     return persist_session(s);
 }

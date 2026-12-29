@@ -233,6 +233,17 @@ void codex_is_looked_up() {
     CHECK(r.look() == 1);
     CHECK((r.shown() == Shown{card(0), card(0), card(42)}) && (r.shown("8") == Shown{card(42)}));
     CHECK(r.started() == 2);
+
+    // Its conversation goes on with another harness meanwhile: the card keeps the lines of the one it was asked of.
+    codex_says(r, 19, 55);
+    r.clock.now += 3 * kHour;
+    r.ask("8");
+    (void)r.eng->tick_bus();
+    auto moved = r.eng->drivers().session("8")->config;
+    moved.harness = drv::Harness::Claude;
+    moved.account = "spare";
+    CHECK(r.eng->drivers().create_or_update_session(moved).is_ok());
+    CHECK(r.look() == 1 && (r.shown("8") == Shown{card(42), card(55)}));
 }
 
 void codex_that_fails_draws_nothing_new() {
