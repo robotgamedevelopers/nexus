@@ -11,7 +11,7 @@
 namespace nexus::app::drivers {
 namespace {
 
-const store::SchemaVersion kSessionSchema{1, 2, 1};   // minor 2: the transcript is not in it
+const store::SchemaVersion kSessionSchema{1, 4, 1};   // minor 4: queue-owned deferred peer opener
 const store::SchemaVersion kLogSchema{1, 0, 1};
 constexpr std::uint8_t kLogFormat = 1;
 

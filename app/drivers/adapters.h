@@ -158,7 +158,7 @@ public:
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
-                            std::uint64_t now_ms = 0);
+                            std::uint64_t now_ms = 0, bool predates_prompt = false, bool stopped_children = false);
     // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
     // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
     VendorLineFault last_line_fault() const { return last_line_fault_; }
@@ -360,7 +360,8 @@ private:
 
     VendorLineFault last_line_fault_ = VendorLineFault::None;
     Status read_vendor_line(std::string_view line, std::uint64_t active_turn,
-                            std::vector<proto::DriverMessage>& events_out, std::uint64_t now_ms);
+                            std::vector<proto::DriverMessage>& events_out, std::uint64_t now_ms,
+                            bool predates_prompt, bool stopped_children);
     // grok_own_turn.cpp. True: the line is the own turn's (or the queue's news) and nothing else reads it.
     bool grok_own_line(std::string_view line, std::string_view method, const JsonValue& params,
                        std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
@@ -457,6 +458,7 @@ private:
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
     std::vector<std::string> claude_finished_;               // "<label>: <summary>" of each finished background task
+    bool claude_finished_stopped_ = false; // only cancelled children contributed to the pending handoff
     std::uint32_t claude_finished_commands_ = 0;             // how many of those are shells or Monitors
     std::vector<std::string> claude_own_turn_lines_;         // Claude's own turn, held until the manager adopts it
     bool claude_had_turn_ = false;                           // nexus has opened a turn on this Claude
@@ -505,6 +507,7 @@ private:
     std::string claude_message_id_;
     std::set<std::string> claude_reported_messages_;
     std::string codex_turn_id_;
+    std::string codex_reply_turn_id_;
     std::string codex_last_closed_id_;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;
@@ -632,6 +635,7 @@ struct HarnessAdapter::TurnContextSnapshot {
     bool concurrent_steer_sent = false;
     std::vector<std::string> claude_own_turn_lines;
     std::vector<std::string> claude_finished;
+    bool claude_finished_stopped = false;
     std::uint32_t claude_finished_commands = 0;
     bool claude_own_turn_quelled = false;
     bool claude_quelled_ends_turn = false;

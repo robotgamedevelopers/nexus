@@ -3,11 +3,12 @@
 // end, the person's /stop or prompt, or the server ending (what was not synced is lost) and the next one starting, now
 // and then with one more that ends between the bus's commit and the driver's. After each step the ticks run until
 // nothing more is given. The trace records each bus message's stage, actual driver writes, and the resend notice
-// on the last write. TLC checks the cold recovery path, including an ordinary first delivery of an unwritten steer.
+// on the last write. TLC checks both cold replay and the queued first delivery of a saved unwritten steer.
 // Orderly shutdown's durable session queue is exercised by the server's ordered-stop tests.
 //
 // Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
 //   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles), order, stale (altered observations).
+//   Seeds 8101..8107 with STEPS=1 emit AppCutMailMixedData for the split and recovery checks.
 //   --held-replay checks that fresh mail retries a replay after three failed starts.
 //   --order runs just the two cross-queue order checks.
 //   An odd seed walks Antigravity, which is written no steer while it answers, so that the session holds it; an even one
@@ -17,6 +18,7 @@
 #include "app/drivers/json.h"
 #include "app/drivers/child_process.h"
 #include "app/drivers/sessions.h"
+#include "app/drivers/tests/muse_answers.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
@@ -31,8 +33,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -58,9 +62,17 @@ struct WalkHost : drivers::MockProcessHost {
     }
 };
 
+struct MixedObservation {
+    bus::WakeDeliveryRequest request;
+    bus::WakeDeliveryOutcome outcome;
+    std::size_t before, after;
+};
+
 // Fail just the first singleton's session commit. Its bus take is already durable.
 struct WalkSink final : engine::EngineBusWakeSink {
     using engine::EngineBusWakeSink::EngineBusWakeSink;
+    std::vector<MixedObservation>* observations = nullptr;
+    const std::vector<std::string>* prompts = nullptr;
     store::MemFs* fail_stage = nullptr;
     std::uint64_t failed_attempt = 0;
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
@@ -69,16 +81,38 @@ struct WalkSink final : engine::EngineBusWakeSink {
             fail_stage->fail_next_write();
             fail_stage = nullptr;
         }
-        return engine::EngineBusWakeSink::deliver(req);
+        const auto before = prompts->size();
+        auto result = engine::EngineBusWakeSink::deliver(req);
+        if (observations) observations->push_back({req, result, before, prompts->size()});
+        return result;
     }
 };
 
 struct World {
     store::MemFs fs;
     std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
+    bool trace_mixed = false;
+    std::vector<std::size_t> wire_sizes;
+    std::vector<std::vector<unsigned>> muse_inputs;
+    struct MockWrite {
+        bool steer;
+        std::uint64_t turn;
+        std::uint64_t active;
+    };
+    // Sample during the synchronous write callback, before polling can complete or replace the turn.
+    std::uint64_t active_turn() const {
+        const auto* s = mgr ? mgr->session(sid) : nullptr;
+        return s ? s->open_turn : 0;
+    }
+    std::vector<MockWrite> mock_writes;
+    std::string parked;
+    std::vector<MixedObservation> observations;
+    std::string checkpoint;
+    std::function<std::vector<std::string>(std::string_view)> extra;
     bool antigravity = false;
     std::string prompt_id;             // the call Antigravity's open turn answers
     WalkHost host{[this](std::string_view line) {
+        if (extra) return extra(line);
         drivers::JsonValue call;
         if (antigravity && drivers::parse_json(std::string(line), call).is_ok() && call.get("id") != nullptr) {
             const std::string method = call.get_str("method").value_or("");
@@ -94,8 +128,20 @@ struct World {
         }
         proto::ServerMessage m;
         if (proto::decode_server_message(line, m).is_ok()) {
-            if (const auto* send = std::get_if<proto::Send>(&m)) prompts.push_back(send->prompt);
-            if (const auto* steer = std::get_if<proto::Steer>(&m)) prompts.push_back(steer->text);
+            if (const auto* send = std::get_if<proto::Send>(&m)) {
+                prompts.push_back(send->prompt);
+                if (trace_mixed) {
+                    mock_writes.push_back({false, send->turn, active_turn()});
+                    wire_sizes.push_back(line.size());
+                }
+            }
+            if (const auto* steer = std::get_if<proto::Steer>(&m)) {
+                prompts.push_back(steer->text);
+                if (trace_mixed) {
+                    mock_writes.push_back({true, steer->turn, active_turn()});
+                    wire_sizes.push_back(line.size());
+                }
+            }
         }
         return std::vector<std::string>{};
     }};
@@ -123,24 +169,7 @@ struct World {
         if (!store::Store::open(fs, kDir, store::OpenOptions{}, st).is_ok()) return false;
         startup_replay_offered = false;
         backend = std::make_unique<engine::A2StoreBusBackend>(*st);
-        // As in engine startup, an exact open-turn claim must still have
-        // real mail in the recovered bus. A later steer cannot stand in for it.
-        const auto replays_opener = [&](std::uint64_t attempt, bool unwritten) {
-            bus::NullWakeSink unused;
-            bus::BusEngine reader(*backend, clock, scanner, unused, bus::BusOptions{});
-            bus::BusState state;
-            if (!reader.snapshot_checked(state).ok) return false;
-            return std::any_of(state.messages.begin(), state.messages.end(), [&](const auto& msg) {
-                if (msg.attempt != attempt || attempt == 0 ||
-                    (msg.stage != bus::MessageStage::Delivered && msg.stage != bus::MessageStage::TakenPending))
-                    return false;
-                if (msg.from_timer && (!unwritten || bus::ascii_lower(msg.from_ai) == bus::ascii_lower(msg.to_ai)))
-                    return false;
-                const auto* origin = bus::find_session(state, msg.origin_session);
-                const auto* recipient = bus::find_ai(state, msg.to_ai);
-                return origin && !origin->archived && recipient && !recipient->removed;
-            });
-        };
+        const auto replays_opener = engine::opening_replay_probe(*st, clock);
         if (!drivers::DriverSessionManager::open(*st, host, "srv-cut-mail", "/nx/home", mgr, faults,
                                                   clock.now_ms(), replays_opener).is_ok()) return false;
         mgr->set_wall_wrapper([](const drivers::SessionConfig&, const drivers::HarnessLaunchOptions&,
@@ -150,6 +179,8 @@ struct World {
         });
         mgr->set_admin_authority([](const std::string&) { return true; });
         sink = std::make_unique<WalkSink>(*mgr, clock);
+        sink->prompts = &prompts;
+        if (trace_mixed) sink->observations = &observations;
         bus::BusOptions opts;
         opts.auto_dispatch = true;
         bus = std::make_unique<bus::BusEngine>(*backend, clock, scanner, *sink, opts);
@@ -486,7 +517,7 @@ int large_replay_case(bool cut_timer) {
 
 // Startup hands A to the durable queue before the driver starts. Fresh B must
 // lift the failed-start hold without steering past A or duplicating either message.
-int held_replay_case(bool resume) {
+int held_replay_case(bool resume, bool unranked = false) {
     World w;
     const auto fail = [](const char* why) {
         std::fprintf(stderr, "cut_mail_walk: %s\n", why);
@@ -504,10 +535,19 @@ int held_replay_case(bool resume) {
     };
     constexpr auto first = "HELD-REPLAY-A";
     constexpr auto fresh = "FRESH-RETRY-B";
-    if (!send(first)) return fail("opener refused");
-    w.settle();
-    if (w.prompts.size() != 1 || w.prompts.front().find(first) == std::string::npos)
-        return fail("opener was not written once");
+    if (unranked) {
+        // A stopped turn can leave an unwritten peer delivery in the driver's
+        // queue with its original give, without any ranked bus replay.
+        if (!w.mgr->submit_prompt(w.sid, "BEFORE-STOP", nullptr, false, w.clock.now_ms()).is_ok() ||
+            !w.mgr->submit_bus_prompt(w.sid, first, drivers::BusGive{w.to, 42}).is_ok() ||
+            !w.mgr->blank_slate(w.sid).is_ok() || w.prompts.size() != 1)
+            return fail("could not park the unranked peer delivery");
+    } else {
+        if (!send(first)) return fail("opener refused");
+        w.settle();
+        if (w.prompts.size() != 1 || w.prompts.front().find(first) == std::string::npos)
+            return fail("opener was not written once");
+    }
     if (!w.restart(false)) return fail("cold restart failed");
     w.host.fail_spawn = true;
     constexpr auto person = "PERSON-LIFTS-STOP";
@@ -523,7 +563,9 @@ int held_replay_case(bool resume) {
     const auto* held = w.mgr->session(w.sid);
     if (!held || !held->starts_held || held->failed_starts != 3 || held->queue.size() != (resume ? 2u : 1u) ||
         (resume && held->queue.front().text != person) ||
-        !held->queue.back().replay_order || held->queue.back().text.find(first) == std::string::npos ||
+        (unranked ? (held->queue.back().replay_order != 0 || held->queue.back().give != 42)
+                  : held->queue.back().replay_order == 0) ||
+        held->queue.back().text.find(first) == std::string::npos ||
         w.prompts.size() != 1)
         return fail("expected replay A queued behind three failed starts");
     // Another fresh message buys one retry budget, even if the driver stays down.
@@ -534,7 +576,8 @@ int held_replay_case(bool resume) {
         return fail("expected exactly three more failed starts for fresh input");
     w.host.fail_spawn = false;
     w.settle();
-    if (!w.mgr->session(w.sid)->starts_held || w.prompts.size() != 1)
+    if (!w.mgr->session(w.sid)->starts_held || w.mgr->session(w.sid)->failed_starts != 3 ||
+        w.host.failures != 6 || w.prompts.size() != 1)
         return fail("held replay retried without fresh input");
     if (!send(fresh)) return fail("fresh mail refused");
     w.settle();
@@ -696,6 +739,8 @@ int bus_owned_held_replay_case(bool split) {
 
 const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 
+#include "cut_mail_mixed.inc"
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -703,7 +748,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--large-replay") == 0) return large_replay_case(false);
     if (argc == 2 && std::strcmp(argv[1], "--timer-stage-failure") == 0) return large_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
-        return held_replay_case(false) || held_replay_case(true);
+        return held_replay_case(false) || held_replay_case(true) || held_replay_case(true, true);
     if (argc == 2 && std::strcmp(argv[1], "--bus-owned-held-replay") == 0)
         return bus_owned_held_replay_case(false);
     if (argc == 2 && std::strcmp(argv[1], "--refused-large-replay") == 0)
@@ -727,6 +772,8 @@ int main(int argc, char** argv) {
     }
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::uint64_t steps = std::strtoull(argv[2], nullptr, 10);
+    if (seed >= 8101 && seed <= 8107 && steps == 1)
+        return mixed_trace(seed, argv[3], argc >= 5 ? argv[4] : "");
     World w;
     w.antigravity = seed % 2 == 1;
     bool reverse_order = false;
@@ -763,6 +810,7 @@ int main(int argc, char** argv) {
     std::map<std::uint64_t, std::vector<std::size_t>> attempts;
     std::uint64_t original = 0;
     bool injected = false;
+    std::vector<std::uint64_t> parked;  // original, still unwritten attempts before a stop or cut
     const auto record = [&](const std::string& op, std::size_t m) {
         const auto* s = w.mgr->session(w.sid);
         const bus::BusState bs = w.bus->snapshot();
@@ -775,7 +823,24 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cut_mail_walk: cannot read persisted ownership\n");
             std::exit(1);
         }
-        std::string claims, local, held_queue, batch;
+        // A stop or cut transfers the original attempt with the body. A
+        // bus replay under a fresh attempt would not preserve its owner.
+        bool retained = true;
+        if (op == "stop" || op == "restart") {
+            for (auto give : parked) {
+                const auto copies = std::count_if(saved.queue.begin(), saved.queue.end(),
+                                                  [give](const auto& q) { return give != 0 && q.give == give; });
+                if (copies != 1) retained = false;
+                // Observe the actual fault at the stop commit. Cold recovery
+                // independently removes stale claims before requeuing mail.
+                if (op == "stop" && w.faults.stop_keeps_gives && copies == 1 &&
+                    std::find(saved.unwritten_turn_gives.begin(), saved.unwritten_turn_gives.end(), give) !=
+                        saved.unwritten_turn_gives.end()) injected = true;
+            }
+        }
+        parked.clear();
+        for (const auto& p : saved.pending_steers) parked.push_back(p.give);
+        std::string claims, local, held_queue, durable_held, batch;
         const auto add = [](std::string& list, std::size_t id) {
             if (!list.empty()) list += ", ";
             list += std::to_string(id);
@@ -842,6 +907,7 @@ int main(int argc, char** argv) {
         };
         for (const auto& q : saved.queue) read_bundle(q, local);
         for (const auto& p : s->pending_steers) read_bundle(p, held_queue);
+        for (const auto& p : saved.pending_steers) read_bundle(p, durable_held);
         // Scan by byte offset, including repeated tokens in the same write.
         for (; observed < w.prompts.size(); ++observed) {
             const auto& line = w.prompts[observed];
@@ -899,7 +965,8 @@ int main(int argc, char** argv) {
         trace.push_back("[op |-> \"" + op + "\", m |-> " + std::to_string(m) + ", stage |-> <<" + stages +
                         ">>, writes |-> <<" + writes + ">>, marked |-> <<" + marked + ">>, batch |-> <<" + batch +
                         ">>, claims |-> {" + claims + "}, local |-> <<" + local + ">>, heldQ |-> <<" +
-                        held_queue + ">>, open |-> " +
+                        held_queue + ">>, durableHeld |-> <<" + durable_held + ">>, retained |-> " + tb(retained) +
+                        ", open |-> " +
                         tb(s->open_turn != 0) + ", nonPeer |-> " + tb(s->open_turn != 0 && !s->open_turn_is_peer) +
                         ", stopped |-> " + tb(s->stopped_by_person) + "]");
         ++kinds[op];
@@ -969,11 +1036,11 @@ int main(int argc, char** argv) {
             if (!w.restart(next_rand() % 3 == 0)) return 1;
             w.settle();
             record("restart", 0);
-            if (in_two_places_prefix && trace.back().find("\"twice\"") == std::string::npos) {
-                std::fprintf(stderr, "cut_mail_walk: duplicate-owner fault did not leave mail in both queues\n");
-                return 1;
-            }
         }
+    }
+    if (w.faults.stop_keeps_gives && !injected) {
+        std::fprintf(stderr, "cut_mail_walk: no shared attempt in the stopped queue and turn claims\n");
+        return 1;
     }
     if (held_order && !injected) {
         std::fprintf(stderr, "cut_mail_walk: no parked pair for held order witness\n");

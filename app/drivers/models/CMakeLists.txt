@@ -310,6 +310,7 @@ foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:Tol
           StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
           ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds Strands:WaitingIsOwed
           NeverDue:RecoversInTime LosesQueue:NothingLost ResumesCancelled:CancelledStaysCancelled
+          ChildAfterDone:CancelledStaysCancelled
           RefusalCounts:RefusedCountsNothing FailureWaits:FailedIsTried)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
@@ -543,4 +544,23 @@ foreach(fault guessed unstored)
     app_drivers_tlc(app_drivers_tlc_ended_work_trace_faulty_${fault} AppEndedWorkTrace AppEndedWorkTrace.cfg
                     invariant PROPERTY Matches
                     WALK app_drivers_ended_work_walk DATA AppEndedWorkTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
+# A person's deferred opener across driver handover and server restart.
+app_drivers_tlc(app_drivers_tlc_deferred_person AppDeferredPerson AppDeferredPerson.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_deferred_person_forget AppDeferredPerson witnesses/WDeferredPersonForget.cfg
+                invariant PROPERTY OnceAtFront NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_deferred_person_speculate AppDeferredPerson witnesses/WDeferredPersonSpeculate.cfg
+                invariant PROPERTY NoSpeculativeReplay NODEADLOCK)
+foreach(seed RANGE 1 3)
+    app_drivers_tlc(app_drivers_tlc_deferred_person_trace_${seed} AppDeferredPersonTrace AppDeferredPersonTrace.cfg pass
+                    WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1)
+endforeach()
+foreach(pair missingintent:1 lostprompt:2 nowarning:3)
+    string(REPLACE ":" ";" parts "${pair}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    app_drivers_tlc(app_drivers_tlc_deferred_person_trace_faulty_${fault} AppDeferredPersonTrace AppDeferredPersonTrace.cfg
+                    invariant PROPERTY DeferredMatches
+                    WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1 FAULTY ${fault})
 endforeach()

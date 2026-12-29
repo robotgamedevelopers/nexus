@@ -7,7 +7,7 @@
 (* turn: the next one queues those messages again                          *)
 (* (BusEngine::give_cut_turn_again, asked by the engine at its open) and   *)
 (* marks the resend when the driver might have read the message. A steer *)
-(* held unwritten can instead go back to the bus as an ordinary delivery. *)
+(* held unwritten moves with its attempt to the durable session queue.    *)
 (* A message whose turn ended is never sent again. It waits for a prompt  *)
 (* when the person has stopped the AI.                                   *)
 (*                                                                         *)
@@ -99,14 +99,19 @@ Settle(st, ag, op, sp, queue, turn, kept, recover) ==
         replay == IF blocked THEN <<>> ELSE SelectSeq(queue, LAMBDA m : m \in recover)
         pending == PutBack(replay, kept)
         fresh == SelectSeq(queue, LAMBDA m : m \notin recover)
-        busy == op /\ (Items(pending) \cap recover # {})
+        \* The walk has one replay batch and at most one saved steer
+        \* bundle. They are distinct queue entries even on the same cut.
+        \* Only the head opens. The saved bundle has never been written.
+        first == IF blocked \/ op \/ pending = <<>> THEN <<>>
+                 ELSE SelectSeq(pending, LAMBDA m : (writes[m] > 0) = (writes[Head(pending)] > 0))
+        later == SubSeq(pending, Len(first) + 1, Len(pending))
+        busy == Items(later) \cap recover # {}
         takes == IF blocked \/ busy THEN <<>> ELSE fresh
-        first == IF blocked \/ op THEN <<>> ELSE pending
         hold == Holds /\ (op \/ first # <<>>)
         writ == IF hold THEN first ELSE first \o takes
         goes == Items(first) \cup Items(takes)
     IN /\ waiting' = IF blocked THEN queue ELSE IF busy THEN fresh ELSE <<>>
-       /\ local' = IF blocked \/ op THEN pending ELSE <<>>
+       /\ local' = later
        /\ claims' = turn \cup goes
        /\ heldQ' = IF hold THEN takes ELSE <<>>
        /\ priority' = recover \ Items(writ)
@@ -169,7 +174,7 @@ Person ==
 
 \* Recovery reads the durable turn claims, not the classification being checked.
 Back(m) ==
-    \/ m \in claims /\ Fault # "dropped" /\ ~(steered[m] /\ Fault = "forgetssteers")
+    \/ m \in claims \ Items(heldQ) /\ Fault # "dropped" /\ ~(steered[m] /\ Fault = "forgetssteers")
     \/ stage[m] = "done" /\ Fault = "endedtoo"
 
 \* The server ends and the next one runs. Whether one ended half way in between changes nothing that is seen.
@@ -183,9 +188,10 @@ Restart ==
     \* Recovery starts cut person or wake turns separately, before handing over waiting mail.
     /\ nonPeer' = (nonPeer /\ ~stopped)
     /\ Settle([m \in Msgs |-> IF Back(m) THEN "queued" ELSE IF stage[m] \in {"given", "held"} THEN "done" ELSE stage[m]],
-              [m \in Msgs |-> again[m] \/
-                  (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], nonPeer', stopped,
-              PutBack(InOrder({m \in Msgs : Back(m)}), waiting), {}, local, priority \cup {m \in Msgs : Back(m)})
+              [m \in Msgs |-> again[m] \/ (Back(m) /\ stage[m] = "given") \/
+                  (m \in Items(heldQ) /\ Fault = "marksunwritten")], nonPeer', stopped,
+              PutBack(InOrder({m \in Msgs : Back(m)}), waiting), {}, heldQ \o local,
+              priority \cup Items(heldQ) \cup {m \in Msgs : Back(m)})
     /\ UNCHANGED <<stopped, sent>>
 
 Next == (\E m \in Msgs : Send(m)) \/ EndTurn \/ Stop \/ Person \/ Restart
@@ -194,6 +200,7 @@ Spec == Init /\ [][Next]_vars
 
 \* A message never belongs to both the bus and the durable session queue.
 OneOwner ==
+    /\ Items(sent) = {m \in Msgs : stage[m] # "none"}
     /\ claims \cap Items(local) = {}
     /\ (claims \cup Items(local)) \cap Items(waiting) = {}
     /\ claims = In(stage, "given") \cup In(stage, "held")
