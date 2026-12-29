@@ -62,6 +62,9 @@ APP_ID = "com.robotgamedevelopers.nexus"
 CAME = "came over with something missing: "
 COUNTED = {"secrets": ("secrets",), "memory": ("memories",), "window": ("window", "quiet"), "cairns": ("files",), "credential_names": ("files",),
            "fleet_config": ("files",), "services": ("files",), "registry": ("files",), "tool_grants": ("files",)}
+# Where each harness keeps its login under its home (app/migration/importer_roster.cpp).
+LOGINS = {"codex": ".codex/auth.json", "grok": ".grok/auth.json", "muse": ".config/muse/auth.json",
+          "antigravity": ".gemini/antigravity-cli/antigravity-oauth-token"}
 STOPS = {"no-definition": "NO DEFINITION", "no-server-config": "NO SERVER CONFIG", "no-mas-bandwidth": "NO mas-bandwidth",
          "v1-running": "v1 is running", "not-stopped": "cannot be confirmed stopped", "no-home": "without --home",
          "no-client": "without --client", "renewal": "did not finish", "not-opened": "does not open",
@@ -785,6 +788,45 @@ class Run:
             if not self.rehearsal:
                 raise Stop("notices of the import stop the switch: " + ", ".join(sorted(bad)))
 
+    def logins(self):
+        """Each account's login is in one home of one AI: how many of v1's came, by their names and places. None is printed or kept."""
+        held = {}
+        for provider, rel in LOGINS.items():
+            for account in self.accounts_of(provider):
+                at = next((p for p in (os.path.join(self.v1, "harness", provider, account, rel), os.path.join(self.v1, "accounts", account, rel))
+                           if os.path.isfile(p) and os.path.getsize(p)), None)
+                if at:
+                    held[account] = provider, digest(at)
+        homes = {}
+        for provider, rel in LOGINS.items():
+            first, more = os.path.join(self.to, "harness", provider), os.path.join(self.to, "harness-accounts", provider)
+            tops = [os.path.join(first, ai) for ai in (sorted(os.listdir(first)) if os.path.isdir(first) else ())]
+            for ai in sorted(os.listdir(more)) if os.path.isdir(more) else ():
+                tops += [os.path.join(more, ai, account) for account in sorted(os.listdir(os.path.join(more, ai)))]
+            for top in tops:
+                if os.path.isfile(os.path.join(top, rel)):
+                    homes.setdefault(provider, []).append(digest(os.path.join(top, rel)))
+        seeded = os.path.join(self.to, "migration/login-seeded")
+        marked = set(os.listdir(seeded)) if os.path.isdir(seeded) else set()
+        none = sorted(set(held) - marked)
+        say("  logins: %d accounts of v1 have one, %d came, %s" % (len(held), len(marked), ", ".join(
+            "%s %d" % (p, len(h)) for p, h in sorted(homes.items())) or "none"))
+        for account in none:
+            say("  login of %s (%s) stays in v1: sign in on v2" % (account, held[account][0]))
+        if sum(len(h) for h in homes.values()) != len(marked):
+            raise Stop("%d logins are in v2's homes, of %d accounts" % (sum(len(h) for h in homes.values()), len(marked)))
+        if not self.rehearsal:  # made-up ones may be alike
+            for account in marked & set(held):
+                if homes.get(held[account][0], []).count(held[account][1]) != 1:
+                    raise Stop("the login of %s is not in one home of v2's" % account)
+
+    def accounts_of(self, provider):
+        try:
+            with open(os.path.join(self.v1, "nexus-config/accounts.json")) as f:
+                return [a["name"] for a in json.load(f)["accounts"] if a.get("provider") == provider]
+        except (OSError, ValueError, KeyError):
+            return []
+
     def say_missing(self, lead):
         """What came over with something missing: how much of each kind, and the whole list in a file."""
         came = self.s.get("came", [])
@@ -919,6 +961,7 @@ class Run:
                 and counted(b["sessions"]) == [counted(a["sessions"])[0] + len(made), first + len(given)]):
             say("  %d AIs had no open conversation, and have a new, empty one" % len(given))
             b["sessions"], b["tabs"] = a["sessions"], a["tabs"]
+        self.logins()
         said = {line for n in self.s.get("came", []) for line in COUNTED.get(n.split(":")[0], ())}
         for key in ("sessions", "tabs", "notes", "wakes", "roster", "stopped", "duty", "own_work", "credits", "secrets", "memories",
                     "conversations", "identities", "left_behind"):
