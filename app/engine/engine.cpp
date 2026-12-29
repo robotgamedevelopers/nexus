@@ -7961,6 +7961,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
         wopts.view = transcript_view(shell_);
         wopts.history_on_request = true;
+        wopts.app_version = std::string(engine_version());
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
         sync_transport_ = sync_transport;

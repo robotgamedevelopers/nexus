@@ -114,6 +114,9 @@ struct AsyncMcpToolPlan {
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
 
+// The version of this build, the server's and its window's; empty where the build named none.
+std::string_view engine_version();
+
 struct EngineConfig {
     std::string state_dir;
     std::string repo_root;

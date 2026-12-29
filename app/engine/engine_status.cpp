@@ -25,6 +25,9 @@
 #endif
 
 namespace nexus::app::engine {
+
+std::string_view engine_version() { return NEXUS_ENGINE_VERSION_STR; }
+
 namespace {
 
 broker::SessionMeterSnapshot meter_of(const drivers::SessionMeter& in) {
@@ -108,10 +111,11 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
     versions.app_version = NEXUS_ENGINE_VERSION_STR;
     versions.build = cfg_.build_id;
     versions.commit = NEXUS_ENGINE_COMMIT_STR;
-    // The sync protocol's hello carries no client version yet, so none is claimed.
+    // Each window by what it told. One of a build before it could tell is no v1 of before 1.0.27, v1's words for none.
     if (server_sync_) {
-        for (const std::string& id : server_sync_->connected_client_ids()) {
-            versions.clients.push_back(broker::VersionClient{id, "version not reported"});
+        for (auto& client : server_sync_->connected_clients()) {
+            versions.clients.push_back(broker::VersionClient{
+                std::move(client.id), client.app_version.empty() ? "version not reported" : std::move(client.app_version)});
         }
     }
 }
