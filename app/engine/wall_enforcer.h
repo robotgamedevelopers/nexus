@@ -154,9 +154,8 @@ public:
 
     // One-time upgrade copy of allow-listed vendor login files (Codex, Grok, Antigravity, Muse;
     // never Claude) from an old shared accounts/<account> or harness/<driver>/<account> directory
-    // into the AI's per-AI harness/<driver>/<seat> home using O_NOFOLLOW + uid/regular-file/1MiB checks. v1's directory
-    // under the login's home is looked into only when this state directory is an import of that very one (its import-receipt
-    // names it): a server on any other state would take v1's logins, and the first renewal of one is v1's last use of it.
+    // into the AI's per-AI harness/<driver>/<seat> home using O_NOFOLLOW + uid/regular-file/1MiB checks. v1's own
+    // directory is never looked into: the import brings its logins (app/migration/importer_roster.cpp).
     static void seed_harness_login_once(const std::string& state_dir,
                                         const std::string& login_home,
                                         drivers::Harness harness,
