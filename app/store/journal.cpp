@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <limits>
 
 namespace nexus::app::store {
 
@@ -724,6 +725,8 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     if (!size.is_ok()) return size;
     Status ready = fs_.ready_to_commit();
     if (!ready.is_ok()) return ready;
+    Status room = log_->check_disk_headroom(kBatchHeaderBytes + payload.size(), kFloorBytes);
+    if (!room.is_ok()) return room;
 
     encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
     if (fault_ == Fault::SplitWrite) {
@@ -783,6 +786,13 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
 
     const bool sna3 = wide || payload_bytes > max_payload_;
     const Bytes header = encode_snapshot_header(min_reader_major, seq, payload_bytes, payload_crc, sna3);
+    if (payload_bytes > std::numeric_limits<std::uint64_t>::max() - header.size()) {
+        return Status::refused("snapshot size exceeds the journal's byte range");
+    }
+    // The old snapshot and log still occupy space while the replacement is written.
+    // Reserve scratch for the empty replacement log and any floor repair.
+    Status room = log_->check_disk_headroom(header.size() + payload_bytes, floor_bad_ ? kFloorBytes : 1);
+    if (!room.is_ok()) return room;
     Status wn = fs_.write_new_streamed(path("snapshot.tmp"), [&](const PieceSink& sink) {
         Status wh = sink(header);
         if (!wh.is_ok()) return wh;

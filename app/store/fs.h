@@ -23,6 +23,11 @@ public:
     virtual Status check_disk_headroom(std::uint64_t, std::uint64_t) const { return Status::ok(); }
     virtual Status append(ByteSpan data) = 0;
     virtual Status sync() = 0;
+
+protected:
+    static Status check_disk_blocks(const std::string& path, std::uint64_t available_blocks,
+                                    std::uint64_t block_bytes, std::uint64_t data_bytes,
+                                    std::uint64_t scratch_bytes);
 };
 
 // A file read by position, a piece at a time (a snapshot of any size is never read whole).

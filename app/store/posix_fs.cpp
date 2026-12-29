@@ -15,6 +15,7 @@
 #include <mutex>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <thread>
 #include <vector>
 #include <unistd.h>
@@ -217,6 +218,12 @@ public:
         }
         bytes = static_cast<std::uint64_t>(held.st_size);
         return Status::ok();
+    }
+    Status check_disk_headroom(std::uint64_t data_bytes, std::uint64_t scratch_bytes) const override {
+        struct statvfs volume{};
+        if (::fstatvfs(parent_.get(), &volume) != 0) return Status::ok();
+        const auto block_bytes = volume.f_frsize != 0 ? volume.f_frsize : volume.f_bsize;
+        return check_disk_blocks(path_, volume.f_bavail, block_bytes, data_bytes, scratch_bytes);
     }
     Status append(ByteSpan data) override { return write_all(fd_.get(), data, path_); }
     Status sync() override { return full_sync(fd_.get(), path_); }
