@@ -3618,10 +3618,22 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         auto peer = std::exchange(rt.unsent_peer_text, {});
         const auto give = std::exchange(rt.unsent_peer_give, 0);
         const auto replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
-        const auto written = rt.proc->write_line_with_evidence(prompt);
+        ProcessWriteResult written;
+        try {
+            written = rt.proc->write_line_with_evidence(prompt);
+        } catch (...) {
+            written.status = Status::failed("The driver threw while writing its deferred prompt.");
+        }
         if (!written.status.is_ok()) {
             if (!written.definitely_unwritten || (!person && !timer && peer.empty())) {
+                // Do not send younger steers while the old host is being reaped, even in this read.
+                rt.closing_since_ms = now_ms > 0 ? now_ms : last_now_ms_;
                 kill_and_reap(rt);
+                if (give != 0) {
+                    // Keep the receipt for reconciliation, but do not replay this failed frame on a cut.
+                    forget_turn_give(rt.snap, give);
+                    return records_.commit(rt.snap);
+                }
                 return Status::ok();
             }
             // The harness accepted no bytes. Close it now: reset_dead_driver puts the already

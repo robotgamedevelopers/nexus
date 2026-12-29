@@ -40,6 +40,7 @@ public:
     std::string reject_prompt;
     std::string reject_model;
     bool definitely_unwritten = false;
+    bool throw_after_accept = false;
     unsigned refusals = 0;
 
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
@@ -76,6 +77,10 @@ private:
                 CHECK(params && params->get_str("displayText") == host_.reject_prompt);
                 host_.reject_prompt.clear();
                 ++host_.refusals;
+                if (std::exchange(host_.throw_after_accept, false)) {
+                    CHECK(child_->write_line_with_evidence(line).status.is_ok());
+                    throw std::runtime_error("the transport threw after accepting the prompt");
+                }
                 return {Status::failed("synthetic write refusal"), host_.definitely_unwritten};
             }
             return child_->write_line_with_evidence(line);
@@ -631,6 +636,37 @@ void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     }
 }
 
+void a_throw_after_the_deferred_prompt_write_retires_the_host() {
+    const std::string first = "accepted before the transport threw";
+    const std::string later = "queued after the throwing prompt";
+    for (const bool power_cut : {false, true}) {
+        Rig r("model-a", false, true);
+        idle_with_a_new_model(r);
+        r.prompt(first.c_str());
+        CHECK(r.written.back().get_str("method") == "session/setModel");
+        const auto reply = muse_answers::result(r.written.back().get("id")->dump(), "{}");
+        r.prompt(later.c_str());
+        r.host.reject_prompt = first;
+        r.host.throw_after_accept = true;
+        const auto old_pid = r.mgr->driver_pid("s");
+
+        r.say(reply);
+        CHECK(r.host.refusals == 1 && r.count("turn/start") == 2);
+        CHECK(!r.snap().deferred_person_prompt);
+        if (power_cut) {
+            r.mem.kill();
+            r.mgr.reset();
+            r.store.reset();
+            r.mem.clean_reboot();
+            r.open(r.now);
+        }
+        complete_resumed_turns(r);
+        CHECK(r.mgr->driver_pid("s") != old_pid);
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+        check_person_prompts(r, first, later, true);
+    }
+}
+
 void a_throw_during_model_selection_keeps_the_timer() {
     const std::string timer = "self timer waiting for settings";
     const BusGive give{19, 74, false};
@@ -935,6 +971,7 @@ int main() {
     RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
+    RUN(a_throw_after_the_deferred_prompt_write_retires_the_host());
     RUN(a_throw_during_model_selection_keeps_the_timer());
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
