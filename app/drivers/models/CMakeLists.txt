@@ -561,6 +561,10 @@ app_drivers_tlc(app_drivers_tlc_session_account_relabel AppSessionAccount witnes
 app_drivers_tlc(app_drivers_tlc_session_account_forget AppSessionAccount witnesses/WAppSessionAccountForget.cfg invariant PROPERTY ChoiceKept)
 app_drivers_tlc(app_drivers_tlc_session_account_stuck AppSessionAccount witnesses/WAppSessionAccountStuck.cfg invariant PROPERTY TakenWhenIdle)
 app_drivers_tlc(app_drivers_tlc_session_account_stuck_turn AppSessionAccount witnesses/WAppSessionAccountStuckTurn.cfg invariant PROPERTY NextTurnOnChoice)
+# What waits for the driver that left the account: never two on one login, and never for ever.
+app_drivers_tlc(app_drivers_tlc_session_account_live AppSessionAccount AppSessionAccountLive.cfg pass)
+app_drivers_tlc(app_drivers_tlc_session_account_together AppSessionAccount witnesses/WAppSessionAccountTogether.cfg invariant PROPERTY NeverTwoOnOneLogin)
+app_drivers_tlc(app_drivers_tlc_session_account_asleep AppSessionAccount witnesses/WAppSessionAccountAsleep.cfg temporal PROPERTY NeverWaitsForEver)
 foreach(seed 1 2 3 4)
     app_drivers_tlc(app_drivers_tlc_session_account_trace_${seed} AppSessionAccountTrace AppSessionAccountTrace.cfg pass
                     WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED ${seed} STEPS 120)
