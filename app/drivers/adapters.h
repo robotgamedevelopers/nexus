@@ -246,6 +246,7 @@ public:
     }
     std::vector<std::string> take_own_turn_lines();
     const std::vector<std::string>& held_own_turn_lines() const { return claude_own_turn_lines_; }
+    const std::set<std::string>& stopped_result_ids() const { return stopped_result_ids_; }
     void stop_child_results(std::uint64_t open_turn);
     void quell_own_turn();
     // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.

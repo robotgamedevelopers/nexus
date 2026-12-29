@@ -371,6 +371,14 @@ foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_${seed} GrokOwnTurnTrace GrokOwnTurnTrace.cfg pass
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED ${seed} STEPS 160)
 endforeach()
+# Remove one observed cancellation, leaving the harness inputs and all other observations intact.
+# Grok: child ends, stop, submit, result begins. Codex: submit, begin, agent starts, agent ends, stop.
+app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_lostcancel GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
+                PROPERTY TraceMatches WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData
+                SEED 2046 STEPS 4 FAULTY lostcancel)
+app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_faulty_lostcancel HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg
+                invariant PROPERTY TraceMatches WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData
+                SEED 78499 STEPS 5 FAULTY lostcancel)
 # Faulty walks: the code does not get the line it must read, and the model refuses what it then does.
 foreach(fault unread neverends)
     app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_${fault} GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
