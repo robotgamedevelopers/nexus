@@ -23,6 +23,12 @@
 #include "day_children.h"
 #include "day_actions.h"
 #include "day_window.h"
+#ifdef UPDATE_VERSION
+#include "app/engine/secret_service.h"
+#include "app/engine/window_secrets.h"
+#include "app/signin/login_run.h"
+static std::string update_case;
+#endif
 
 using namespace nexus::app;
 using namespace nexus::app::test;
@@ -168,8 +174,27 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     cfg.local_roster_window = true;
     day_options(cfg);
     if (limit_trial) cfg.window_painter = window_prax::make_prax_painter();
+#ifdef UPDATE_VERSION
+    const unsigned phase_no = static_cast<unsigned>(update_case.back() - '0');
+    const auto scenario = update_case.substr(0, update_case.find('-'));
+    clock.set(base + 7200000ULL * phase_no);
+    cfg.build_id = UPDATE_VERSION;
+    cfg.window_painter = window_prax::make_prax_painter();
+    std::cerr << "LAUNCH " << cfg.build_id << " " << update_case << " seed=" << seed << std::endl;
+    std::atomic<unsigned> started{0}, cancelled{0};
+    cfg.sign_in_run_override = [&](const signin::LoginJob &job) {
+        ++started;
+        while (!job.inbox->stopped()) usleep(1000);
+        ++cancelled;
+        return signin::LoginEnd{signin::LoginEnd::Kind::Ended, {}, {}, "closed by fixture"};
+    };
+#endif
     engine::UnifiedServerEngine server(cfg);
+#ifdef UPDATE_VERSION
+    auto status = server.open(false); // cold start as in the app, never an L6 handover
+#else
     auto status = server.open(after);
+#endif
     if (!status.ok())
         throw std::runtime_error("open " + status.what);
     auto win = std::make_unique<Desktop>(server, cfg);
@@ -269,6 +294,11 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     auto start_key = [&](const S &seat) { return "HELLO_" + std::to_string(seed) + "_" + seat + "_END"; };
     const S suffix = "_" + std::to_string(seed) + "_END";
     const S cut = "CUT" + suffix;
+#ifdef UPDATE_VERSION
+    if (!update_case.empty()) {
+#include "update.inc"
+    }
+#endif
     if (limit_trial) {
 #include "limits.inc"
     }
@@ -931,10 +961,16 @@ int main(int argc, char **argv) {
         require(argc == 5, "server args");
         unsigned seed = static_cast<unsigned>(std::stoul(argv[3]));
         const S phase = argv[4];
+#ifdef UPDATE_VERSION
+        update_case = phase;
+        if (phase.back() == '0') day_config(state, false);
+        return simulate(argv[1], seed, phase.back() != '0', false);
+#else
         const bool trial = phase == "limit" || phase == "limit-after";
         if (phase == "first" || phase == "limit")
             day_config(state, !trial || (seed != 103 && seed != 104 && seed != 111));
         return simulate(argv[1], seed, phase == "after" || phase == "limit-after", trial);
+#endif
     } catch (const std::exception &ex) {
         std::cerr << "EXCEPTION " << ex.what() << std::endl;
         return 2;

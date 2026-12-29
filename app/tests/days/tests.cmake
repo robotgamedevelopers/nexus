@@ -35,3 +35,23 @@ foreach(trial IN ITEMS 101 102 103 104 105 106 107 108 109 110 111 112 113 114 1
              "${CMAKE_CURRENT_SOURCE_DIR}/.." ${trial})
     set_tests_properties(app_engine_day_limit_${trial} PROPERTIES LABELS "functional;e2e" TIMEOUT 180)
 endforeach()
+
+# Same application built twice, changing only the reported version and build ID.
+foreach(ver IN ITEMS 1 2)
+    set(target app_update_${ver})
+    add_executable(${target} tests/days/day_sim.cpp tests/days/update_version.cpp)
+    target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
+    target_compile_definitions(${target} PRIVATE UPDATE_VERSION="2.0.${ver}" DAY_ACCOUNT_HOMES=1)
+    target_compile_options(${target} PRIVATE ${app_warnings})
+endforeach()
+foreach(scenario IN ITEMS work limit files ready login)
+    foreach(end IN ITEMS quit kill)
+        foreach(seed RANGE 1 5)
+            set(case app_update_${scenario}_${end}_${seed})
+            add_test(NAME ${case} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/update.py" "$<TARGET_FILE:app_update_1>"
+                "$<TARGET_FILE:app_update_2>" "${CMAKE_CURRENT_SOURCE_DIR}/.." ${scenario} ${end} ${seed})
+            set_tests_properties(${case} PROPERTIES LABELS "functional;e2e" TIMEOUT 120)
+        endforeach()
+    endforeach()
+endforeach()
