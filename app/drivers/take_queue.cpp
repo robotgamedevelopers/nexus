@@ -138,11 +138,17 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
         }
     }
     // The intent already kept this entry. Put any output sealed by the steer before it in the final transcript.
-    if (!entry.empty() && rt.snap.transcript.size() > entry_index + 1) {
-        const auto at = rt.snap.transcript.begin() + static_cast<std::ptrdiff_t>(entry_index);
-        auto shown = *at;
-        rt.snap.transcript.erase(at);
-        rt.snap.transcript.push_back(std::move(shown));
+    if (!entry.empty()) {
+        if (rt.snap.transcript.size() > entry_index + 1) {
+            const auto at = rt.snap.transcript.begin() + static_cast<std::ptrdiff_t>(entry_index);
+            auto shown = *at;
+            rt.snap.transcript.erase(at);
+            rt.snap.transcript.push_back(std::move(shown));
+        }
+        // Cuts made while the entry was staged still belong on its earlier side.
+        for (auto& cut : rt.notice_cuts) {
+            if (cut.notice_index > entry_index) --cut.notice_index;
+        }
     }
     if (!uncertain) rt.take.steered.push_back({steer_id, std::move(text)});
     return persist_session(rt.snap);
