@@ -3776,6 +3776,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             if (harness_ == Harness::Antigravity) {
                 const auto steer_id = agy_steer;
                 const auto num_id = doc.get_u64("id");
+                // Numeric prompt IDs increase across turns. A repeated end cannot retire a
+                // later prompt or its unanswered steers, even during the handoff.
+                if (num_id && agy_last_prompt_end_ != 0 && *num_id <= agy_last_prompt_end_) return Status::ok();
                 if (steer_id.has_value()) {
                     // v1 driver.py:472-493: a steer's answer is never counted; only the prompt's result is.
                     has_usage = false;
@@ -3799,6 +3802,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     }
                     clear_antigravity_turn_children(&events_out);
                 } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
+                    agy_last_prompt_end_ = *num_id;
                     ahead_ = false;
                     if (!in_flight_steers_.empty()) {
                         (void)seal_text_block(active_turn, events_out);
