@@ -991,6 +991,7 @@ void test_acp_late_answer_after_give_up_is_ignored() {
     CHECK(r.snap().open_turn == 0);
     // The timed-out prompt waits again ahead, so "two" joins behind it and "one" runs first.
     CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "one");
+    r.now += 5'000;
     open_acp_turn(r, "two");
     std::string first_prompt;
     for (const auto& l : r.lines) {
@@ -1255,6 +1256,7 @@ void test_acp_waiting_person_prompt_is_deferred_and_survives_a_cut() {
     CHECK(r.shown() == "P:one|");
     // It runs once on the next driver. The resumed session is told again, so let the answer through.
     r.never_answer_settings = false;
+    r.now += 5'000;
     const auto prompts = r.count("\"session/prompt\"");
     for (int i = 0; i < 40 && r.count("\"session/prompt\"") == prompts; ++i)
         CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
