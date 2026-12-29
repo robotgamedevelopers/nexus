@@ -1019,7 +1019,12 @@ void DriverSessionManager::store_driver_end(Runtime& rt) {
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.last_driver_pid = 0;
+    // An orderly stop knows the prompt's write returned normally unless the
+    // live driver recorded uncertainty. Retire the intent with this checkpoint.
+    const auto write_intent = rt.snap.deferred_write_turn;
+    if (rt.uncertain_person_turn != write_intent) rt.snap.deferred_write_turn = 0;
     if (Status ps = persist_shutdown_session(rt); !ps.is_ok()) {
+        rt.snap.deferred_write_turn = write_intent;
         log_line("session " + rt.snap.config.session_id + ": its driver's end at the stop was not stored: " + ps.message());
     }
 }
