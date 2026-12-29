@@ -87,7 +87,7 @@ void Supervisor::transition_rescue(const std::string& build_id, const std::strin
     pending_start_fail_.clear();
     phase_ = Phase::rescue; }
 
-void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now) { ManifestInfo failing_mf{};
+void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason) { ManifestInfo failing_mf{};
     rollback_window_handover_.clear();
     unsaved_server_handover_.clear();
     const bool have_failing_mf = !failing_id.empty() && read_manifest(failing_id, failing_mf).ok();
@@ -134,7 +134,6 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
     pending_fail_id_.clear(); pending_fail_reason_.clear(); pending_start_fail_.clear(); lg_crash_times_.clear();
 
     has_clock_ms_ = false;
-    const std::int64_t now = monotonic_now_ms();
     if (!record_.probation.empty()) {
         // A swap or probation cut short by a restart (a power loss, or a promotion whose save failed before the core
         // went down) is not the candidate's fault: it is cleared, not shunned, and the build can be swapped in again.
@@ -358,7 +357,7 @@ void Supervisor::refuse_last_good(const std::string& why, std::int64_t now) {
 void Supervisor::fail_restart_last_good(const std::string& reason, std::int64_t now) { const std::string failed_lg = record_.last_good;
     stop_and_revoke(lg_pair_);
     active_pair_ = 0; restart_ready_to_present_ = false;
-    record_lg_crash(now); const bool to_rescue = crash_loop_reached(now); if (to_rescue) advance_good_ring_or_rescue(failed_lg, reason, now);
+    record_lg_crash(now); const bool to_rescue = crash_loop_reached(now); if (to_rescue) advance_good_ring_or_rescue(failed_lg, reason);
     else begin_restart_last_good("retry restart of last_good");
     emit(Step::lg_restart_fail, failed_lg, !to_rescue, reason); }
 
@@ -600,7 +599,7 @@ Status Supervisor::step() {
                 stop_and_revoke(lg_pair_); active_pair_ = 0;
                 record_lg_crash(now);
                 const bool to_rescue = crash_loop_reached(now);
-                if (to_rescue) advance_good_ring_or_rescue(failed_lg, death_why, now);
+                if (to_rescue) advance_good_ring_or_rescue(failed_lg, death_why);
                 else begin_restart_last_good(death_why);
                 emit(Step::lg_crash, failed_lg, !to_rescue, death_why);
             }
@@ -717,7 +716,7 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
     } else {
         const std::string failed_lg = record_.last_good;
         active_pair_ = 0; record_lg_crash(now);
-        if (crash_loop_reached(now)) advance_good_ring_or_rescue(failed_lg, "last_good died while idle and crash-looped", now);
+        if (crash_loop_reached(now)) advance_good_ring_or_rescue(failed_lg, "last_good died while idle and crash-looped");
         else { (void)save_record_durable(); begin_restart_last_good("last_good died while idle during probation"); }
         emit(Step::frame_rollback, record_.last_good);
     }
