@@ -592,6 +592,90 @@ void a_prompt_refused_past_codexs_own_turn_ends_its_turn() {
     CHECK(r.snap().open_turn == 0 && r.snap().last_turn_errored);
 }
 
+// A sibling lifting the AI-wide stop does not ask for a cancelled child's result.
+void stop_then_lift(Rig& r) {
+    r.ends("t1");
+    CHECK(r.snap().child_count == 1 && r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+}
+
+void codex_drops_a_stopped_result() {
+    Rig r(Harness::Codex);
+    r.person("spawn");
+    r.takes("t1");
+    r.agent("ada", "started");
+    stop_then_lift(r);
+    r.agent_ends("ada", "STOPPED-RESULT");
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    r.person("next");
+    CHECK(r.count("STOPPED-RESULT") == 0);
+    r.takes("t2");
+    r.ends("t2");
+    r.begins("goal");
+    CHECK(r.snap().open_turn_is_wake && r.snap().open_turn != 0);
+    r.ends("goal");
+}
+
+void codex_status_from_the_stopped_turn_cannot_restart_an_agent() {
+    Rig r(Harness::Codex);
+    r.person("spawn");
+    r.takes("t1");
+    r.agent("ada", "started");
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    // A wait already in flight reports the same child running while the interrupt lands.
+    r.out(R"({"method":"item/completed","params":{"threadId":"root","turnId":"t1","item":{"type":"collabAgentToolCall","tool":"wait","agentsStates":{"ada":{"status":"running"}}}}})");
+    r.ends("t1", "interrupted");
+    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    r.agent_ends("ada", "STOPPED-RESULT");
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0 && r.count("STOPPED-RESULT") == 0);
+
+    // The same thread can take a new assignment on the next turn.
+    r.person("reuse");
+    r.takes("t2");
+    r.agent("ada", "interacted", "t2");
+    r.ends("t2");
+    r.agent_ends("ada", "NEW-RESULT");
+    CHECK(r.snap().open_turn_is_wake && r.count("NEW-RESULT") == 1 && r.count("STOPPED-RESULT") == 0);
+}
+
+void codex_wait_on_a_new_turn_only_observes_a_stopped_agent() {
+    Rig r(Harness::Codex);
+    r.person("spawn");
+    r.takes("t1");
+    r.agent("ada", "started");
+    stop_then_lift(r);
+
+    r.person("check status");
+    r.takes("t2");
+    r.out(R"({"method":"item/completed","params":{"threadId":"root","turnId":"t2","item":{"type":"collabAgentToolCall","tool":"wait","agentsStates":{"ada":{"status":"running"}}}}})");
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+    r.agent_ends("ada", "STOPPED-RESULT");
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0 && r.count("STOPPED-RESULT") == 0);
+
+    r.person("start again");
+    r.takes("t3");
+    r.agent("ada", "started", "t3");
+    r.ends("t3");
+    r.agent_ends("ada", "FRESH-RESULT");
+    CHECK(r.snap().open_turn_is_wake && r.count("FRESH-RESULT") == 1 && r.count("STOPPED-RESULT") == 0);
+}
+
+void muse_interrupts_a_stopped_result() {
+    Rig r(Harness::Muse);
+    r.person("spawn");
+    r.takes("t1");
+    r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})");
+    stop_then_lift(r);
+    r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":"FOUND-IT"},"turnId":"t1"}}})");
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    r.begins("own");
+    CHECK(r.snap().open_turn == 0 && r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
+    r.ends("own", "cancelled");
+    r.person("next");
+    CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake);
+}
+
 // Stopped by the person: a turn the harness begins itself is interrupted and shows nothing (v1 driver.ts stopOwn).
 void a_stopped_ais_own_turn_is_interrupted(Harness h) {
     Rig r(h);
@@ -637,6 +721,10 @@ int main(int argc, char** argv) {
     RUN(a_steer_antigravity_refuses_goes_back());
     RUN(a_message_claude_never_took_stays_another_ais());
     RUN(a_stops_answer_is_no_event_of_the_turn());
+    RUN(codex_drops_a_stopped_result());
+    RUN(codex_status_from_the_stopped_turn_cannot_restart_an_agent());
+    RUN(codex_wait_on_a_new_turn_only_observes_a_stopped_agent());
+    RUN(muse_interrupts_a_stopped_result());
     RUN(codex_results_open_a_wake());
     RUN(codex_results_go_ahead_of_a_prompt());
     RUN(results_the_ai_waited_for_open_nothing());

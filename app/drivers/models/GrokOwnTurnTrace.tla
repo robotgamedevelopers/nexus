@@ -10,7 +10,7 @@
 EXTENDS Naturals, Sequences, TLC, GrokOwnTurnTraceData
 
 VARIABLES run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
-          prompts, folded, i
+          prompts, folded, cancelled, i
 
 M == INSTANCE GrokOwnTurn WITH MaxOwn <- TraceMaxOwn, MaxPrompts <- TraceMaxPrompts, Fault <- "none"
 
@@ -35,13 +35,14 @@ TraceMatches ==
              /\ (quelled \/ ends > 0 \/ heldRuns) = r.ownRuns
 
 traceVars == <<run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown,
-               dropped, prompts, folded, i>>
+               dropped, prompts, folded, cancelled, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
 Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
 TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
+StoppedResult == M!StoppedResult
 NothingLost == M!NothingLost
 ShownOnce == M!ShownOnce
 PromptNotFolded == M!PromptNotFolded

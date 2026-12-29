@@ -47,7 +47,8 @@ std::string committed_tail_sentence(const std::string& dir, const std::string& a
                                     std::uint64_t seq) {
     return "nexus-server: store " + dir +
            ": DAMAGED: saved changes seq " + std::to_string(seq) +
-           " could not be read and are not in use, and the store goes on from seq " + std::to_string(seq - 1) + "; " +
+           " could not be read and are not in use, and the store goes on from seq " + std::to_string(seq - 1) +
+           ", numbered from " + std::to_string(seq + 1) + "; " +
            std::to_string(cut_bytes) + " bytes are kept in " + dir + "/" + aside;
 }
 
@@ -1703,7 +1704,7 @@ void test_snapshot_compaction_and_crashes() {
         Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* sz) override {
             return inner_.open_append(p, o, sz);
         }
-        Status truncate_and_sync(const std::string& p, std::uint64_t b) override { return inner_.truncate_and_sync(p, b); }
+        Status truncate_and_sync(const std::string&, std::uint64_t) override { return Status::failed("crash before the log is cut"); }
         Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override { return inner_.lock(d, m, o); }
         Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override { return inner_.adopt_lock(d, fd, o); }
     private:
@@ -1719,7 +1720,7 @@ void test_snapshot_compaction_and_crashes() {
         CHECK(Store::open(hfs, "hc", ho, hs).is_ok());
         CHECK(hs->transact([](Transaction& tx) { return tx.put("k", "p", bytes_of("v1")); }).is_ok());
         CHECK(hs->transact([](Transaction& tx) { return tx.put("k", "p", bytes_of("v2")); }).is_ok());
-        CHECK(!hs->compact().is_ok()); // snapshot.tmp -> snapshot succeeded; log.new -> log stopped!
+        CHECK(!hs->compact().is_ok()); // the snapshot has its name; the log stopped as it was
         hs->abandon_lock_for_test();
     }
     half_mem.clean_reboot();

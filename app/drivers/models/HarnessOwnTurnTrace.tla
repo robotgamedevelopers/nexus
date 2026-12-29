@@ -10,7 +10,7 @@
 EXTENDS Naturals, Sequences, TLC, HarnessOwnTurnTraceData
 
 VARIABLES run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped, agents,
-          ended, results, gave, prompts, i
+          ended, results, gave, prompts, cancelled, interrupted, i
 
 M == INSTANCE HarnessOwnTurn WITH Harness <- TraceHarness, MaxOwn <- TraceMaxOwn, MaxPrompts <- TraceMaxPrompts,
                                   MaxAgents <- TraceMaxAgents, Fault <- "none"
@@ -40,13 +40,14 @@ TraceMatches ==
              /\ (quelled \/ heldRuns \/ unsent) = r.ownRuns
 
 traceVars == <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped,
-               agents, ended, results, gave, prompts, i>>
+               agents, ended, results, gave, prompts, cancelled, interrupted, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
 Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
 TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
+StoppedResult == M!StoppedResult
 NothingLost == M!NothingLost
 ShownOnce == M!ShownOnce
 ResultsKept == M!ResultsKept
