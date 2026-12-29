@@ -5320,7 +5320,7 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             // Its close waits for the person's word: what came behind it would be given to a session that is gone.
-            if (import_held_ && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
+            if (import_held_ && cmd.name == sync::kCmdSessionSubmitPrompt && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
         };

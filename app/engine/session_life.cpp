@@ -588,7 +588,7 @@ void UnifiedWindowEngine::apply_new_session_results() {
             };
             if (it->on_page) {
                 fill_new_session(*it);
-            } else if (it->closed && listed && !wanted_again()) {
+            } else if (it->closed && (listed || !it->loads) && !wanted_again()) {
                 if (const auto sent = send_session_action(sync::kCmdSessionClose, it->made); !sent.is_ok())
                     std::fprintf(stderr, "nexus window: could not archive the session: %s\n", sent.message.c_str());
             }

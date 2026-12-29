@@ -61,8 +61,8 @@ foreach(mode IN ITEMS control basic)
         set_tests_properties(app_tool_day_${mode}_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 120)
     endforeach()
 endforeach()
-# Opt-in rehearsal. Both engine launches and the CLI run under a temporary HOME.
-add_executable(app_morning EXCLUDE_FROM_ALL tests/days/morning2624/day_sim.cpp)
+# Both engine launches and the CLI run under a temporary HOME.
+add_executable(app_morning tests/days/morning2624/day_sim.cpp)
 target_link_libraries(app_morning PRIVATE nexus_app_engine nexus_app_window_prax)
 target_compile_options(app_morning PRIVATE ${app_warnings})
 target_compile_definitions(app_morning PRIVATE MORNING=1 DAY_ACCOUNT_HOMES=1)
@@ -73,6 +73,14 @@ if(TRUE)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/morning2624/morning.py" "$<TARGET_FILE:app_morning>"
                  "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus-engine>" ${seed})
         set_tests_properties(app_morning_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 180)
+        # An archived session picked in the morning, and typed to (winter.inc).
+        foreach(mode IN ITEMS held bare live settled)
+            add_test(NAME app_morning_${mode}_${seed} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/morning2624/morning.py" "$<TARGET_FILE:app_morning>"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus-engine>" ${seed})
+            set_tests_properties(app_morning_${mode}_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 180
+                                 ENVIRONMENT "MORNING_ARCHIVE=${mode}")
+        endforeach()
     endforeach()
 endif()
 target_include_directories(app_morning PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/days")
