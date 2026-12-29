@@ -9,6 +9,7 @@
 #include "app/engine/project_shell.h"
 #include "app/engine/protected_paths.h"
 #include "app/engine/shell_setup.h"
+#include "app/engine/sign_in_runner.h"
 #include "core/tests/check.h"
 
 #include <atomic>
@@ -350,6 +351,25 @@ void test_the_path_and_its_reads() {
     const auto t0 = std::chrono::steady_clock::now();
     CHECK(engine::login_shell_path((dir / "holds").string(), dir.string(), "pat", cancel) == system);
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(9));
+    // As a login shell, for a server that no shell started: its startup is the one a terminal has. One that never ends is
+    // left after the time it is given, with nothing.
+    put(dir / "login", "#!/bin/sh\n[ \"$1\" = -l ] || exit 3\nshift\nPATH=/of/the/login:$PATH\nexport PATH\nexec /bin/sh \"$@\"\n");
+    ::chmod((dir / "login").c_str(), 0755);
+    CHECK(engine::login_shell_path((dir / "login").string(), dir.string(), "pat", cancel, 5000, true)
+              .compare(0, 14, "/of/the/login:") == 0);
+    put(dir / "hangs", "#!/bin/sh\nsleep 600\n");
+    ::chmod((dir / "hangs").c_str(), 0755);
+    const auto t1 = std::chrono::steady_clock::now();
+    CHECK(engine::login_shell_path((dir / "hangs").string(), dir.string(), "pat", cancel, 500, true).empty());
+    CHECK(std::chrono::steady_clock::now() - t1 < std::chrono::seconds(8));
+
+    // A provider's sign-in program finds what the server's PATH has, but for a place its wall does not let it read.
+    const auto login = engine::vendor_login(nexus::app::drivers::Harness::Codex, nexus::app::signin::LoginJob::How::Vendor,
+                                            nexus::app::signin::LoginJob::Step::SignIn, false, "/usr/lib/codex/bin/codex", "/stage", "",
+                                            {{"USER", "pat"}, {"PATH", "/home/pat/sdk/bin:/usr/local/bin:/usr/bin"}});
+    CHECK(login.has_value());
+    CHECK(login->env.at("PATH") == "/stage/bin:/usr/lib/codex/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+
     engine::ShellPath fixed("/only/bin");
     CHECK(fixed.get(cancel) == "/only/bin");
 
