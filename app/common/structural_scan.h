@@ -109,8 +109,8 @@ inline bool credential_run(std::string_view run, std::size_t min_run) noexcept {
     }
     if (run.size() >= 40u) return true;     // no word is
     if (run.size() >= min_run && digits >= 2u && upper + lower > 0u) return true;
-    // Letters alone: a name in camel case turns from one case to the other once or twice a word.
-    return run.size() >= 16u && digits == 0u && upper > 0u && lower > 0u && turns * 3u >= run.size();
+    // Letters alone: a name in camel case turns from one case to the other twice a word, a made one every second letter.
+    return run.size() >= 16u && digits == 0u && upper > 0u && lower > 0u && turns * 5u >= run.size() * 2u;
 }
 
 inline bool is_uuid(std::string_view t) noexcept {

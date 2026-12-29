@@ -1242,7 +1242,7 @@ void test_plain_words_stay_and_secrets_go() {
     cfg.driver_process_host_override = &mock_host;
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
-    CHECK(eng.bus().add_ai("rowan").ok);
+    CHECK(eng.bus().add_ai("rowan").ok && eng.bus().add_ai("emma").ok);
     std::uint64_t sid = 0;
     CHECK(eng.bus().open_session("rowan", sid, "main", "local", true).ok);
 
@@ -1286,6 +1286,7 @@ void test_plain_words_stay_and_secrets_go() {
     scfg.binary = "/bin/mock";
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
     const auto reply = [&](std::uint64_t turn, const std::string& text) {
+        const std::size_t before = eng.drivers().session("s-plain")->transcript.size();
         CHECK(eng.drivers().submit_prompt("s-plain", "go", nullptr, false).is_ok());
         for (std::size_t at = 0; at < text.size(); at += 7) {
             drv::proto::Text tx;
@@ -1299,8 +1300,9 @@ void test_plain_words_stay_and_secrets_go() {
         mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(done));
         CHECK(eng.drivers().poll_session("s-plain", 0, 1000ULL * turn + 1).is_ok());
         std::string shown;
+        std::size_t n = 0;
         for (const auto& item : eng.drivers().session("s-plain")->transcript) {
-            if (item.turn == turn && item.kind == drv::SessionSnapshot::TranscriptItem::Kind::AiText) shown += item.text;
+            if (n++ >= before && item.kind == drv::SessionSnapshot::TranscriptItem::Kind::AiText) shown += item.text;
         }
         return shown;
     };
