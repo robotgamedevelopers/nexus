@@ -1119,6 +1119,43 @@ void a_rejected_first_write_keeps_only_a_proven_unwritten_timer() {
     }
 }
 
+void a_cut_before_an_accepted_timer_write_warns_without_replay() {
+    Rig r("model-a", false, true);
+    idle_with_a_new_model(r);
+    const std::string timer = "self timer cut at its first write";
+    const BusGive give{19, 75, false};
+    CHECK(r.mgr->submit_bus_prompt("s", timer, give).is_ok());
+    const auto turn = r.snap().open_turn;
+    const auto receipt = r.mgr->bus_given(give.bus_session);
+    CHECK(turn != 0 && receipt.attempt == give.attempt && receipt.as == BusGivenAs::Queued);
+    CHECK(r.written.back().get_str("method") == "session/setModel");
+    const auto model_reply = muse_answers::result(r.written.back().get("id")->dump(), "{}");
+
+    // The timer is already owned. Freeze its first-write intent immediately before Muse gets bytes.
+    r.host.reject_prompt = timer;
+    r.host.throw_before_accept = true;
+    r.host.before_rejection = [&] { r.mem.kill(); };
+    r.say(model_reply);
+    CHECK(r.host.refusals == 1 && r.count("turn/start") == 1);
+    r.host.before_rejection = {};
+
+    for (int reboot = 0; reboot < 2; ++reboot) {
+        r.mem.kill();
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        r.open(r.now);
+        CHECK(r.snap().open_turn == 0 && delivery_warnings(r, turn) == 1);
+        for (const auto& queued : r.snap().queue) CHECK(queued.text != timer);
+    }
+    r.answers = true;
+    complete_resumed_turns(r);
+    for (const auto& frame : r.written) {
+        if (frame.get_str("method") != "turn/start") continue;
+        CHECK(frame.get("params")->get_str("displayText").value_or("").find(timer) == std::string::npos);
+    }
+}
+
 // A silent model call times out after 45 s. The replacement host gets the accepted prompt before later work.
 void a_model_timeout_returns_the_persons_prompt_once() {
     Rig r("model-a");
@@ -1377,6 +1414,7 @@ int main() {
     RUN(a_deferred_prompt_throw_warns_the_person_without_a_server_restart());
     RUN(a_throw_during_model_selection_keeps_the_timer());
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
+    RUN(a_cut_before_an_accepted_timer_write_warns_without_replay());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
     RUN(a_second_model_write_failure_returns_mail_without_a_go_on());
     RUN(imported_peer_waiting_for_the_model_survives_a_cut());
