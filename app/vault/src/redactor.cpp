@@ -199,13 +199,6 @@ void Redactor::add_rules(std::vector<Candidate> added, std::string_view name, st
     table_ = std::move(next);
 }
 
-void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
-    if (name.empty() || value.empty()) return;
-    std::vector<Candidate> added;
-    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">"});
-    put(std::move(added), {});
-}
-
 RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl); }
 
 void Redactor::clear() {
