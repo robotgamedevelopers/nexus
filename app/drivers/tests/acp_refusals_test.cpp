@@ -338,6 +338,12 @@ void restart_rig(Rig& r) {
     r.mem.clean_reboot();
     CHECK(store::Store::open(r.mem, "grok-rig", store::OpenOptions{}, r.store).is_ok());
     CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+    r.mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                               std::vector<int>&) {
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+        return Status::ok();
+    });
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
 }
 
 void no_reset_limit_holds_the_queue() {
