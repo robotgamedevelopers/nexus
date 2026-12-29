@@ -3445,26 +3445,26 @@ done
                                 CHECK(m == "aurora\n");
                             }
 
-                            // 2) alice FIRST, on her secondary account "shared-s": refused, her Grok home is primary-p's.
+                            // 2) alice FIRST, on her secondary account "shared-s" in the home that is primary-p's: refused.
                             //    bob starts SECOND:
                             const auto second_login = start_seat("s-alice-sec", "alice", "shared-s", drv::Harness::Grok);
                             CHECK(!second_login.is_ok() &&
-                                  second_login.message().find("login is the account primary-p's") != std::string::npos);
+                                  second_login.message().find("grok home is another account's") != std::string::npos);
                             CHECK(!fs::exists(eng_st / "harness/grok/alice/.grok/auth.json"));
                             CHECK(!fs::exists(eng_st / "migration/login-seeded/shared-s"));
 
                             CHECK(start_seat("s-bob", "bob", "shared-s", drv::Harness::Grok).is_ok());
                             CHECK(fs::exists(eng_st / "harness/grok/bob/.grok/auth.json"));
 
-                            // Item 2: Account with NO primary winner ("orphan-acct") gets NO seed and NO marker!
+                            // Item 2: an account that is no AI's default ("orphan-acct") goes to the first AI that lists it.
                             CHECK(nexus::app::migration::designated_login_seed_recipient(
                                       "orphan-acct",
                                       {"rowan", "stella", "aurora", "alice", "bob", "preheld", "iris"},
                                       {"claude-adm", "aurora", "aurora", "primary-p", "shared-s", "preheld-cx", "broken-cx"})
                                       .empty());
                             CHECK(start_seat("s-alice-orphan", "alice", "orphan-acct", drv::Harness::Codex).is_ok());
-                            CHECK(!fs::exists(eng_st / "harness/codex/alice/.codex/auth.json"));
-                            CHECK(!fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
+                            CHECK(fs::exists(eng_st / "harness/codex/alice/.codex/auth.json"));
+                            CHECK(fs::exists(eng_st / "migration/login-seeded/orphan-acct"));
 
                             // Item 3: AI ("preheld") that ALREADY holds its own login preserves it intact, creates NO
                             // "failed" marker, and emits ZERO failure notice!

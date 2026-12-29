@@ -1006,7 +1006,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             const bool servers_own = PlatformWallEnforcer::directory_holds((root / "harness").string(), config.account_home) ||
                                      PlatformWallEnforcer::directory_holds((root / "harness-accounts").string(), config.account_home);
             if (config.account_home.empty() || legacy_home || servers_own) {
-                config.account_home = home_of_account(root.string(), launch, config.harness, ai, config.account);
+                config.account_home = home_of_account(launch.state_dir, launch, config.harness, ai, config.account);
             }
             if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
             // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
@@ -2177,7 +2177,12 @@ Status UnifiedServerEngine::open_components(
                     for (const char* drv : {"claude", "codex", "antigravity", "grok", "muse"}) {
                         push_if_abs((sroot / "harness" / drv / other).string());
                         push_if_abs((sroot / "server" / "harness" / drv / other).string());
-                        push_if_abs((sroot / "harness-accounts" / drv / other).string());
+                        // One by one: beside them lie the sign-ins to them, which are nobody's (login_home.h beside).
+                        const auto its = launch_roster_.ais.find(other);
+                        if (its == launch_roster_.ais.end()) continue;
+                        for (const std::string& account : its->second.accounts) {
+                            if (!roster_name_unsafe(account)) push_if_abs((sroot / "harness-accounts" / drv / other / account).string());
+                        }
                     }
                 }
             }
@@ -3642,6 +3647,8 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     next.subscriptions = loaded.subscriptions;
     next.programs = programs;
     next.host_name = local_host_name();
+    std::error_code whole;
+    next.state_dir = std::filesystem::absolute(cfg_.state_dir, whole).lexically_normal().string();
     next.incomplete = loaded.incomplete;
     next.machine = server_machine(cfg_.machine_name, next.host_name);
     const bus::BusState state = bus_->snapshot();
@@ -3768,7 +3775,7 @@ bool UnifiedServerEngine::move_legacy_account_homes() {
             config.account_home != (root / "accounts" / config.account).string()) {
             continue;
         }
-        config.account_home = home_of_account(root.string(), launch_roster_, config.harness, config.ai_name, config.account);
+        config.account_home = home_of_account(launch_roster_.state_dir, launch_roster_, config.harness, config.ai_name, config.account);
         const auto moved = drivers_->create_or_update_session(config);
         if (moved.is_ok()) continue;
         if (moved.code() == drivers::Status::Code::Conflict) {
