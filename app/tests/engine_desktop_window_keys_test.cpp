@@ -314,6 +314,7 @@ int test_typed_with_no_tab(engine::UnifiedServerEngine& server, engine::EngineCo
             require(engine::TerminalsFile((home / "terminals.json").string()).flush({kept}).ok(), "the last window's terminal");
         }
         sync::MemoryChannelPair link;
+        if (then == Then::Terminal) link.hold_window_to_server(terminals::kChannelTerminals, true);     // the tabs are first
         engine::UnifiedWindowEngine window(config);
         sync::ServerOptions options;
         options.expose_kind = engine::local_window_record_kind;
@@ -371,6 +372,12 @@ int test_typed_with_no_tab(engine::UnifiedServerEngine& server, engine::EngineCo
         require(tab != nullptr && (tab->session_id != 0 || then == Then::Terminal), "the roster names a tab");
         const std::string want = then == Then::Roster ? "first words\nand more" : "";
         ok = ok && all == want && window.shell().draft_for_session(tab->session_id).text == want;
+        if (then == Then::Terminal) {
+            // Should the terminal never come, the prompt that shows is typed into as ever.
+            draw();
+            send(ci::InputKind::text, "as ever");
+            ok = ok && tab->session_id != 0 && window.shell().draft_for_session(tab->session_id).text == "as ever";
+        }
         if (!ok) std::cerr << "FAIL typed with no tab, case " << n << ": '" << all << "'\n";
         failed += !ok;
         server.stop_sync_channel();
