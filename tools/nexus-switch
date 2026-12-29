@@ -308,6 +308,14 @@ class Run:
             if not rule or subprocess.run(self.way("codesign", ["/usr/bin/codesign"]) + ["--verify", "-R", "=" + rule, self.app],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
                 found["signer"] = "%s is not signed as %s: macOS would ask for every permission again" % (self.app, self.installed)
+        try:
+            told = subprocess.run(self.updater() + ["--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+        except OSError as e:
+            told = str(e)
+        if "--keep" not in told:
+            found["updater"] = "this checkout's tools/nexus-update-client cannot keep v1's app (--keep): it is of an older v2"
+        if "open-app" not in self.ways and self.to != os.path.realpath(os.path.expanduser("~/.nexus-v2")):
+            found["to"] = "v2's app opens ~/.nexus-v2, and --to is %s" % self.to
         if os.stat(self.work).st_dev != os.stat(os.path.dirname(self.installed)).st_dev:
             found["kept-app"] = "%s is on another disk than %s, so v1's app cannot be kept there in one step" % (self.work, self.installed)
         own = (os.path.join(self.installed, name) + "/").lower(), (self.v1 + "/").lower()
@@ -319,6 +327,13 @@ class Run:
 
     def end_v1(self):
         """v1's window, then its server, each by its own way; nothing is killed."""
+        rows = {l.split()[0]: l.split(None, 2) for l in subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE,
+                                                                       text=True).stdout.splitlines() if len(l.split(None, 2)) == 3}
+        at = str(os.getppid())
+        while at in rows and at not in ("0", "1"):
+            if self.v1 + "/" in rows[at][2]:
+                raise Stop("this runs under v1 (pid %s), and would end with it: type it in a terminal of your own" % at)
+            at = rows[at][1]
         self.s["installed"] = self.installed
         self.save()
         if locked(self.client):
@@ -641,10 +656,21 @@ class Run:
         except (OSError, ValueError, plistlib.InvalidFileException):
             return ""
 
+    def updater(self):
+        return self.way("update-client", [sys.executable, "-I", os.path.join(ROOT, "tools/nexus-update-client")])
+
+    @staticmethod
+    def same_app(a, b):
+        """Whether two apps are of one build: what is signed in them is the same."""
+        try:
+            return all(open(os.path.join(a, f), "rb").read() == open(os.path.join(b, f), "rb").read()
+                       for f in ("Contents/Info.plist", "Contents/_CodeSignature/CodeResources"))
+        except OSError:
+            return False
+
     def exchange(self, keep, app):
         """`app` in the installed one's place, and that one at `keep`: one step, which can be run again after a cut."""
-        tool = self.way("update-client", [sys.executable, "-I", os.path.join(ROOT, "tools/nexus-update-client")])
-        r = subprocess.run(tool + ["--keep", keep, app, self.installed], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        r = subprocess.run(self.updater() + ["--keep", keep, app, self.installed], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             raise Stop("the app was not exchanged: " + r.stdout.strip()[-600:])
         say("  %s is version %s; the other is kept: %s" % (self.installed, self.version(self.installed) or "unknown", keep))
@@ -656,7 +682,11 @@ class Run:
         if "kept" not in self.s:
             self.s.update(kept=self.path("app-v1-%d.app" % time.time()), v1_app=self.version(self.installed), installed=self.installed)
             self.save()
-        self.exchange(self.s["kept"], self.app)
+        keep = self.s["kept"]
+        if os.path.isdir(keep) and self.version(keep) == self.s["v1_app"] != self.version(self.installed) \
+                and not self.same_app(self.installed, self.app):
+            keep = self.path("app-v2-%d.app" % time.time())  # v2's is in its place from an earlier run, and was built anew since
+        self.exchange(keep, self.app)
 
     def app_back(self):
         """v1's app in its place again. Nothing to do when v2's never took it."""
@@ -851,6 +881,11 @@ class Run:
         return "nothing"
 
     def back(self, stop_v2=None, start_v1=None, restore=False):
+        if self.s.get("back") and not self.s["done"] and self.s.get("v1_ended") and not start_v1 and not locked(self.v1 + "/store"):
+            say("v1 is as it was, and does not run: started again")
+            self.start_v1()
+            say("BACK on v1")
+            return
         if self.s.get("back") and not self.s["done"]:
             say("there is nothing to go back from: the last `back` was finished" + ("" if self.rehearsal or locked(self.v1 + "/store") else ", and v1 does not run"))
             return
@@ -1046,7 +1081,7 @@ def marks(v1):
 SECRET_NAME = re.compile(r"auth\.json|oauth|credential|token|secret|passw|cookie|keyring|jwt|login|verified-claude|^\.nexus-enroll"
                          r"|\.(pem|key|p12|pfx|age)$|^id_|\.env$|^\.claude\.json|settings(\.local)?\.json$|^config\.toml$|^hosts\.ya?ml$", re.I)
 # What may hold a secret in its text, and has no made-up one that means anything: the rehearsal does without.
-NOT_REHEARSED = ("fleet-config", "nova-registry.json", "services.json")
+NOT_REHEARSED = ("fleet-config", "nova-registry.json", "services.json", "profile")
 
 
 WINDOW_FILES = ("ui-layer.json", "ui-layer-history.jsonl", "tab-layout.json", "tab-order.txt", "selected-tab.txt", "text-scale.txt", "config",
@@ -1314,6 +1349,7 @@ def main():
     missing = [w for w in want if not getattr(a, w)]
     if missing:
         p.error("missing: " + ", ".join("--" + m for m in missing))
+    run = None
     try:
         if a.verb == "rehearse":
             rehearse(a)
@@ -1339,6 +1375,8 @@ def main():
                 say("done: %s\nback costs: %s" % (", ".join(s for s in STEPS if s in run.s["done"]) or "nothing", run.cost()))
     except Stop as e:
         say("STOPPED: %s" % e)
+        if run and run.s.get("v1_ended") and not run.s.get("v2_ran"):
+            say("NO NEXUS RUNS NOW. Mend it and type `go` again, or `back` brings v1 up as it was.")
         return 1
     return 0
 
