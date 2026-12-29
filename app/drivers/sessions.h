@@ -1204,7 +1204,8 @@ private:
     bool login_changes(const Runtime& rt) const;
     void end_refused_driver(Runtime& rt, bool adopt = false);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
-    Status open_go_on(Runtime& rt, std::uint64_t now_ms);
+    Status wait_if_out(Runtime& rt, std::uint64_t now_ms);
+    Status open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.
     Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);
@@ -1358,6 +1359,8 @@ private:
     // v1's one prompt for a turn its harness cut, once the session may go on (supervisor.h:100, kInterruptedPrompt).
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
+    static constexpr std::string_view kSignInResumes = "Sign-in restored; resuming pending work.";
+    static constexpr std::string_view kCreditsResume = "Credits have reset; resuming queued/pending work.";
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
     static constexpr std::uint64_t kLoginRetryMs[] = {5000, 30000, 120000};
     static constexpr std::size_t kMaxCutsSaid = 3;  // v1's three recoveries (drivers.h, recoveryBackoff)
