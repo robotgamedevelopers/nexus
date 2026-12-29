@@ -200,8 +200,6 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     rt.reach = {};
     rt.go_on_owed = false;
     rt.muse_refused_model.clear();
-    rt.reach = {};
-    rt.go_on_owed = false;
     rt.snap.instructions_carried = false;   // the next conversation is given them as a new one is
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
