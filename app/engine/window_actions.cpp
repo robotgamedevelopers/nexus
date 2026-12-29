@@ -322,8 +322,8 @@ bool clear_draft(const WindowActionContext& c, const jl::JsonValue&, std::string
     c.engine->clear_draft();
     return true;
 }
-// {"do": "clear_composer"}: Command-Backspace. The draft, what is held, and the files waiting above the prompt go, and a
-// goal the AI is working at is stopped.
+// {"do": "clear_composer"}: Command-Backspace. The draft, what is held, and the files above the prompt go. A message
+// already on its way stays, and a goal the AI is working at is stopped.
 bool clear_composer(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
     if (!with_engine(c, why)) return false;
     c.engine->clear_composer(c.now_s);

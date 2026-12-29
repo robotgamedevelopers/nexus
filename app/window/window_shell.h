@@ -519,6 +519,7 @@ private:
         std::uint64_t session_id = 0;
         std::string title;
         std::string label;      // the session's own name, empty for one with none
+        bool clear = false;    // the question said clear, rather than archive
     };
 
     ArchiveTargetFn archive_target_;

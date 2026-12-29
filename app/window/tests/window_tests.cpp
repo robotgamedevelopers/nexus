@@ -3880,6 +3880,53 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(lockable.key_press(enter, 34.0).kind == UiActionKind::None && sends == 3);
 }
 
+void test_archive_question_asks_again_when_yes_would_clear() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState tab;
+    tab.tab_id = 41;
+    tab.session_id = 101;
+    tab.title = "Emma";
+    CHECK(shell.open_tab(tab).is_ok());
+    shell.draft_for_session(102).text = "unfinished";
+
+    int asks = 0;
+    bool other_session_closed = false;
+    int sends = 0;
+    shell.set_session_archive_handlers(
+        [&](std::uint64_t tab_id, std::uint64_t) -> std::optional<SessionArchiveTarget> {
+            CHECK(tab_id == 41);
+            ++asks;
+            return SessionArchiveTarget{102, "Fix CI", true, other_session_closed};
+        },
+        [&](std::uint64_t tab_id, std::uint64_t session_id) {
+            CHECK(tab_id == 41 && session_id == 102);
+            ++sends;
+            return true;
+        });
+
+    KeyEvent close{KeyCode::CharW};
+    close.super_or_cmd = true;
+    CHECK(shell.key_press(close, 1.0).action_id == "ask_archive_session");
+    CHECK(shell.archive_question_open());
+    auto frame = shell.render_active_frame();
+    CHECK(frame.cmd_count >= 1);
+    CHECK(frame.cmds[frame.cmd_count - 1].text == "Archive Fix CI?");
+    CHECK(asks == 1);
+
+    other_session_closed = true;
+    KeyEvent enter{KeyCode::Enter};
+    CHECK(shell.key_press(enter, 1.0).action_id == "ask_archive_session");
+    CHECK(sends == 0 && shell.archive_question_open());
+    frame = shell.render_active_frame();
+    CHECK(frame.cmd_count >= 1);
+    CHECK(frame.cmds[frame.cmd_count - 1].text == "Clear Fix CI?");
+
+    CHECK(shell.key_press(enter, 1.0).action_id == "archive_session");
+    CHECK(sends == 1 && !shell.archive_question_open());
+    CHECK(shell.draft_for_session(102).text == "unfinished");
+    CHECK(shell.tab_strip().active_tab_id() == 41);
+}
+
 void test_command_w_on_the_only_session_and_on_no_session() {
     WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     TabState bare;
@@ -3945,6 +3992,7 @@ int main() {
     test_focused_prompt_history();
     test_slash_prompt_history_remains_per_session();
     test_command_w_archives_sessions_without_closing_the_ai_tab();
+    test_archive_question_asks_again_when_yes_would_clear();
     test_command_w_on_the_only_session_and_on_no_session();
     test_new_session_shortcut();
     test_session_menu_renders_and_selects_visible_rows();
