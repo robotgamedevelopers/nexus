@@ -158,12 +158,20 @@ class Update:
         os.kill(pid, signal.SIGTERM)
         began, told = time.monotonic(), 60
         # The lock is free a moment before the process is gone, and until then `open` would only bring that one to the front.
-        while holder(self.state) or any_there(family):
+        while self.there(family):
             if time.monotonic() - began > told:
                 say(f"nexus (process {pid}) has not ended after {told} s; it was asked to, and is waited for")
                 told += 60
             time.sleep(0.1)
         say(f"nexus has ended (process {pid})")
+
+    def there(self, family):
+        """Whether nexus or one of these processes is there. A look that fails says nothing, and is taken again: it was asked to
+        end, and what follows its end must follow."""
+        try:
+            return bool(holder(self.state)) or any_there(family)
+        except (OSError, ValueError):
+            return True
 
     def start(self, log):
         """One try to open it; what went wrong, if that is known. Without its log where there can be none: `open` starts nothing then."""
@@ -183,6 +191,13 @@ class Update:
         return "" if r.returncode == 0 else r.stderr.strip() or f"open says {r.returncode}"
 
     def open(self):
+        """Opens what is installed, and says why it is not up; empty: it is. An error in the watching is such a reason."""
+        try:
+            return self.open_and_watch()
+        except Exception as e:
+            return f"it could not be watched: {e}"
+
+    def open_and_watch(self):
         """Opens what is installed, and says why it is not up; empty: its server has the store open and its window is there, and
         both stayed."""
         log = self.dir / "nexus.log"

@@ -1108,6 +1108,11 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
                              $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
             set_tests_properties(app_engine_nexus_switch_test PROPERTIES LABELS "functional" TIMEOUT 400)
+            # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
+            add_test(NAME app_nexus_update_faults_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)

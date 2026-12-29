@@ -29,7 +29,8 @@ def hold(at, gone, *program):
     """Holds a lock, with its number in it, until TERM or until the file `gone` is gone."""
     fd = os.open(at, os.O_RDONLY if os.path.isdir(at) else os.O_RDWR | os.O_CREAT, 0o600)
     stop = []
-    signal.signal(signal.SIGTERM, lambda *_: None if Path(os.environ["R"], "deaf").exists() else stop.append(1))
+    root = Path(os.environ["R"])
+    signal.signal(signal.SIGTERM, lambda *_: None if (root / "deaf").exists() else stop.append(1))
     fcntl.flock(fd, fcntl.LOCK_EX)
     if not os.path.isdir(at):
         os.ftruncate(fd, 0)
@@ -44,6 +45,8 @@ def hold(at, gone, *program):
         os.ftruncate(fd, 0)
         os.close(fd)
         time.sleep(1)       # its lock is free, and the process is there a moment longer
+        while (root / "lingers").exists():
+            time.sleep(0.05)
 
 
 def apart(root, *words):
@@ -151,7 +154,7 @@ def main(engine, accept, source, scratch):
             v1_up()
             assert plist(installed) == "1.0.80" and not (root / "v2").exists(), "v2 is still in its place"
             now = picture()
-            assert now == was, "v1 changed: " + ", ".join(sorted(set(was.items()) ^ set(now.items()))[0][:1])
+            assert now == was, "v1 changed: " + ", ".join(sorted({name for name, _ in set(was.items()) ^ set(now.items())}))
 
         way(root, "start", [])
         way(root, "open", [str(installed)])
@@ -192,6 +195,39 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   back with a v2 that hangs", flush=True)
 
+            right(switch("go"), "SWITCHED")
+            app = int((root / "v2/client.sock.lock").read_text())
+            (root / "lingers").touch()
+            for _ in range(2):      # the second one finds no lock held, and knows the process all the same
+                stops(switch("back", "--way=patience=3"), f"its process (pid {app}) is there still", f"--stop-v2 'kill -9 {app}'",
+                      "NO NEXUS RUNS NOW")
+                assert not held(root / "v2/client.sock.lock") and not held(root / "v1/store") and plist(installed) == "2.0.0"
+            right(switch("back", "--stop-v2", f"kill -9 {app}"), "BACK on v1")
+            (root / "lingers").unlink()
+            back_on_v1()
+            print("ok   back with v2's process there after its state is let go: it is waited for, and named", flush=True)
+
+            right(switch("go"), "SWITCHED")
+            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGKILL)
+            result = switch("back", "--way=patience=2")
+            stops(result, "v2's server runs without its app", "nothing else was changed")
+            server = re.search(r"--stop-v2 '(kill [0-9 ]+)'", result[1])[1]
+            right(switch("back", "--stop-v2", server), "BACK on v1")
+            back_on_v1()
+            print("ok   back with v2's app gone and its server left", flush=True)
+
+            right(switch("go"), "SWITCHED")
+            right(switch("lift"), "LIFTED: v2 took the word")
+            left = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)", str(root / "v2/work")])
+            result = switch("back", "--way=patience=2")
+            stops(result, f"pids {left.pid}.", "NO NEXUS RUNS NOW", "type `back` again")
+            assert "type `go`" not in result[1], result[1]
+            left.kill()
+            left.wait()
+            right(switch("back"), "BACK on v1")
+            back_on_v1()
+            print("ok   the same after lift, where go is no way on", flush=True)
+
             (root / "slow").touch()
             stops(switch("go", "--way=patience=2"), "v2 does not run")
             (root / "slow").unlink()
@@ -205,6 +241,15 @@ def main(engine, accept, source, scratch):
             print("ok   a v2 that comes later than go waits: lift goes on with it", flush=True)
 
             right(switch("go"), "SWITCHED")
+            result = switch("back", room=0)
+            stops(result, "the disk is full")
+            assert held(root / "v2/store") and "NO NEXUS" not in result[1], "v2 was ended, with no room to go back"
+            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
+            until = time.monotonic() + 30
+            while held(root / "v2/store") or held(root / "v2/client.sock.lock"):
+                assert time.monotonic() < until, "v2 did not end"
+                time.sleep(0.1)
+            time.sleep(1.5)
             stops(switch("back", room=0), "the disk is full", "NO NEXUS RUNS NOW")
             right(switch("back"), "BACK on v1")
             back_on_v1()
@@ -213,7 +258,7 @@ def main(engine, accept, source, scratch):
             back_on_v1()
             print("ok   back on a full disk, and back after a go that a full disk stopped with v1 ended", flush=True)
         finally:
-            for name in ("deaf", "window.up", "server.up"):
+            for name in ("deaf", "lingers", "window.up", "server.up"):
                 (root / name).unlink(missing_ok=True)
             out = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
             for line in out.splitlines():

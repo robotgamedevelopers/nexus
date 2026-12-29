@@ -355,6 +355,13 @@ def others():
     return "\n".join("%s %s" % (r[0], r[2]) for p, r in rows.items() if p not in mine)
 
 
+def begun(pid):
+    """When the process with this number began, in seconds; None when none runs. With its number that names one process."""
+    out = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                         env={**os.environ, "LC_ALL": "C"}).stdout.split(None, 1)
+    return None if len(out) < 2 or out[0].startswith("Z") else time.mktime(time.strptime(out[1].strip(), "%a %b %d %H:%M:%S %Y"))
+
+
 PROGRAMS = ("nexus-engine", "app_engine_import_accept", "engine_import_accept.py")
 
 
@@ -1232,11 +1239,24 @@ class Run:
         at = os.path.join(self.to, "client.sock.lock")
         # Its number is written just after the lock is taken, and goes just before that is let go.
         until(10, lambda: not locked(at) or re.search(r"\d+", open(at).read()))
-        if not locked(at):
-            return
+        if locked(at):
+            self.ask_v2(at)
+        # The lock is free a moment before the process is gone, and its file names nobody then. While that process is there, macOS
+        # would show it when v1's app is to be opened.
+        if not until(self.patience(15), lambda: not self.v2_app()):
+            pid = self.s["v2_app"][0]
+            raise Stop("v2 let go of its state, and its process (pid %s) is there still. Nothing else was changed: run this again in a "
+                       "minute. Is it still there then: `back --stop-v2 'kill -9 %s'`" % (pid, pid))
+        until(self.patience(15), lambda: not self.v2_processes())
+
+    def ask_v2(self, at):
         pid = re.search(r"\d+", open(at).read())
         if not pid:
             raise Stop("v2 runs, and %s does not say as which process: end it, and run this again" % at)
+        since = begun(pid[0])
+        if since:
+            self.s["v2_app"] = [pid[0], since]
+            self.save()  # before it is asked: another run of this knows it too
         say("  v2: end (pid %s)" % pid[0])
         try:
             os.kill(int(pid[0]), signal.SIGTERM)
@@ -1245,8 +1265,12 @@ class Run:
         if not until(self.patience(75), lambda: not locked(at)):
             raise Stop("v2 did not end in %d s (pids %s). It was asked to and may end yet; nothing else was changed: run this again" % (
                 self.patience(75), " ".join(sorted({pid[0], *self.v2_processes()}, key=int))))
-        # The lock is free a moment before the process is gone, and its file names nobody then.
-        until(self.patience(15), lambda: not any(l.split()[0] == pid[0] for l in others().splitlines()) and not self.v2_processes())
+
+    def v2_app(self):
+        """The number of the app's process that was asked to end, while that very one is there; else None."""
+        pid, since = self.s.get("v2_app") or (None, None)
+        now = pid and begun(pid)
+        return pid if now and abs(now - since) <= 2 else None  # Linux reckons that time anew at each look
 
     def patience(self, seconds):
         """How long something is waited for; a test waits less (--way patience=SECONDS)."""
@@ -1341,7 +1365,8 @@ class Run:
         return locked(os.path.join(self.to, "client.sock.lock")) or locked(os.path.join(self.to, "store"))
 
     def v2_processes(self):
-        """The pids of what runs on v2's directory: by its name on their command line, and by the app's own lock."""
+        """The pids of what runs on v2's directory: by its name on their command line, by the app's own lock, and the app that was
+        asked to end, whose lock names nobody any more."""
         ps = others()
         left = {l.split()[0] for l in ps.splitlines() if re.search(re.escape(self.to) + r"(/|\s|$)", l) and "nexus-switch" not in l}
         try:
@@ -1350,7 +1375,13 @@ class Run:
                 left.add(pid[0])
         except OSError:
             pass
-        return sorted(left)
+        if self.v2_app():
+            left.add(self.v2_app())
+        return sorted(left, key=int)
+
+    def left_of_v2(self, left):
+        return ("v2 has ended, and %d processes of it, or that name its directory, are left, which could use a login: pids %s. Look at each "
+                "(ps -o pid,etime,command -p PID), end it (kill PID), and run this again" % (len(left), " ".join(left[:12])))
 
     def homes(self):
         """The vendors' homes, of hundreds of thousands of files, once nobody waits: v1's saved as they are, by one call each, and
@@ -1443,6 +1474,8 @@ class Run:
         self.s["choice"] = choice
         if not self.rehearsal:
             left = self.v2_processes()
+            if left and not self.v2_up():
+                raise Stop(self.left_of_v2(left))
             if left:
                 raise Stop("v2 runs on %s (pids %s): its state is not touched under it. `back`, or `lift`" % (self.to, " ".join(left[:8])))
         if os.path.lexists(self.to) and not self.s.get("made"):
@@ -1571,23 +1604,23 @@ class Run:
         if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
             if stop_v2:
                 r = self.command(stop_v2)
-                if r.returncode:
-                    raise Stop("--stop-v2 exited %d: v1 is not started beside a v2 that may run" % r.returncode)
                 until(self.patience(15), lambda: not self.v2_processes())
+                if r.returncode and (self.v2_up() or self.v2_processes()):  # `kill` fails too where one of them had ended by itself
+                    raise Stop("--stop-v2 exited %d: v1 is not started beside a v2 that may run" % r.returncode)
             elif locked(os.path.join(self.to, "store")):
-                raise Stop("v2 runs (pids %s), and not by its app: say with --stop-v2 how it is ended" % " ".join(self.v2_processes()))
+                pids = " ".join(self.v2_processes())
+                raise Stop("v2's server runs without its app (pids %s), and nothing else was changed: `back --stop-v2 'kill %s'`" % (pids, pids))
         lock = os.path.join(self.to, "store")
         if os.path.isdir(lock):
             # v2's store lock is held while it runs; its own check of the store takes it.
             r = subprocess.run([self.program("app_engine_import_accept"), "counts", self.to, "--quick"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.PIPE, text=True, env=self.env())
             if r.returncode and "lock" in r.stderr.lower():
-                raise Stop("v2 is still running on " + self.to)
+                raise Stop("v2 is still running on %s (pids %s)" % (self.to, " ".join(self.v2_processes()) or "not known"))
         if not self.rehearsal and os.path.lexists(self.to):
             left = self.v2_processes()
             if left:
-                raise Stop("v2 has ended, and %d processes that name its directory are left, which could use a login: pids %s. Look at each (ps -o "
-                           "pid,etime,command -p PID), end it (kill PID), and run this again" % (len(left), " ".join(left[:12])))
+                raise Stop(self.left_of_v2(left))
         for n in list(self.s.get("restoring", {})):
             say("  a --restore was cut: going on with it")
             self.restore(n)
@@ -1635,6 +1668,7 @@ class Run:
         self.s.pop("v2_ran", None)
         self.s.pop("lifted", None)
         self.s.pop("made", None)
+        self.s.pop("v2_app", None)
         for k in ("kept", "kept_v2", "v1_app"):
             self.s.pop(k, None)
         self.save()
@@ -2136,8 +2170,10 @@ def main():
                 raise
             e = "the disk is full (%s): free some room, and run this again" % e
         say("STOPPED: %s" % e)
-        if run and run.s.get("v1_ended") and not (run.s.get("v2_ran") and run.v2_up()):
-            say("NO NEXUS RUNS NOW. Mend it and type `go` again, or `back` brings v1 up as it was.")
+        if run and run.s.get("v1_ended") and not locked(run.v1 + "/store") and not (run.s.get("v2_ran") and run.v2_up()):
+            # After `lift`, or in the middle of a --restore, `go` goes on with nothing.
+            say("NO NEXUS RUNS NOW. Mend it and type `back` again: it brings v1 up." if run.s.get("lifted") or run.s.get("restoring") else
+                "NO NEXUS RUNS NOW. Mend it and type `go` again, or `back` brings v1 up as it was.")
         return 1
     return 0
 
