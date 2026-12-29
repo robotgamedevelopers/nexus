@@ -18,6 +18,7 @@
     require(server.vault().load_local_identity("server", fixture).ok(), "fixture identity");
     require(server.vault().accept_secret("server", "GH_TOKEN",
         vault::SecretBytes(std::string_view("made-up-tool-day-value")), fixture).ok(), "fixture value");
+    std::ofstream(state / "sender") << id(b);
     prompt(a, "FIRST_PROMPT");
     prompt(b, "OTHER_TAB");
     settle();
@@ -124,8 +125,23 @@
     };
     command("/compact", "compact");
     command("/account alt" + a, "account");
+    // v2's driver restart and the window-only restart of v1 are distinct.
+    const auto pid = [&] { return server.drivers().driver_pid(std::to_string(id(a))); };
+    const auto old_driver = pid();
     command("/restart", "restart");
+    check(a, "new_process", [&] { return pid() > 0 && pid() != old_driver; });
+    const auto replacement = pid();
+    reopen();
+    settle();
+    check(a, "window_reconnect", [&] {
+        return pid() == replacement && writes(a, "AFTER_restart") == 1 &&
+               view(a).find("AFTER_restart") != S::npos;
+    });
     command("/goal DAY_GOAL", "goal");
+    check(a, "goal_recorded", [&] {
+        auto goal = sync::read_replicated_session_goal(*win->window_sync(), id(a));
+        return goal && goal->goal == "DAY_GOAL";
+    });
     settle(301000);
     record("later");
     send(a, "/stop");
@@ -141,9 +157,14 @@
     require(server.open().ok(), "cold reopen");
     win = std::make_unique<Desktop>(server, cfg);
     settle(10000);
+    check(a, "continue_after_restart", [&] {
+        return idle(a) && writes(a, "The session was interrupted. Please continue") == 1;
+    });
+    record("recovery");
     send(a, "AFTER_CHILD");
     settle();
     check(a, "returned", [&] { return idle(a) && writes(a, "AFTER_CHILD"); });
     record("ended");
+    std::cerr << "FLOW " << a << " errors=" << errors << std::endl;
     return errors ? 1 : 0;
 }
