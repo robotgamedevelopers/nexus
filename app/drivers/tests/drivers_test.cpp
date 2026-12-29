@@ -3392,6 +3392,64 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     std::printf("  PASS test_person_steer_preempts_antigravity_mcp_without_cancel\n");
 }
 
+// Fault 1 (beside #2511): an Antigravity tool update with status "canceled" or "cancelled" ends the tool call, as
+// completed and failed do (v1 driver.py _TERMINAL_TOOL_STATUSES, backends.py _CHILD_TOOL_ENDS): the call stops
+// blocking later steers.
+void test_antigravity_canceled_statuses_end_the_mcp_call() {
+    for (const char* st : {"canceled", "cancelled", "completed", "failed"}) {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"mcp-1","kind":"mcp","title":"nexus_status"}}})",
+            1, evs).is_ok());
+        CHECK(agy.has_active_mcp_call());
+        const std::string upd =
+            std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"mcp-1","status":")") +
+            st + R"("}}})";
+        CHECK(agy.feed_vendor_line(upd, 1, evs).is_ok());
+        CHECK(!agy.has_active_mcp_call());
+    }
+    std::printf("  PASS test_antigravity_canceled_statuses_end_the_mcp_call\n");
+}
+
+
+void test_antigravity_canceled_parent_tool_settle_behaviour() {
+    // Behaviour check on the Antigravity parent-tool gate, not a pin on its parent_tools_ edit: no order of fed
+    // lines isolates that edit, since the reply text itself also settles the gate. A canceled tool, the reply text
+    // after its end, and a usage_update let queued steers dispatch again once idle-settled (fault 1's statuses).
+    const char* call =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","title":"read"}}})";
+    const char* text =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"working"}}}})";
+    const char* usage =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update"}}})";
+    for (const char* st : {"canceled", "cancelled", "completed", "failed", "rejected"}) {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> events;
+        CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
+        const std::string upd =
+            std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":")") +
+            st + R"("}}})";
+        CHECK(agy.feed_vendor_line(upd, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(usage, 1, events).is_ok());
+        CHECK(agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1, 1));
+    }
+    // A tool still running holds the gate: nothing has settled it.
+    {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> events;
+        CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(
+                  R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"running"}}})",
+                  1, events)
+                  .is_ok());
+        CHECK(!agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1, 1));
+    }
+    std::printf("  PASS test_antigravity_canceled_parent_tool_settle_behaviour\n");
+}
+
+
 void test_r244_antigravity_quota_usage_update_and_usage_report() {
     // 1. Parse Google Cloud Code / G1 retrieveUserQuota buckets JSON + ISO-8601 resetTime.
     const std::string cloud_code_json = R"({
@@ -3463,6 +3521,17 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(fs, "r243", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
+    // The session's model is told on the live session (session_settings.cpp): answer the tell, so the held
+    // prompt goes and the streamed text lands in growing_text as it did before the tell existed.
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue req;
+        if (!parse_json(line, req).is_ok() || !req.is_object()) return {};
+        const auto method = req.get_str("method").value_or("");
+        if (method != "session/set_model" && method != "session/set_config_option") return {};
+        const auto id = req.get_u64("id");
+        if (!id) return {};
+        return {R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":{}})"};
+    });
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(open_test_mgr(*store, host, "g-r243", tmp.path.string(), mgr).is_ok());
 
@@ -10856,6 +10925,8 @@ int main(int argc, char** argv) {
         test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
+        test_antigravity_canceled_statuses_end_the_mcp_call();
+        test_antigravity_canceled_parent_tool_settle_behaviour();
         test_r244_antigravity_quota_usage_update_and_usage_report();
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();

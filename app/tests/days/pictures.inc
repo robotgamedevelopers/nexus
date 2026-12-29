@@ -41,6 +41,11 @@ auto submit = [&](const S &seat) {
     win->window().route_input(text);
     key(13);
 };
+#ifdef TOOL_DAY
+if (seed >= 311 && seed <= 317) {
+#include "friend_restart.inc"
+}
+#endif
 auto received = [&](const S &seat) {
     check(seat, "one_prompt", [&] {
         return idle(seat) && writes(seat, words(seat)) == 1 && copies(view(seat), words(seat)) == 1;

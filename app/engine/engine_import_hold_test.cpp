@@ -9,6 +9,7 @@
 // The driver program is a shell script: a functional test. The clock is an argument.
 #include "app/bus/types.h"
 #include "app/engine/engine.h"
+#include "app/sync/picker_info.h"
 #include "app/engine/import_hold.h"
 #include "app/engine/roster_settings.h"
 #include "app/migration/importer.h"
@@ -127,6 +128,7 @@ done
     ae::EngineConfig cfg;
     cfg.state_dir = to;
     cfg.clock_override = &clock;
+    cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
     const auto opened = [&](const char* when) {
         auto eng = std::make_unique<ae::UnifiedServerEngine>(cfg);
         const auto st = eng->open(false);
@@ -156,6 +158,10 @@ done
     const Seen held = look(*eng, runs);
     check(held.started == 0, "no driver was started (" + std::to_string(held.started) + ")");
     check(held.given == 0 && held.timers == 0, "no mail was given and no timer fired");
+    nexus::app::sync::ArchivedSessionRecord archived;
+    const auto listed = eng->store().get(nexus::app::sync::kKindArchivedSession, "3");
+    check(listed && nexus::app::sync::decode_archived_session_record(listed->value, archived) && archived.name == "old-work",
+          "/load lists the archived session");
     check(before.versions == held.versions, "no session changed");
     const auto asked = eng->drivers().admin_start("1", true, clock.now_ms());
     check(!asked.is_ok() && asked.message().find("waits for its person's word") != std::string::npos,

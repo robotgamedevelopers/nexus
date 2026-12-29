@@ -388,6 +388,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/vendor_usage_engine.cpp
         engine/login_reach.cpp
         engine/engine_grants.cpp
+        engine/engine_friends.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
         engine/job_sweeps.h
@@ -426,6 +427,10 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_file_look.cpp
         engine/ai_facts.h
         engine/ai_facts.cpp
+        engine/friend_facts.h
+        engine/friend_facts.cpp
+        engine/friend_turns.h
+        engine/turn_stall.h
         engine/attention_facts.h
         engine/attention_facts.cpp
         engine/picker_facts.h
@@ -508,6 +513,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/overlay_channel.h
         engine/window_overlay.h
         engine/window_overlay.cpp
+        engine/window_notices.cpp
         engine/terminals_engine.cpp
         engine/awake_clock.h
         engine/app_keeper.h
@@ -603,8 +609,9 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(nexus_app_engine PUBLIC "-framework CoreServices")   # url_opener.cpp
     endif()
     if(APPLE)
-        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm)
-        set_source_files_properties(engine/window_comfort_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm engine/system_notices_mac.mm)
+        target_link_libraries(nexus_app_engine PUBLIC "-framework UserNotifications")
+        set_source_files_properties(engine/window_comfort_mac.mm engine/system_notices_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(nexus_app_engine PUBLIC "-framework AppKit" "-framework IOKit")
     else()
         target_sources(nexus_app_engine PRIVATE engine/window_comfort.cpp)
@@ -1123,19 +1130,24 @@ if(NEXUS_UNIFIED_ENGINE)
         # process left over, a v2 that hangs or comes late, and a full disk.
         if(NOT WIN32)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
-            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again broken stuck
+            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again known broken stuck
                     drive_away stop_fails)
                 add_test(NAME app_engine_nexus_switch_${case}_test
                          COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
                                  $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
                                  /tmp ${case})
-                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "functional" TIMEOUT 120)
+                # The label switch is the whole set, for the day before: ctest -L '^switch$'. The slowest of it are the nightly's.
+                set(switch_labels functional switch)
+                if(case MATCHES "^(late|full|stuck)$")
+                    list(APPEND switch_labels nightly)
+                endif()
+                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
             endforeach()
             # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
             add_test(NAME app_nexus_update_faults_test
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/..")
-            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit" TIMEOUT 60)
+            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
@@ -1347,6 +1359,42 @@ if(NEXUS_UNIFIED_ENGINE)
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
         set_tests_properties(app_engine_bus_delivery_test PROPERTIES LABELS unit TIMEOUT 60)
+        # The AIs of a running server hear of each other (engine/engine_friends.cpp).
+        add_executable(app_engine_friends_test tests/engine_friends_test.cpp)
+        target_link_libraries(app_engine_friends_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_friends_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_friends_test)
+        add_test(NAME app_engine_friends_test COMMAND app_engine_friends_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_friends_test)
+        set_tests_properties(app_engine_friends_test PROPERTIES LABELS unit TIMEOUT 60)
+        # The same parts walked for v1's model of the notes, models/FriendPush.tla.
+        add_executable(app_friend_push_walk tests/friend_push_walk.cpp)
+        target_link_libraries(app_friend_push_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_friend_push_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bus/tests)
+        target_compile_options(app_friend_push_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_friend_push_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(NEXUS_ENGINE_MODELS)
+            function(friend_push_tlc name expect seed)
+                set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                         -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/../models
+                         -DMODULE=FriendPushTrace -DCFG=FriendPushTrace.cfg -DEXPECT=${expect}
+                         -DWALK=$<TARGET_FILE:app_friend_push_walk> -DDATA=FriendPushTraceData
+                         -DSEED=${seed} -DSTEPS=300)
+                if(ARGC GREATER 3)
+                    list(APPEND defs -DFAULTY=${ARGV3})
+                endif()
+                add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/bus/cmake/tlc.cmake)
+                set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+            endfunction()
+            foreach(seed 1 2 3 4)
+                friend_push_tlc(app_engine_tlc_friend_push_trace_${seed} pass ${seed})
+            endforeach()
+            foreach(fault midturn pips early unfiltered stopunheld)
+                friend_push_tlc(app_engine_tlc_friend_push_trace_faulty_${fault} deadlock 1 ${fault})
+            endforeach()
+        endif()
         add_executable(app_engine_window_sync_l3a_test tests/engine_window_sync_l3a_test.cpp)
         target_link_libraries(app_engine_window_sync_l3a_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_sync_l3a_test PRIVATE ${app_warnings})
@@ -1378,7 +1426,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_desktop_error_recovery_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         foreach(scenario IN ITEMS
                 multi_window_sync reconnect_midstream queued_turn_burst large_transcript
-                cursor_meter bus_peer_notice secret_redaction
+                cursor_meter waiting_cursor bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention picker_facts dashboards window_keys window_kept terminals
@@ -1866,7 +1914,7 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        set(app_engine_plain_walks ai_facts attention_facts project_shell protected_paths)
+        set(app_engine_plain_walks ai_facts attention_facts friend_facts project_shell protected_paths)
         if(NOT WIN32)
             list(APPEND app_engine_plain_walks git_gateway)
         endif()
@@ -2793,7 +2841,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NothingForgotten NODEADLOCK)
             engine_tlc(app_engine_tlc_attention_facts_down EngineAttentionFacts witnesses/WEngineAttentionDown.cfg
                        invariant PROPERTY DownIsNoFinish NODEADLOCK)
+            # What friends read of a session's driver: a turn that stopped answering, and the drivers started to recover one.
+            engine_tlc(app_engine_tlc_friend_facts EngineFriendFacts EngineFriendFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_deaf EngineFriendFacts witnesses/WEngineFriendFactsDeaf.cfg
+                       invariant PROPERTY StallTruthful NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_any_start EngineFriendFacts witnesses/WEngineFriendFactsAnyStart.cfg
+                       invariant PROPERTY RestartsAreRecoveries NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_trace_bad EngineFriendFactsTrace EngineFriendFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED 1 STEPS 200 FAULTY deaf)
             foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_friend_facts_trace_${seed} EngineFriendFactsTrace EngineFriendFactsTrace.cfg pass
+                           WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_ai_facts_trace_${seed} EngineAiFactsTrace EngineAiFactsTrace.cfg pass
                            WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_attention_facts_trace_${seed} EngineAttentionFactsTrace

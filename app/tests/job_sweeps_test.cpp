@@ -65,9 +65,11 @@ struct Rig {
         mine.set_host(&stored);
         CHECK_OK(ledger.load());
     }
-    std::string finish(const broker::CommandOutput& out, const std::string& action = "run") {
+    std::string finish(const broker::CommandOutput& out, const std::string& action = "run",
+                       const std::string& session_id = "2") {
         broker::CallerContext caller;
         caller.ai_name = "bo";
+        caller.session_id = session_id;
         broker::BrokerRunPlan plan;
         plan.action = action;
         plan.target = "bench1";
@@ -122,6 +124,7 @@ void test_a_job_is_on_the_ledger_in_one_write_with_its_machine() {
     store.writes_left = -1;
     Rig r(clock, store);
     CHECK(r.held() == 1);
+    CHECK(r.ledger.list("bo")[0].session == 2);
     CHECK(r.line().rfind("own-1: nexus_ssh job " + kJob + " on bench1: ninja -C build (declared ", 0) == 0);
     CHECK(has(r.line(), "). To stop: nexus_ssh action wait, host bench1, job " + kJob + ". Its state now: unknown to nexus"));
     CHECK(r.sweeps.lines("ada").empty());
@@ -365,6 +368,41 @@ void test_the_audit_log_holds_no_command() {
     for (const auto& e : r.audit.entries()) CHECK(e.detail.find("ninja") == std::string::npos);
 }
 
+void test_a_stopped_ai_declares_neither_work_nor_ssh_job() {
+    jobs::ManualClock clock;
+    Store store;
+    bool stopped = false;
+    jobs::AuditLog audit(clock);
+    jobs::OwnedLedger ledger(clock, audit, &store);
+    CHECK_OK(ledger.load());
+    engine::StoredOwnedWork stored(ledger, clock, [&stopped](const std::string& ai) { return ai == "bo" && stopped; });
+    broker::OwnedWorkLedger mine;
+    mine.set_host(&stored);
+
+    std::string id, why;
+    CHECK(mine.declare("bo", "before stop", "", "", id, why, 2));
+    CHECK(id == "own-1");
+
+    stopped = true;
+    std::string late_id, late_why;
+    CHECK(!mine.declare("bo", "late work", "", "", late_id, late_why, 2));
+    CHECK(has(late_why, "not while it is being stopped"));
+
+    broker::CallerContext caller;
+    caller.ai_name = "bo";
+    caller.session_id = "2";
+    broker::BrokerRunPlan plan;
+    plan.action = "run";
+    plan.target = "bench1";
+    plan.ssh_job = kJob;
+    plan.ssh_command = "ninja -C build";
+    plan.timeout_seconds = 60;
+    (void)broker::finish_ssh(caller, plan, ssh_said(0, "nexus-job-started " + kJob + "\nnexus-job-running " + kJob + " 0\n"), mine);
+    CHECK(mine.list("bo").size() == 1);
+    CHECK(mine.release("bo", "own-1", why));
+    CHECK(mine.list("bo").empty());
+}
+
 }  // namespace
 
 int main() {
@@ -381,5 +419,6 @@ int main() {
     test_a_run_cut_by_a_stop_keeps_its_job();
     test_a_turn_with_a_summary_waits_for_what_the_machine_says();
     test_a_machine_that_does_not_answer_holds_up_nobody_else();
+    test_a_stopped_ai_declares_neither_work_nor_ssh_job();
     return check::finish("app_job_sweeps_test");
 }

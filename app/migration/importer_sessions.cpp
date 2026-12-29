@@ -54,18 +54,22 @@
 #include "importer_homes.h"
 #include "importer_v1_state.h"
 
+#include "../bus/muted.h"
+#include "../bus/presence.h"
 #include "../bus/types.h"
 #include "../drivers/rooms.h"
 #include "../drivers/session_record.h"
 #include "../drivers/sessions.h"
 #include "../engine/import_hold.h"
 #include "../engine/server_guid.h"
+#include "../jobs/jobs.h"
 #include "../store/schema.h"
 #include "../store/store.h"
 
 #include "v1_parsers.h"
 
 #include <algorithm>
+#include <charconv>
 #include <map>
 #include <set>
 #include <utility>
@@ -133,6 +137,26 @@ std::string cut_entry(const std::string& text) {
     std::size_t at = std::size_t{1} << 20;
     while (at != 0 && (static_cast<unsigned char>(text[at]) & 0xc0u) == 0x80u) --at;
     return text.substr(0, at) + "\n[nexus: the rest of this entry is in v1's store only: it was " + std::to_string(text.size()) + " bytes]";
+}
+
+// v1 Hub::conversationStart (v1.0.80 src/sync/hub.cpp): when the person last cleared session `id`, kept as the marks
+// nexus:fresh:<id>:<ms>. In v2's terms (SessionSnapshot::declared_before): past the last number its AI's declarations had then.
+std::uint64_t v1_declared_before(const V1StoreState& store, std::uint64_t id, const std::string& ai) {
+    const std::string mark = "nexus:fresh:" + std::to_string(id) + ":";
+    std::uint64_t start = 0;
+    for (auto it = store.raw_applied.lower_bound(mark); it != store.raw_applied.end() && it->first.compare(0, mark.size(), mark) == 0; ++it) {
+        std::uint64_t ms = 0;
+        const char* const end = it->first.data() + it->first.size();
+        const auto read = std::from_chars(it->first.data() + mark.size(), end, ms);
+        if (it->second != 0 && read.ec == std::errc{} && read.ptr == end) start = std::max(start, ms);
+    }
+    std::uint64_t before = 0;
+    for (const V1Ownership& own : store.ownerships) {
+        jobs::OwnedEntry e;
+        e.id = own.id;
+        if (own.ai_name == ai && own.since_ms < start) before = std::max(before, e.number() + 1);
+    }
+    return before;
 }
 
 class SessionsKind final : public ImportKind {
@@ -269,6 +293,9 @@ public:
             for (auto& [key, bytes] : pending_) {
                 if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
             }
+            for (const auto& [ai, kinds] : muted_) {
+                if (auto s = tx.put(bus::kMutedKind, ai, store::Bytes(kinds.begin(), kinds.end())); !s.is_ok()) return s;
+            }
             // No AI starts before the person says so (app/engine/import_hold.h).
             if (auto s = tx.put(engine::kImportHoldKind, engine::kImportHoldKey, store::Bytes{'1'}); !s.is_ok()) return s;
             return tx.put("bus.meta", "state", store::Bytes(stamped_meta.begin(), stamped_meta.end()));
@@ -278,6 +305,7 @@ public:
             summed += std::string(kV1PendingKind) + "\n" + key + "\n" + std::to_string(bytes.size()) + "\n" +
                       std::string(bytes.begin(), bytes.end());
         }
+        for (const auto& [ai, kinds] : muted_) summed += std::string(bus::kMutedKind) + "\n" + ai + "\n" + std::to_string(kinds.size()) + "\n" + kinds;
         summed += "bus.meta\nstate\n" + std::to_string(meta.size()) + "\n" + meta;
         tally_.count = sessions_;
         tally_.sha256 = sha256_hex_str(summed);
@@ -309,6 +337,7 @@ private:
                 }
                 uid_of[s.info.ai_name] = ep.ai_uid;
                 if (stopped(s.info.ai_name)) bs.stopped[bus::ascii_lower(s.info.ai_name)] = 0;
+                read_muted(s.info.ai_name);
                 bs.ais.push_back(std::move(ep));
             }
             const std::uint64_t uid = uid_of[s.info.ai_name];
@@ -343,7 +372,14 @@ private:
             if (elsewhere != nullptr) snap.config.instance = elsewhere->name;
             const SessionAccount on = session_account(has_roster_ ? &roster_ : nullptr, s.info, continuing);
             snap.config.account = on.account;
+            const auto before_harness = snap.config.harness;
             if (const auto harness = drivers::parse_harness(on.provider)) snap.config.harness = *harness;
+            // Going on with another harness keeps nothing of the old one's: its model and effort go with it,
+            // as settle_account clears them (engine.cpp).
+            if (snap.config.harness != before_harness) {
+                snap.config.model.clear();
+                snap.config.effort.clear();
+            }
             const HomeSession& own = homes_.sessions[id];
             if (own.resume == HomeResume::Resume) {
                 snap.vendor_session_id = s.driver.session;
@@ -358,6 +394,7 @@ private:
                 if (dropped) afresh[own.resume].push_back(id);
             }
             snap.stopped_by_person = stopped(s.info.ai_name);
+            snap.declared_before = v1_declared_before(store_, id, s.info.ai_name);
             if (!s.info.goal.empty() && !s.info.closed && !s.info.archived) {
                 if (own.resume == HomeResume::Resume || s.info.goal_next_ms != 0 || !drivers::harness_holds_goals(snap.config.harness)) {
                     snap.goal = s.info.goal;
@@ -427,6 +464,17 @@ private:
                 pending.emplace_back(snap.config.session_id, owed.finish());
             }
         }
+        // An AI of the roster that never had a session is known to its friends too: it is not new at v2's first start.
+        for (const V1Ai& ai : roster_.ais) {
+            if (uid_of.count(ai.name) != 0) continue;
+            bus::AiEndpoint ep;
+            ep.ai_uid = bs.next_ai_uid++;
+            ep.name = ai.name;
+            uid_of[ai.name] = ep.ai_uid;
+            if (stopped(ai.name)) bs.stopped[bus::ascii_lower(ai.name)] = 0;
+            read_muted(ai.name);
+            bs.ais.push_back(std::move(ep));
+        }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
         if (!goals_lost.empty()) {
             read_notices_.push_back("the goal of session " + goals_lost + " was held by a conversation that does not go on: set it again "
@@ -455,10 +503,31 @@ private:
         return v1_applied(store_, "nexus:stopped:" + ai) % 2 == 1;
     }
 
+    // The friend notes the AI turned off: v1.0.80 Hub::notifyOff (an odd count per kind), with an old store's "stopped"
+    // carried as Hub::carryNotifyKinds carries it (src/sync/hub.cpp:308-337).
+    void read_muted(const std::string& ai) {
+        if (const auto off = notify_off(ai); off != 0) muted_[bus::ascii_lower(ai)] = bus::encode_muted(off);
+    }
+
+    bus::KindsOff notify_off(const std::string& ai) const {
+        bus::KindsOff off = 0;
+        for (unsigned i = 0; i < static_cast<unsigned>(bus::NoteKind::Count); ++i) {
+            const auto kind = static_cast<bus::NoteKind>(i);
+            if (v1_applied(store_, "nexus:notify:" + ai + ":" + bus::kind_name(kind)) % 2 == 1) off |= bus::bit(kind);
+        }
+        const bus::KindsOff stopped_kind = bus::bit(bus::NoteKind::Stopped);
+        if ((off & stopped_kind) != 0 && v1_applied(store_, "nexus:notify-carried") == 0) {
+            off = (off & ~stopped_kind) | bus::bit(bus::NoteKind::TurnEnded) | bus::bit(bus::NoteKind::SessionBroke) |
+                  bus::bit(bus::NoteKind::OffDuty);
+        }
+        return off;
+    }
+
     V1StoreState store_;
     HomesPlan homes_;
     V1Registry roster_;
     bool has_roster_ = false;
+    std::map<std::string, std::string> muted_;  // what each AI turned off (bus/muted.h)
     std::string epoch_;
     std::size_t sessions_ = 0;
     std::vector<drivers::SessionSnapshot> snaps_;

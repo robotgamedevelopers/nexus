@@ -119,6 +119,9 @@ struct SessionSnapshot {
     std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    // The nexus_own declarations with a lower number were made before the person cleared this conversation: they hold its
+    // cursor blue no more (v1 Hub::conversationStart). 0: never cleared.
+    std::uint64_t declared_before = 0;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
     bool await_person = false;
@@ -347,6 +350,12 @@ struct SessionSnapshot {
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
+    // What friends read of the driver (app/engine/friend_facts.h): in this run's memory only, never in the record.
+    std::uint64_t heard = 0;           // counts what the driver said of its own: text, a tool, a child, a turn's end
+    std::string tool;                  // the tool its open turn shows last (the name alone), until text or the end
+    std::uint64_t tool_at_ms = 0;
+    std::string last_end;              // how its last driver ended, and why
+    std::uint32_t driver_ends = 0;     // ends told in last_end
 };
 
 // A session's durable record (DriverSessionManager::kSessionKind), as the manager writes and reads it: the importer
@@ -384,6 +393,15 @@ public:
     // part of it; a fresh redactor would read it as plain text (row 2.12: a handover waits while this is true).
     virtual bool holds_input() const = 0;
 };
+
+// What rides on a turn's prompt after its own words, for the AI alone: sent, never kept in the transcript. taken is
+// called once the prompt with it was written to the driver; a turn refused, or whose line has no room for it, leaves
+// it with whoever keeps it.
+struct TurnRider {
+    std::string text;
+    std::function<void()> taken;
+};
+using TurnRiderFn = std::function<TurnRider(const std::string& ai, const std::string& session_id)>;
 
 using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
 
@@ -612,6 +630,9 @@ public:
     std::string images_awaited(const std::string& session_id) const;
 
     void set_turn_redactor_factory(TurnRedactorFactory factory);
+    // Asked each time a prompt opens a turn: the person's, another AI's, or a wake (v1 gives them on wakes too,
+    // src/server/supervisor.cpp:2414). Never on a slash command, on a turn nothing is written for, or on a line that waits.
+    void set_turn_rider(TurnRiderFn fn) { turn_rider_ = std::move(fn); }
 
     using ReplaysOpeningGive = std::function<bool(std::uint64_t attempt, bool unwritten)>;
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -739,6 +760,10 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
                           SteerFailure* failure = nullptr);
+    // Takes out of `shown` the entries at `before` (of mail a cut turn was given before, in rising order) that the
+    // transcript has: each is shown once (v1 Hub::replayPrompt adds none). One that never got its entry stays.
+    void leave_out_shown(const std::string& session_id, const std::vector<std::size_t>& before,
+                         std::vector<std::string>& shown) const;
     // What the person sends next to this session is the outbox's `request`; empty ends it. person_gave: the session's stored
     // record holds that one, so it is never handed over again (bus_given.h).
     void person_gives(const std::string& session_id, const std::string& request);
@@ -761,7 +786,8 @@ public:
 
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
-    Status clear_session_context(const std::string& session_id);
+    // `declared_before`: see SessionSnapshot.
+    Status clear_session_context(const std::string& session_id, std::uint64_t declared_before = 0);
 
     // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);
@@ -1146,6 +1172,9 @@ private:
             std::string effort;
             std::map<std::string, Asked> asked;
             std::optional<Asked> turn_changed;  // the model the open turn changed to
+            // The open turn's prompt is held for an ACP setting's answer (session_settings.cpp), and since when:
+            // the answer releases it, the 45 s limit ends the turn still unbegun (check_settings_deadline).
+            std::optional<std::uint64_t> since_ms = std::nullopt;
             std::uint64_t command_turn = 0;     // the turn a goal command opened: it carried nothing of nexus's
             std::uint64_t goal_turn = 0;        // the turn whose goal command the harness has not answered
             std::uint32_t goal_waits = 0;       // how many it has and has not answered
@@ -1430,8 +1459,27 @@ private:
     void end_for_account_change(Runtime& rt);
     // One that left this session's account, for this AI, still ends: from this tab or another of the AI's.
     bool account_driver_ends(const Runtime& rt) const;
-    bool settings_answered(Runtime& rt, std::string_view line);
+    Status settings_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
     void model_of_turn_is_none(Runtime& rt);
+    // A Grok or Antigravity setting told but not answered yet: the open turn's prompt waits for it.
+    static bool acp_settings_wait(const Runtime& rt);
+    // The opener waits: the prompt is held for an answer — Muse's session/setModel or a Grok/Antigravity
+    // session/set_config_option (or set_model fallback) — and the open turn has not begun. One predicate for
+    // both waits, used at every site that waits on the opener, so the next wait cannot miss a place.
+    static bool opener_waits(const Runtime& rt);
+    // One of the unanswered asks the model's: the effort is judged only once the model answers.
+    static bool acp_model_waiting(const Runtime& rt);
+    // The effort, judged by the session's reported options, after the model is told (or alone when it is not).
+    Status tell_acp_effort(Runtime& rt);
+    // A refused ACP set goes back with v1's words, as Claude's refusal does.
+    void refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was, const std::string& message);
+    // Every asked-but-unanswered ACP setting goes back with refuse_acp_setting's words: at the turn's end,
+    // not only at the setting's own 45 s limit (sessions.cpp: the failed-turn path).
+    void refuse_unanswered_acp_settings(Runtime& rt, const std::string& message);
+    // The open turn ends with its prompt never written: failed (why), or stopped before its setting answered.
+    Status end_unbegun_acp_turn(Runtime& rt, std::string why, std::uint64_t now_ms);
+    // The setting's answer never came: what was told goes back, and the unbegun turn ends, as at Muse's 45 s limit.
+    Status check_settings_deadline(Runtime& rt, std::uint64_t now_ms);
     // take_queue.cpp
     void show_in_turn(Runtime& rt, const std::string& text, bool was_peer);     // the person's words, after the reply so far
     bool turn_stopping(const Runtime& rt) const;
@@ -1471,7 +1519,9 @@ private:
     static bool muse_model_changed(const Runtime& rt);
     // The turn the harness's lines can be about: none while the open one has not begun in Muse, which waits for the answer
     // to session/setModel. A turn Muse runs meanwhile is its own, and its end is not the open one's.
-    static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
+    static std::uint64_t begun_turn(const Runtime& rt) {
+        return opener_waits(rt) ? 0 : rt.snap.open_turn;
+    }
     Status recover_muse_model_write(Runtime& rt);
     Status send_muse_model(Runtime& rt, std::string prompt_line);
     Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
@@ -1583,6 +1633,8 @@ private:
     // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
+    // How a driver ended, told once per end (SessionSnapshot::last_end).
+    static void note_driver_end(Runtime& rt, std::string how);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
     void record_usage(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status blank_slate_internal(const std::string& session_id, DriverBlankSlate* out, bool restarting);
@@ -1738,6 +1790,7 @@ private:
     ImageFitter image_fitter_;
     std::uint64_t image_jobs_ = 0;
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // what a picture job's answer checks first
+    TurnRiderFn turn_rider_;
     DriverLog driver_log_;
     FailureWords failure_words_;
     HarnessUpdaterEngine updater_;

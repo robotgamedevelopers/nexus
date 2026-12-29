@@ -471,6 +471,27 @@ void claude_with_a_held_own_turn(Rig& r) {
     CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
 }
 
+// What rides on a turn's prompt goes with a line the driver is given now. One that waits for Claude's own turn may come back
+// to the queue unread: it carries nothing, and the next turn does; a command carries nothing at all.
+void nothing_rides_on_a_line_that_waits() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    int taken = 0;
+    r.mgr->set_turn_rider([&](const std::string&, const std::string&) { return TurnRider{"\n\nRIDING-NOTES", [&] { ++taken; }}; });
+    CHECK(r.mgr->submit_prompt("s", "first-prompt", nullptr, false, 1500).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.count("first-prompt") == 0 && taken == 0);
+    r.out(kResult, 1600);
+    CHECK(r.count("first-prompt") == 1 && r.count("RIDING-NOTES") == 0 && taken == 0);
+    r.out(kResult, 1700);
+    CHECK(r.mgr->submit_prompt("s", "/goal win", nullptr, false, 1800).is_ok());
+    CHECK(r.count("/goal win") == 1 && r.count("RIDING-NOTES") == 0 && taken == 0);
+    r.out(kResult, 1900);
+    CHECK(r.mgr->submit_prompt("s", "second-prompt", nullptr, false, 2000).is_ok());
+    CHECK(r.count("second-prompt") == 1 && r.count("RIDING-NOTES") == 1 && taken == 1);
+    for (const auto& item : r.snap().transcript) CHECK(item.text.find("RIDING-NOTES") == std::string::npos);
+    std::printf("  PASS nothing_rides_on_a_line_that_waits\n");
+}
+
 void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
     Rig r(Harness::Claude);
     constexpr std::uint64_t now = 4000 * 1000ULL + 1;
@@ -1388,6 +1409,7 @@ int main() {
     an_unwritten_person_steer_survives_shutdown(false);
     an_unwritten_person_steer_survives_shutdown(true);
     an_unwritten_goal_survives_shutdown_as_a_command();
+    nothing_rides_on_a_line_that_waits();
     an_unwritten_person_prompt_survives_driver_exit();
     a_refused_bus_display_checkpoint_has_one_owner_after_a_cut();
     a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer();

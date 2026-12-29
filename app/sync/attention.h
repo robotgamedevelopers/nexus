@@ -72,6 +72,8 @@ public:
     std::vector<SessionId> view(const std::string& client, SessionId session);
     // Window `client` is gone (its link ended): it views nothing.
     void gone(const std::string& client);
+    // The session is gone from every window: it wants nobody any more.
+    void forget(SessionId session) { marks_.erase(session); }
     // What the server holds `client` to view (0: none), for that window's own state (Sessions::viewing).
     SessionId viewing(const std::string& client) const;
     // Whether any window views `session`.

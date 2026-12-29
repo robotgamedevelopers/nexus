@@ -6,9 +6,9 @@
 #pragma once
 
 #include <algorithm>
-#include <functional>
 #include <charconv>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -113,9 +113,12 @@ class BusDutyHost final : public DutyHost, public PeerBusHost {
 public:
     // A tab's model and effort as its driver runs them, for who <name>; nullopt when no driver holds the tab.
     using TabSettingsFn = std::function<std::optional<std::pair<std::string, std::string>>(std::uint64_t)>;
+    // who: nexus_bus_status who as the engine answers it (UnifiedServerEngine::who), from its reading of every driver;
+    // asked is "", "live", "offline" or an AI's name. Without one, what the bus alone knows.
+    using WhoFn = std::function<std::string(const std::string& caller, const std::string& asked)>;
 
-    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, TabSettingsFn tab_settings = {})
-        : bus_(bus), clock_(clock), tab_settings_(std::move(tab_settings)) {}
+    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, TabSettingsFn tab_settings = {}, WhoFn who = {})
+        : bus_(bus), clock_(clock), tab_settings_(std::move(tab_settings)), who_(std::move(who)) {}
 
     // The parts of an AI's ledger the bus does not know: what it declared, its other conversations than `session`, and the
     // person's prompts that wait. Unset: they are not there.
@@ -279,6 +282,7 @@ private:
     bus::BusEngine& bus_;
     const bus::Clock& clock_;
     TabSettingsFn tab_settings_;
+    WhoFn who_;
     LedgerFill fill_;
 };
 
