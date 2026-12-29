@@ -3941,7 +3941,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 return Status::ok();
             }
         }
-        proto::Error err = provider_refusal(harness_, *error_obj, 0, now_ms);
+        // Grok and Antigravity by v1's rules for each (provider_refusal.h); Codex's and Muse's by the words, as before.
+        const bool by_rule = harness_ == Harness::Grok || harness_ == Harness::Antigravity;
+        proto::Error err;
+        if (by_rule) err = provider_refusal(harness_, *error_obj, 0, now_ms);
+        else err.cause = cause;
         // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
         // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
         // An error with an id no call used is a stray, and fails the turn as v1 does (driver.py:539-540).
@@ -3953,6 +3957,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             steer_calls_.erase(steer_call);
         }
         if (active_turn > 0 && !other_call) err.turn = active_turn;
+        if (!by_rule) {
+            err.code = cause.find("quota") != std::string::npos || cause.find("credits") != std::string::npos ? proto::ErrorCode::UsageLimit
+                       : cause.find("rate limit") != std::string::npos                                        ? proto::ErrorCode::RateLimit
+                                                                                                              : proto::ErrorCode::Harness;
+        }
         if (error_obj->get_i64("code") == -32029) err.code = proto::ErrorCode::UsageLimit;
         if (const JsonValue* data = error_obj->get("data"); data && !err.resets_at) {
             err.resets_at = data->get_u64("resetsAt");
