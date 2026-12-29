@@ -37,7 +37,15 @@ inline void day_config(const std::filesystem::path &state, bool backup) {
             accounts += R"(,{"name":"altcodex","provider":"codex","billing":"subscription"})";
         if (seat == "claude")
             accounts += R"(,{"name":"altclaude","provider":"claude","billing":"subscription"})";
+#ifdef TOOL_DAY
+        (void)backup;
+        const auto alt = json_escape("alt" + std::string(seat));
+        if (seat != "claude" && seat != "codex")
+            accounts += R"(,{"name":)" + alt + R"(,"provider":)" + name + R"(,"billing":"subscription"})";
+        const std::string more = "," + alt;
+#else
         const std::string more = seat == "codex" ? R"(,"altcodex")" : seat == "claude" && backup ? R"(,"altclaude")" : "";
+#endif
         roster += R"({"name":)" + json_escape("ai-" + std::string(seat)) + R"(,"accounts":[)" + account + more +
                   R"(],"default":)" + account + R"(,"admin":true,"memory":false})";
         const auto binary = binaries / seat;
