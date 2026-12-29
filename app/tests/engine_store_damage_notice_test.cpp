@@ -79,7 +79,7 @@ bool plant_damaged_log(store::MemFs& mem, const std::string& dir, std::string& s
     CHECK(!whole_batch_at(damaged, 0));
     CHECK(whole_batch_at(damaged, static_cast<std::size_t>(first_end)));
     sentence = "nexus-server: store " + dir + ": DAMAGED: saved changes seq 2 to seq 3 could not be read and are not in use, and the store "
-               "goes on from seq 1; " + std::to_string(damaged.size()) + " bytes are kept in " + dir + "/aside-log-0";
+               "goes on from seq 1, numbered from 4; " + std::to_string(damaged.size()) + " bytes are kept in " + dir + "/aside-log-0";
     return true;
 }
 

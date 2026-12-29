@@ -47,7 +47,8 @@ std::string committed_tail_sentence(const std::string& dir, const std::string& a
                                     std::uint64_t seq) {
     return "nexus-server: store " + dir +
            ": DAMAGED: saved changes seq " + std::to_string(seq) +
-           " could not be read and are not in use, and the store goes on from seq " + std::to_string(seq - 1) + "; " +
+           " could not be read and are not in use, and the store goes on from seq " + std::to_string(seq - 1) +
+           ", numbered from " + std::to_string(seq + 1) + "; " +
            std::to_string(cut_bytes) + " bytes are kept in " + dir + "/" + aside;
 }
 
