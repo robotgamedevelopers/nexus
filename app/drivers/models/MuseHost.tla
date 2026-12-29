@@ -211,14 +211,18 @@ CompleteClose ==
     /\ \/ FinishClose(FALSE)
        \/ ~stopped /\ queue > 0 /\ FinishClose(TRUE)
 
+RecoverLiveHost ==
+    IF queuedWake /\ Fault # "duplicatewake"
+    THEN QueueRecovery(queue)
+    ELSE queue < MaxPrompts /\ QueueRecovery(queue + 1)
+
 RecoverWork ==
     /\ ~stopped
     /\ UNCHANGED stopped
     /\ queuedWake' = TRUE
-    /\ \/ queuedWake /\ QueueRecovery(queue)
+    /\ \/ RecoverLiveHost
        \/ ~queuedWake /\ queue < MaxPrompts
-          /\ \/ QueueRecovery(queue + 1)
-             \/ UNCHANGED closing /\ (\E restarts \in BOOLEAN : ExitPoll(restarts, queue + 1))
+          /\ UNCHANGED closing /\ (\E restarts \in BOOLEAN : ExitPoll(restarts, queue + 1))
 
 Next ==
     \/ Ordinary
@@ -226,6 +230,7 @@ Next ==
     \/ RecoverWork
     \/ /\ UNCHANGED <<stopped, queuedWake>>
        /\ \/ ~closing /\ Exits(FALSE)
+          \/ ~closing /\ ~stopped /\ Exits(TRUE)
           \/ ~stopped /\ UNCHANGED closing /\ ExitPoll(TRUE, queue)
 
 \* Eventual completion is conditional on fair close polling. TLC here proves neither the 2 s deadline
@@ -233,6 +238,18 @@ Next ==
 Spec == Init /\ [][Next]_vars /\ WF_vars(CompleteClose)
 
 ClosingProgress == closing ~> ~closing
+
+\* A wake was held pending an external gate and is still queued when work recovery becomes due.
+\* Start at that boundary to check deduplication without modeling the gate or relaxing NothingStuck.
+DedupEntry ==
+    /\ phase = "ready" /\ left = <<>> /\ told = TRUE /\ seen = TRUE
+    /\ runs = 0 /\ asked = 0 /\ chosen = 0 /\ used = 0 /\ turn = "none"
+    /\ queue = 1 /\ prompts = 1 /\ closing = FALSE /\ spent = FALSE
+    /\ lost = FALSE /\ wrong = FALSE /\ stopped = FALSE /\ queuedWake = TRUE
+
+DedupSpec == DedupEntry /\ [][RecoverWork]_vars
+DedupCanClose == ~closing => ENABLED RecoverWork
+DedupQueueKept == queue = 1 /\ queuedWake
 
 TypeOK ==
     /\ phase \in {"none", "initialize", "account", "usage", "open", "settle", "ready"}
