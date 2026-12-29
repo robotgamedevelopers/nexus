@@ -1184,6 +1184,9 @@ private:
         DriverJobs jobs;
         // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
         bool ended_by_nexus = false;
+        // nexus itself ended this driver after a failed turn that it still ran something for (HarnessAdapter::take_host_spent):
+        // its exit owes nothing, no driver_down, no driver_exit and no recovery, and the error's own message stands.
+        bool host_spent_ended = false;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
