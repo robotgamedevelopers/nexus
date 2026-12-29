@@ -1013,6 +1013,70 @@ void test_muse_model_failure_keeps_accepted_mail() {
     }
 }
 
+// Only the original delivery is ambiguous. The engine gives the recipient a
+// content-free notice, which can wait behind Muse's model selection.
+void test_unknown_notice_survives_a_cut_before_its_first_write() {
+    store::MemFs mem;
+    Box box("unknown-notice", false, &mem);
+    box.host.speak_muse();
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Muse);
+    std::uint64_t sender = 0;
+    if (sid.empty() || !box.eng->bus().open_session("ivy", sender, "main", "local", true).ok) {
+        CHECK(false);
+        return;
+    }
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    box.settle();
+    CHECK(!box.eng->drivers().driver_not_ready(sid));
+    const auto recipient = std::stoull(sid);
+    constexpr auto body = "UNKNOWN-ORIGINAL-DO-NOT-RETRY";
+    std::string id;
+    {
+        // Reconcile a previous attempt through the real bus and store. Only the
+        // previous driver's answer is a stand-in. The live engine owns the notice.
+        struct Ambiguous : bus::WakeSink {
+            bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest&) override { return {}; }
+            ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+                return ReconcileProbe::MayHaveAccepted;
+            }
+        } sink;
+        engine::A2StoreBusBackend backend(box.eng->store());
+        bus::BuiltinSecretScanner scanner;
+        bus::BusEngine previous(backend, box.clock, scanner, sink);
+        const auto sent = previous.send(bus::SendRequest{sender, {}, "wren", "original", body, {}, {}});
+        if (!sent.status.ok || sent.message_id.empty()) { CHECK(false); return; }
+        id = sent.message_id;
+        CHECK(previous.dispatch_session(recipient).attempted_messages == 1);
+        CHECK(previous.on_driver_exit(recipient).ok);
+    }
+    const auto sender_status = [&] { return box.eng->bus().delivery_status("ivy", id); };
+    const auto unknown = sender_status();
+    CHECK(unknown.rfind("UNKNOWN:", 0) == 0);
+    CHECK(box.eng->drivers().set_model_or_effort(sid, true, "model-b").is_ok());
+    box.host.hold_muse_model(true);
+    const auto first = box.host.writes().size();
+    (void)box.eng->bus().dispatch_all();
+    CHECK(box.count_from(first, "session/setModel") == 1);
+    CHECK(box.count_from(first, "turn/start") == 0);
+    CHECK(box.eng->drivers().session(sid)->open_turn_is_peer);
+    box.host.hold_muse_model(false);
+    for (int cut = 0; cut < 2; ++cut) {
+        mem.kill();
+        box.eng.reset();
+        mem.clean_reboot();
+        box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+        if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+        CHECK(sender_status() == unknown);
+    }
+    box.settle();
+    CHECK(box.count_from(first, "message " + id + " from ivy") == 1);
+    CHECK(box.count_from(first, "may or may not have reached you") == 1);
+    CHECK(box.count_from(first, body) == 0);
+    CHECK(box.count_from(first, "turn/start") == 1);
+    CHECK(sender_status() == unknown);
+}
+
 // The model ACK releases an already accepted peer prompt. The write failure's evidence, not its words,
 // decides whether the session may retry the original attempt as a first delivery. A write that
 // throws after forwarding gets a marked replay only if a server cut interrupts its turn.
@@ -2006,6 +2070,7 @@ int main() {
     test_cut_mail_waits_in_the_queue_during_a_credit_hold(true);
     test_cut_mail_distinguishes_a_held_steer();
     test_muse_model_failure_keeps_accepted_mail();
+    test_unknown_notice_survives_a_cut_before_its_first_write();
     test_muse_deferred_peer_write_recovers_only_when_unwritten();
     test_idle_muse_exit_before_model_answer_keeps_the_peer_opener();
     test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts();
