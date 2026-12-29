@@ -566,7 +566,7 @@ void test_a_login_that_lands_clears_first() {
     CHECK(m.count("The session was interrupted") == 1);
 }
 
-// The credits come back: nexus's word to go on waits for the clear, as its others do.
+// The credits come back: the request the limit cut waits for the clear, as nexus's word to go on does.
 void test_the_credits_go_on_waits_for_the_clear() {
     Rig r(Harness::Claude);
     r.goal("win");
@@ -586,7 +586,7 @@ void test_the_credits_go_on_waits_for_the_clear() {
     CHECK(r.count(kGoalClear) == 1 && r.count("Credits have reset") == 0);
     r.claude_says("Goal cleared: win");
     r.say(kResult);
-    CHECK(r.count("Credits have reset") == 1);
+    CHECK(r.count("Continue the unfinished request below") == 1 && r.count("Credits have reset") == 0);
 }
 
 // A server that died between a /goal's record and its write: it comes back a command, not shown yet; nexus's own clear comes
