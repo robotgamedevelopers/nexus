@@ -28,6 +28,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -145,17 +146,24 @@ bool set_nonblock_cloexec(int fd) {
     return true;
 }
 
+// The time this thread has worked: what other programs take of a full machine is not in it.
+std::chrono::nanoseconds thread_time() noexcept {
+    struct timespec t{};
+    (void)::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec);
+}
+
 // Takes the descriptors still queued in a Unix socket that is about to be closed, in the connections waiting at a listener,
 // and in the sockets among them, to any depth, into `out`, each with its linger taken off: closing `fd`, or the end of this
 // process, then waits for none of them (macOS has a process wait for its sockets' linger before it is gone). On the engine
-// loop, as every read of a descriptor is. Never waits, and stops at `most`, when the time in `left` is used up, and when only
+// loop, as every read of a descriptor is. Never waits, and stops at `most`, when this thread has worked for `left`, and when only
 // the descriptors this process keeps back are free (`room`, asked before each is taken): what is left then goes with the
 // socket, as its opener left it.
-void take_queued(int fd, std::size_t most, std::chrono::steady_clock::duration& left, const std::function<bool()>& room,
+void take_queued(int fd, std::size_t most, std::chrono::nanoseconds& left, const std::function<bool()>& room,
                  std::vector<int>& out) {
-    const auto from = std::chrono::steady_clock::now();
+    const auto from = thread_time();
     const auto spent = [&] {
-        return out.size() >= most || std::chrono::steady_clock::now() - from >= left || !room();
+        return out.size() >= most || thread_time() - from >= left || !room();
     };
     std::vector<int> open{fd};
     std::vector<char> buf(65536u);
@@ -192,7 +200,7 @@ void take_queued(int fd, std::size_t most, std::chrono::steady_clock::duration& 
             open.push_back(out[had]);
         }
     }
-    left -= std::min(left, std::chrono::steady_clock::now() - from);
+    left -= std::min(left, thread_time() - from);
 }
 
 bool verify_same_uid_peer(int fd) {
@@ -1048,7 +1056,9 @@ public:
             bool cut = false;
             // One it passed is still being closed: nothing more is taken from this AI till it is.
             // Nor while the server has no descriptor for what may come with it, or this AI has many still to be closed.
-            if (!m_.may_read(ep_)) return kWouldBlock;
+            // A client that has gone is still seen: closing its connection is what gives descriptors back. What it left
+            // unread is waited for while only its own closes hold it up, and dropped when there is no descriptor to spare.
+            if (!m_.may_read(ep_)) return at_end(s) || (!m_.has_room() && gone(s)) ? 0 : kWouldBlock;
             std::vector<int> passed;
             const ssize_t n = recv_with_fds(s.fd, buf, cap, passed, &cut);
             m_.hand_passed(ep_, passed);
@@ -1351,13 +1361,13 @@ std::size_t SeatEndpointManager::pump_pass() {
                 }
 #if defined(__linux__)
                 apply_nosigpipe(afd);
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd)) {
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd, fd_accept_more_) || !verify_same_uid_peer(afd)) {
                     hand_own(ep, afd);
                     ++progressed;
                     continue;
                 }
 #else
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd) ||
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd, fd_accept_more_) || !verify_same_uid_peer(afd) ||
                     !set_nonblock_cloexec(afd)) {
                     hand_own(ep, afd);
                     ++progressed;
@@ -1385,7 +1395,7 @@ std::size_t SeatEndpointManager::pump_pass() {
                     break;
                 }
                 if (ep.streams.size() >= kMaxClientsPerEndpoint || fds.size() != 1 ||
-                    cut || past_reserve(fds[0]) || !verify_unix_stream_fd(fds[0]) ||
+                    cut || past_reserve(fds[0], fd_accept_more_) || !verify_unix_stream_fd(fds[0]) ||
                     !set_nonblock_cloexec(fds[0])) {
                     hand_passed(ep, fds);
                     ++progressed;

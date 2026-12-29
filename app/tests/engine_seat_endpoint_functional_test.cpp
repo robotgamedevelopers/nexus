@@ -1075,7 +1075,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         const int probe = ::dup(STDERR_FILENO);  // the lowest free descriptor
         CHECK(probe >= 0);
         if (probe >= 0) ::close(probe);
-        seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u);  // three free above the reserve
+        seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u, 0u);  // three free above the reserve
         for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
         CHECK(clients_a() == 4u);  // the first, and three
         std::size_t ended = 0;
@@ -1578,8 +1578,17 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
         pump_until_lines(eng, cfd, rx, lines, 1);
         CHECK(lines.size() == 1u && lines[0].find("\"id\":85") != std::string::npos);
-        CHECK(send_with_fd(cfd, "x", held));
+        // A client that has gone is seen even then, whether or not it left a request: its descriptor is the way out.
+        const int idle = connect_unix_stream(bind.mcp_socket), asked = connect_unix_stream(bind.mcp_socket);
+        for (int i = 0; i < 8 && seps->active_client_count("63", false) < 3u; ++i) eng.pump_seat_endpoints();
+        CHECK(seps->active_client_count("63", false) == 3u);
+        CHECK(write_line_fd(asked, batch_call(86)));
         seps->set_fd_limit_for_test(1u, 1u);
+        ::close(idle);
+        ::close(asked);
+        for (int i = 0; i < 8; ++i) eng.pump_seat_endpoints();
+        CHECK(seps->active_client_count("63", false) == 1u);
+        CHECK(send_with_fd(cfd, "x", held));
         seps->release("63", false);
         CHECK(!reset_within(p, 500));
         seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
