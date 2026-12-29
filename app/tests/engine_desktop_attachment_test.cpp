@@ -9,10 +9,12 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -264,10 +266,11 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         desktop.window().route_input(input);
     };
     const auto draft = [&]() -> window::DraftState& { return desktop.shell().draft_for_session(alpha); };
-    const auto with_image = [&](const std::string& text) {
+    const auto with_image = [&](const std::string& text, bool dropped = false) {
         window::QuotedImageRef image;
-        image.path = "/somewhere/shot.png";
-        image.original_bytes = one_pixel_png();
+        image.path = dropped ? "shot.png" : "/somewhere/shot.png";
+        if (dropped) image.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(one_pixel_png());
+        else image.original_bytes = one_pixel_png();
         draft().quoted_images.push_back(image);
         type(text);
         press_enter(desktop);
@@ -297,6 +300,52 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 "the message goes, and wakes the AI; then the setting");
         require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "and the goal");
         require(given("win the match") < 0 || given("win the match") > given("with a picture"), "in the order pressed");
+    }
+
+    // Files in every state above the prompt: the ready ones go, an empty one among them, once each; the one that loads and
+    // the one that failed stay for the next message, in order (v1.0.80 src/attachments.cpp take).
+    {
+        const auto chip = [&](const char* name, window::QuotedFileState state, const char* bytes) {
+            window::QuotedImageRef file;
+            file.path = name;
+            file.file_state = state;
+            if (state == window::QuotedFileState::Ready)
+                file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(bytes, bytes + std::strlen(bytes));
+            else if (state == window::QuotedFileState::Loading) file.file_load = 77;
+            else file.file_error = "gone";
+            draft().quoted_images.push_back(std::move(file));
+        };
+        using State = window::QuotedFileState;
+        chip("loads.txt", State::Loading, "");
+        chip("notes.txt", State::Ready, "notes");
+        chip("failed.txt", State::Failed, "");
+        chip("empty.txt", State::Ready, "");
+        const auto stay = [&] {
+            const auto& left = draft().quoted_images;
+            return left.size() == 2 && left[0].path == "loads.txt" && left[1].path == "failed.txt";
+        };
+        type("read both");
+        press_enter(desktop);
+        require(desktop.window().draft_upload_pending(alpha) && stay(), "the ready ones are on their way");
+        run_placement(desktop, server);
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return given("read both") >= 0; }), "the message goes");
+        const std::string line = alpha_lines[static_cast<std::size_t>(given("read both"))];
+        require(line.find("/notes.txt\\n") != std::string::npos && line.find("/empty.txt\\nread both") != std::string::npos &&
+                    line.find("loads.txt") == std::string::npos && line.find("failed.txt") == std::string::npos,
+                line.c_str());
+        require(stay(), "and the others still wait");
+
+        // They hold nothing back: words alone go as words, and a goal is a goal.
+        type("words alone");
+        press_enter(desktop);
+        require(desktop.pump_until([&] { return given("words alone") >= 0; }) && stay(), "words go by themselves");
+        type("/goal finish it");
+        press_enter(desktop);
+        require(!desktop.window().draft_upload_pending(alpha), "a goal has no file to wait for");
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }) && draft().text.empty() && stay(),
+                "and goes");
+        draft() = window::DraftState{};
     }
 
     // One message's files at a time: what is sent in another conversation meanwhile waits in its prompt, and the window
@@ -399,7 +448,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
     // 6. A message whose files landed and that the server then refuses, and one sent after it: both are the person's
     // again, in the order he sent them, the first as he wrote it, with its image.
     {
-        with_image("refused with a picture");
+        with_image("refused with a picture", /*dropped=*/true);
         const std::string marker = marker_of(alpha);
         desktop.link().hold_window_to_server(sync::kChannelCmd, true);
         run_placement(desktop, server);
@@ -436,7 +485,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "refused");
         require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, marker) == nullptr; }), "and not after it");
         require(draft().held_text == "refused with a picture\n\nrefused after it\n\nheld since", draft().held_text.c_str());
-        require(draft().quoted_images.size() == 1 && draft().quoted_images[0].original_bytes == one_pixel_png(),
+        require(draft().quoted_images.size() == 1 && window::quoted_bytes(draft().quoted_images[0]) == one_pixel_png(),
                 "and its image waits");
         require(notice_says(desktop, alpha, "Could not send prompt: the conversation is closed"), "and why");
     }

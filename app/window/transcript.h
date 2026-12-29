@@ -127,17 +127,19 @@ struct QuotedImageRef {
     std::string alt;
     std::vector<std::uint8_t> original_bytes;
     ImageHeader header;
-    // A clipboard or drop file. Defaults leave an existing aggregate a ready image.
+    // A pasted or dropped file. The defaults are a ready image.
     QuotedFileState file_state = QuotedFileState::Ready;
     std::string file_error{};
     std::uint64_t file_load = 0;
-    // A paste or drop file. Pictures leave this empty and keep original_bytes.
+    // A pasted or dropped file's bytes, shared with its upload. A quoted image has none and keeps original_bytes.
     std::shared_ptr<const std::vector<std::uint8_t>> file_bytes;
 };
 
 inline const std::vector<std::uint8_t>& quoted_bytes(const QuotedImageRef& image) {
     return image.file_bytes ? *image.file_bytes : image.original_bytes;
 }
+
+inline bool ready_image(const QuotedImageRef& image) noexcept { return image.file_state == QuotedFileState::Ready; }
 
 // A message that was sent and came back to the prompt: how much of what is held there is its.
 struct ReturnedMessage {

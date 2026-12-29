@@ -935,8 +935,6 @@ public:
     void finish_prompt_files(AnimationClock::Clock::time_point now);
     // A stat the test invents. `size` is the admission, not the file on disk.
     void deliver_prompt_file_stat_for_test(std::uint64_t load, std::uint64_t size);
-    // Lets a stat that has waited the short time go on. The clock is the frame clock.
-    void pump_prompt_file_stats_for_test();
     bool prompt_file_reserved_for_test(std::uint64_t load, std::uint64_t& size) const;
     // The four readers. Empty until a file is queued on that path. A test may hold this across the engine's end.
     std::shared_ptr<PromptFilePool> prompt_file_readers();
@@ -988,7 +986,7 @@ private:
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     bool start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer, bool start);
-    core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
+    core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, std::size_t most_image_bytes, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
@@ -1091,9 +1089,7 @@ private:
     struct DraftUploadFile {
         std::string marker;
         std::string name;
-        std::vector<std::uint8_t> bytes;
-        std::shared_ptr<const std::vector<std::uint8_t>> held;   // a file's bytes, shared with the chip
-        const std::vector<std::uint8_t>& payload() const { return held ? *held : bytes; }
+        std::shared_ptr<const std::vector<std::uint8_t>> bytes;     // of a pasted or dropped file, the prompt's own
         std::shared_ptr<const std::string> shown;   // the same bytes, as the message's picture has them
         std::uint32_t width_px = 0, height_px = 0;
     };
@@ -1111,16 +1107,14 @@ private:
     std::map<std::uint64_t, DraftUpload> draft_uploads_;
     // Clipboard and drop files, read off the frame (prompt_file.cpp). A load's reservation ends when the read does.
     PromptFileSlot& prompt_file_slot();
-    bool prompt_files_loading() const;
     void apply_prompt_file_inbox();
     void drop_loading_prompt_files();
     void prompt_file_note(std::uint64_t session, const std::string& text);
     std::uint64_t staged_attachment_bytes() const;
-    std::uint64_t bytes_staged_without_reserve() const;
     void queue_prompt_file(PromptFileJob job);
     void fail_prompt_file_job(const PromptFileJob& job);
     bool prompt_files_are_manual() const;
-    bool prompt_file_still_loading(std::uint64_t session, std::uint64_t load) const;
+    std::uint64_t session_loading(std::uint64_t load) const;    // whose prompt has that file, still loading; 0: none
     void admit_prompt_file(PromptFileNote note, bool read_now);
     void hold_prompt_file_stat(PromptFileNote note, bool read_now);
     void release_held_prompt_file_stats(bool read_now);

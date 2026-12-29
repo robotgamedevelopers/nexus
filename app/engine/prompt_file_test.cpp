@@ -14,8 +14,9 @@
 #include <iterator>
 #include <memory>
 #include <string>
-#include <thread>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -59,7 +60,7 @@ std::string bytes_of(const std::vector<std::uint8_t>& bytes) {
 }
 
 const std::vector<std::uint8_t>& chip_bytes(const nexus::app::window::QuotedImageRef& image) {
-    return image.file_bytes ? *image.file_bytes : image.original_bytes;
+    return nexus::app::window::quoted_bytes(image);
 }
 
 std::string file_bytes(const fs::path& path) {
@@ -177,6 +178,14 @@ bool open_prompt(ae::UnifiedWindowEngine& engine) {
         return false;
     }
     return true;
+}
+
+// One frame, as the window draws them.
+void frame(ae::UnifiedWindowEngine& engine) {
+    std::vector<std::uint8_t> rgba;
+    nexus::core::window::TextCaret caret{};
+    CHECK(engine.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 2, 640, 400, rgba, 1.0f,
+                                     &caret, true).ok());
 }
 
 ci::Input file_drop(std::vector<std::string> files) {
@@ -349,8 +358,7 @@ void draft_takes_a_file(const char* repo_root) {
             CHECK(draft.quoted_images.size() == 1);
             if (!draft.quoted_images.empty()) {
                 CHECK(draft.quoted_images[0].path == "pasted-image.png");
-                CHECK(draft.quoted_images[0].original_bytes.size() == sizeof png);
-                CHECK(std::memcmp(draft.quoted_images[0].original_bytes.data(), png, sizeof png) == 0);
+                CHECK(chip_bytes(draft.quoted_images[0]) == std::vector<std::uint8_t>(png, png + sizeof png));
             }
             CHECK(::fcntl(png_fd, F_GETFD) < 0);
         }
@@ -660,8 +668,7 @@ void png_rule_and_a_dropped_picture(const char* repo_root, ae::AnimationClock::C
     if (!draft.quoted_images.empty()) {
         CHECK(draft.quoted_images[0].path == "pasted-image.png");
         CHECK(draft.quoted_images[0].file_state == nexus::app::window::QuotedFileState::Ready);
-        CHECK(draft.quoted_images[0].original_bytes.size() == sizeof signature);
-        CHECK(std::memcmp(draft.quoted_images[0].original_bytes.data(), signature, sizeof signature) == 0);
+        CHECK(chip_bytes(draft.quoted_images[0]) == std::vector<std::uint8_t>(signature, signature + sizeof signature));
     }
     fs::remove_all(dir, ec);
 #endif
@@ -832,11 +839,9 @@ void drop_on_another_tab_attaches_nothing(const char* repo_root, ae::AnimationCl
     CHECK(shell.draft_for_session(202).quoted_images.empty());
     CHECK(shell.draft_for_session(202).text.empty());
     CHECK(file_bytes(notes) == "pebble");
-    CHECK(shell.problem_lines().of(101) == "A file was dropped on another tab.");
+    CHECK(shell.problem_lines().of(101).empty() && shell.problem_lines().of(202).empty());
 }
 
-
-// Real readers: several files, a chip removed, another drop, then the engine ends.
 
 // An empty file is ready, with no bytes, and it counts as held.
 void empty_file_is_ready(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
@@ -1029,62 +1034,160 @@ void readers_run_while_chips_change(const char* repo_root, ae::AnimationClock::C
     if (second_pool) std::thread([second_pool] { second_pool->wait_until_exited(); }).join();
 }
 
-}  // namespace
-
-
-// A drop with a checkpoint path says nothing. The next window says the file was still loading.
-void a_loading_file_is_quiet_until_the_next_window(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
-    TempDir tmp("nexus-pf-quiet");
+// What the window that comes next has of a prompt with a ready file, one still loading and one that failed. A handover: the
+// words and the ready file, in the layout an older window reads. The file on disk: the words. Nothing is said of the rest
+// (v1.0.80 src/tab_order.h Composer), and no chip comes back that is not all there.
+void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-next");
     CHECK(!tmp.path.empty());
     if (tmp.path.empty()) return;
-    const fs::path notes = tmp.path / "nexus-pf-quiet.txt";
-    CHECK(write_file(notes, "quiet"));
-    const std::string line =
-        "nexus-pf-quiet.txt was still loading, so it was not saved with the draft.";
+    const fs::path ready = tmp.path / "ready.txt", loading = tmp.path / "loading.txt", big = tmp.path / "big.bin";
+    CHECK(write_file(ready, "ready-bytes") && write_file(loading, "loading"));
+    CHECK(write_file(big, std::string(std::size_t(9) << 20, 'b')));
 
     ae::EngineConfig config;
     arm(config, repo_root, at);
     config.composer_checkpoint_path = (tmp.path / "composers.bin").string();
-    std::vector<std::uint8_t> handover;
+    std::vector<std::uint8_t> handover, too_much;
     {
         ae::UnifiedWindowEngine engine(config);
         if (!open_prompt(engine)) return;
         auto& draft = engine.shell().draft_for_session(101);
         draft.text = "keep";
         draft.caret = draft.selection_anchor = draft.text.size();
-        engine.route_input(file_drop({notes.string()}));
-        const auto* chip = find_chip(draft.quoted_images, "nexus-pf-quiet.txt");
-        CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Loading);
-        CHECK(engine.shell().problem_lines().of(101).empty());
+        engine.route_input(file_drop({ready.string(), tmp.path.string()}));
+        engine.finish_prompt_files(at);
+        engine.route_input(file_drop({loading.string()}));
+        CHECK(draft.quoted_images.size() == 3);
+        CHECK(engine.shell().problem_lines().of(101) == kSizeSentence);     // the folder's, and nothing of what is saved
+        CHECK(engine.flush_composer_checkpoint_for_test().ok());
         CHECK(engine.save_handover(handover).ok());
-        CHECK(engine.shell().problem_lines().of(101).empty());
+        CHECK(engine.shell().problem_lines().of(101) == kSizeSentence);
+
+        engine.finish_prompt_files(at);
+        engine.route_input(file_drop({big.string()}));
+        engine.finish_prompt_files(at);
+        CHECK(find_chip(draft.quoted_images, "big.bin")->file_state == nexus::app::window::QuotedFileState::Ready);
+        CHECK(engine.save_handover(too_much).ok());
+        CHECK(draft.quoted_images.size() == 4);     // the window that goes on after all still has them
         CHECK(engine.flush_composer_checkpoint_for_test().ok());
     }
+    CHECK(handover.size() > 6 && handover[4] <= 8 && handover[5] == 0);     // a layout the window branch reads
 
-    {
-        ae::EngineConfig restored_config;
-        arm(restored_config, repo_root, at);
-        ae::UnifiedWindowEngine restored(restored_config);
-        CHECK(restored.open().ok());
-        CHECK(restored.restore_handover(handover).ok());
-        CHECK(has_line(restored.shell().problem_lines().of(101), line));
-        const auto found = restored.shell().composer_drafts().find(101);
-        CHECK(found != restored.shell().composer_drafts().end());
-        CHECK(found != restored.shell().composer_drafts().end() && found->second.text == "keep");
-        CHECK(found != restored.shell().composer_drafts().end() && found->second.quoted_images.empty());
-    }
-
-    ae::EngineConfig again;
-    arm(again, repo_root, at);
-    again.composer_checkpoint_path = config.composer_checkpoint_path;
-    ae::UnifiedWindowEngine next(again);
-    CHECK(next.open().ok());
-    CHECK(has_line(next.shell().problem_lines().of(101), line));
-    const auto loaded = next.shell().composer_drafts().find(101);
-    CHECK(loaded != next.shell().composer_drafts().end() && loaded->second.text == "keep");
-    CHECK(loaded != next.shell().composer_drafts().end() && loaded->second.quoted_images.empty());
+    const auto next = [&](const std::vector<std::uint8_t>* from, std::size_t files) {
+        ae::EngineConfig again;
+        arm(again, repo_root, at);
+        if (from == nullptr) again.composer_checkpoint_path = config.composer_checkpoint_path;
+        ae::UnifiedWindowEngine engine(again);
+        CHECK(engine.open().ok());
+        if (from != nullptr) CHECK(engine.restore_handover(*from).ok());
+        const auto found = engine.shell().composer_drafts().find(101);
+        CHECK(found != engine.shell().composer_drafts().end());
+        if (found == engine.shell().composer_drafts().end()) return;
+        CHECK(found->second.text == "keep");
+        CHECK(found->second.quoted_images.size() == files);
+        for (const auto& chip : found->second.quoted_images)
+            CHECK(chip.path == "ready.txt" && bytes_of(chip_bytes(chip)) == "ready-bytes" &&
+                  chip.file_state == nexus::app::window::QuotedFileState::Ready);
+        CHECK(engine.shell().problem_lines().of(101).empty());
+    };
+    next(&handover, 1);
+    CHECK(too_much.size() < (std::size_t(1) << 20));
+    next(&too_much, 0);
+    next(nullptr, 0);
 }
 
+#if !defined(_WIN32)
+// The readers' threads, the real ones: files are dropped, chips are taken away and quoted images come, while one reader is
+// held in a read that does not end; then the window ends, and that reader after it.
+void the_window_ends_with_a_reader_in_a_read(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-held-reader");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    int ends[2] = {-1, -1};
+    CHECK(::pipe(ends) == 0);
+    if (ends[0] < 0) return;
+
+    std::shared_ptr<ae::PromptFilePool> pool;
+    {
+        ae::EngineConfig config;
+        arm(config, repo_root, at);
+        config.prompt_file_threaded_reads = true;
+        ae::UnifiedWindowEngine engine(config);
+        if (!open_prompt(engine)) return;
+        auto& draft = engine.shell().draft_for_session(101);
+        ci::Input picture{};
+        picture.kind = ci::InputKind::paste;
+        picture.image_bytes = 64;       // that nobody writes
+        engine.take_clipboard(picture, cp::Handle(static_cast<cp::native_handle>(ends[0])));
+        pool = engine.prompt_file_readers();
+
+        std::vector<std::string> stay;
+        for (int round = 0; round < 12; ++round) {
+            std::vector<std::string> paths;
+            for (int i = 0; i < 4; ++i) {
+                const std::string name = "f" + std::to_string(round) + "-" + std::to_string(i);
+                CHECK(write_file(tmp.path / name, name));
+                paths.push_back((tmp.path / name).string());
+                if (i != 3) stay.push_back(name);
+            }
+            engine.route_input(file_drop(std::move(paths)));
+            engine.dismiss_newest_prompt_file(101);
+            nexus::app::window::QuotedImageRef quoted;
+            quoted.path = "quoted";
+            quoted.original_bytes = {1, 2, 3};
+            draft.quoted_images.push_back(std::move(quoted));
+            frame(engine);
+        }
+        const auto loading = [&] {
+            std::size_t n = 0;
+            for (const auto& chip : draft.quoted_images)
+                n += chip.file_state == nexus::app::window::QuotedFileState::Loading ? 1u : 0u;
+            return n;
+        };
+        // Each file that is still loading has a note to come: the wait ends with it. The picture has none.
+        while (loading() > 1) {
+            pool->wait_until_progress();
+            frame(engine);
+        }
+        for (const auto& name : stay) {
+            const auto* chip = find_chip(draft.quoted_images, name);
+            CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready &&
+                  bytes_of(chip_bytes(*chip)) == name);
+        }
+        CHECK(draft.quoted_images.size() == 1 + stay.size() + 12);
+        const auto* held = find_chip(draft.quoted_images, "pasted-image.png");
+        CHECK(held != nullptr && held->file_state == nexus::app::window::QuotedFileState::Loading);
+        std::lock_guard<std::mutex> look(pool->mu);
+        CHECK(pool->busy >= 1);
+    }
+    {
+        std::lock_guard<std::mutex> look(pool->mu);
+        CHECK(pool->exited < pool->spawned);    // the window has ended, and did not wait for it
+    }
+    ::close(ends[1]);
+    pool->wait_until_exited();
+}
+#endif
+
+// A file that still loads goes where its prompt goes, as when a new session's page becomes the session.
+void a_loading_file_follows_its_prompt(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-follow");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    CHECK(write_file(tmp.path / "notes.txt", "notes"));
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    engine.route_input(file_drop({(tmp.path / "notes.txt").string()}));
+    engine.shell().draft_for_session(202) = std::exchange(engine.shell().draft_for_session(101), {});
+    engine.finish_prompt_files(at);
+    CHECK(engine.shell().draft_for_session(101).quoted_images.empty());
+    const auto* chip = find_chip(engine.shell().draft_for_session(202).quoted_images, "notes.txt");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready &&
+          bytes_of(chip_bytes(*chip)) == "notes");
+}
 
 // A size of 0 is a real size. A file that is no longer empty is refused. An empty file still is ready.
 void an_empty_admission_refuses_a_file_that_grew() {
@@ -1177,7 +1280,7 @@ void no_reader_fails_the_chip(const char* repo_root, ae::AnimationClock::Clock::
 }
 
 
-// The find bar has the keyboard: a paste of a file attaches nothing.
+// The find bar has the keyboard: a paste of a file attaches nothing, and a drop does.
 void a_find_bar_takes_no_file(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
     TempDir tmp("nexus-pf-find");
     CHECK(!tmp.path.empty());
@@ -1204,7 +1307,17 @@ void a_find_bar_takes_no_file(const char* repo_root, ae::AnimationClock::Clock::
     engine.finish_prompt_files(at);
     CHECK(draft.quoted_images.empty());
     CHECK(draft.text == "keep");
-    CHECK(file_bytes(notes) == "find-bytes");
+
+    // A drop is the prompt's all the same (v1.0.80 src/view.cpp:9942), but not under the help.
+    engine.shell().set_help(true);
+    engine.route_input(file_drop({notes.string()}));
+    CHECK(draft.quoted_images.empty() && draft.text == "keep");
+    engine.shell().set_help(false);
+    engine.route_input(file_drop({notes.string()}));
+    engine.finish_prompt_files(at);
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-find.txt");
+    CHECK(chip != nullptr && bytes_of(chip_bytes(*chip)) == "find-bytes");
+    CHECK(draft.text == "keep");
 }
 
 // A file dropped on a terminal is not the prompt's, and nothing is said.
@@ -1231,9 +1344,7 @@ void a_drop_away_from_the_prompt_says_nothing(const char* repo_root, ae::Animati
     CHECK(engine.shell().open_tab(term).is_ok());
     CHECK(engine.shell().select_tab(9, seconds_of(at)).is_ok());
 
-    auto drop = file_drop({notes.string()});
-    drop.text.clear();
-    engine.route_input(drop);
+    engine.route_input(file_drop({notes.string()}));
     CHECK(draft.quoted_images.empty());
     CHECK(draft.text == "keep");
     CHECK(engine.shell().problem_lines().of(8).empty());
@@ -1313,15 +1424,19 @@ void a_late_stat_is_passed_after_a_second(const char* repo_root, ae::AnimationCl
     if (first == nullptr || second == nullptr) return;
     std::uint64_t reserved = 0;
     engine.deliver_prompt_file_stat_for_test(second->file_load, 4);
-    CHECK(second->file_state == nexus::app::window::QuotedFileState::Loading);
+    const auto* late = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
+    CHECK(late != nullptr && late->file_state == nexus::app::window::QuotedFileState::Loading);
+    frame(engine);
     CHECK(!engine.prompt_file_reserved_for_test(2, reserved));
     g_at += std::chrono::seconds(1);
-    engine.pump_prompt_file_stats_for_test();
-    const auto* late = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
+    frame(engine);      // nothing more is dropped or read: a frame alone lets the later one go
+    late = find_chip(draft.quoted_images, "nexus-pf-pass-late.txt");
     CHECK(late != nullptr && late->file_state == nexus::app::window::QuotedFileState::Loading);
     CHECK(engine.prompt_file_reserved_for_test(2, reserved) && reserved == 4);
     CHECK(!engine.prompt_file_reserved_for_test(1, reserved));
 }
+
+}  // namespace
 
 int main(int argc, char** argv) {
     files_then_image_then_text();
@@ -1347,10 +1462,12 @@ int main(int argc, char** argv) {
     symlink_is_read(argv[1], t0 + std::chrono::seconds(140));
     a_failed_chip_is_not_held(argv[1], t0 + std::chrono::seconds(150));
     lock_during_a_load_drops_the_chip(argv[1], t0 + std::chrono::seconds(160));
-    a_loading_file_is_quiet_until_the_next_window(argv[1], t0 + std::chrono::seconds(170));
+    what_the_next_window_has(argv[1], t0 + std::chrono::seconds(170));
+    a_loading_file_follows_its_prompt(argv[1], t0 + std::chrono::seconds(175));
     an_empty_admission_refuses_a_file_that_grew();
 #if !defined(_WIN32)
     a_fifo_does_not_hold_the_reader(argv[1], t0 + std::chrono::seconds(180));
+    the_window_ends_with_a_reader_in_a_read(argv[1], t0 + std::chrono::seconds(185));
 #endif
     a_locked_frame_leaves_the_revision_still(argv[1], t0 + std::chrono::seconds(190));
     no_reader_fails_the_chip(argv[1], t0 + std::chrono::seconds(200));

@@ -28,7 +28,7 @@ std::string prompt(const WindowStateInput& in) {
     if (draft != drafts.end()) {
         for (const auto& image : draft->second.quoted_images) {
             if (image.file_state != window::QuotedFileState::Failed) continue;
-            failures.push_back(image.file_error.empty() ? std::string("The file could not be read.") : image.file_error);
+            failures.push_back(image.file_error);
         }
     }
     return std::string("{\"empty\":") + (empty ? "true" : "false") + ",\"held\":" +

@@ -2,9 +2,19 @@
 #pragma once
 
 #include "codec.h"
+#include "composer.h"
 #include "transcript.h"
 
 namespace nexus::app::window {
+
+// Takes out of a draft that is about to be written what is not written: an image that is loading or failed, which would be
+// read back as ready and empty, and, unless `with_files`, the pasted and dropped files. v1.0.80 writes no attachment and
+// says nothing of it (src/tab_order.h Composer): what the person typed is what is kept.
+inline void leave_out_files(DraftState& draft, bool with_files) {
+    (void)composer::take_images(draft, [&](const QuotedImageRef& image) {
+        return !ready_image(image) || (image.file_bytes && !with_files);
+    });
+}
 
 inline void write_quoted_image(store::Writer& w, const QuotedImageRef& image) {
     w.str(image.path);
@@ -13,7 +23,7 @@ inline void write_quoted_image(store::Writer& w, const QuotedImageRef& image) {
     w.u8(static_cast<std::uint8_t>(image.header.format));
     w.u32(image.header.width_px);
     w.u32(image.header.height_px);
-    w.bytes(store::ByteSpan(image.original_bytes));
+    w.bytes(store::ByteSpan(quoted_bytes(image)));
 }
 
 // False for a format this build does not know: the image is read, its format Unknown. The reader says if it ran out.

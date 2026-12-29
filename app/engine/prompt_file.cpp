@@ -366,35 +366,24 @@ void UnifiedWindowEngine::prompt_file_note(std::uint64_t session, const std::str
     else shell_.problem_lines().say_too(session, text);
 }
 
-std::uint64_t UnifiedWindowEngine::bytes_staged_without_reserve() const {
-    std::uint64_t total = 0;
-    for (const auto& draft : shell_.composer_drafts()) {
-        for (const auto& image : draft.second.quoted_images) {
-            if (image.file_state == window::QuotedFileState::Ready)
-                total += image.file_bytes ? image.file_bytes->size() : image.original_bytes.size();
-        }
-    }
-    for (const auto& upload : draft_uploads_) {
-        for (const auto& file : upload.second.files) total += file.payload().size();
-    }
-    return total;
-}
-
+// What the 128 MiB is counted over: the files waiting in every prompt, those of messages not sent yet, and the reads under
+// way (v1.0.80 src/attachments.cpp staged). The window's thread only.
 std::uint64_t UnifiedWindowEngine::staged_attachment_bytes() const {
-    std::uint64_t total = bytes_staged_without_reserve();
-    if (prompt_files_) {
-        for (const auto& reserved : prompt_files_->reserved) total += reserved.second;
-    }
+    std::uint64_t total = 0;
+    const auto count = [&](const std::vector<window::QuotedImageRef>& images) {
+        for (const auto& image : images) total += window::quoted_bytes(image).size();
+    };
+    for (const auto& [session, draft] : shell_.composer_drafts()) count(draft.quoted_images);
+    for (const auto& [session, upload] : draft_uploads_) count(upload.images);
+    for (const auto& [session, waiting] : after_uploads_)
+        for (const auto& next : waiting)
+            if (next.upload) count(next.upload->images);
+    for (const auto& made : new_sessions_)
+        for (const auto& one : made.entered)
+            if (one.files) count(one.files->quoted_images);
+    if (prompt_files_)
+        for (const auto& [load, size] : prompt_files_->reserved) total += size;
     return total;
-}
-
-bool UnifiedWindowEngine::prompt_files_loading() const {
-    for (const auto& draft : shell_.composer_drafts()) {
-        for (const auto& image : draft.second.quoted_images) {
-            if (image.file_state == window::QuotedFileState::Loading) return true;
-        }
-    }
-    return false;
 }
 
 bool UnifiedWindowEngine::prompt_files_are_manual() const {
@@ -424,38 +413,32 @@ void UnifiedWindowEngine::queue_prompt_file(PromptFileJob job) {
     if (!prompt_file_readers()->enqueue(job)) fail_prompt_file_job(job);
 }
 
-bool UnifiedWindowEngine::prompt_file_still_loading(std::uint64_t session, std::uint64_t load) const {
-    if (session == 0 || load == 0) return false;
-    const auto& drafts = shell_.composer_drafts();
-    const auto found = drafts.find(session);
-    if (found == drafts.end()) return false;
-    for (const auto& image : found->second.quoted_images) {
-        if (image.file_load == load && image.file_state == window::QuotedFileState::Loading) return true;
-    }
-    return false;
+// By the file's own number: its prompt can have become another session's meanwhile, as a new session's page does.
+std::uint64_t UnifiedWindowEngine::session_loading(std::uint64_t load) const {
+    if (load == 0) return 0;
+    for (const auto& [session, draft] : shell_.composer_drafts())
+        for (const auto& image : draft.quoted_images)
+            if (image.file_load == load && image.file_state == window::QuotedFileState::Loading) return session;
+    return 0;
 }
 
 void UnifiedWindowEngine::apply_prompt_file_read(PromptFileNote note) {
     if (prompt_files_) prompt_files_->reserved.erase(note.load);
-    if (!prompt_file_still_loading(note.session, note.load)) return;
-    auto& draft = shell_.draft_for_session(note.session);
-    for (auto& image : draft.quoted_images) {
-        if (image.file_load != note.load || image.file_state != window::QuotedFileState::Loading) continue;
+    const auto session = session_loading(note.load);
+    if (session == 0) return;   // removed, or cancelled by the lock
+    for (auto& image : shell_.draft_for_session(session).quoted_images) {
+        if (image.file_load != note.load) continue;
+        image.file_load = 0;
         if (!note.error.empty()) {
             image.file_state = window::QuotedFileState::Failed;
-            image.original_bytes.clear();
             image.file_error = note.error;
-            image.file_load = 0;
-            prompt_file_note(note.session, note.error);
+            prompt_file_note(session, note.error);
         } else {
             image.file_state = window::QuotedFileState::Ready;
             image.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(note.bytes));
-            image.original_bytes.clear();
             image.header = window::inspect_image_header(*image.file_bytes);
-            image.file_error.clear();
-            image.file_load = 0;
         }
-        break;
+        return;
     }
 }
 
@@ -536,8 +519,6 @@ void UnifiedWindowEngine::deliver_prompt_file_stat_for_test(std::uint64_t load, 
     hold_prompt_file_stat(std::move(note), false);
 }
 
-void UnifiedWindowEngine::pump_prompt_file_stats_for_test() { release_held_prompt_file_stats(false); }
-
 bool UnifiedWindowEngine::prompt_file_reserved_for_test(std::uint64_t load, std::uint64_t& size) const {
     if (!prompt_files_) return false;
     const auto found = prompt_files_->reserved.find(load);
@@ -547,7 +528,7 @@ bool UnifiedWindowEngine::prompt_file_reserved_for_test(std::uint64_t load, std:
 }
 
 void UnifiedWindowEngine::admit_prompt_file(PromptFileNote note, bool read_now) {
-    if (!prompt_file_still_loading(note.session, note.load)) return;
+    if (session_loading(note.load) == 0) return;
     auto& slot = prompt_file_slot();
     if (note.directory || (note.known && note.size > kMaxAttachmentBytes)) {
         note.error = kSizeSentence;
@@ -619,11 +600,6 @@ void UnifiedWindowEngine::apply_prompt_file_inbox() {
     drop_loading_prompt_files();
     std::vector<PromptFileNote> notes;
     if (prompt_file_pool_) notes = prompt_file_pool_->drain();
-    std::vector<PromptFileResult> done;
-    if (prompt_files_) {
-        std::lock_guard<std::mutex> hold(prompt_files_->inbox->mu);
-        done.swap(prompt_files_->inbox->done);
-    }
     std::vector<PromptFileNote> stats;
     std::vector<PromptFileNote> reads;
     for (auto& note : notes) {
@@ -634,15 +610,8 @@ void UnifiedWindowEngine::apply_prompt_file_inbox() {
                      [](const PromptFileNote& a, const PromptFileNote& b) { return a.order < b.order; });
     for (auto& note : reads) apply_prompt_file_read(std::move(note));
     for (auto& note : stats) hold_prompt_file_stat(std::move(note), false);
-    for (auto& result : done) {
-        PromptFileNote note;
-        note.work = PromptFileWork::Read;
-        note.load = result.load;
-        note.session = result.session;
-        note.error = std::move(result.error);
-        note.bytes = std::move(result.bytes);
-        apply_prompt_file_read(std::move(note));
-    }
+    // On every frame, not only when a size comes: a file whose own size never comes holds those after it for a second.
+    release_held_prompt_file_stats(false);
 }
 
 void UnifiedWindowEngine::finish_prompt_files(AnimationClock::Clock::time_point now) {
@@ -698,17 +667,18 @@ void UnifiedWindowEngine::dismiss_newest_prompt_file(std::uint64_t session) {
 
 bool UnifiedWindowEngine::prompt_accepts_attachments(const core::interface::Input& input) const {
     if (!shell_.client_lock().draws_content()) return false;
-    if (shell_.secret_dialog_covers() || shell_.help_open() || shell_.picker() != nullptr ||
-        shell_.disconnected_holds())
-        return false;
-    if (shell_.transcript_find_open() || shell_.transcript_control().find_open || shell_.archive_question_open())
-        return false;
-    if (window_host_ && window_host_->frame_calls() != 0 &&
-        (!window_host_->output().has_caret || window_host_->key_holder() != KeyHolder::Prompt))
+    // Whatever covers the window takes its input (v1.0.80 src/view.cpp pickerInput).
+    if (shell_.secret_dialog_covers() || shell_.help_open() || shell_.vault_card_open() || shell_.picker() != nullptr ||
+        shell_.disconnected_holds() || shell_.archive_question_open())
         return false;
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr || tab->group != window::TabGroup::Ai) return false;
+    // A drop goes to the prompt that shows, wherever the keyboard is (v1.0.80 src/view.cpp:9942).
     if (input.kind == core::interface::InputKind::drop) return true;
+    if (shell_.transcript_find_open() || shell_.transcript_control().find_open) return false;
+    if (window_host_ && window_host_->frame_calls() != 0 &&
+        (!window_host_->output().has_caret || window_host_->key_holder() != KeyHolder::Prompt))
+        return false;
     return shell_.focused_composer_session() != 0;
 }
 
@@ -717,18 +687,11 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     using core::interface::InputKind;
     // v1.0.80 src/frame_host.cpp: while locked, nothing is pasted or dropped. The handle is closed unread.
     if (!shell_.client_lock().draws_content()) return;
-    // A drop on another tab's rect is that tab's. It does not attach here and it does not insert the text.
+    // A drop on another tab is not the shown prompt's, nor was the strip a place to drop on in v1: nothing comes of it.
     if (input.kind == InputKind::drop) {
-        const auto shown = shown_session();
         for (const auto& rect : shell_.rendered_tab_strip().tabs) {
-            const bool inside = input.x >= rect.x && input.y >= rect.y && input.x < rect.x + rect.w &&
-                                input.y < rect.y + rect.h;
-            if (!inside) continue;
-            const auto* tab = shell_.tab_strip().find_tab(rect.tab_id);
-            if (tab != nullptr && tab->session_id != 0 && tab->session_id != shown) {
-                prompt_file_note(shown != 0 ? shown : tab->session_id, "A file was dropped on another tab.");
-                return;
-            }
+            if (rect.tab_id != shell_.tab_strip().active_tab_id() && input.x >= rect.x && input.y >= rect.y &&
+                input.x < rect.x + rect.w && input.y < rect.y + rect.h) return;
         }
     }
     apply_prompt_file_inbox();

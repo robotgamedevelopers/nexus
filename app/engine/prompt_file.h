@@ -91,20 +91,7 @@ struct PromptFileNote {
     PromptFileJob job;
 };
 
-struct PromptFileResult {
-    std::uint64_t load = 0;
-    std::uint64_t session = 0;
-    std::string error;
-    std::vector<std::uint8_t> bytes;
-};
-
-struct PromptFileInbox {
-    std::mutex mu;
-    std::vector<PromptFileResult> done;
-};
-
 struct PromptFileSlot {
-    std::shared_ptr<PromptFileInbox> inbox = std::make_shared<PromptFileInbox>();
     std::vector<PromptFileJob> queued;
     std::map<std::uint64_t, std::uint64_t> reserved;
     // Orders still waiting on a stat, and the frame time they were listed, in seconds.

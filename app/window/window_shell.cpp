@@ -17,6 +17,8 @@ namespace nexus::app::window {
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
 inline constexpr std::uint16_t kHandoverVersion = 8u;
+// The most of images and files a handover has: half of its one message (core/interface/interface.h kMaxFrameBytes, 16 MB).
+inline constexpr std::size_t kHandoverImageBytes = std::size_t(8) << 20;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -2126,7 +2128,13 @@ store::Bytes WindowShell::save_handover() const {
     st.active_tab_id = tabs_.active_tab_id();
     st.tabs = tabs_.tabs();
     st.closed_tabs = tabs_.undo_tabs();
+    // The window that comes next has the files too, as v1's drawing code had when it was replaced in a window that went on
+    // (src/client_reload.h); where they are too much for the one message that a handover is, the words alone go.
     st.session_drafts = drafts_;
+    std::size_t image_bytes = 0;
+    for (const auto& [session, draft] : drafts_)
+        for (const auto& image : draft.quoted_images) image_bytes += quoted_bytes(image).size();
+    for (auto& [session, draft] : st.session_drafts) leave_out_files(draft, image_bytes <= kHandoverImageBytes);
     st.session_selections = selections_;
     st.find_query = find_query_;
     st.phone_in_tab = phone_in_tab_;
