@@ -92,8 +92,11 @@ struct World {
             !DriverSessionManager::open(*store, host, "srv-guid", "/srv", mgr).is_ok()) {
             throw std::runtime_error("no manager");
         }
-        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
-                                 std::vector<int>&) { return Status::ok(); });
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                 std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
         mgr->set_admin_authority([](const std::string&) { return true; });
         mgr->set_driver_log([](std::string_view) {});
         if (!believe) {
