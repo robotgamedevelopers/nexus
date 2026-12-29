@@ -141,7 +141,7 @@ void test_recovering_legacy_open_turns_without_write_markers() {
             saved.config.session_id = "7";
             saved.config.ai_name = "emma";
             saved.config.harness = Harness::Mock;
-            saved.transcript.push_back({Kind::Bus, 1, "old opener", true});
+            saved.transcript.push_back({Item::Kind::Bus, 1, "old opener", true});
             CHECK(SessionRecords(*b.store).commit(saved).is_ok());
         }
         const auto schema = split_record ? st::SchemaVersion{1, 2, 1} : st::SchemaVersion{1, 1, 1};
@@ -173,7 +173,7 @@ void test_recovering_legacy_open_turns_without_write_markers() {
                   restored->queue.front().text == "The session was interrupted. Please continue");
             CHECK(restored->queue.back().text == "later person" && !restored->queue.back().is_peer);
             CHECK(b.items().size() == 1 && b.items()[0].text == "old opener");
-            CHECK(b.items()[0].kind == (split_record ? Kind::Bus : Kind::UserPrompt));
+            CHECK(b.items()[0].kind == (split_record ? Item::Kind::Bus : Item::Kind::UserPrompt));
             CHECK(b.host.spawned_specs().empty());
             if (split_record) {
                 CHECK(b.mgr->cut_gives("7") == std::vector<std::uint64_t>{42});
