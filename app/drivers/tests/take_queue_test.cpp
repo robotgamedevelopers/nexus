@@ -1007,12 +1007,21 @@ void test_acp_late_answer_after_give_up_is_ignored() {
     }
     CHECK(first_prompt.find("one") != std::string::npos);
     CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two");
-    end_acp_turn(r);
-    const auto second_at = r.count("\"session/prompt\"");
-    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == second_at; ++i)
+    // Ending "one"'s recovered turn opens "two" behind it in the same poll.
+    {
+        std::uint64_t pid = 0;
+        for (const auto& l : r.lines) {
+            JsonValue d;
+            if (!parse_json(l, d).is_ok()) continue;
+            if (d.get_str("method").value_or("") == "session/prompt" && d.get_u64("id")) pid = *d.get_u64("id");
+        }
+        CHECK(pid != 0);
+        r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid) + R"(,"result":{"stopReason":"end_turn"}})");
+    }
+    for (int i = 0; i < 12 && r.snap().open_turn != 0 && r.count("\"session/prompt\"") == 1; ++i)
         CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
-    CHECK(r.count("\"session/prompt\"") == second_at + 1);
-    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 2);  // "two" left right behind "one"
+    CHECK(r.snap().open_turn == 1 && r.snap().queue.empty());
     CHECK(r.shown().find("P:one|") != std::string::npos && r.shown().find("P:two|") != std::string::npos);
     end_acp_turn(r);
     CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; the rest runs on the second
