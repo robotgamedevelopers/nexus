@@ -1839,7 +1839,9 @@ std::vector<ServerSync::ConnectedClient> ServerSync::connected_clients() const {
     for (const auto& [id, conn] : live_client_to_conn_) {
         if (id.empty() || conn == 0) continue;
         const auto it = clients_.find(id);
-        out.push_back({id, it == clients_.end() ? std::string() : it->second.app_version});
+        const std::uint64_t epoch = it == clients_.end() ? 0 : it->second.client_epoch;
+        out.push_back({opts_.public_name ? opts_.public_name(id, epoch) : id,
+                       it == clients_.end() ? std::string() : it->second.app_version});
     }
     return out;
 }

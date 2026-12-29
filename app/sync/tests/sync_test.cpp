@@ -901,6 +901,19 @@ void test_a_window_tells_its_version() {
         pump(server, window);
         CHECK(told(server) == "2.0.1" && window.last_error().is_ok());
     }
+    {   // named as its commands are
+        sync_ns::MemoryChannelPair link;
+        sync_ns::ServerOptions named;
+        named.public_name = [](const std::string& id, std::uint64_t epoch) {
+            return "w" + std::to_string(id.size()) + (epoch != 0 ? "-e" : "");
+        };
+        sync_ns::ServerSync server(*store, link.server_side(), named);
+        CHECK(server.start().is_ok());
+        sync_ns::WindowSync window(link.window_side(), opt);
+        pump(server, window);
+        const auto clients = server.connected_clients();
+        CHECK(clients.size() == 1 && clients[0].id == "w5-e" && clients[0].app_version == "2.0.1");
+    }
     {   // an older window: its hello as it always was, and nothing after it
         sync_ns::MemoryChannelPair link;
         sync_ns::ServerSync server(*store, link.server_side());
