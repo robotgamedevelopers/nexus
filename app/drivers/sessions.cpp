@@ -4974,7 +4974,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         const bool quiet_end = rt.upgrade_ending && !had_open && !had_children;
         // The turn was the person's to end: they had stopped it, so the AI is not told to go on with it.
         const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn &&
-                             ((!rt.deferred_person_prompt && !rt.deferred_timer_prompt) ||
+                             ((!rt.deferred_person_prompt && !rt.deferred_timer_prompt && rt.unsent_peer_text.empty()) ||
                               had_children || rt.adapter->own_turn_running());
         rt.proc.reset();
         reset_dead_driver(rt);
