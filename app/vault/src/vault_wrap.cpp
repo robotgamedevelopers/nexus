@@ -64,7 +64,8 @@ constexpr std::string_view kReadableInEveryWall[] = {"/usr", "/bin", "/sbin", "/
 // And on macOS these besides (app/wall/policy.cpp, darwin_system_roots).
 constexpr std::string_view kReadableInEveryMacWall[] = {
     "/opt/homebrew", "/opt/local", "/System", "/Library/Developer", "/Library/Frameworks", "/Library/Apple",
-    "/Library/Java", "/private/etc", "/private/var/select", "/private/var/db/timezone"};
+    "/Library/Java", "/private/etc", "/private/var/select", "/private/var/db/timezone",
+    "/private/var/run/com.apple.security.cryptexd/mnt"};
 
 std::filesystem::path clean(std::string_view p) {
     std::string s(p);

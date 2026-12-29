@@ -355,6 +355,14 @@ else()
     endif()
 endif()
 
+# A build signed by an Apple team has the hardened runtime and library validation, as v1's (v1.0.80
+# cmake/package_client_module.cmake): only Apple's code and the team's own is loaded, and no DYLD_ variable is heard.
+# Without a team there is nothing to hold a library to. Never an entitlement that takes either back.
+set(NEXUS_SIGN_OPTIONS "")
+if(NOT NEXUS_MAC_SIGN_TEAM STREQUAL "")
+    set(NEXUS_SIGN_OPTIONS --options runtime,library)
+endif()
+
 # A signed bundle's files go in before its signature, in its link step: nexus_core_bundle_resources(<target> <location>
 # <file>...) copies the files into <bundle>/Contents/<location> as a PRE_LINK step of <target>, and names them in its
 # LINK_DEPENDS, so a changed file relinks the program and the signing that follows its link (nexus_core_sign_bundle,
@@ -412,6 +420,20 @@ function(_nexus_core_check_signed_bundle target)
     endif()
 endfunction()
 
+# The command that signs one file as the programs are signed, for a program another compiler builds (Go): run it as the
+# last COMMAND of the rule that makes the file.
+function(nexus_core_sign_file_command out file)
+    set(command /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" ${NEXUS_SIGN_OPTIONS})
+    if(NOT NEXUS_MAC_SIGN STREQUAL "-")
+        if(NOT "${NEXUS_MAC_SIGN_KEYCHAIN}" STREQUAL "")
+            list(APPEND command --keychain "${NEXUS_MAC_SIGN_KEYCHAIN}")
+        endif()
+        list(APPEND command "-r=${NEXUS_SIGN_REQUIREMENT}")
+    endif()
+    list(APPEND command --identifier "${NEXUS_SIGN_ID}" --timestamp=none "${file}")
+    set(${out} "${command}" PARENT_SCOPE)
+endfunction()
+
 function(nexus_core_sign_program target)
     _nexus_core_check_signed_bundle(${target})
     if(NEXUS_MAC_SIGN STREQUAL "-")
@@ -425,7 +447,7 @@ function(nexus_core_sign_program target)
             set(kc_args --keychain "${NEXUS_MAC_SIGN_KEYCHAIN}")
         endif()
         add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" ${kc_args} --identifier "${NEXUS_SIGN_ID}"
+            COMMAND /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" ${kc_args} ${NEXUS_SIGN_OPTIONS} --identifier "${NEXUS_SIGN_ID}"
                 --timestamp=none "-r=${NEXUS_SIGN_REQUIREMENT}" "$<TARGET_FILE:${target}>"
             VERBATIM)
     endif()
@@ -444,7 +466,7 @@ function(nexus_core_sign_bundle target)
             set(kc_args --keychain "${NEXUS_MAC_SIGN_KEYCHAIN}")
         endif()
         add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" ${kc_args} --identifier "${NEXUS_SIGN_ID}"
+            COMMAND /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" ${kc_args} ${NEXUS_SIGN_OPTIONS} --identifier "${NEXUS_SIGN_ID}"
                 --timestamp=none "-r=${NEXUS_SIGN_REQUIREMENT}" "$<TARGET_BUNDLE_DIR:${target}>"
             VERBATIM)
     endif()

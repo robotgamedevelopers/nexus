@@ -1705,6 +1705,9 @@ const std::vector<std::string>& darwin_system_roots() {
         "/private/var/select",
         "/private/var/db/timezone",
         "/dev",
+        // Read and run, never written, as every root here. xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts
+        // here (com.apple.MobileAsset.MetalToolchain-*), beside Apple's other sealed images; v1 891ecba74. The rest of /private/var/run stays unlisted: only its metadata is read on the way down.
+        "/private/var/run/com.apple.security.cryptexd/mnt",
     };
     return roots;
 }
@@ -2880,11 +2883,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         sb << "(deny file-read-data (regex #\"^/dev/(ttys|pty)[0-9a-z]+$\"))\n";
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
               "(literal \"/System/Volumes/Preboot\") (literal \"/Library\") (literal \"/opt\") "
-              "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
-        // The Metal SDK is mounted by cryptexd. Its parent directories only need path metadata.
-        sb << "(allow file-read-metadata (literal \"/private/var/run\") "
-              "(literal \"/private/var/run/com.apple.security.cryptexd\"))\n"
-           << "(allow file-read* (subpath \"/private/var/run/com.apple.security.cryptexd/mnt\"))\n";
+              "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\") "
+              "(literal \"/private/var/run\") (literal \"/private/var/run/com.apple.security.cryptexd\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
             if (sbpl_path_ok(opt, "darwin opt root")) {
                 sb << "(allow file-read* process-exec* (subpath \"" << opt << "\"))\n"
