@@ -3,18 +3,20 @@
 const bool model_limit = seed == 119 || seed == 121 || seed == 123;
 const bool before_error = seed == 122 || seed == 123 || seed == 126 || seed == 127;
 const bool after_write = seed == 120 || seed == 121;
-const bool account = seed >= 124;
-const bool same = seed == 124 || seed == 126;
+const bool batch = seed >= 128;
+const bool account = seed >= 124 && seed != 130;
+const bool same = seed == 124 || seed == 126 || seed == 128;
 const S command = account ? (same ? "/account claude-fixture" : "/account altclaude") : "/stop";
 
-auto type_here = [&] {
+auto type_here = [&](const S &choice) {
     // No reselect: selecting a tab pumps the server before typing begins.
     namespace ci = nexus::core::interface;
     auto &sync = *win->window_sync();
+    const auto pending = sync.pending_command_count();
     const auto before = sync.command_checkpoint_range().last_sequence;
     ci::Input text;
     text.kind = ci::InputKind::text;
-    text.text = command;
+    text.text = choice;
     win->window().route_input(text);
     ci::Input enter;
     enter.kind = ci::InputKind::key_down;
@@ -24,7 +26,7 @@ auto type_here = [&] {
     win->render_once();
     require(sync.tick().is_ok(), "window sends command");
     const auto sent = sync.command_checkpoint_range().last_sequence;
-    require(sent == before + 1 && sync.pending_command_count() == 1, "one command pending");
+    require(sent == before + 1 && sync.pending_command_count() == pending + 1, "one more command pending");
     trace("window_sent");
     return sent;
 };
@@ -39,7 +41,23 @@ auto event = [&](const S &data) {
 };
 const auto line = packet.find('\n') + 1;
 require(line > 0, "quota notice then result");
-if (before_error) {
+if (batch) {
+    // A named payer is out. Both subsequent commands are sent on this
+    // window before its next server pass, with no separate driver polling.
+    const auto pin = type_here("/account claude-fixture");
+    win->pump(1);
+    require(win->pump_until([&] {
+        return win->window_sync()->acked_command_watermark() >= pin && current()->account_pinned &&
+               current()->open_turn;
+    }), "pin the original payer");
+    event(packet);
+    check(who, "pinned_limit", [&] {
+        return current()->limit.waits == Wait::Left && current()->queue.size() == 1 && !current()->open_turn;
+    });
+    trace("pinned_limit");
+    const auto first = type_here("/account auto");
+    require(win->window_sync()->acked_command_watermark() < first, "auto not yet acknowledged");
+} else if (before_error) {
     event(packet.substr(0, line));
     check(who, "notice_collected", [&] { return !fs::exists(flag(who, "limit-" + std::to_string(pid))); });
     for (int i = 0; i < 5; ++i) {
@@ -60,10 +78,19 @@ if (before_error) {
 if (after_write) {
     check(who, "retry_on_wire", [&] { return current()->open_turn && writes(who, retry) == 1; });
 }
-const auto sent = type_here();
+const auto sent = type_here(command);
+if (batch) {
+    require(win->window_sync()->pending_command_count() == 2 && current()->account_pinned &&
+            current()->limit.waits == Wait::Left, "two window commands before one server pass");
+}
 if (before_error && !account) event(packet.substr(line));
 // Service the window first, as pump_sync does before polling drivers.
 win->pump(1);
+if (batch) {
+    trace("one_pass");
+    std::cerr << "REPORT " << seed << " watermark=" << win->window_sync()->acked_command_watermark()
+              << " sent=" << sent << " pending=" << win->window_sync()->pending_command_count() << std::endl;
+}
 check(who, "command_acked", [&] { return win->window_sync()->acked_command_watermark() >= sent; });
 trace("ack");
 if (before_error && account) {
