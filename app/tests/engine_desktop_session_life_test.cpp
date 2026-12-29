@@ -313,8 +313,7 @@ void the_last_one(const char* root) {
     edit(r.game / "scripts/policy/session_life.star", "Not sent: these prompts were waiting", "Left behind: these were waiting");
     bool changed = false;
     require(r.server->reload_starlark_if_changed(&changed).ok && changed, "the edited script is taken");
-    r.press('w', kCommand);
-    r.press(kEnter);
+    r.act(sync::kCmdSessionClose, only);     // Command-W on it only clears it (typed_new_and_close)
     require(r.desktop->pump_until([&] { return r.shown() != only && !r.is_open(only); }), "it is archived");
     const auto fresh = r.shown();
     require(r.open_sessions().size() == 1 && r.snap(fresh).transcript.empty(), "one fresh session is left");
@@ -435,6 +434,29 @@ void pressed_before_it_is_made(const char* root) {
     require(r.snap(r.open_sessions().front()).queue.empty(), "and not sent");
 }
 
+// On that page too a message takes the files that are ready; one that still loads stays, and goes with the prompt to the
+// session once it is made.
+void a_file_on_its_page(const char* root) {
+    Rig r(root);
+    r.press('n', kCommand);
+    const auto page = r.shown();
+    window::QuotedImageRef loads, notes;
+    loads.path = "loads.txt";
+    loads.file_state = window::QuotedFileState::Loading;
+    loads.file_load = 9;
+    notes.path = "notes.txt";
+    notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+    r.desktop->shell().draft_for_session(page).quoted_images = {loads, notes};
+    r.send("with a file");
+    const auto waits = [&](std::uint64_t sid) {
+        const auto& d = r.draft(sid);
+        return d.text.empty() && d.held_text.empty() && d.quoted_images.size() == 1 && d.quoted_images[0].path == "loads.txt";
+    };
+    require(waits(page), "the message has left the page, and what loads is there");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    require(r.shown() != page && waits(r.shown()), "what loads is above its prompt, and the message is on its way");
+}
+
 // A conversation longer than one message may be is no hindrance to a new window: the server gives it again.
 void a_long_one_is_handed_over(const char* root) {
     Rig r(root);
@@ -487,6 +509,15 @@ void typed_new_and_close(const char* root) {
     r.press(kEnter);
     require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the last one is cleared");
     require(r.is_open(first) && r.open_sessions().size() == 1, "and stays");
+    // Command-W on it does the same, once it is asked.
+    r.send("more words");
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.size() >= 2; }), "it works again");
+    r.desktop->pump();
+    r.press('w', kCommand);
+    require(r.desktop->shell().archive_question_open(), "it is asked");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the only one is cleared");
+    require(r.is_open(first) && r.open_sessions().size() == 1, "and stays, too");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
@@ -577,6 +608,7 @@ int main(int argc, char** argv) {
         a_new_session(argv[1]);
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
+        a_file_on_its_page(argv[1]);
         typed_new_and_close(argv[1]);
         a_long_one_is_handed_over(argv[1]);
         std::cout << "desktop session life: 11/11 phases passed\n";
