@@ -14,6 +14,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <thread>
 
 namespace {
 
@@ -30,6 +31,7 @@ class Host final : public drv::MockProcessHost {
 public:
     std::vector<std::string> lines;
     int threads = 0;
+    const std::thread::id loop = std::this_thread::get_id();
     std::string goal;       // what Codex answers its thread's goal is
     Host() {
         set_reply_handler([this](std::string_view line) -> std::vector<std::string> {
@@ -44,6 +46,13 @@ public:
             else if (method != "initialize") return {};
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}"};
         });
+    }
+    // Only the server's loop starts drivers. A look at what an account has used (vendor_usage.h) asks from a thread of its own,
+    // after every switch: it gets no program here, and is not counted for a driver.
+    drv::Status spawn(const drv::HarnessLaunchSpec& spec, const std::vector<int>& fds,
+                      std::unique_ptr<drv::ProcessHandle>& out) override {
+        if (std::this_thread::get_id() != loop) return drv::Status::refused("no look here");
+        return MockProcessHost::spawn(spec, fds, out);
     }
     std::string home(std::size_t back = 0) const {      // of the driver started `back` before the last
         const auto& specs = spawned_specs();
