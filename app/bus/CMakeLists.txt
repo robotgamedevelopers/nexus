@@ -33,6 +33,7 @@ add_library(nexus_app_bus STATIC
     types.h
     traits.h
     addressing.h
+    ledger_view.h
     presence.h
     scheduler.h
     prune.h

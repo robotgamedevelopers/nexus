@@ -1,10 +1,12 @@
 #pragma once
 
+#include "ledger_view.h"
 #include "traits.h"
 #include "types.h"
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -104,13 +106,32 @@ private:
     std::set<std::string> stuck_said_;
 };
 
-// Generates `[nexus: since you were last here]` block when resuming after interruption.
-// Fresh sessions (!sess.has_replied) always return empty.
+// What a message not yet given says of itself to its sender (nexus_bus_status delivery, and the ledger).
+std::string delivery_line(const BusState& state, const BusMessage& m);
+
+// The ledger's two parts of mail for `ai`: what waits for it, and what it sent that is not yet given, oldest first. Timed
+// messages are nexus_bus_status scheduled's. `given`: the messages (seq) the turn being opened gives, which wait no more.
+void fill_ledger_mail(LedgerView& view, const BusState& state, std::string_view ai, const Presence& presence,
+                      const std::set<std::uint64_t>& given = {});
+
+// What the engine and the bus know of a session's absence besides the bus's state.
+struct ReturnFacts {
+    LedgerView view;                  // its other conversations, the person's queued prompts, what it left running
+    std::string account;                      // the session's now
+    std::optional<std::string> last_account;  // at its last turn
+    std::vector<std::string> due;             // declarations past their until time that were not said to be, a sentence each
+    std::uint64_t server_started_ms = 0;
+    std::string back;                         // the way back from off duty, a sentence
+};
+
+// `[nexus: since you were last here]`, v1's Hub::returnSummary (src/sync/hub.cpp:6235-6298): only when something changed
+// while the AI was away, and, when that is no more than time, only with something in flight or a collaborator away. A fresh
+// conversation gets none (docs/coming-back.md).
 std::string build_return_summary(const BusState& state, std::uint64_t session_id,
                                  const std::vector<FriendStatus>& friends,
                                  const std::map<std::string, RuntimeAvailability>& avail_map,
                                  const std::map<std::uint64_t, DriverSessionState>& drivers,
                                  const std::function<bool(const std::string&, const std::string&)>& relies_on,
-                                 bool woke_from_off_duty, std::uint64_t now_ms);
+                                 std::uint64_t now_ms, ReturnFacts facts, const std::set<std::uint64_t>& given = {});
 
 } // namespace nexus::app::bus

@@ -173,6 +173,26 @@ public:
     // restart history across other polls.
     void on_driver_poll(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
+    // What an AI left running, one line each, for its return summary (the engine's ledger). Asked and told with the bus
+    // locked: neither may call the bus.
+    using LeftRunningFn = std::function<std::vector<std::string>(const std::string& ai)>;
+    // `told`: the lines of it that a summary named, once the AI was given that summary.
+    using LeftRunningToldFn = std::function<void(const std::string& ai, const std::vector<std::string>& lines)>;
+    void set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
+    // The engine's facts for the summary of `session`; and the lines each session's summaries named, as the store has them,
+    // with how they are kept there (without it they last this run). Asked with the bus locked, as the two above.
+    using ReturnFactsFn = std::function<void(const std::string& ai, std::uint64_t session, ReturnFacts& facts)>;
+    void set_return_facts_fn(ReturnFactsFn fn);
+    using KeepToldFn = std::function<void(std::uint64_t session, const std::set<std::string>& lines)>;
+    void set_told_running(std::map<std::uint64_t, std::set<std::string>> kept, KeepToldFn keep);
+    // Whether a turn whose prompt has a return summary waits a little for what the summary is to say: what waits for the
+    // session is then not taken yet. Asked with the bus locked, as the two above.
+    using SummaryWaitsFn = std::function<bool(const std::string& ai, std::uint64_t session_id)>;
+    void set_summary_waits_fn(SummaryWaitsFn fn);
+    // The return summary for a turn that the person's prompt opens; that `given`, what of it the turn's prompt
+    // had, is written to its driver ("" when there was none to give).
+    std::string return_summary(std::uint64_t session_id) const;
+    Status return_summary_given(std::uint64_t session_id, std::string_view given);
     void set_outside_relay_fn(OutsideRelayFn fn);
     void set_redactor(RedactorFn fn);
     // Friend notes (friends.cpp; presence.h FriendNotes; models/FriendPush.tla). The engine reads its drivers and gives
@@ -266,13 +286,29 @@ public:
 
 private:
     friend struct BusRetryWalkProbe;
+    // What a return summary said, for when the AI was given it: what it left running, all of it, whether named or counted;
+    // the until times that had passed; and the account the session was on.
+    struct ReturnSaid {
+        std::vector<std::string> lines, due;
+        std::string account;
+    };
     // One call only: a rejected merged take already consumed these notices.
     struct ReplayRetry {
         std::optional<std::uint64_t> order;  // ordinary mail has rank zero
         WakeDeliveryOutcome::Split split = WakeDeliveryOutcome::Split::None;
         bool new_mail = false;
         std::string summary;
+        ReturnSaid said;
     };
+    // The return summary (presence.h build_return_summary), with what the AI left running: each line whole in the first
+    // summary of the session that names it, and counted in later ones while it does not change (v1 hub.cpp returnSummary).
+    std::string return_summary_locked(const BusState& st, std::uint64_t session_id, std::uint64_t now_ms, ReturnSaid& said,
+                                      const std::set<std::uint64_t>& given = {}, std::string back = {}) const;
+    // A turn opened with it, or with none because there was none to give.
+    void return_said_locked(std::uint64_t session_id, const std::string& ai, const ReturnSaid& said);
+    std::map<std::uint64_t, std::set<std::string>> told_running_;
+    std::map<std::uint64_t, std::string> last_account_;
+    std::set<std::string> asked_until_;  // lower(ai):sentence, each said once
     DispatchReport dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
                                   ReplayRetry& retry);
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
@@ -356,7 +392,6 @@ private:
         std::string why;
     };
     mutable std::map<std::uint64_t, PipState> pips_;
-    std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;
     std::map<std::uint64_t, UnrecordedFinish> unrecorded_finishes_;  // by session id; one take per tab at a time
     FriendNotes friend_notes_;
@@ -370,6 +405,11 @@ private:
     std::map<std::string, KindsOff> muted_;              // lower(ai) -> the kinds it turned off
     KeepMutedFn keep_muted_fn_;
     ReliesOnFn relies_on_fn_;
+    LeftRunningFn left_running_fn_;
+    LeftRunningToldFn left_running_told_fn_;
+    SummaryWaitsFn summary_waits_fn_;
+    ReturnFactsFn return_facts_fn_;
+    KeepToldFn keep_told_fn_;
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;
     BusFault fault_ = BusFault::None;

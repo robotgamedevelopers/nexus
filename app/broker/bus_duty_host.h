@@ -207,22 +207,6 @@ public:
     }
 
 private:
-    static bool undelivered(bus::MessageStage s) {
-        switch (s) {
-            case bus::MessageStage::Queued:
-            case bus::MessageStage::Held:
-            case bus::MessageStage::TakenPending:
-            case bus::MessageStage::WakeFailed:
-                return true;
-            case bus::MessageStage::Delivered:
-            case bus::MessageStage::Unknown:
-            case bus::MessageStage::Returned:
-            case bus::MessageStage::Refused:
-                return false;
-        }
-        return false;
-    }
-
     static bool same_ai(std::string_view a, std::string_view b) {
         if (a.size() != b.size()) return false;
         for (std::size_t i = 0; i < a.size(); ++i) {
@@ -249,23 +233,7 @@ private:
                          std::uint64_t now) const {
         LedgerView view;
         if (fill_) fill_(ai, session, view);
-        std::vector<const bus::BusMessage*> in, out_msgs;
-        for (const auto& m : st.messages) {
-            if (!undelivered(m.stage)) continue;
-            if (same_ai(m.to_ai, ai) && !m.from_timer) in.push_back(&m);
-            else if (same_ai(m.from_ai, ai) && !m.from_timer) out_msgs.push_back(&m);
-        }
-        const auto by_time = [](const bus::BusMessage* a, const bus::BusMessage* b) {
-            return a->sent_at_ms != b->sent_at_ms ? a->sent_at_ms < b->sent_at_ms : a->seq < b->seq;
-        };
-        std::stable_sort(in.begin(), in.end(), by_time);
-        std::stable_sort(out_msgs.begin(), out_msgs.end(), by_time);
-        const std::string held_where = presence.duty == bus::Duty::Off ? "held by nexus until you are back on duty"
-                                                                         : "held by nexus";
-        for (const auto* m : in) view.waiting.push_back({m->from_ai, m->subject, bus::utc_time(m->sent_at_ms), held_where});
-        for (const auto* m : out_msgs) {
-            view.sent.push_back({m->to_ai, m->subject, bus::utc_time(m->sent_at_ms), bus_.delivery_status(ai, m->id), m->id});
-        }
+        bus::fill_ledger_mail(view, st, ai, presence);
         view.presence = bus::presence_line(presence, now);
         return view;
     }

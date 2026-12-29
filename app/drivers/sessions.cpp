@@ -3223,6 +3223,7 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
         if (!full_prompt.empty()) full_prompt.pop_back();  // one block of nexus's own words before the prompt, not two
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
     }
+    full_prompt += with.away;
     full_prompt += rt.snap.note_owed;
     // The conversation so far, as it was put together when it was left behind, or else as it is now.
     if (with.summary) {
@@ -3359,7 +3360,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // An own turn of the harness is written nothing, and a command nothing beside itself.
     const bool alone = adopt || command;
     TurnWords with{rt.snap.ended.owed() && !alone, rt.snap.return_owed > 0 && !alone, rt.snap.summary_owed && !alone,
-                   queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command};
+                   queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command, {}};
+    const bool persons = !is_peer && !is_wake && !alone && !give && !(queued != nullptr && queued->bus_shown) && !prompt.empty();
+    if (persons && return_summary_) with.away = scrub_text(return_summary_(rt.snap.config.session_id));
+    const bool none_away = with.away.empty();
     std::string full_prompt = command ? prompt : turn_prompt(rt, prompt, is_peer, entered, with);
     // A command is read as one only when it is the whole of the prompt: the instructions wait for the next.
     const bool instructions_wait = command && std::exchange(rt.snap.instructions_owed, false);
@@ -3380,6 +3384,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     for (bool TurnWords::*word : {&TurnWords::ended_work, &TurnWords::returned, &TurnWords::summary, &TurnWords::unfinished}) {
         if (!(with.*word) || line.size() <= max_write_line_bytes(rt.snap.config.harness)) continue;
         with.*word = false;
+        full_prompt = turn_prompt(rt, prompt, is_peer, entered, with);
+        line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
+    }
+    if (!with.away.empty() && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        with.away.clear();
         full_prompt = turn_prompt(rt, prompt, is_peer, entered, with);
         line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     }
@@ -3624,6 +3633,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return ps;
     }
 
+    rt.return_unwritten.reset();
+    if (persons && (none_away || !with.away.empty())) rt.return_unwritten = with.away;
+
     if (rt.snap.config.harness == Harness::Antigravity &&
         rt.snap.config.include_project_tools &&
         !rt.antigravity_mcp_written) {
@@ -3647,6 +3659,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             const auto written = rt.proc->write_line_with_evidence(line);
             ws = written.status;
             if (person_prompt && ws.is_ok()) rt.prompt_write_buffered_end = written.buffered_end;
+            if (ws.is_ok()) return_written(rt);
             if (!ws.is_ok() && !written.definitely_unwritten) {
                 uncertain_write = "The driver reported a write failure: " + ws.message();
             }
@@ -4267,6 +4280,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         if ((person || rt.snap.deferred_write_is_self_timer) && written.status.is_ok())
             rt.prompt_write_buffered_end = written.buffered_end;
+        if (written.status.is_ok()) return_written(rt);
         if (!written.status.is_ok()) {
             if (!written.definitely_unwritten || (!person && !bus_prompt && peer.empty())) {
                 if (person) rt.uncertain_person_turn = rt.snap.open_turn;
