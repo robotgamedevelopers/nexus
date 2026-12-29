@@ -1113,6 +1113,55 @@ void test_acp_setting_waits_out_groks_own_turn() {
     CHECK(r.snap().open_turn == 0);
     CHECK(r.shown().find("P:one|") != std::string::npos && r.shown().find("P:two|") != std::string::npos);
 }
+
+// The same on a session that was already told a model and an effort: the choice made while Grok runs its own turn is told
+// when that turn has ended, ahead of the prompt that waits, and that prompt runs on what the session shows. One more
+// choice made while that one is unanswered waits for the turn after.
+void test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn() {
+    for (const bool model : {true, false}) {
+        for (const bool again : {false, true}) {
+            Rig r(Harness::Grok);
+            CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+            CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+            open_acp_turn(r, "one");
+            CHECK(r.acp_model == "grok-4.7-build-fast" && r.acp_effort == "medium");
+            const auto told = r.count("session/set_config_option");
+            r.say(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"s-1"}})");
+            r.say(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OWN."}}}})");
+            CHECK(r.mgr->set_model_or_effort("1", model, model ? "grok-4.7" : "low").is_ok());
+            r.send("two");
+            std::uint64_t one_pid = 0;
+            for (const auto& l : r.lines) {
+                JsonValue d;
+                if (parse_json(l, d).is_ok() && d.get_str("method").value_or("") == "session/prompt")
+                    one_pid = d.get_u64("id").value_or(0);
+            }
+            CHECK(one_pid != 0);
+            r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(one_pid) + R"(,"result":{"stopReason":"end_turn"}})");
+            for (int i = 0; i < 12 && r.snap().open_turn != 2; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 2 && r.count("\"session/prompt\"") == 1);
+            CHECK(r.count("session/set_config_option") == told);    // nothing is told into Grok's own turn
+            r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})");
+            for (int i = 0; i < 40 && r.count("session/set_config_option") == told; ++i) {
+                CHECK(r.count("\"session/prompt\"") == 1);          // the prompt never leaves ahead of its setting
+                CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            }
+            CHECK(r.count("session/set_config_option") > told && r.count("\"session/prompt\"") == 1);
+            if (again) CHECK(r.mgr->set_model_or_effort("1", model, model ? "grok-4.7-build-fast" : "high").is_ok());
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 1; ++i)
+                CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.count("\"session/prompt\"") == 2);
+            CHECK((model ? r.acp_model : r.acp_effort) == (model ? "grok-4.7" : "low"));    // what "two" runs on
+            if (!again) CHECK((model ? r.snap().config.model : r.snap().config.effort) == (model ? "grok-4.7" : "low"));
+            end_acp_turn(r);
+            open_acp_turn(r, "three");
+            CHECK(r.acp_model == r.snap().config.model && r.acp_effort == r.snap().config.effort);
+            CHECK(r.shown().find("did not take") == std::string::npos);
+            end_acp_turn(r);
+        }
+    }
+}
+
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
 // nothing, and the choice stays back; the next turn still opens and runs.
 void test_acp_late_answer_after_give_up_is_ignored() {
@@ -1587,6 +1636,7 @@ int main(int argc, char** argv) {
     test_acp_refused_billing_during_the_wait_with_a_bus_attempt_queues_once();
     test_acp_never_answered_setting_sent_after_groks_own_turn_gives_up();
     test_acp_setting_waits_out_groks_own_turn();
+    test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();

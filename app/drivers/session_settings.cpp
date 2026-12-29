@@ -110,9 +110,9 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     // Nothing is told into a turn Grok or Antigravity runs itself: that turn ends first, with begun_turn 0, and its
     // end returns before lifting the open turn's wait (grok_own_turn.cpp). The setting goes from push_pending_steers
     // when that turn has ended instead.
-    if ((cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) && rt.adapter &&
-        rt.adapter->own_turn_running())
-        return Status::ok();
+    used.held_back = (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) && rt.adapter &&
+                     rt.adapter->own_turn_running();
+    if (used.held_back) return Status::ok();
     // With no model chosen Claude runs on the first it offers: a driver started before that was known, or on another, is
     // told now, once (v1 catalog.ts modelAfterStart).
     const std::string wanted = cfg.harness == Harness::Claude ? model_given(rt) : std::string();
