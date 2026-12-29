@@ -46,6 +46,8 @@ void edit(const fs::path& file, const std::string& from, const std::string& to) 
     fs::last_write_time(file, before + std::chrono::seconds(5));
 }
 
+bool composer_unsent(const window::DraftState& draft) { return window::composer::unsent(draft); }
+
 struct Rig {
     Scratch state{"nexus-session-life"};
     fs::path game = state.path / "game";
@@ -301,6 +303,40 @@ void closed_while_waiting(const char* root) {
     r.desktop->select(r.desktop->tab("alpha"));
     r.desktop->type_and_submit(r.desktop->tab("alpha"), "go on");
     require(r.desktop->pump_until([&] { return r.prompts.size() >= 2; }), "and comes once they have prompted");
+}
+
+// Command-W, and words entered before the server has heard of it: they are not the closed session's to lose, but held in the
+// prompt of the one the tab shows then, with why.
+void entered_behind_a_close(const char* root) {
+    for (const bool with_file : {false, true}) {
+        Rig r(root);
+        r.answer = true;
+        const auto first = r.shown();
+        const auto second = r.another();
+        r.desktop->pump();
+        if (with_file) r.desktop->link().set_outage(true);
+        require(r.shown() == second, "the second is in view");
+        const auto given = r.prompts.size();
+        r.press('w', kCommand);
+        require(!r.desktop->shell().archive_question_open() && r.shown() == second, "nothing asked, and still in view");
+        if (with_file) {
+            window::QuotedImageRef notes;
+            notes.path = "notes.txt";
+            notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+            r.desktop->shell().draft_for_session(second).quoted_images = {notes};
+        }
+        r.send("one more thing");
+        if (with_file) {
+            r.desktop->link().set_outage(false);
+            r.desktop->window_sync()->on_link_reconnected();
+        }
+        require(r.desktop->pump_until([&] { return !r.is_open(second) && r.shown() == first; }, 400), "it is closed");
+        require(r.desktop->pump_until([&] { return r.draft(first).held_text == "one more thing"; }, 400), "the words are held in the one in view");
+        require(r.draft(first).quoted_images.size() == (with_file ? 1u : 0u), "and the file");
+        require(!r.desktop->shell().problem_lines().of(first).empty(), "with why");
+        r.desktop->pump(20);
+        require(r.prompts.size() == given && !composer_unsent(r.draft(second)), "nothing was given, and they are in one place");
+    }
 }
 
 // The AI's last session: a fresh one is there, and the AI is stopped until the person prompts it.
@@ -789,6 +825,7 @@ int main(int argc, char** argv) {
         closed_and_loaded(argv[1]);
         closed_from_elsewhere(argv[1]);
         closed_while_waiting(argv[1]);
+        entered_behind_a_close(argv[1]);
         the_last_one(argv[1]);
         another_account(argv[1]);
         a_goal(argv[1]);

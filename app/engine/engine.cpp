@@ -5363,8 +5363,8 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
-            // Its close waits for the person's word: what came behind it would be given to a session that is gone.
-            if (import_held_ && cmd.name == sync::kCmdSessionSubmitPrompt && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
+            // Its close waits to be done: what came behind it would be given to a session that is gone.
+            if (cmd.name == sync::kCmdSessionSubmitPrompt && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
         };
@@ -8419,6 +8419,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
                          assigned.message().c_str());
         }
     }
+    show_what_came_back();
     shell_.keep_problem_lines();
     shell_.drop_files_of_no_tab();
     if (roster_selection_) {
@@ -8829,6 +8830,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     advance_draft_uploads();
     apply_draft_submission_results();
     apply_session_action_results();
+    show_what_came_back();
     step_notices(status.is_ok() && win_sync_->ready());
     checkpoint_composers();
     return status;

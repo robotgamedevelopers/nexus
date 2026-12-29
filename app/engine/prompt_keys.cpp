@@ -376,6 +376,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 // A goal's words are the person's to the AI: held, where something was typed since.
                 if (back->slash_position && !draft.text.empty() && !goal_set_text(back->text).empty()) back->slash_position.reset();
                 composer::take_back(draft, std::move(*back));
+                came_back(sent.session);
             }
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.problem_lines().say(

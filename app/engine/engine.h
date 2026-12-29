@@ -1113,6 +1113,11 @@ public:
     std::uint64_t script_changes() const noexcept { return script_changes_; }
     bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
+    // Words the server refused, or whose files did not land, in a session that is closed with them: they go to the prompt of
+    // the session its tab shows instead, with why (v1.0.80 src/sync/mirror.cpp apply keeps them in the tab's prompt).
+    void came_back(std::uint64_t session_id);
+    void show_what_came_back();
+    std::map<std::uint64_t, std::uint64_t> came_back_;      // by session: its tab, 0 when none had it any more
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
     // that cannot go comes back to the prompt, held.

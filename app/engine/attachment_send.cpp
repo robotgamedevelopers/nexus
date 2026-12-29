@@ -187,6 +187,7 @@ void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload
     shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
     auto& draft = shell_.draft_for_session(sid);
     window::composer::hold_again(draft, upload.order, std::move(upload.typed), std::move(upload.images));
+    came_back(sid);
 }
 
 // What waited for an upload and was not sent is in the prompt again, when nothing was typed since; a goal, whose words

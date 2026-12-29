@@ -454,6 +454,47 @@ void UnifiedWindowEngine::give_back_page(const NewSession& made, window::DraftSt
     join_draft(to, std::move(page), pressed_now());
 }
 
+void UnifiedWindowEngine::came_back(std::uint64_t session_id) {
+    std::uint64_t in = 0;
+    for (const auto& tab : shell_.tab_strip().tabs()) {
+        const auto* sessions = shell_.tab_sessions(tab.tab_id);
+        if (sessions != nullptr && std::find(sessions->begin(), sessions->end(), session_id) != sessions->end()) in = tab.tab_id;
+    }
+    came_back_[session_id] = in;
+}
+
+void UnifiedWindowEngine::show_what_came_back() {
+    if (came_back_.empty() || !win_sync_) return;
+    for (auto it = came_back_.begin(); it != came_back_.end();) {
+        const auto sid = it->first;
+        auto& draft = shell_.draft_for_session(sid);
+        if (!composer::unsent(draft)) {
+            it = came_back_.erase(it);
+            continue;
+        }
+        const auto* tab = shell_.tab_strip().find_tab(it->second);
+        if (it->second == 0) {
+            const auto& tabs = shell_.tab_strip().tabs();
+            const auto its = std::find_if(tabs.begin(), tabs.end(), [&](const auto& t) {
+                if (t.group != window::TabGroup::Ai) return false;
+                const auto closed = sync::read_replicated_archived_sessions(*win_sync_, t.title);
+                return std::any_of(closed.begin(), closed.end(), [&](const auto& s) { return s.session_id == sid; });
+            });
+            if (its != tabs.end()) tab = &*its;
+        }
+        if (shell_.in_a_tab(sid) || tab == nullptr || tab->session_id == 0) {
+            ++it;
+            continue;
+        }
+        const auto to = tab->session_id;
+        const auto why = shell_.problem_lines().of(sid);
+        join_draft(shell_.draft_for_session(to), std::exchange(draft, {}), pressed_now());
+        if (!why.empty()) shell_.problem_lines().say_too(to, why);
+        it = came_back_.erase(it);
+        checkpoint_composers();
+    }
+}
+
 // `end`: "left", "closed" or "refused". The tab shows the session it came from, or the one picked meanwhile, and that one
 // has what was entered, held (v1 src/sync/mirror.cpp leaveNewPage, src/frame_host.cpp sendAfterCreate).
 void UnifiedWindowEngine::leave_new_page(NewSession& made, const char* end) {
