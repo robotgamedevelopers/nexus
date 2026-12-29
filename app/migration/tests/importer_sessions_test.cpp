@@ -626,8 +626,8 @@ void bad_store_refuses() {
     // One of no AI, which nobody could be shown: named with how much was said in it, and every other one comes.
     V1StoreState nobodys = fixture_store();
     nobodys.sessions[2].info.ai_name.clear();
-    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(nobodys));
-    fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    const auto of_none = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(nobodys));
+    fixture_put(v1 + "/store/snapshot", std::string(of_none.begin(), of_none.end()));
     st = import(v1, t.path + "/v2e", rep);
     check(st.ok() && std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
               return n.second.find(kCameWithout) == 0 && n.second.find("names no AI") != std::string::npos;
