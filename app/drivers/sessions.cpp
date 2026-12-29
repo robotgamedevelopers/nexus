@@ -4085,11 +4085,12 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             } else if (er->code == proto::ErrorCode::UsageLimit && !turn_stopping(rt)) {
                 // The account is out, whoever's call said so (v1's `current`, :1360, 1416-1424); the open turn goes on.
                 if (!rt.snap.config.account.empty()) {
-                    (void)usage_book_.limit_reached(rt.snap.config.account, !rt.snap.config.api_billed, now_ms);
+                    (void)usage_book_.limit_reached(rt.snap.config.account, !rt.snap.config.api_billed,
+                                                    now_ms != 0 ? now_ms : last_now_ms_);
                 }
                 rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
                 rt.snap.credits.exhausted();
-                if (!er->resets_at) rt.snap.credits.drop_past_reset(now_ms);
+                rt.snap.credits.drop_past_reset(now_ms != 0 ? now_ms : last_now_ms_);
                 rt.no_reset_pass = false;  // a new limit is recorded: the wait begins anew
                 if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {
                     if (Status bs = CreditsBook::record_out(store_, rt.snap.config.account, *er->resets_at);
@@ -4146,7 +4147,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             }
             rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
             rt.snap.credits.exhausted();
-            if (!er->resets_at) rt.snap.credits.drop_past_reset(now_ms != 0 ? now_ms : last_now_ms_);
+            rt.snap.credits.drop_past_reset(now_ms != 0 ? now_ms : last_now_ms_);
             rt.no_reset_pass = false;  // a new limit is recorded: the wait begins anew
             if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {
                 book_out = *er->resets_at;
