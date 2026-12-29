@@ -175,7 +175,9 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     std::uint64_t turn_id = 0;
     bool delivery_uncertain = false;
-    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, req.bus_shown,
+    std::vector<std::string> shown = req.bus_shown;
+    drivers_.leave_out_shown(sid, req.shown_before, shown);
+    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, std::move(shown),
                                                &delivery_uncertain);
     if (delivery_uncertain) {
         // The stopped driver left durable Sending evidence. Reconciliation records the uncertainty.
