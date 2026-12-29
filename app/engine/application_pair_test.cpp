@@ -306,11 +306,11 @@ void run(const std::string& self, const std::string& root) {
             if (now != 0 && now != last) ++lost, last = now;
             return lost >= 2;
         }, "two more servers are tried");
-        require(nexus.draft() == "kept words!?", "the words are kept while there is no server: '" + nexus.draft() + "'");
+        must(nexus.draft() == "kept words!?", "the words are kept while there is no server: '" + nexus.draft() + "'");
         require(held->close().is_ok(), "the store is let go");
     }
     nexus.settled("both come back");
-    require(nexus.draft() == "kept words!?", "and after it: '" + nexus.draft() + "'");
+    must(nexus.draft() == "kept words!?", "and after it: '" + nexus.draft() + "'");
     require(nexus.pid(Child::server) != server && nexus.pid(Child::window) != window, "two new processes");
     const auto second = nexus.pid(Child::server);
 
