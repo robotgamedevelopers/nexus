@@ -367,13 +367,14 @@ def program(bin_dir, name):
 
 
 def locked(path):
-    """Whether something holds the lock on `path` (a file or a directory); one that is not there is held by nobody."""
+    """Whether something holds the lock on `path` (a file or a directory); one that is not there is held by nobody. A shared one is
+    asked for: a nexus that is just opening its store takes that for a reader and waits, where another's exclusive lock ends its start."""
     try:
         fd = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except OSError:
         return True
@@ -1162,9 +1163,16 @@ class Run:
         return out
 
     @staticmethod
-    def command(line):
+    def as_finder():
+        """What Finder would give an app. `open` hands on what its caller has, a terminal's names and PATH; with the bare PATH v2 asks
+        the person's shell for his, as at every later start."""
+        keep = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "SHELL", "TMPDIR") if k in os.environ}
+        return dict(keep, PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+
+    @staticmethod
+    def command(line, env=None):
         try:
-            return subprocess.run(shlex.split(line))
+            return subprocess.run(shlex.split(line), env=env)
         except OSError as e:
             raise Stop("%s does not run: %s" % (line, e))
 
@@ -1222,6 +1230,8 @@ class Run:
     def end_v2(self):
         """The app's own process is named in its lock, and ends its server and its window in order. Never killed."""
         at = os.path.join(self.to, "client.sock.lock")
+        # Its number is written just after the lock is taken, and goes just before that is let go.
+        until(10, lambda: not locked(at) or re.search(r"\d+", open(at).read()))
         if not locked(at):
             return
         pid = re.search(r"\d+", open(at).read())
@@ -1232,8 +1242,9 @@ class Run:
             os.kill(int(pid[0]), signal.SIGTERM)
         except ProcessLookupError:
             pass
-        if not until(60, lambda: not locked(at)):
-            raise Stop("v2 (pid %s) did not end in 60 s: nothing was changed; look at it, and run this again" % pid[0])
+        if not until(75, lambda: not locked(at)):
+            raise Stop("v2 (pid %s) did not end in 75 s. It was asked to and may end yet; nothing else was changed: run this again" % pid[0])
+        until(10, lambda: not self.v2_processes())  # the lock is free a moment before the process is gone
 
     def start_v1_by(self, command):
         r = self.command(command)
@@ -1255,10 +1266,16 @@ class Run:
         self.s.pop("v1_ended", None)
         self.save()
         if self.s.get("installed") or self.installed:
-            subprocess.run(self.way("open-app", ["/usr/bin/open"]) + [self.s.get("installed") or self.installed])
+            for _ in range(3):
+                if not subprocess.run(self.way("open-app", ["/usr/bin/open"]) + [self.s.get("installed") or self.installed],
+                                      env=self.as_finder()).returncode:
+                    break
+                time.sleep(2)
+            else:
+                say("  v1's server runs, and its window was not opened: open %s" % (self.s.get("installed") or self.installed))
 
     def start(self, cmd):
-        log = None
+        log, given = None, bool(cmd)
         if not cmd and self.app:
             opener, log = self.way("open-app", ["/usr/bin/open"]), self.path("v2.log")
             os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))  # launchd would make it readable to all
@@ -1269,11 +1286,17 @@ class Run:
             return
         self.s["v2_ran"] = True
         self.save()  # before the command: if this run is cut, nothing takes v2's state from under it
-        r = self.command(cmd)
+        env = self.as_finder() if self.app and not given else None
+        r = self.command(cmd, env)
         if log and r.returncode and not self.v2_processes():  # launchd may not write there (another drive): v2 starts all the same
             say("  not opened with its log at %s (exit %d): opened without one" % (log, r.returncode))
             cmd, log = plain, None
-            r = self.command(cmd)
+            r = self.command(cmd, env)
+            for _ in range(3):
+                if not r.returncode or self.v2_processes():
+                    break
+                time.sleep(2)
+                r = self.command(cmd, env)
         for _ in range(100):  # `open` says nothing of whether the app runs
             if r.returncode == 0 and self.v2_processes():
                 break
