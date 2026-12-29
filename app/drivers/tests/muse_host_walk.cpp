@@ -22,8 +22,8 @@ using namespace nexus::app::drivers;
 namespace st = nexus::app::store;
 
 struct Record {
-    std::string op, ask;
-    bool ready = false, alive = false, open = false, told = false, mode = false, same = false;
+    std::string op, ask, cmd;
+    bool ready = false, alive = false, open = false, told = false, mode = false, same = false, words = false;
     std::size_t queue = 0, wakes = 0;
     bool wake_head = false;
     DriverRecoveryWalkProbe::Facts exit_poll{};
@@ -59,9 +59,16 @@ int main(int argc, char** argv) {
         if (method == "initialized" && faulty != "unasked") told = true;
         if (!v.get("id")) return std::vector<std::string>{};
         if (method == "initialize") told = false, ask.clear();  // a new host: what the last one was asked is gone
-        two_asked = two_asked || !ask.empty();
+        // A busy refusal answers the outstanding request: the resend it is owed is no overlap.
+        two_asked = two_asked || (!ask.empty() && !ask_answered);
+        ++writes;
         ask = method == "session/resume" ? "session/start" : method;
         ask_id = v.get("id")->dump();
+        ask_answered = false;
+        if (method == "turn/start") {
+            // The commandId the open turn's start carries: a resend mints a new one, never the taken one again.
+            ask_cmd = v.get("params") ? v.get("params")->get_str("commandId").value_or("") : "";
+        }
         ask_model = 0;
         if (method == "session/setModel") {
             const std::string m = v.get("params")->get("model")->get_str("modelId").value_or("");
@@ -87,7 +94,16 @@ int main(int argc, char** argv) {
     if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
 
     std::uint64_t now = 1000;
-    int chosen = 0, prompts = 0, turns = 0;
+    int chosen = 0, prompts = 0, turns = 0, accts = 0;
+    std::uint64_t start_turn = 0;  // the open turn the last sendstart/resent was recorded for
+    std::string start_cmd;         // its commandId
+    std::uint64_t wait_turn = 0;   // the open turn a busy refusal was fed for (a wait is outstanding)
+    std::string took_id;           // the turnId a took fed for the open turn
+    std::uint64_t took_turn = 0;
+    bool busy_words = false;
+    std::string ask_cmd;  // the commandId of the last turn/start written
+    std::size_t writes = 0;  // requests written, to tell a stop that wrote nothing (the turn ended)
+    bool ask_answered = false;  // the outstanding request was answered (a busy refusal answers it too)
     std::vector<Record> trace;
     const auto say = [&](const std::string& line) {
         host.enqueue_stdout_all(line);
@@ -96,6 +112,7 @@ int main(int argc, char** argv) {
     const auto answer = [&](const std::string& body) {
         const std::string id = ask_id;
         ask.clear();
+        ask_answered = false;
         say(R"({"jsonrpc":"2.0","id":)" + id + "," + body + "}");
     };
     const auto record = [&](Record r) {
@@ -111,6 +128,7 @@ int main(int argc, char** argv) {
         r.told = r.alive && told;
         r.ask = r.alive ? ask : "";
         r.model = ask_model;
+        if (!r.alive) r.cmd.clear();
         trace.push_back(std::move(r));
     };
 
@@ -120,7 +138,7 @@ int main(int argc, char** argv) {
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
         const bool starting = state != "none" && state != "ready";
-        switch (roll(12)) {
+        switch (roll(20)) {
             case 0:
                 if (state != "none" && s.queue.size() >= 3) continue;
                 if (!mgr->submit_prompt("s", "prompt " + std::to_string(++prompts), nullptr, false, now += 10).is_ok()) {
@@ -190,16 +208,32 @@ int main(int argc, char** argv) {
                 }
                 break;
             case 7:
-                if (state != "ready" || ask != "session/setModel" || s.stopped_by_person || roll(3) != 0) continue;
+                if (state != "ready" || s.open_turn == 0 || took_turn == s.open_turn ||
+                    (ask != "session/setModel" && ask != "turn/start") || s.stopped_by_person || roll(3) != 0) continue;
+                const std::size_t w0 = writes;
                 if (!mgr->blank_slate("s").is_ok()) return 1;
+                // A stop that wrote nothing ended the turn: nothing is outstanding any more.
+                if (writes == w0) ask.clear();
+                wait_turn = 0;
                 r.op = "stop";
                 break;
             case 8: {
-                if (state != "ready" || ask != "turn/start") continue;
-                const std::string id = "t" + std::to_string(++turns);
-                answer(R"("result":{"status":"accepted","turnId":")" + id + R"("})");
-                say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":")" + id +
-                    R"(","terminal":"completed"}})");
+                if (state != "ready" || s.open_turn == 0) continue;
+                if (took_turn != 0 && s.open_turn == took_turn) {
+                    // Admitted before, by took: complete it by its own id, without answering twice.
+                    say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":")" +
+                        took_id + R"(","terminal":"completed"}})");
+                    took_turn = 0;
+                    took_id.clear();
+                } else if (ask == "turn/start") {
+                    const std::string id = "t" + std::to_string(++turns);
+                    answer(R"("result":{"status":"accepted","turnId":")" + id + R"("})");
+                    say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":")" + id +
+                        R"(","terminal":"completed"}})");
+                } else continue;
+                start_turn = 0;
+                start_cmd.clear();
+                wait_turn = 0;
                 r.op = "ends";
                 break;
             }
@@ -233,6 +267,97 @@ int main(int argc, char** argv) {
                 }
                 break;
             }
+            case 12: {
+                // The open turn's turn/start, first seen: a new command, never one taken before.
+                if (ask != "turn/start" || ask_cmd.empty() || ask_cmd == start_cmd || s.open_turn == 0 ||
+                    s.open_turn == start_turn)
+                    continue;
+                start_turn = s.open_turn;
+                start_cmd = ask_cmd;
+                wait_turn = 0;
+                r.cmd = ask_cmd;
+                r.op = "sendstart";
+                break;
+            }
+            case 13: {
+                // Muse refuses the outstanding start for full command slots: it waits, in v1's words.
+                if (ask != "turn/start" || s.open_turn == 0 || took_turn == s.open_turn) continue;
+                busy_words = !busy_words;
+                const std::string body = busy_words
+                    ? R"("code":-32000,"message":"host command admission capacity 4 is exhausted")"
+                    : R"("code":-32001,"message":"host command admission capacity 4 is exhausted",)"
+                      R"("data":{"kind":"overloaded"})";
+                say(R"({"jsonrpc":"2.0","id":)" + ask_id + R"(,"error":{)" + body + "}})");
+                ask_answered = true;  // the refusal answers the outstanding request
+                wait_turn = s.open_turn;
+                r.words = busy_words;
+                r.op = "busy";
+                break;
+            }
+            case 14: {
+                // The wait is due: sent again, with a new commandId.
+                if (wait_turn == 0 || wait_turn != s.open_turn || s.open_turn == 0) continue;
+                now += 6000;  // past the longest pacing step, whatever the tries
+                (void)mgr->poll_session("s", 0, now += 10);
+                (void)mgr->poll_session("s", 0, now += 10);
+                if (ask != "turn/start" || ask_cmd.empty() || ask_cmd == start_cmd) continue;
+                start_cmd = ask_cmd;
+                wait_turn = 0;
+                r.cmd = ask_cmd;
+                r.op = "resent";
+                break;
+            }
+            case 15: {
+                // The start is admitted: the turn has begun in Muse. ask stays turn/start
+                // (Ask still sees it); ask_answered marks the answer, so a later write is no overlap.
+                if (ask != "turn/start" || s.open_turn == 0 || took_turn == s.open_turn) continue;
+                took_id = "t" + std::to_string(++turns);
+                say(R"({"jsonrpc":"2.0","id":)" + ask_id +
+                    R"(,"result":{"status":"accepted","turnId":")" + took_id + R"("})");
+                ask_answered = true;
+                took_turn = s.open_turn;
+                wait_turn = 0;
+                r.op = "took";
+                break;
+            }
+            case 16: {
+                // A turn Muse begins itself ends while the start is refused: not begun, so none of the open turn's.
+                if (s.open_turn == 0 || wait_turn != s.open_turn) continue;
+                say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own-)" +
+                    std::to_string(++turns) + R"(","terminal":"completed"}})");
+                r.op = "own";
+                break;
+            }
+            case 17: {
+                // A handover carries the wait: detach and reattach mid-turn, then the resend still fires.
+                if (state == "none") continue;
+                HandoverProcessState held;
+                if (!mgr->detach_session_for_handover("s", held).is_ok()) continue;
+                if (!mgr->reattach_held_driver("s", held, now += 10).is_ok()) return 1;
+                r.op = "handover";
+                break;
+            }
+            case 18: {
+                // The /stop API ends the waiting exactly as a clear does (the queue it keeps is the model's).
+                if (ask != "turn/start" || s.open_turn == 0 || took_turn == s.open_turn || !s.queue.empty() ||
+                    mgr->adapter("s")->own_turn_running() || s.child_count != 0)
+                    continue;
+                const std::size_t w0 = writes;
+                if (!mgr->stop_open_turn("s").is_ok()) return 1;
+                if (writes == w0) ask.clear();
+                wait_turn = 0;
+                r.op = "stopnow";
+                break;
+            }
+            case 19: {
+                // An account change carries the wait: v1's setAccount sends nothing.
+                if (state == "none") continue;
+                SessionConfig c = s.config;
+                c.account = "walk-acct-" + std::to_string(++accts);
+                if (!mgr->create_or_update_session(c).is_ok()) return 1;
+                r.op = "account";
+                break;
+            }
         }
         if (two_asked) {
             std::fprintf(stderr, "a request was written before the one ahead of it was answered\n");
@@ -254,7 +379,8 @@ int main(int argc, char** argv) {
         f << "    [op |-> \"" << t.op << "\", ask |-> \"" << t.ask << "\", ready |-> " << b(t.ready) << ", alive |-> "
           << b(t.alive) << ", open |-> " << b(t.open) << ", told |-> " << b(t.told) << ", queue |-> " << t.queue
           << ", mode |-> " << b(t.mode) << ", same |-> " << b(t.same) << ", m |-> " << t.m << ", c |-> " << t.c
-          << ", model |-> " << t.model << ", wakes |-> " << t.wakes << ", wakeHead |-> " << b(t.wake_head)
+          << ", model |-> " << t.model << ", cmd |-> \"" << t.cmd << "\", words |-> " << b(t.words)
+          << ", wakes |-> " << t.wakes << ", wakeHead |-> " << b(t.wake_head)
           << ", poll |-> [now |-> " << t.poll_now << ", recoveryAt |-> " << t.exit_poll.recovery.at_ms
           << ", exiting |-> " << b(t.exiting) << ", recoveryOwed |-> " << b(t.exit_poll.recovery.owed)
           << ", recoveryWork |-> " << b(t.exit_poll.recovery.work) << ", workOwed |-> " << b(t.exit_poll.work_owed)
