@@ -55,10 +55,10 @@ void job_and_outage(Day& d) {
         check(one(d.prompts.back(), heading) && one(d.prompts.back(), words), "friend news once on the prompt");
         check(!has(day_view(*d.win, alpha), heading), "friend news private to driver");
     };
-    auto alpha_is = [&](const Text& expected) {
+    auto alpha_is = [&](const Text& expected, const Text& pip) {
         const auto report = d.server->who("beta", "alpha");
         std::cerr << "WHO " << report << '\n';
-        check(has(report, expected), "who agrees with the waiting cursor");
+        check(has(report, expected) && has(report, pip), "who agrees with the waiting cursor");
     };
 
     d.send("alpha", "READY_ALPHA");
@@ -67,25 +67,32 @@ void job_and_outage(Day& d) {
                 "Declared own-1"), "one declaration");
     d.tick(2000);
     looks(Look::Pulse, Look::Pulse);
-    alpha_is("alpha\tworking\tpips 1");
+    alpha_is("alpha\tworking\tpips 1", "pip blue");
     d.host.inject_exit("beta", 9);
     require(d.win->pump_until([&] { return !d.busy("beta"); }), "beta's failed turn ended");
-    d.tick(2000);  // After the friend reading, before the five-second automatic recovery.
+    d.tick(1200);  // After the friend reading, before the five-second automatic recovery.
     looks(Look::Pulse, Look::Red);
     check(has(d.who(), "beta\toffline\tdriver down"), "who sees beta down");
     check(d.prompts.size() == 2, "going offline starts no turn");
     news("READ_DOWN", "Beta offline (driver down)");
+    // A friend's outage alone is no return for alpha (v1 Hub::returnSummary,
+    // hub.cpp:6272). It gets one friend update, even on two turns before
+    // beta recovers. The clock advances 1200 + 1500 + 1500 ms since exit.
+    d.send("alpha", "STILL_DOWN");
+    std::cerr << "FOLLOWUP " << d.prompts.back() << '\n';
+    check(!has(d.prompts.back(), "Beta offline"), "no repeated outage while beta stays down");
+    require(has(d.who(), "beta\toffline"), "the second reading precedes recovery");
     d.send("beta", "BACK_BETA");
     d.tick(2000);
     d.tick();
     looks(Look::Pulse, Look::Grey);
     check(has(d.who(), "beta\tidle"), "who sees beta back");
-    check(d.prompts.size() == 4, "coming back starts no extra turn");
+    check(d.prompts.size() == 5, "coming back starts no extra turn");
     news("READ_UP", "Beta is back online.");
     require(has(d.status(R"({"action":"release","id":"own-1"})", "nexus_own"), "Released own-1"), "released");
     d.tick(2000);
     looks(Look::Grey, Look::Grey);
-    alpha_is("alpha\tidle\tpips 0");
+    alpha_is("alpha\tidle\tpips 0", "pip grey");
     d.send("alpha", "NEXT_ALPHA");
     check(!has(d.prompts.back(), "Beta offline") && !has(d.prompts.back(), "back online"), "no repeat");
     d.tick(90000);
@@ -104,6 +111,6 @@ void job_and_outage(Day& d) {
         }
         check(posted == 1, "one question notification in this window");
     }
-    check(d.prompts.size() == 6 && !d.busy("alpha") && !d.busy("beta"), "six requests, no automatic extras");
+    check(d.prompts.size() == 7 && !d.busy("alpha") && !d.busy("beta"), "seven requests, no automatic extras");
     require(failures == 0, "job and outage checks");
 }
