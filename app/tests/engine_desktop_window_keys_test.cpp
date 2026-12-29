@@ -14,6 +14,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/secret_service.h"
+#include "app/engine/terminals_file.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_painter.h"
 
@@ -292,13 +293,26 @@ double held_seconds = 100;      // the time of the frames and the input in test_
 
 // Typed into a window that has drawn a frame and knows no tab, nor which was the last: the first roster names it.
 int test_typed_with_no_tab(engine::UnifiedServerEngine& server, engine::EngineConfig config) {
-    enum class Then { Roster, Late, Card, Lock };
+    enum class Then { Roster, Late, Card, Lock, Terminal };
     int failed = 0, n = 0;
-    for (const Then then : {Then::Roster, Then::Late, Then::Card, Then::Lock}) {
+    for (const Then then : {Then::Roster, Then::Late, Then::Card, Then::Lock, Then::Terminal}) {
         ++n;
         const auto file = [&](const char* name) { return config.state_dir + "/no-tab-" + std::to_string(n) + name; };
         config.composer_checkpoint_path = file("-composers.bin");
         config.roster_selection_path = file("-selection.bin");
+        if (then == Then::Terminal) {
+            // The last window was on a terminal: its tab comes on a channel of its own, after the server's tabs, and what is
+            // typed is the shell's. No AI's draft has it.
+            const auto home = std::filesystem::path(config.state_dir) / "on-a-terminal";
+            std::filesystem::create_directories(home);
+            config.composer_checkpoint_path = (home / "composers.bin").string();
+            config.roster_selection_path = (home / "selection.bin").string();
+            engine::WindowTerminals::Kept kept;
+            kept.tab = engine::WindowTerminals::kFirstTab;
+            kept.terminal = 7;
+            kept.selected = true;
+            require(engine::TerminalsFile((home / "terminals.json").string()).flush({kept}).ok(), "the last window's terminal");
+        }
         sync::MemoryChannelPair link;
         engine::UnifiedWindowEngine window(config);
         sync::ServerOptions options;
@@ -344,14 +358,17 @@ int test_typed_with_no_tab(engine::UnifiedServerEngine& server, engine::EngineCo
         }
         for (int i = 0; i < 8; ++i) {
             server.pump_sync();
+            // The tabs are in the strip and not drawn, and the terminal is still to come.
+            if (then == Then::Terminal) send(ci::InputKind::text, "typed on");
             draw();
+            if (then == Then::Terminal && window.shell().tab_strip().active_tab() != nullptr) break;
         }
         std::string all;
         for (const auto& tab : window.shell().tab_strip().tabs()) {
             if (tab.session_id != 0) all += window.shell().draft_for_session(tab.session_id).text;
         }
         const auto* tab = window.shell().tab_strip().active_tab();
-        require(tab != nullptr && tab->session_id != 0, "the roster names a tab");
+        require(tab != nullptr && (tab->session_id != 0 || then == Then::Terminal), "the roster names a tab");
         const std::string want = then == Then::Roster ? "first words\nand more" : "";
         ok = ok && all == want && window.shell().draft_for_session(tab->session_id).text == want;
         if (!ok) std::cerr << "FAIL typed with no tab, case " << n << ": '" << all << "'\n";
