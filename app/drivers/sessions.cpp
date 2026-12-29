@@ -3211,6 +3211,7 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
         if (!full_prompt.empty()) full_prompt.pop_back();  // one block of nexus's own words before the prompt, not two
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
     }
+    full_prompt += with.away;
     full_prompt += rt.snap.note_owed;
     // The conversation so far, as it was put together when it was left behind, or else as it is now.
     if (with.summary) {
@@ -3347,7 +3348,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // An own turn of the harness is written nothing, and a command nothing beside itself.
     const bool alone = adopt || command;
     TurnWords with{rt.snap.ended.owed() && !alone, rt.snap.return_owed > 0 && !alone, rt.snap.summary_owed && !alone,
-                   queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command};
+                   queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command, {}};
+    const bool persons = !is_peer && !is_wake && !alone && !give && !(queued != nullptr && queued->bus_shown) && !prompt.empty();
+    if (persons && return_summary_) with.away = scrub_text(return_summary_(rt.snap.config.session_id));
+    const bool none_away = with.away.empty();
     std::string full_prompt = command ? prompt : turn_prompt(rt, prompt, is_peer, entered, with);
     // A command is read as one only when it is the whole of the prompt: the instructions wait for the next.
     const bool instructions_wait = command && std::exchange(rt.snap.instructions_owed, false);
@@ -3368,6 +3372,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     for (bool TurnWords::*word : {&TurnWords::ended_work, &TurnWords::returned, &TurnWords::summary, &TurnWords::unfinished}) {
         if (!(with.*word) || line.size() <= max_write_line_bytes(rt.snap.config.harness)) continue;
         with.*word = false;
+        full_prompt = turn_prompt(rt, prompt, is_peer, entered, with);
+        line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
+    }
+    if (!with.away.empty() && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        with.away.clear();
         full_prompt = turn_prompt(rt, prompt, is_peer, entered, with);
         line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     }
@@ -3595,6 +3604,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         restore_in_memory();
         return ps;
     }
+
+    if (persons && return_given_ && (none_away || !with.away.empty())) return_given_(rt.snap.config.session_id);
 
     if (rt.snap.config.harness == Harness::Antigravity &&
         rt.snap.config.include_project_tools &&

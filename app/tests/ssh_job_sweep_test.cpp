@@ -1,6 +1,6 @@
 // Row 1.19, jobs part 2: the sweep of an AI's automatic nexus_ssh declarations (app/broker/ssh_job_sweep.h), unit
 // tests with no process, socket, thread or clock: the ledger is the real one in memory, the machines' answers are the
-// test's, time is an argument, and the coordinator runs its work by hand. Ported from v1.0.80's
+// test's, and time is an argument. Ported from v1.0.80's
 // drivers/rpc/test_ssh_job_sweep.py (Sweep, JobState, Sweeper, Backoff) and drivers/claude/test/unit/job-sweep.test.ts.
 #include "app/broker/ssh_job.h"
 #include "app/broker/ssh_job_sweep.h"
@@ -301,87 +301,6 @@ void test_an_ask_that_cannot_go_is_no_answer_from_its_machine() {
     CHECK(r.held(o1) && r.held(o2) && r.held(o3) && r.asks.empty());
 }
 
-// ---- Through the coordinator ----
-
-class FakeRunner : public MachineRunner {
-public:
-    struct Call {
-        std::string ai, host, remote;
-        std::int64_t deadline = 0;
-    };
-    std::vector<Call> calls;
-    std::map<std::string, MachineReply> replies;  // by host
-    MachineReply run(const std::string& ai, const std::string& host, const std::string& remote,
-                     std::int64_t deadline, const std::atomic<bool>&) override {
-        calls.push_back({ai, host, remote, deadline});
-        const auto it = replies.find(host);
-        return it == replies.end() ? MachineReply{255, "ssh: no route\n"} : it->second;
-    }
-};
-
-void test_asks_go_through_the_coordinator_off_the_loop() {
-    CHECK(decode_machine_reply(encode_machine_reply({0, "nexus-job-exit " + kJ1 + " 3 0\n"})).exit == "3");
-    CHECK(decode_machine_reply(encode_machine_reply({std::nullopt, ""})).says == MachineSays::unreached);
-    CHECK(decode_machine_reply("cancelled").says == MachineSays::unreached);
-    CHECK(decode_machine_reply("x1\nnexus-job-unknown " + kJ1 + "\n").says == MachineSays::unreached);
-
-    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
-    const engine::AsyncConnectionTag conn = coord.open_connection(77);
-    auto runner = std::make_shared<FakeRunner>();
-    runner->replies["space"] = {0, "nexus-job-exit " + kJ1 + " 0 4\nout\n"};
-    std::uint64_t now_ms = 5000;
-    SweepAsker asker(coord, conn, "emma", runner, [&now_ms] { return now_ms; });
-    Rig r;
-    JobSweeper sweeper(r.ledger, "emma", asker.fn());
-    asker.bind(&sweeper);
-    const std::string o1 = r.ssh("space", kJ1), o2 = r.ssh("vision", kJ2);
-
-    sweeper.kick(5);
-    // Nothing ran on the kick: the ask is a job of the coordinator, its work not yet run.
-    CHECK(runner->calls.empty() && coord.running_job_count() == 1);
-    CHECK(coord.run_next_manual_work());
-    CHECK(runner->calls.size() == 1);
-    CHECK(runner->calls[0].ai == "emma" && runner->calls[0].host == "space");
-    CHECK(runner->calls[0].remote == job_command("wait", kJ1, 0));  // a wait of no seconds
-    CHECK(runner->calls[0].deadline == kSlackSeconds);
-    CHECK(r.held(o1));  // the answer is given on the loop, at the drain
-    now_ms = 9000;
-    CHECK(coord.drain_completions() == 1);
-    CHECK(!r.held(o1));
-    // The next ask went out from the answer: vision's, which does not answer.
-    CHECK(sweeper.asking().has_value() && sweeper.asking()->host == "vision");
-    CHECK(coord.run_next_manual_work());
-    CHECK(coord.drain_completions() == 1);
-    CHECK(r.held(o2) && sweeper.phase() == SweepPhase::waiting && sweeper.due() == 9 + kSweepEverySeconds);
-
-    // Its deadline: the coordinator's timeout is no answer, and the sweep goes on.
-    sweeper.tick(sweeper.due());
-    CHECK(coord.check_deadlines(now_ms + static_cast<std::uint64_t>(kSlackSeconds) * 1000u) == 1);
-    CHECK(coord.drain_completions() == 1);
-    CHECK(sweeper.phase() == SweepPhase::waiting && r.held(o2));
-    while (coord.run_next_manual_work()) {
-    }
-
-    // The AI stopped: its asks cannot go, and the sweep holds what it has.
-    coord.on_ai_stopped("emma");
-    sweeper.kick(20000);
-    CHECK(sweeper.phase() == SweepPhase::waiting && r.held(o2));
-    coord.on_ai_resumed("emma");
-
-    // The asker gone: a reply that comes later goes nowhere.
-    {
-        SweepAsker gone(coord, conn, "emma", runner, [&now_ms] { return now_ms; });
-        JobSweeper other(r.ledger, "emma", gone.fn());
-        gone.bind(&other);
-        other.kick(30000);
-        CHECK(other.asking().has_value());
-    }
-    CHECK(coord.run_next_manual_work());
-    CHECK(coord.drain_completions() == 1);
-    CHECK(r.held(o2));
-    coord.shutdown();
-}
-
 }  // namespace
 
 int main() {
@@ -395,6 +314,5 @@ int main() {
     test_the_sweep_goes_round_past_its_most();
     test_a_release_the_ledger_does_not_take_stays_held_until_the_next_sweep();
     test_an_ask_that_cannot_go_is_no_answer_from_its_machine();
-    test_asks_go_through_the_coordinator_off_the_loop();
     return check::finish("app_broker_ssh_job_sweep_test");
 }

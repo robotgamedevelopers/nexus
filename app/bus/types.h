@@ -421,6 +421,9 @@ struct DriverSessionState {
     bool restarted_since_last_turn = false;
     bool is_human_turn = false;
     bool not_ready = false;  // the driver is starting or ending: what waits is not taken until it takes a prompt
+    // Whether the AI has answered in the conversation as it is now: one new, or cleared by the person, is no return (v1
+    // hub.cpp returnSummary). Not given: as the session's record has it (SessionEndpoint::has_replied).
+    std::optional<bool> replied{};
 };
 
 enum class BusFault : std::uint8_t {

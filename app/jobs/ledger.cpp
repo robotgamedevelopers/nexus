@@ -139,6 +139,12 @@ Status OwnedLedger::check_declare(const std::string& owner, const std::string& w
 
 Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                             const std::string& how_to_stop, OwnedEntry& out, const std::string& origin) {
+    return declare_entry(owner, what, until_spec, how_to_stop, origin, {}, {}, out);
+}
+
+Status OwnedLedger::declare_entry(const std::string& owner, const std::string& what, const std::string& until_spec,
+                                  const std::string& how_to_stop, const std::string& origin, const std::string& host,
+                                  const std::string& job_id, OwnedEntry& out) {
     if (Status cs = check_declare(owner, what, how_to_stop); !cs.ok()) return cs;
     const std::int64_t now = clock_.now_seconds();
     std::int64_t until_unix = 0;
@@ -158,10 +164,13 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.how_to_stop = how_to_stop;
     entry.past_until = (until_unix > 0 && now >= until_unix);
     entry.origin = origin;
+    entry.ssh_host = host;
+    entry.ssh_job = job_id;
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     entries_.push_back(entry);
     out = entry;
-    return audit_.record(AuditKind::own_declare, owner, id, "ok", what);
+    // A job's command stays out of the log, as v1's never holds one.
+    return audit_.record(AuditKind::own_declare, owner, id, "ok", job_id.empty() ? what : "nexus_ssh job " + job_id + " on " + host);
 }
 
 Status OwnedLedger::release(const std::string& owner, const std::string& id) {
@@ -201,26 +210,15 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
             return Status{};
         }
     }
-    std::string what = "nexus_ssh job " + job_id + " on " + host + ": " + command_preview;
+    std::string what = "nexus_ssh job " + job_id + " on " + host + (command_preview.empty() ? "" : ": ") + command_preview;
     for (char& c : what) {
         if (c == '\n' || c == '\r' || c == '\0') c = ' ';
     }
     if (what.size() > kMaxOwnedWhatBytes) what.resize(kMaxOwnedWhatBytes);
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;
     if (stop.size() > kMaxOwnedHowToStopBytes) stop.resize(kMaxOwnedHowToStopBytes);
-    Status s = declare(owner, what, "", stop, out);
-    if (!s.ok()) return s;
-    for (OwnedEntry& e : entries_) {
-        if (e.owner == owner && e.id == out.id) {
-            e.ssh_host = host;
-            e.ssh_job = job_id;
-            out = e;
-            Status us = store_->upsert(e);
-            if (!us.ok()) return us;
-            break;
-        }
-    }
-    return Status{};
+    // In one write: a server that dies after it has the job, and with it what its machine is asked by.
+    return declare_entry(owner, what, "", stop, {}, host, job_id, out);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {

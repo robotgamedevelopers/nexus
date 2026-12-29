@@ -25,6 +25,7 @@
 #include "app/engine/client_channel.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
+#include "app/engine/job_sweeps.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/git_grant.h"
 #include "app/engine/project_shell.h"
@@ -553,6 +554,8 @@ public:
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> async_connection_session(
         std::uint64_t connection_id) const;
     void on_async_connection_closed(std::uint64_t connection_id);
+    // The sweeps of the AIs' nexus_ssh jobs, or null before open.
+    [[nodiscard]] JobSweeps* job_sweeps() noexcept { return job_sweeps_.get(); }
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);
     std::size_t check_async_deadlines();
@@ -801,6 +804,18 @@ private:
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
     std::unique_ptr<StoredOwnedWork> stored_owned_work_;  // nexus_own over owned_ledger_
+    std::unique_ptr<JobSweeps> job_sweeps_;               // the nexus_ssh jobs on it (app/engine/job_sweeps.h)
+    AsyncConnectionTag sweep_conn_;
+    [[nodiscard]] broker::CallerContext seat_caller(const std::string& ai) const;
+    void open_job_sweeps();
+    // Whether the person's prompt `row` waits for what the machines say of its AI's jobs (JobSweeps::turn_waits), and with
+    // it what the person sent its session after it. `held`: the sessions this pass of the outbox found waiting.
+    bool prompt_waits_for_jobs(const sync::PromptOutboxRecord& row, std::set<std::string>& held);
+    // What an AI declared goes with the person's stop, its nexus_ssh jobs' too, which run on (v1 hub.cpp blankSlate). What
+    // nexus declared for it (OwnedEntry::origin) goes when that work ends.
+    void drop_declarations(const std::string& ai);
+    // Ends the asks in flight (an upgrade does not wait for them); they start again a minute after the last try.
+    void pause_job_sweeps();
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;
