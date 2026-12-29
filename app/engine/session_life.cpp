@@ -447,7 +447,7 @@ void UnifiedWindowEngine::give_back_page(const NewSession& made, window::DraftSt
             auto message = *one.files;
             (void)composer::hold(message);
             join_draft(to, std::move(message), pressed_now());
-        } else if (one.act.empty()) {
+        } else if (one.act.empty() && !(one.slash_position && one.text.rfind("/stop", 0) == 0)) {     // a stop is nobody's words
             composer::hold_again(to, pressed_now(), one.text);
         }
     }

@@ -545,6 +545,36 @@ void commands_that_wait_on_its_page(const char* root) {
     require(at("/goal win the match") < all(), "and so has the command");
     require(at("/goal win the match") < at("with a file") && at("with a file") < at("and a line"), "in the order pressed");
 
+    // Two commands, and a stop between: what was entered before the stop is in the prompt again, with its file, and what came
+    // after it goes.
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    put_file();
+    r.send("one more for this one");
+    r.press('n', kCommand);
+    put_file();
+    r.type("/goal stopped one");
+    r.press(kEnter);
+    r.type("/goal stopped two");
+    r.press(kEnter);
+    r.type("/stop");
+    r.press(kEnter);
+    const auto& back = r.draft(r.shown());
+    require(back.held_text == "/goal stopped one\n\n/goal stopped two" && back.text.empty() && back.quoted_images.size() == 1, "both are back, with the file");
+    r.press('w', kCommand);
+    require(r.draft(r.shown()).held_text == "/goal stopped one\n\n/goal stopped two", "and with the page closed, the stop is no words");
+    r.desktop->shell().draft_for_session(r.shown()) = {};
+    r.press('n', kCommand);
+    r.type("/goal first");
+    r.press(kEnter);
+    r.type("/goal second");
+    r.press(kEnter);
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return at("/goal first") < all() && at("/goal second") < all(); }, 400), "two goals go");
+    require(at("/goal first") < at("/goal second"), "the earlier one first");
+    require(at("stopped one") == all() && at("stopped two") == all(), "and nothing that was stopped");
+    r.desktop->pump(20);
+    const auto open = r.open_sessions().size();
+
     // A message with a file there, while another conversation's file is still going up when the session comes: it waits, and
     // the line behind it.
     require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, old, 0).is_ok(), "the first again");
@@ -555,8 +585,10 @@ void commands_that_wait_on_its_page(const char* root) {
     put_file();
     r.send("second with a file");
     r.send("second line");
-    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(3); }), "it is made while the file goes up");
-    require(r.desktop->window().draft_upload_pending(old) && at("second line") == all() && r.draft(r.shown()).held_text.empty(), "both wait");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(open + 1); }), "it is made while the file goes up");
+    require(r.desktop->window().draft_upload_pending(old), "the first's file is still going up");
+    require(at("second with a file") == all() && at("second line") == all(), "both wait for it");
+    require(r.draft(r.shown()).held_text.empty(), "on their way, not held");
     r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
     require(r.desktop->pump_until([&] { return at("second line") < all(); }, 400), "they go");
     require(at("second with a file") < at("second line"), "in the order pressed too");
