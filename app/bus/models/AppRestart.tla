@@ -489,11 +489,14 @@ ExitReset(C, t) ==
 \* poll_session with nothing to read: a Codex restart's fresh driver whose boot is done is seen alive (#2144); a
 \* restart that waited for its stopped turn ends the old driver once the turn is over (v2 restart_step); a waiting
 \* queue is tried again. A session a #2144 restart still waits on is left alone.
-PollTab(C, t) ==
+RecoveryPoll(C, t) ==
     LET x0 == C.s[t]
         B == IF x0.need = "none" /\ x0.rec.kind = "none" /\ x0.rec.window = 0 /\ ~x0.down /\ ~x0.error
              THEN [C EXCEPT !.s[t].rec.runs = 0] ELSE C
-        R == RecoverDue(B, t)
+    IN RecoverDue(B, t)
+
+PollTab(C, t) ==
+    LET R == RecoveryPoll(C, t)
         C1 == IF Codex(t) /\ R.s[t].pending /\ R.s[t].proc = "live" /\ R.s[t].boot = "ready"
                 THEN Seen(R, t) ELSE R
         x == C1.s[t]
@@ -517,7 +520,8 @@ FeedHolds(C) ==
                                   Cardinality({u \in TabsOf(a) : C.s[u].holdFed})
         Feed(D, t) == [D EXCEPT !.s[t].holdFed = Holds(C.s[t]), !.s[t].retryHeld = IF changed THEN FALSE ELSE @]
     IN IF TrackTimedRecovery THEN OverAll(Feed, C) ELSE C
-Round(C) == OverAll(Dispatch2, FeedHolds(OverAll(TickHold, OverAll(PollTab, C))))
+AfterPoll(C) == OverAll(Dispatch2, FeedHolds(OverAll(TickHold, C)))
+Round(C) == AfterPoll(OverAll(PollTab, C))
 
 RECURSIVE SettleN(_, _)
 SettleN(C, k) == LET N == Round(C) IN IF N = C \/ k <= 1 THEN N ELSE SettleN(N, k - 1)
@@ -629,7 +633,9 @@ DoBootOk(C, t) ==
     LET x == C.s[t] IN
     IF x.boot = "init" THEN
         IF x.wr # "ok" THEN BootFail(C, t) ELSE [C EXCEPT !.s[t].boot = "thread", !.s[t].said = TRUE]
-    ELSE Seen([C EXCEPT !.s[t].boot = "ready", !.s[t].said = TRUE], t)
+    ELSE LET ready == Seen([C EXCEPT !.s[t].boot = "ready", !.s[t].said = TRUE], t) IN
+         \* Recovery was checked while the thread was still booting. Finish this poll's queue drain first.
+         IF x.pending THEN ready ELSE Drain(ready, t).c
 
 DoBootErr(C, t) == BootFail(C, t)
 
@@ -660,12 +666,13 @@ SilentRestart(C, t) ==
 \* (Which tabs is asked of the state before: the one polled first fails the restart, and every other silent one ends too.)
 DoTimeout(C) ==
     LET Tab(D, t) ==
-            LET R == RecoverDue(D, t) IN
+            LET R == RecoveryPoll(D, t) IN
             IF R.s[t].wait THEN EndStart(R, t)
             ELSE IF Unseen(C, t) THEN IF ~Codex(t) /\ C.s[t].boot = "ready" THEN SilentRestart(R, t) ELSE BootFail(R, t)
             ELSE IF R.s[t].proc = "live" /\ R.s[t].turn # "none" /\ R.s[t].intr = "sent"
                  THEN DrainOwed(Kill(R, t), t) ELSE R
-    IN OverAll(Tab, C)
+    \* The timed-out drivers were polled in this tick. The bus may start one before its next recovery poll.
+    IN AfterPoll(OverAll(Tab, C))
 
 \* What the tab's start waits for is there (definition_landed, login_answered; start_arrived): it goes on to its next
 \* need, and after the last one the driver starts and the queue is tried.
