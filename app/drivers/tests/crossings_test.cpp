@@ -863,6 +863,7 @@ void an_upgrade_keeps_the_limits_go_on() {
 void a_limit_in_an_own_turn_gives_words_back_once() {
     Rig r(Harness::Claude);
     claude_at_rest_with_a_result(r);
+    r.out(kBgEnd, 1300);
     r.out(says("own", "OWN"), 1500);
     CHECK(r.snap().open_turn != 0);
     CHECK(r.mgr->steer_open_turn("s", "TYPED-MEANWHILE", true, nullptr, 1520).is_ok());
