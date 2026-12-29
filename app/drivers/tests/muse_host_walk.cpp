@@ -48,6 +48,9 @@ int main(int argc, char** argv) {
     };
 
     std::string ask, ask_id;  // the request that waits for Muse's answer
+    std::string ask_cmd;  // the commandId of the last turn/start written
+    std::size_t writes = 0;  // requests written, to tell a stop that wrote nothing (the turn ended)
+    bool ask_answered = false;  // the outstanding request was answered (a busy refusal answers it too)
     int ask_model = 0;
     bool told = false, two_asked = false;
     st::MemFs mem;
@@ -101,9 +104,6 @@ int main(int argc, char** argv) {
     std::string took_id;           // the turnId a took fed for the open turn
     std::uint64_t took_turn = 0;
     bool busy_words = false;
-    std::string ask_cmd;  // the commandId of the last turn/start written
-    std::size_t writes = 0;  // requests written, to tell a stop that wrote nothing (the turn ended)
-    bool ask_answered = false;  // the outstanding request was answered (a busy refusal answers it too)
     std::vector<Record> trace;
     const auto say = [&](const std::string& line) {
         host.enqueue_stdout_all(line);
@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
                 break;
             case 3:
             case 4:
-            case 5:
+            case 5: {
                 if (!starting) continue;
                 if (state == "initialize" || state == "account") {
                     answer(ask == "account/read"    ? R"("result":{"state":"accountLogin","credentialRequired":true})"
@@ -197,6 +197,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 break;
+            }
             case 6:
                 if (state != "ready" || ask != "session/setModel") continue;
                 if (roll(3) == 0) {
@@ -207,7 +208,7 @@ int main(int argc, char** argv) {
                     r.op = "modelok";
                 }
                 break;
-            case 7:
+            case 7: {
                 if (state != "ready" || s.open_turn == 0 || took_turn == s.open_turn ||
                     (ask != "session/setModel" && ask != "turn/start") || s.stopped_by_person || roll(3) != 0) continue;
                 const std::size_t w0 = writes;
@@ -217,6 +218,7 @@ int main(int argc, char** argv) {
                 wait_turn = 0;
                 r.op = "stop";
                 break;
+            }
             case 8: {
                 if (state != "ready" || s.open_turn == 0) continue;
                 if (took_turn != 0 && s.open_turn == took_turn) {
