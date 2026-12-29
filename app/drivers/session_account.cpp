@@ -175,6 +175,7 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         release_runtime_seat_mcp(rt);
     }
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
+    rt.start_refused = rt.start_failed = false;     // the start that was refused was the old account's
     end_start_wait(rt);     // a start that waited did so for the old account's login, or the old harness's definition
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
@@ -245,6 +246,7 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
             "RETURNED: your driver was ended with its child agents: the person compacted this conversation.";
     }
     next.return_carried = false;
+    next.go_on_owed = false;    // as /clear: a server that ends now tells the AI nothing to go on
     next.owe_cut_instructions();
     next.child_count = 0;
     next.child_labels.clear();

@@ -2,6 +2,7 @@
 
 #include "prompt_outbox.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <iterator>
 #include <string>
@@ -29,10 +30,13 @@ bool TranscriptFollower::changed(const WindowSync& sync, const TranscriptHead& h
     const auto& was = *head_;
     if (was.view != head.view || first > first_ || head.sealed_count < was.sealed_count) return false;
     const auto session = head.session_id;
-    if (!same_sealed(was, head)) {
-        // An entry record changed, came or went: only those past the last one may have.
-        std::size_t i = 0;
-        for (std::uint64_t seq = first_; seq <= was.sealed_count; ++seq) {
+    const auto lowest = sync.lowest_entry_changed(session, changes_);
+    if (!same_sealed(was, head) && lowest != 0 && lowest <= was.sealed_count) {
+        // One of those read may be another now: from the lowest that changed on, each is looked at.
+        const auto from = std::max(first_, lowest);
+        auto i = static_cast<std::size_t>(std::lower_bound(sealed_.begin(), sealed_.end(), std::make_pair(from, std::uint64_t{0})) - sealed_.begin());
+        for (std::uint64_t seq = from; seq <= was.sealed_count; ++seq) {
+            ++compared_;
             const auto version = sync.record_version(kKindSessionTranscriptEntry, transcript_entry_key(session, seq));
             const bool read = i < sealed_.size() && sealed_[i].first == seq;
             if (version != (read ? sealed_[i].second : 0)) return false;
@@ -73,6 +77,7 @@ bool TranscriptFollower::whole(const WindowSync& sync, std::uint64_t session_id,
     if (!read_replicated_session_transcript(sync, session_id, out.open_turn_id, out.newer)) return false;
     head_.reset();
     sealed_.clear();
+    (void)sync.lowest_entry_changed(session_id, changes_);
     if (!head || out.newer.size() < head->tail.size()) return true;
     const auto count = static_cast<std::ptrdiff_t>(out.newer.size() - head->tail.size());
     out.tail.assign(std::make_move_iterator(out.newer.begin() + count), std::make_move_iterator(out.newer.end()));

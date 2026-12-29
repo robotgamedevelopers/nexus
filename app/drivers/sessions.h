@@ -248,6 +248,8 @@ struct SessionSnapshot {
     // turn carries.
     std::string note_owed;
     std::uint64_t note_carried = 0;
+    // The turn whose own line had them, and the summary below; 0: none. They are owed until the driver speaks of it.
+    std::uint64_t told_turn = 0;
     // What a harness that has none of this conversation is told before its first prompt, until a turn has carried it.
     bool summary_owed = false;
     std::string summary_text;

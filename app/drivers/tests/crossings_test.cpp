@@ -405,6 +405,32 @@ void a_goal_before_the_prompt_is_written_goes_once() {
 }
 
 // A session closed hands another AI's message that was never written to Claude to the one that stays, and keeps none.
+void a_turn_that_carried_nothing_settles_no_summary() {
+    Rig r(Harness::Claude);
+    CHECK(r.mgr->submit_prompt("s", "first words", nullptr, false, 1000).is_ok());
+    r.out(kResult, 1100);
+    DriverSessionManager::Compacted done{};
+    CHECK(r.mgr->compact_session("s", 1200, done).is_ok() && done == DriverSessionManager::Compacted::Done);
+    CHECK(r.snap().summary_owed);
+    // The goal's own line has none of it; nor has the turn Claude then begins by itself, which nexus writes nothing.
+    CHECK(r.mgr->set_goal("s", "win", 300'000, 1300).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.count("fresh harness session") == 0);
+    r.out(says("goal", "ON-IT"), 1350);
+    r.out(kBgStart, 1400);
+    r.out(kResult, 1500);
+    CHECK(r.snap().open_turn == 0 && r.snap().summary_owed);
+    r.out(kBgEnd, 1600);
+    r.out(says("own", "FOUND"), 1700);
+    CHECK(r.snap().open_turn != 0);
+    r.out(kResult, 1800);
+    CHECK(r.snap().open_turn == 0 && r.snap().summary_owed);
+    CHECK(r.mgr->submit_prompt("s", "next", nullptr, false, 1900).is_ok());
+    CHECK(r.count("fresh harness session") == 1 && r.snap().summary_owed);
+    r.out(says("next", "I-KNOW"), 2000);
+    CHECK(!r.snap().summary_owed && r.snap().summary_text.empty());     // from its first word on: the AI has it
+    std::printf("  PASS a_turn_that_carried_nothing_settles_no_summary\n");
+}
+
 void a_closed_session_keeps_no_unsent_mail() {
     Rig r(Harness::Claude);
     SessionConfig other = r.snap().config;
@@ -624,6 +650,7 @@ int main() {
     another_ais_unsent_prompt_goes_back();
     an_empty_enter_keeps_another_ais_unsent_prompt();
     a_goal_before_the_prompt_is_written_goes_once();
+    a_turn_that_carried_nothing_settles_no_summary();
     a_closed_session_keeps_no_unsent_mail();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();

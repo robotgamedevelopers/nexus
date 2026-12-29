@@ -477,8 +477,16 @@ private:
         std::size_t prompts = 0;            // the person's among them
         bool older = false;                 // some older ones came and are not in it yet
         std::size_t older_prompts = 0;
+        std::vector<std::string> older_texts;   // the person's in them, for Up in the prompt meanwhile
     };
     std::map<std::uint64_t, SyncedTranscript> synced_transcripts_;
+public:
+    // For a check: how many of a session's sealed entries this copy decoded.
+    std::uint64_t entries_decoded(std::uint64_t session_id) const {
+        const auto held = synced_transcripts_.find(session_id);
+        return held == synced_transcripts_.end() ? 0 : held->second.follower.decoded();
+    }
+private:
 
     UiAction request_session_archive(const TabState& tab);
     UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id, const char* event);

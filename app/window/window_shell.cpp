@@ -1128,7 +1128,13 @@ void WindowShell::hear_transcript(const sync::WindowSync& win, std::uint64_t ses
     auto& own = transcripts_[session_id];
     // Older entries come in pages: they are put in front once they are all here, the whole read once more for it.
     synced.older = !change.whole && (synced.older || !change.older.empty());
-    if (!change.whole) synced.older_prompts += prompts_in(change.older);
+    if (!change.whole) {
+        synced.older_prompts += prompts_in(change.older);
+        std::vector<std::string> texts;
+        for (const auto& e : change.older)
+            if (e.kind == sync::SyncedTranscriptKind::Person && !e.text.empty()) texts.push_back(e.text);
+        synced.older_texts.insert(synced.older_texts.begin(), std::make_move_iterator(texts.begin()), std::make_move_iterator(texts.end()));
+    }
     if (!change.whole && (own.committed_entries().size() < synced.entries || (synced.older && win.history_first(session_id) == 1))) {
         synced.follower.forget();
         if (synced.follower.look(win, session_id, change) != sync::TranscriptFollower::Seen::Changed) return;
@@ -1755,6 +1761,7 @@ std::size_t WindowShell::prompt_history_position(std::uint64_t session_id) const
             if (entry.kind == TranscriptEntryKind::Person && !entry.text.empty()) ++count;
         }
     }
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end()) count += synced->second.older_texts.size();
     const auto queue = prompt_queues_.find(session_id);
     if (queue != prompt_queues_.end()) count += queue->second.prompts.size();
     return count;
@@ -1766,6 +1773,8 @@ void WindowShell::remember_slash_submission(std::uint64_t session_id, std::size_
 
 std::vector<std::string> WindowShell::prompt_history(std::uint64_t session_id) const {
     std::vector<std::string_view> prompts;
+    if (const auto synced = synced_transcripts_.find(session_id); synced != synced_transcripts_.end())
+        prompts.assign(synced->second.older_texts.begin(), synced->second.older_texts.end());
     if (const auto* transcript = find_transcript_for_session(session_id)) {
         for (const auto& entry : transcript->committed_entries()) {
             if (entry.kind == TranscriptEntryKind::Person && !entry.text.empty()) prompts.push_back(entry.text);
@@ -2138,7 +2147,7 @@ store::Bytes WindowShell::save_handover() const {
     }
     for (const auto& kv : transcripts_) {
         // What the server gives the next window again stays out: a handover is one message of 16 MB at the most, and a
-        // conversation can be longer. Where the person stood in it goes.
+        // conversation can be longer. This copy's scroll and unread mark go; the Prax window's own place is not kept, as in v1.
         const auto synced = synced_transcripts_.find(kv.first);
         const bool given_again = synced != synced_transcripts_.end() && synced->second.held;
         st.session_transcripts[kv.first] = kv.second.export_handover(!given_again);

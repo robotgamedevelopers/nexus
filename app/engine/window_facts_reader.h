@@ -33,6 +33,11 @@ public:
         const auto held = transcripts_.find(session_id);
         return held == transcripts_.end() ? 0 : held->second.follower.decoded();
     }
+    // And how many it held were compared with what the window has now.
+    std::uint64_t entries_compared(std::uint64_t session_id) const {
+        const auto held = transcripts_.find(session_id);
+        return held == transcripts_.end() ? 0 : held->second.follower.compared();
+    }
     void set_source(const sync::WindowSync* sync, window::WindowShell& shell);
 
     std::uint64_t version(std::string_view kind, std::string_view key) const override;

@@ -725,6 +725,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
             if (below_history_unlocked(kind_sv, key_sv)) continue;
             if (!history_first_.empty() && kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, val_sp);
 
+            if (kind_sv == kKindSessionTranscriptEntry) note_entry_changed_unlocked(key_sv);
             auto kit = kinds_.find(lookup_scratch_.kind);
             if (kit != kinds_.end()) kit->second = sv;
             else kinds_.emplace(lookup_scratch_.kind, sv);
@@ -751,6 +752,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
             }
         } else {
             if (!history_first_.empty() && kind_sv == kKindSessionTranscript) shorter.emplace_back(key_sv, store::ByteSpan());
+            if (kind_sv == kKindSessionTranscriptEntry) note_entry_changed_unlocked(key_sv);
             records_.erase(lookup_scratch_);
             if (need_watch) {
                 events.push_back(store::WatchEvent{tx_seq, op, lookup_scratch_.kind, lookup_scratch_.key, 0, {}, {}});
@@ -1109,6 +1111,28 @@ bool WindowSync::read_record_span(std::string_view kind, std::string_view key,
     auto it = records_.find(lookup_scratch_);
     if (it == records_.end()) return false;
     return fn(store::ByteSpan(it->second.value), ctx);
+}
+
+void WindowSync::note_entry_changed_unlocked(std::string_view key) {
+    std::uint64_t session = 0, entry = 0;
+    if (!parse_transcript_entry_key(key, session, entry)) return;
+    auto& changes = entry_changes_[session];
+    while (!changes.lowest.empty() && changes.lowest.back().second >= entry) changes.lowest.pop_back();
+    changes.lowest.emplace_back(++entry_change_, entry);
+    if (changes.lowest.size() <= kEntryChangesKept) return;
+    changes.forgotten = changes.lowest.front().first;
+    changes.lowest.pop_front();
+}
+
+std::uint64_t WindowSync::lowest_entry_changed(std::uint64_t session_id, std::uint64_t& mark) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto since = std::exchange(mark, entry_change_);
+    const auto held = entry_changes_.find(session_id);
+    if (held == entry_changes_.end()) return 0;
+    if (since < held->second.forgotten) return 1;
+    for (const auto& [count, entry] : held->second.lowest)
+        if (count > since) return entry;
+    return 0;
 }
 
 std::uint64_t WindowSync::uncounted_arrivals() const {

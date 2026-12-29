@@ -84,6 +84,7 @@ jobs:
             app/common
             app/drivers
             tests/driver
+            drivers/rpc/fixtures
             .github
       - name: Build app/drivers (${{ matrix.name }})
         run: |
@@ -131,6 +132,7 @@ jobs:
             app/common
             app/drivers
             tests/driver
+            drivers/rpc/fixtures
             .github
       - name: Build app/drivers (macos)
         run: |
@@ -182,6 +184,7 @@ jobs:
             app/common
             app/drivers
             tests/driver
+            drivers/rpc/fixtures
             .github
       - name: Build app/drivers (windows-${{ matrix.compiler }})
         env:

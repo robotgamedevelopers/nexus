@@ -979,6 +979,21 @@ int main() {
         const auto good = window.box("good");
         check(good && good->y == -30.0f, "the wheel moves what the scroll box holds: " +
                                              (good ? std::to_string(good->y) : std::string("(none)")));
+        // Where the system says nothing of scroll bars they have room of their own, as v1.0.80's window has on Linux; the
+        // host with no system at all, which the reference pictures come from, lays them over the content.
+        const auto drawn = [&](std::optional<bool> overlay, bool offscreen, double at) {
+            nexus::app::engine::WindowComfort system;
+            system.overlay_scrollbars = overlay;
+            system.offscreen = offscreen;
+            window.set_comfort(system, at);
+            Pixels out;
+            check(window.frame(tree, at, 640.0f, 200.0f, error) && window.refresh(at + 0.1, error) && window.render(out, error), "with its bars: " + error);
+            return out.rgba;
+        };
+        const auto unsaid = drawn(std::nullopt, false, 17.0);
+        check(unsaid == drawn(false, false, 18.0), "nothing said: bars that take room, always there");
+        check(unsaid != drawn(std::nullopt, true, 19.0), "not as with no system at all");
+        window.set_comfort({}, 20.0);
         window.set_facts(nullptr);
     }
     check(window.frame(two_tabs, 15.9, 640.0f, 200.0f, error), "back to the strip: " + error);

@@ -122,6 +122,7 @@ void DriverSessionManager::kill_and_reap(Runtime& rt) {
 
 void DriverSessionManager::take_back_ended_notice(Runtime& rt) {
     if (rt.snap.open_turn != 0 && rt.snap.ended.turn == rt.snap.open_turn) rt.snap.ended.turn = 0;
+    if (rt.snap.open_turn != 0 && rt.snap.told_turn == rt.snap.open_turn) rt.snap.told_turn = rt.snap.note_carried = 0;
 }
 
 void DriverSessionManager::sweep_jobs(std::uint64_t now_ms, bool all) {

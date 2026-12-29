@@ -592,6 +592,9 @@ public:
     // One more each time something arrives that applied_seq does not count: a blob or its refusal, a page of a transcript's
     // older entries, or a snapshot. What draws any of them looks again when it changes.
     std::uint64_t uncounted_arrivals() const;
+    // Of a session's transcript entries that came, changed or went after `mark` (a count this gives back in it), the lowest
+    // number; 0 for none. What a page of older entries brings is no change.
+    std::uint64_t lowest_entry_changed(std::uint64_t session_id, std::uint64_t& mark) const;
     // A replicated record's version, without its bytes; 0 for none.
     std::uint64_t record_version(std::string_view kind, std::string_view key) const;
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
@@ -746,6 +749,16 @@ private:
     std::set<std::string> blob_asks_;   // asked for on this link, and not answered yet
     std::map<std::string, std::string> blob_refusals_;
     std::uint64_t uncounted_arrivals_ = 0;
+    // For lowest_entry_changed: of the changes that came since, those that no later one is below, oldest first. An older
+    // one than are kept is told as entry 1: look at them all.
+    struct EntryChanges {
+        std::uint64_t forgotten = 0;
+        std::deque<std::pair<std::uint64_t, std::uint64_t>> lowest;     // the change's count, the entry
+    };
+    static constexpr std::size_t kEntryChangesKept = 256;
+    std::uint64_t entry_change_ = 0;
+    std::map<std::uint64_t, EntryChanges> entry_changes_;
+    void note_entry_changed_unlocked(std::string_view key);
     struct UploadOut {
         std::uint64_t id = 0;
         std::string session;

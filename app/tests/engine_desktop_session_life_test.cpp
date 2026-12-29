@@ -443,6 +443,10 @@ void a_long_one_is_handed_over(const char* root) {
     require(next.restore_handover(store::ByteSpan(shell.data(), shell.size())).is_ok(), "the next window takes it");
     require(next.transcript_for_session(sid).scroll_y() == 120.0f && next.transcript_for_session(sid).committed_entries().empty(),
             "and stands where the person stood");
+    // Its first look at the server's words brings the conversation back, and nothing new in it.
+    for (int i = 0; i < 3; ++i) next.sync_from_engine(*r.desktop->window_sync(), sync::LinkPhase::Connected, 0, 0.0, {});
+    require(next.transcript_for_session(sid).committed_entries().size() == 40, "the conversation is there again");
+    require(!next.transcript_for_session(sid).has_unread_tail() && next.transcript_for_session(sid).scroll_y() == 120.0f, "nothing of it is unread");
 }
 
 // /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear.
