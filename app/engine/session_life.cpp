@@ -308,16 +308,6 @@ std::string UnifiedWindowEngine::opening_prompt() {
     return {};
 }
 
-std::string UnifiedWindowEngine::new_session_failed(const std::string& why) {
-    const auto called = starlark_ ? starlark_->call("scripts/views/session_labels.star", "new_session_failed",
-                                                    "[" + jl::json_escape(why) + "]")
-                                  : starlark::CallResult{};
-    jl::JsonValue value;
-    std::string error;
-    if (called.ok && jl::parse_json(called.result_json, value, error) && value.as_string()) return *value.as_string();
-    return why;
-}
-
 sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr || tab->group != window::TabGroup::Ai) {
@@ -531,9 +521,9 @@ void UnifiedWindowEngine::apply_new_session_results() {
                 if (const auto sent = send_session_action(sync::kCmdSessionClose, it->made); !sent.is_ok())
                     std::fprintf(stderr, "nexus window: could not archive the session: %s\n", sent.message.c_str());
             }
-        } else {
-            if (it->asked_from != 0) shell_.problem_lines().say(it->asked_from, new_session_failed(failed));
-            if (it->on_page) leave_new_page(*it, "refused");
+        } else if (it->on_page) {
+            // v1 FrameHost::sendAfterCreate says only that what was entered is held, and only when something was.
+            leave_new_page(*it, "refused");
         }
         it = new_sessions_.erase(it);
     }
