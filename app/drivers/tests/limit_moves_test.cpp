@@ -224,6 +224,10 @@ void test_stopped() {
         r.poll(5);
         CHECK(r.lines.size() == before && r.snap().open_turn == 0);
         r.send("two");
+        if (r.sent("two") != 1 || r.sent(kUnfinished) != 0) {
+            for (const auto& l : r.lines) std::fprintf(stderr, "  line: %s\n", l.substr(0, 400).c_str());
+            std::fprintf(stderr, "  open %llu, queued %zu, shown %s\n", static_cast<unsigned long long>(r.snap().open_turn), r.snap().queue.size(), r.shown().c_str());
+        }
         CHECK(r.sent("two") == 1 && r.sent(kUnfinished) == 0);
     }
 }
