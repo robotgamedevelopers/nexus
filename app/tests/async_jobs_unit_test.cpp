@@ -85,31 +85,6 @@ void test_state_machine_and_worker_active_and_drain_refusal() {
     CHECK(coord.drain_completions() == 1);
     CHECK(replies.size() == 2 && replies[1] == "fleet-ok");
     CHECK(coord.format_drain_refusal(21000).empty());
-
-    // 3. The server's own look at something refuses none, running or with its answer waiting; another beside it still does.
-    engine::AsyncJobSpec s3;
-    s3.ai_name = "server";
-    s3.conn = conn;
-    s3.tool_name = "git";
-    s3.started_at_ms = 22000;
-    s3.holds_no_drain = true;
-    s3.work = [](const std::atomic<bool>&) { return std::string("rows"); };
-    s3.on_reply = [&replies](std::string p) { replies.push_back(std::move(p)); };
-    CHECK(coord.submit(std::move(s3)).ok());
-    CHECK(coord.running_job_count() == 1 && coord.format_drain_refusal(23000).empty());
-    engine::AsyncJobSpec s4;
-    s4.ai_name = "rowan";
-    s4.conn = conn;
-    s4.tool_name = "nexus_fleet";
-    s4.started_at_ms = 22000;
-    s4.work = [](const std::atomic<bool>&) { return std::string("fleet"); };
-    CHECK(coord.submit(std::move(s4)).ok());
-    CHECK(coord.format_drain_refusal(23000) == "async jobs in flight: rowan nexus_fleet 1s");
-    CHECK(coord.run_next_manual_work() && coord.has_pending_completions());
-    CHECK(coord.format_drain_refusal(23000) == "async jobs in flight: rowan nexus_fleet 1s");
-    CHECK(coord.run_next_manual_work());
-    (void)coord.drain_completions();
-    CHECK(coord.format_drain_refusal(23000).empty() && replies.size() == 3);
 }
 
 void test_throwing_worker_and_throwing_reply_and_abort_silent() {

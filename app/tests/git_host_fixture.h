@@ -115,6 +115,15 @@ struct GitHostFixture {
     }
 };
 
+// What a server before this one kept of that registry: the first starts have their names from it.
+inline void put_git_rows(const std::filesystem::path& state) {
+    std::error_code ec;
+    std::filesystem::create_directories(state / "broker", ec);
+    (void)::chmod((state / "broker").c_str(), 0700);
+    GitHostFixture::put(state / "broker" / "git-rows.json",
+                        R"({"emma":{"git_name":"Emma E","git_email":"emma@example.org"},"rowan":{},"wren":{"git_email":"pat@example.org"}})");
+}
+
 // The AI registry, as `nova-config friend list --json` answers.
 struct GitRegistryRunner final : broker::ProcessRunner {
     broker::CommandOutput run(const broker::CommandSpec& spec, int, std::string_view) override {

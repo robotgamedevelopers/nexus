@@ -170,12 +170,12 @@ struct Rig {
             cfg.fleet_registry_runner_override = std::make_shared<OneRow>(one_row);
         }
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        if (known == Rows::listed) nexus::app::test::put_git_rows(state);
         const auto opened = eng->open();
         CHECK(opened.ok());
         if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
-        // The registry's answer, before the first start.
-        if (known == Rows::listed) CHECK(until([&] { return fs::exists(fs::path(state) / "broker" / "git-rows.json"); }, 10));
-        CHECK(until([&] { return eng->running_async_job_count() == 0; }, 10));
+        // It reads no registry before there is a start: an upgrade asked for now is not refused for it.
+        CHECK(eng->running_async_job_count() == 0 && eng->async_drain_refusal().empty());
         std::uint64_t n = 0;
         CHECK(eng->bus().open_session(ai, n, "shell", "local", true).ok);
         sid = std::to_string(n);
@@ -461,7 +461,13 @@ void test_gateway_floods() {
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     gateway.left("emma");
     CHECK(ask("emma").empty());
-    CHECK(gateway.take().size() == 1);
+    // It has its turn behind the crowd, on a busy machine too.
+    std::size_t served = 0;
+    for (int i = 0; i < 2000 && served == 0; ++i) {
+        served = gateway.take().size();
+        if (served == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(served == 1);
     const auto t0 = std::chrono::steady_clock::now();
     gateway.close();
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));

@@ -323,10 +323,10 @@ struct Rig {
         cfg.fleet_registry_runner_override = std::make_shared<nexus::app::test::GitRegistryRunner>();
         cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        nexus::app::test::put_git_rows(state);
         const auto opened = eng->open();
         CHECK(opened.ok());
         if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
-        CHECK(until([&]() { return fs::exists(fs::path(state) / "broker" / "git-rows.json"); }, 10));
         std::uint64_t n = 0;
         auto on_bus = eng->bus().open_session("emma", n, "shell", "local", true);
         if (!on_bus.ok) {

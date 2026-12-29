@@ -318,7 +318,7 @@ Status GitGrant::open() {
     take_ports_away();
     if (Status st = gateway_.open([this] { jobs_.wake(); }); !st.ok()) return st;
     helper_ = state + "/drivers/git-grant/git-connect";
-    refresh();
+    // The registry is not read here: a job refuses an upgrade's drain, and each AI's own row comes with its start.
     return {};
 #endif
 }
@@ -466,7 +466,6 @@ void GitGrant::refresh() {
     job.ai_name = "server";
     job.conn = config_.connection();
     job.tool_name = "git";
-    job.holds_no_drain = true;
     job.started_at_ms = config_.now_ms();
     auto said = std::make_shared<std::string>();
     job.work = [rows = rows_, read, said](const std::atomic<bool>&) {
