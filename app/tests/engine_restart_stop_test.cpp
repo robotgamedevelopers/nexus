@@ -1228,16 +1228,19 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_die
     CHECK(box.count_from(0, timer_body) == 0);
 }
 
-enum class MuseWakeInterruption { StopWhileWaiting, ExitBeforeStop, ServerPowerCut };
+enum class MuseWakeInterruption { StopWhileWaiting, ExitBeforeStop, ServerPowerCut, MixedImmediate, MixedParked };
 
 void test_unwritten_external_wake_survives(MuseWakeInterruption interruption) {
     constexpr auto timer_body = "EXTERNAL-WAKE-WAITING-FOR-MUSE";
+    constexpr auto self_body = "SELF-WAKE-IN-MIXED-DELIVERY";
     constexpr auto resume_body = "PERSON-RESUMES-BEFORE-EXTERNAL-WAKE";
     const bool cold = interruption == MuseWakeInterruption::ServerPowerCut;
+    const bool immediate = interruption == MuseWakeInterruption::MixedImmediate;
+    const bool mixed = immediate || interruption == MuseWakeInterruption::MixedParked;
     store::MemFs mem;
     Box box("external-muse-wake", false, cold ? &mem : nullptr);
     box.host.speak_muse();
-    box.host.hold_muse_model(true);
+    box.host.hold_muse_model(!immediate);
     if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
     const auto sid = box.open_session("wren", "main", (box.dir / "work/wren").string(), dr::Harness::Muse);
     std::uint64_t sender = 0;
@@ -1249,7 +1252,7 @@ void test_unwritten_external_wake_survives(MuseWakeInterruption interruption) {
     CHECK(box.eng->drivers().session(sid)->driver_alive);
     CHECK(box.eng->drivers().session(sid)->open_turn == 0);
     CHECK(!box.eng->drivers().driver_not_ready(sid));
-    CHECK(box.eng->drivers().set_model_or_effort(sid, true, "muse-wonder-1.0").is_ok());
+    if (!immediate) CHECK(box.eng->drivers().set_model_or_effort(sid, true, "muse-wonder-1.0").is_ok());
 
     bus::ScheduleRequest timer;
     timer.from_session = sender;
@@ -1261,7 +1264,14 @@ void test_unwritten_external_wake_survives(MuseWakeInterruption interruption) {
     if (!scheduled.status.ok || scheduled.id.empty()) { CHECK(false); return; }
     CHECK(scheduled.every_ms == 0);
     const auto occurrence_id = scheduled.id + "@" + std::to_string(scheduled.due_at_ms);
-    box.clock.advance(6 * 60 * 1000);
+    std::string self_id;
+    if (mixed) {
+        const auto self = box.eng->bus().schedule(bus::ScheduleRequest{
+            std::stoull(sid), {}, "wren", "Self one-shot wake", self_body, "", "6m", "", ""});
+        if (!self.status.ok || self.id.empty()) { CHECK(false); return; }
+        self_id = self.id + "@" + std::to_string(self.due_at_ms);
+    }
+    box.clock.advance((mixed ? 8 : 6) * 60 * 1000);
     box.settle();
     const auto before = box.eng->bus().snapshot();
     const auto occurrence = std::find_if(before.messages.begin(), before.messages.end(), [&](const auto& message) {
@@ -1269,6 +1279,26 @@ void test_unwritten_external_wake_survives(MuseWakeInterruption interruption) {
     });
     CHECK(occurrence != before.messages.end() && occurrence->from_timer && occurrence->from_session == sender &&
           occurrence->from_ai == "ivy" && occurrence->to_ai == "wren");
+    if (mixed) {
+        const auto self = std::find_if(before.messages.begin(), before.messages.end(), [&](const auto& message) {
+            return message.id == self_id;
+        });
+        if (self == before.messages.end() || occurrence == before.messages.end()) { CHECK(false); return; }
+        CHECK(occurrence->stage == bus::MessageStage::Delivered && occurrence->attempt != 0);
+        if (immediate) {
+            CHECK(self->stage == bus::MessageStage::Delivered && self->attempt == occurrence->attempt);
+            CHECK(box.count_from(0, "session/setModel") == 0);
+            CHECK(box.count_from(0, "turn/start") == 1);
+            const auto& writes = box.host.writes();
+            const auto sent = std::find_if(writes.begin(), writes.end(), [](const auto& line) {
+                return line.find("turn/start") != std::string::npos;
+            });
+            CHECK(sent != writes.end() && sent->find(self_body) != std::string::npos &&
+                  sent->find(timer_body) < sent->find(self_body));
+            return;
+        }
+        CHECK(self->stage != bus::MessageStage::Delivered && self->attempt == 0);
+    }
     CHECK(box.eng->drivers().session(sid)->open_turn != 0);
     CHECK(box.count_from(0, "session/setModel") == 1);
     CHECK(box.count_from(0, "turn/start") == 0);
@@ -1322,7 +1352,7 @@ void test_unwritten_external_wake_survives(MuseWakeInterruption interruption) {
     CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/stop"));
     CHECK(box.eng->bus().stopped("wren"));
     CHECK(box.eng->drivers().session(sid)->stopped_by_person);
-    if (interruption == MuseWakeInterruption::StopWhileWaiting) {
+    if (interruption != MuseWakeInterruption::ExitBeforeStop) {
         CHECK(box.host.answer_muse_model());
         box.settle();
     }
@@ -1342,6 +1372,13 @@ void test_unwritten_external_wake_survives(MuseWakeInterruption interruption) {
         R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"fixture-mail-turn","terminal":"completed"}})");
     box.settle();
     CHECK(box.count_from(0, timer_body) == 1);
+    if (mixed) {
+        CHECK(box.count_from(0, self_body) == 0);
+        const auto stopped = box.eng->bus().snapshot();
+        CHECK(std::any_of(stopped.messages.begin(), stopped.messages.end(), [&](const auto& message) {
+            return message.id == self_id && message.stage == bus::MessageStage::Returned;
+        }));
+    }
     check_original_occurrence();
 }
 
@@ -1633,6 +1670,8 @@ int main() {
     test_unwritten_external_wake_survives(MuseWakeInterruption::StopWhileWaiting);
     test_unwritten_external_wake_survives(MuseWakeInterruption::ExitBeforeStop);
     test_unwritten_external_wake_survives(MuseWakeInterruption::ServerPowerCut);
+    test_unwritten_external_wake_survives(MuseWakeInterruption::MixedImmediate);
+    test_unwritten_external_wake_survives(MuseWakeInterruption::MixedParked);
     test_reopening_after_stop_does_not_resume_the_cancelled_turn();
     test_a_stopped_ais_cut_mail_waits();
     test_resume_prompt_precedes_cut_mail_while_antigravity_loads();
