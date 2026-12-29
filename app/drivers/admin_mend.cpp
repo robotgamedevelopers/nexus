@@ -183,6 +183,7 @@ Status DriverSessionManager::restart_by_admin(const std::string& ai_name, const 
             const auto& flight = rt.snap.in_flight_steers;
             if (std::find(flight.begin(), flight.end(), steer.steer_id) == flight.end()) continue;
             untaken.push_back({steer.text, true, false, false, shown_already(steer)});
+            untaken.back().give = steer.give;
         }
         const std::string cut = ran && rt.snap.open_turn != 0
             ? "This turn was ended by the restart: its driver was ended with its child agents before the turn's end."

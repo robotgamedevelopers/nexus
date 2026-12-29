@@ -2177,6 +2177,52 @@ void test_an_admin_restarts_a_friend() {
 }
 
 // The person had stopped it: the restart ends its driver all the same, and only the person's prompt starts another.
+// The message that the restart gives again keeps its receipt: when the server is cut in the fresh driver's turn, the bus
+// gives it once more, as it does any mail of a cut turn.
+void test_a_message_given_again_by_a_restart_survives_a_cut() {
+    constexpr auto body = "MAIL-NOT-TAKEN-IN";
+    store::MemFs mem;
+    Box box("mend-cut", false, &mem);
+    box.host.speak_antigravity();
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Antigravity);
+    if (a.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
+    box.settle();
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "long work"));
+    box.settle();
+    box.host.inner().enqueue_stdout_all(
+        R"({"method":"session/update","params":{"sessionId":"cut-mail-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}})");
+    box.settle();
+    box.clock.advance(1'000);
+    box.settle();
+    const auto id = mid_of(box.eng->handle_rpc(
+        "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + body + R"("})"));
+    box.settle();
+    CHECK(!id.empty() && box.count_from(0, body) == 1);
+    CHECK(box.eng->drivers().session(a)->peer_steers_sent.size() == 1 && box.eng->drivers().session(a)->peer_steers_sent.front().give != 0);
+    const auto settle = [&] {
+        for (int i = 0; i < 6; ++i) {
+            box.settle();
+            box.clock.advance(3000);
+        }
+    };
+    auto from = box.host.writes().size();
+    CHECK(says(mend(box, "ivy", true, "restart", "wren"), "Restarting wren"));
+    settle();
+    CHECK(box.count_from(from, body) == 1 && box.eng->drivers().session(a)->open_turn != 0);
+    CHECK(box.eng->drivers().session(a)->turn_gives.size() == 1);
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+    from = box.host.writes().size();
+    mem.kill();
+    box.eng.reset();
+    mem.clean_reboot();
+    box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+    if (!box.eng->open(/*is_restart_recovery=*/true, /*live_drivers=*/nullptr).ok()) { CHECK(false); return; }
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("nexus gives it again") != std::string::npos);
+    settle();
+    CHECK(box.count_from(from, body) == 1);
+}
+
 void test_an_admins_restart_keeps_the_persons_stop() {
     Box box("mend-stopped", false);
     if (!box.open_engine()) { CHECK(false); return; }
@@ -2254,6 +2300,7 @@ void test_an_admin_starts_a_friend() {
 int main(int argc, char** argv) {
     const int asked = cases::run(argc, argv, {
         {"an_admin_restarts_a_friend", test_an_admin_restarts_a_friend},
+        {"a_message_given_again_by_a_restart_survives_a_cut", test_a_message_given_again_by_a_restart_survives_a_cut},
         {"an_admins_restart_keeps_the_persons_stop", test_an_admins_restart_keeps_the_persons_stop},
         {"an_admin_starts_a_friend", test_an_admin_starts_a_friend},
         {"resolved_notice_cut_survives_cold_reopen", test_resolved_notice_cut_survives_cold_reopen},
