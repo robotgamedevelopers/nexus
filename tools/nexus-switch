@@ -328,6 +328,9 @@ def others():
     return "\n".join("%s %s" % (r[0], r[2]) for p, r in rows.items() if p not in mine)
 
 
+PROGRAMS = ("nexus-engine", "app_engine_import_accept", "engine_import_accept.py")
+
+
 def program(bin_dir, name):
     """One of the build's programs: in `bin_dir`, or where a build tree of this checkout has it."""
     for p in (os.path.join(bin_dir, name), os.path.join(bin_dir, "app", name), os.path.join(ROOT, "app/tests", name)):
@@ -390,6 +393,33 @@ class Run:
         self.app = self.installed = None
         self.ways = {}
 
+    def program(self, name):
+        """One of the build's, or the copy `go` keeps in WORK: the way back must not need the build's directory."""
+        try:
+            return program(self.bin, name)
+        except Stop:
+            if os.path.isfile(self.path("bin", name)):
+                return self.path("bin", name)
+            raise
+
+    def keep_programs(self):
+        """Each of the build's programs is there and is of one with the import's, and is kept in WORK. Said before v1 is touched."""
+        try:
+            found = {n: program(self.bin, n) for n in PROGRAMS}
+        except Stop as e:
+            return "%s: build all three targets, %s" % (e, "nexus_unified_client_app, nexus-engine and app_engine_import_accept")
+        nowhere = self.path("nothing-here")
+        r = subprocess.run([found["nexus-engine"], "import", "--check-homes", "--from", nowhere, "--to", nowhere], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, env=self.env())
+        if r.returncode:
+            return "%s is of another build than this: %s" % (found["nexus-engine"], r.stdout.strip()[-200:])
+        os.makedirs(self.path("bin"), mode=0o700, exist_ok=True)
+        for n, at in found.items():
+            if os.path.realpath(at) != os.path.realpath(self.path("bin", n)):
+                shutil.copy2(at, self.path("bin", n) + ".new")
+                os.rename(self.path("bin", n) + ".new", self.path("bin", n))
+        return None
+
     def way(self, name, default):
         """A command of the system's, or what a test puts in its place (--way NAME=COMMAND)."""
         return shlex.split(self.ways[name]) if name in self.ways else default
@@ -407,7 +437,7 @@ class Run:
         return []
 
     def tool(self, name, *args, out=None, ok=(0,)):
-        r = subprocess.run([program(self.bin, name), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        r = subprocess.run([self.program(name), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, text=True, env=self.env())
         if out:
             with open(self.path(out), "w") as f:
@@ -422,7 +452,7 @@ class Run:
         return {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR", "USER", "LOGNAME")}
 
     def count_v1(self):
-        r = subprocess.run([sys.executable, "-I", program(self.bin, "engine_import_accept.py"), self.v1, self.home, self.client, "--quick"],
+        r = subprocess.run([sys.executable, "-I", self.program("engine_import_accept.py"), self.v1, self.home, self.client, "--quick"],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env())
         if r.returncode:
             lines = r.stderr.strip().splitlines() or ["(it said nothing)"]
@@ -529,6 +559,9 @@ class Run:
     def before(self, looking=False):
         """`looking`: v1 is up still, and is ended after this look."""
         found = self.app_faults() if self.app else {}
+        why = self.keep_programs()
+        if why:
+            found["programs"] = why
         why = None if looking else self.running()
         if why:
             found["stopped"] = why
@@ -586,7 +619,7 @@ class Run:
         for name, why in found.items():
             say("  %s: %s%s" % (name, why, "   [accepted]" if name in self.accept else ""))
         self.s["would_stop"] = {n: w for n, w in found.items() if n not in self.accept}
-        if self.s["would_stop"] and (not self.rehearsal or "stopped" in found):
+        if self.s["would_stop"] and (not self.rehearsal or "stopped" in found or "programs" in found):
             raise Stop("not switched: " + ", ".join(sorted(self.s["would_stop"])))
         say("  %d AIs, %d accounts" % (len(names), len(accs)))
 
@@ -945,7 +978,7 @@ class Run:
             if os.path.exists(p):
                 os.unlink(p)
         with open(log, "w") as f:
-            r = subprocess.run([program(self.bin, "nexus-engine"), "ssp-server", "--state-dir", self.to, *self.scripts(), "--port", "0",
+            r = subprocess.run([self.program("nexus-engine"), "ssp-server", "--state-dir", self.to, *self.scripts(), "--port", "0",
                                 "--ready-file", ready, "--max-ms", str(seconds * 1000)], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
                                env=self.env(), timeout=seconds + 120)
         if r.returncode or not os.path.exists(ready):
@@ -993,6 +1026,8 @@ class Run:
         if "homes" not in self.s["done"]:
             raise Stop("the switch is not done: `go` first" if "after" not in self.s["done"] else
                        "the conversations are not saved and compared yet: `go` does it, and may be run again")
+        if locked(self.v1 + "/store"):
+            raise Stop("v1 runs again: both servers' AIs would work. Stop it (nexus-server stop), or go `back`")
         self.s["lifted"] = int(time.time())
         self.save()  # said before it is so: from here the way back is not free
         with open(os.path.join(self.to, "ais-may-start"), "w"):
@@ -1048,6 +1083,8 @@ class Run:
         if os.path.lexists(self.to) and not self.s.get("made"):
             raise Stop("%s is there already and this run did not make it: name another --to, or look at what it is" % self.to)
         if self.app and not self.rehearsal and self.running():
+            say("This ends nexus v1: its window, then its server. If macOS asks whether this terminal may control nexus, allow it: it is\n"
+                "how the window is asked to quit. Unanswered, this stops after 15 seconds with v1's server still up, and can be run again.")
             say("look, with v1 still up:")
             self.before(looking=True)
             self.end_v1()
@@ -1164,7 +1201,7 @@ class Run:
         lock = os.path.join(self.to, "store")
         if os.path.isdir(lock):
             # v2's store lock is held while it runs; its own check of the store takes it.
-            r = subprocess.run([program(self.bin, "app_engine_import_accept"), "counts", self.to, "--quick"], stdout=subprocess.DEVNULL,
+            r = subprocess.run([self.program("app_engine_import_accept"), "counts", self.to, "--quick"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.PIPE, text=True, env=self.env())
             if r.returncode and "lock" in r.stderr.lower():
                 raise Stop("v2 is still running on " + self.to)
