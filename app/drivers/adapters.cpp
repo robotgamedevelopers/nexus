@@ -1501,10 +1501,17 @@ void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
 }
 
 void HarnessAdapter::set_parent_model_effort(std::string model, std::string effort) {
-    // The session's own reported model and effort are the session's to keep: the effort is judged by what the
-    // session runs (session_settings.cpp), and wiping them here accepts anything and kills the alpha-family rule.
     parent_model_ = std::move(model);
     parent_effort_ = std::move(effort);
+    if (harness_ == Harness::Grok || harness_ == Harness::Antigravity) {
+        // The session's own reported model and effort are the session's to keep: the effort is judged by what the
+        // session runs (session_settings.cpp), and wiping them here accepts anything and kills the alpha-family rule.
+        return;
+    }
+    // The other harnesses bind the session to the parent's choice: a stale session model would shadow it through
+    // effective_parent_model's prefix rule and label sub-agents wrongly ("muse-x" after "muse-x-fast").
+    if (!parent_model_.empty()) session_model_.clear();
+    if (!parent_effort_.empty()) session_effort_.clear();
 }
 
 void HarnessAdapter::apply_catalog_for_agents(const HarnessCatalog& cat) {
