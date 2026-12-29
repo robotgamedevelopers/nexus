@@ -451,7 +451,9 @@ void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
         CHECK(r.mgr->submit_prompt("s", kLaterQueuedPrompt, nullptr, false, now + 10).is_ok());
     }
     CHECK(r.snap().deferred_person_prompt && r.snap().deferred_person_prompt->resumes_stopped_session == resuming);
-    // Cut again after recovery stored the opener but before the bus hands its steer back.
+    // Cut again after recovery transfers the unwritten steer into the session queue.
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{42});
+    CHECK(!r.mgr->has_queued_bus_attempt(42));
     for (int i = 0; i != 2; ++i) {
         r.mem.kill();
         r.mgr.reset();
@@ -459,21 +461,21 @@ void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
         r.mem.clean_reboot();
         CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
         CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
-        CHECK(r.snap().unwritten_cut_gives == std::vector<std::uint64_t>{42});
+        CHECK(r.mgr->has_queued_bus_attempt(42));
+        CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count("STEER-AFTER-OPENER") == 0);
+        const auto record = whole_session_record(*r.store, "s");
+        SessionSnapshot saved;
+        CHECK(record && decode_session_record(record->value, saved).is_ok());
+        CHECK(saved.cut_gives.empty() && saved.unwritten_cut_gives.empty() && saved.pending_steers.empty());
+        const auto& q = saved.queue;
+        const auto offset = !q.empty() && q.front().is_wake ? 1u : 0u;
+        CHECK(q.size() == offset + 3);
+        if (q.size() != offset + 3) return;
+        CHECK(q[offset].text == kFirstWaitingPrompt && q[offset].resumes_stopped_session == resuming);
+        CHECK(q[offset + 1].give == 42 && q[offset + 1].text == "STEER-AFTER-OPENER");
+        CHECK(q[offset + 2].text == kLaterQueuedPrompt);
     }
     r.mgr->set_admin_authority([](const std::string&) { return true; });
-    CHECK(r.mgr->submit_bus_prompt("s", "STEER-AFTER-OPENER", BusGive{17, 43, true, 1, true}).is_ok());
-    CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count("STEER-AFTER-OPENER") == 0);
-    const auto record = whole_session_record(*r.store, "s");
-    SessionSnapshot saved;
-    CHECK(record && decode_session_record(record->value, saved).is_ok());
-    const auto& q = saved.queue;
-    const auto offset = !q.empty() && q.front().is_wake ? 1u : 0u;
-    CHECK(q.size() == offset + 3);
-    if (q.size() != offset + 3) return;
-    CHECK(q[offset].text == kFirstWaitingPrompt && q[offset].resumes_stopped_session == resuming);
-    CHECK(q[offset + 1].give == 43 && q[offset + 1].text == "STEER-AFTER-OPENER");
-    CHECK(q[offset + 2].text == kLaterQueuedPrompt);
     CHECK(r.mgr->poll_session("s", 0, now + 20).is_ok());
     CHECK(r.mgr->poll_session("s", 0, now + 30).is_ok());
     if (r.snap().open_turn_is_wake) r.out(kResult, now + 40);
@@ -481,7 +483,9 @@ void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
     r.out(kResult, now + 50);
     CHECK(r.count("STEER-AFTER-OPENER") == 1 && r.count(kLaterQueuedPrompt) == 0);
     r.out(kResult, now + 60);
-    CHECK(r.count(kLaterQueuedPrompt) == 1);
+    r.out(kResult, now + 70);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && !r.mgr->has_queued_bus_attempt(42));
+    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count("STEER-AFTER-OPENER") == 1 && r.count(kLaterQueuedPrompt) == 1);
     check_first_prompt_appears_once(r, original);
 }
 

@@ -2,6 +2,7 @@
 // A start that fails on one tab leaves every session of that AI stopped, and the bus stays stopped.
 /* A start that works keeps held mail until the person prompts, then each message runs once. */
 /* A message for a booting Codex waits in the bus, and is given once when the boot is over. */
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/transcript_log.h"
@@ -1170,7 +1171,7 @@ void test_idle_muse_exit_before_model_answer_keeps_the_peer_opener() {
     }
 }
 
-// The bus owns the steer across both cuts. No test code supplies its body a second time.
+// Cold recovery moves the unwritten steer to the session queue without another bus handoff.
 void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     constexpr auto person = "PERSON-BEFORE-STEER";
     constexpr auto body = "MAIL-STEERED-BEFORE-FIRST-WRITE";
@@ -1179,7 +1180,14 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     store::MemFs mem;
     Box box("claude-cut-before-write", false, &mem);
     if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
-    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Claude);
+    const auto install_claude_token = [&] {
+        box.eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
+            return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
+        });
+    };
+    install_claude_token();
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(),
+                                      dr::Harness::Claude, "fixture-claude");
     if (sid.empty()) { CHECK(false); return; }
     CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
     const auto out = [&](const char* line) {
@@ -1206,7 +1214,11 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     CHECK(!id.empty());
     box.settle();
     CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
-    CHECK(box.eng->drivers().session(sid)->unwritten_turn_gives.size() == 1);
+    const auto& unwritten = box.eng->drivers().session(sid)->unwritten_turn_gives;
+    CHECK(unwritten.size() == 1);
+    if (unwritten.size() != 1) return;
+    const auto attempt = unwritten.front();
+    CHECK(attempt != 0 && !box.eng->drivers().has_queued_bus_attempt(attempt));
     CHECK(submit_window_prompt(*box.eng, box.seq, sid, later));
     for (int cut = 0; cut < 2; ++cut) {
         CHECK(box.count_from(0, person) == 0 && box.count_from(0, body) == 0 && box.count_from(0, later) == 0);
@@ -1215,8 +1227,15 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
         mem.clean_reboot();
         box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
         if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+        install_claude_token();
+        const auto* saved = box.eng->drivers().session(sid);
+        CHECK(saved && saved->unwritten_cut_gives.empty() && saved->cut_gives.empty());
+        if (!saved) return;
+        CHECK(std::count_if(saved->queue.begin(), saved->queue.end(), [&](const auto& queued) {
+            return queued.give == attempt && queued.text.find(body) != std::string::npos;
+        }) == 1);
     }
-    (void)box.eng->tick_bus();  // stage real restart mail before the first poll
+    (void)box.eng->tick_bus();  // the original receipt must not cause a second handoff
     box.settle();
     const auto* recovered = box.eng->drivers().session(sid);
     if (recovered && recovered->open_turn_is_wake) out(result);
