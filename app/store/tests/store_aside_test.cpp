@@ -697,6 +697,33 @@ void expect_changes(MemFs& mem, int last) {
     (void)behind_the_snapshot(mem);
 }
 
+// A rename can report an error even though the new snapshot took its name.
+// No later batch may be appended behind the log that snapshot already covers.
+void test_an_ambiguous_snapshot_rename_stops_writes() {
+    struct RenameFs : MemFs {
+        Status rename(const std::string& from, const std::string& to) override {
+            Status result = MemFs::rename(from, to);
+            if (result.is_ok() && to == kDir + "/snapshot") {
+                renamed = true;
+                return Status::failed("snapshot rename result unknown");
+            }
+            return result;
+        }
+        bool renamed = false;
+    } mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+    CHECK(save(*s, "1").is_ok());
+    CHECK(!s->compact().is_ok() && mem.renamed);
+    CHECK(s->failed());
+    CHECK(!save(*s, "2").is_ok());
+    s.reset();
+    MemFs named = mem;
+    expect_changes(named, 1);
+    mem.crash(MemFs::CrashPlan{});
+    expect_changes(mem, 1);
+}
+
 // The snapshot has its place, and the log cannot be emptied after it. Whatever cannot be done, no change is ever saved behind
 // those the snapshot has: the log is cut in its own file, or the store saves nothing more until it is opened again.
 void test_a_snapshot_whose_log_stays_saves_nothing_more() {
@@ -944,6 +971,7 @@ int main(int argc, char** argv) {
     run("test_a_log_the_snapshot_has_is_emptied", test_a_log_the_snapshot_has_is_emptied);
     run("test_a_snapshot_that_is_only_seen_empties_no_log", test_a_snapshot_that_is_only_seen_empties_no_log);
     run("test_a_snapshot_that_cannot_be_read_empties_no_log", test_a_snapshot_that_cannot_be_read_empties_no_log);
+    run("test_an_ambiguous_snapshot_rename_stops_writes", test_an_ambiguous_snapshot_rename_stops_writes);
     run("test_a_snapshot_whose_log_stays_saves_nothing_more", test_a_snapshot_whose_log_stays_saves_nothing_more);
     run("test_an_open_that_cannot_empty_the_log", test_an_open_that_cannot_empty_the_log);
     run("test_a_damaged_log_is_cut_after_the_snapshot_is_read", test_a_damaged_log_is_cut_after_the_snapshot_is_read);
