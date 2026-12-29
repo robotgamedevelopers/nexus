@@ -978,10 +978,12 @@ class Run:
         for name in LATER:
             src, dst, t = os.path.join(self.v1, name), self.path("backup", "v1", name), time.time()
             if os.path.isdir(src) and not os.path.islink(src):
-                if os.path.lexists(dst):
-                    self.put_aside(dst, "an older or a cut backup")
+                for old in (dst + ".new", dst):
+                    if os.path.lexists(old):
+                        self.put_aside(old, "an older or a cut backup")
                 clone_whole(src, dst + ".new")
                 os.rename(dst + ".new", dst)
+                os.sync()
                 say("  %s is saved in the backup, %.1f s" % (name, time.time() - t))
         t = time.time()
         said = self.tool("nexus-engine", "import", "--check-homes", "--from", self.v1, "--to", self.to).strip()
@@ -1186,7 +1188,7 @@ class Run:
             for n in changed:
                 self.restore(n)
             if not changed:
-                say("  v1 is byte for byte as it was")
+                say("  v1 is byte for byte as it was" + ("" if self.rehearsal else "; its %s, which nothing of this writes, not looked at" % " and ".join(LATER)))
         self.take_back_memories()
         for p in (self.to, self.to + "-vault-wrap"):
             self.put_aside(p, "v2's state")
