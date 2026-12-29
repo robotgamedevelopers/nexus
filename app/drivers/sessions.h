@@ -747,6 +747,8 @@ private:
         std::deque<NoticeCut> notice_cuts;
         // The transcript's last durable write when an output boundary was accepted.
         std::optional<std::uint64_t> output_checkpoint_before;
+        // A refused delivery checkpoint can be retried without blocking incoming output.
+        std::uint64_t answer_checkpoint_owed = 0;
         std::string startup_context;
         // Row 1.16: the AI's committed startup definition (load_instructions_and_room), the base of startup_context.
         std::string committed_prompt;

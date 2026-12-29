@@ -1391,7 +1391,17 @@ Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
 }
 
 Status DriverSessionManager::checkpoint_output(Runtime& rt) {
-    if (!rt.output_checkpoint_before) return Status::ok();
+    if (!rt.output_checkpoint_before) {
+        if (rt.answer_checkpoint_owed != 0) {
+            if (rt.snap.open_turn == rt.answer_checkpoint_owed && rt.snap.turn_answered) {
+                if (Status saved = persist_session(rt.snap); !saved.is_ok()) {
+                    return store_.failed() ? saved : Status::ok();
+                }
+            }
+            rt.answer_checkpoint_owed = 0;
+        }
+        return Status::ok();
+    }
     if (store_.failed()) return Status::failed("The store failed before the driver output could be checkpointed.");
     const auto& transcript = rt.snap.transcript;
     // Done, Error or another event in the read may already have committed the completed block.
@@ -1399,6 +1409,7 @@ Status DriverSessionManager::checkpoint_output(Runtime& rt) {
         if (Status ps = records_.commit(rt.snap); !ps.is_ok()) return ps;
     }
     rt.output_checkpoint_before.reset();
+    rt.answer_checkpoint_owed = 0;
     return Status::ok();
 }
 
@@ -4720,9 +4731,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                 rt.snap.turn_answered = false;
                 return saved;
             }
-            // Keep applying the batch on a recoverable refusal. Its next commit,
-            // or the output checkpoint, carries the same observed evidence.
-            rt.output_checkpoint_before = rt.snap.transcript.stored_as();
+            // Retry a refused answer separately. A transcript checkpoint must
+            // still fail closed, but an unconfirmed mark must not block Done.
+            rt.answer_checkpoint_owed = turn;
         }
     }
     if (tl && tl->delivery_evidence_only) {

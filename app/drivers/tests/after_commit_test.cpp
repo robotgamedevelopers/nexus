@@ -224,8 +224,14 @@ void refused_account_release() {
     JsonValue doc;
     CHECK(stored_record(*store, "sib2", doc) && doc.get_bool("credits_out").value_or(false));
 
-    // The cap lifted, sib1's turn ends: the release commits, and only then is sib2 woken.
+    // The reply was observed even though the store refused the first answer checkpoint.
+    CHECK(stored_record(*store, "sib1", doc) && !doc.get_bool("turn_answered").value_or(true));
     store->set_max_payload_for_test(0x7FFFFFFFu);
+    CHECK(mgr->poll_session("sib1", 0, 2500).is_ok());
+    CHECK(stored_record(*store, "sib1", doc) && doc.get_bool("turn_answered").value_or(false));
+    CHECK(mgr->session("sib2")->credits.out() && writes.size() == 2);
+
+    // When sib1's turn ends, the release commits and only then is sib2 woken.
     proto::Done done;
     done.turn = t1;
     done.outcome = proto::Outcome::Ok;
