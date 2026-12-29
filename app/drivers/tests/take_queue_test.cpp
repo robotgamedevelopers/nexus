@@ -1120,9 +1120,11 @@ void test_acp_change_during_the_wait_waits_for_the_next_turn() {
     Rig r(Harness::Grok);
     CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
     r.send("one");
+    // Look before polling: Rig::send now polls until the turn is open (the window merge), so a poll here
+    // would already read the setting's answer and send the held prompt.
     for (int i = 0; i < 40; ++i) {
+        if (r.snap().open_turn == 1) break;
         CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
-        if (r.snap().open_turn == 1 && r.count("\"session/prompt\"") == 0) break;
     }
     CHECK(r.snap().open_turn == 1);
     CHECK(r.count("\"session/prompt\"") == 0);  // the first model is still unanswered
