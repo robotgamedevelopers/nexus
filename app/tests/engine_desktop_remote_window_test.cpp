@@ -637,6 +637,18 @@ void another_server(const char* repo_root) {
     };
     const std::string old_words = "for studio alone", own_words = "for the other one";
 
+    // A window that has no link yet hands over what it shows, as one that has.
+    {
+        engine::EngineConfig bare;
+        bare.game_dir = repo_root;
+        engine::UnifiedWindowEngine before(bare), after(bare);
+        std::vector<std::uint8_t> given;
+        require(before.open(nullptr).ok() && after.open(nullptr).ok(), "two windows with no link");
+        before.shell().draft_for_session(3).text = own_words;
+        require(before.save_handover(given).ok() && after.restore_handover(given).ok(), "one follows the other");
+        require(after.shell().draft_for_session(3).text == own_words, "with its words");
+    }
+
     // A window whose server is this machine's opens a provider's own local page (window_secret_card.cpp), and one of a server
     // elsewhere does not.
     for (const auto& [line, here] : {std::pair{"", true}, {"server localhost\n", true}, {"server two words\n", true}, {"server studio\n", false}}) {
