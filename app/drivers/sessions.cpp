@@ -1030,20 +1030,21 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     return ps;
 }
 
-void DriverSessionManager::store_driver_end(Runtime& rt) {
+void DriverSessionManager::store_driver_end(Runtime& rt, const ProcessHandle& driver) {
     // An ordinary stop sees each driver end, and stores it (v1 Supervisor::exited): the next start owes the AI
     // no "unknown" and does not show it down. A turn it cut stays open in the record, for that start to return.
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.last_driver_pid = 0;
-    // An orderly stop knows the prompt's write returned normally unless the
-    // live driver recorded uncertainty. Retire the intent with this checkpoint.
+    // A buffered write can succeed before the whole prompt has reached the pipe.
     const auto write_intent = rt.snap.deferred_write_turn;
-    if (rt.uncertain_person_turn != write_intent) rt.snap.deferred_write_turn = 0;
+    const bool written = rt.uncertain_person_turn != write_intent &&
+                         driver.stdin_written_through(rt.person_write_buffered_end);
+    if (written) rt.snap.deferred_write_turn = 0;
     if (Status ps = persist_shutdown_session(rt); !ps.is_ok()) {
         rt.snap.deferred_write_turn = write_intent;
         log_line("session " + rt.snap.config.session_id + ": its driver's end at the stop was not stored: " + ps.message());
-    } else if (write_intent != 0 && write_intent == rt.snap.open_turn && rt.uncertain_person_turn != write_intent &&
+    } else if (written && write_intent != 0 && write_intent == rt.snap.open_turn &&
                !rt.snap.turn_answered && !rt.snap.open_turn_is_peer && !rt.snap.open_turn_is_wake &&
                rt.snap.stopped_open_turn != write_intent) {
         log_line("session " + rt.snap.config.session_id + " stopped before the driver answered the written prompt");
@@ -3235,6 +3236,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         write_antigravity_seat_mcp_config(rt);
     }
 
+    rt.person_write_buffered_end = 0;
     // The turn is open: a failure of it is owed anew.
     const Recovery prev_recovery = rt.recovery;
     rt.recovery.settle();
@@ -3250,6 +3252,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         } else if (!adopt) {
             const auto written = rt.proc->write_line_with_evidence(line);
             ws = written.status;
+            if (person_prompt && ws.is_ok()) rt.person_write_buffered_end = written.buffered_end;
             if (!ws.is_ok() && !written.definitely_unwritten) {
                 uncertain_write = "The driver reported a write failure: " + ws.message();
             }
@@ -3806,6 +3809,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         } catch (...) {
             written.status = Status::failed("The driver threw while writing its deferred prompt.");
         }
+        if (person && written.status.is_ok()) rt.person_write_buffered_end = written.buffered_end;
         if (!written.status.is_ok()) {
             if (!written.definitely_unwritten || (!person && !bus_prompt && peer.empty())) {
                 if (person) rt.uncertain_person_turn = rt.snap.open_turn;

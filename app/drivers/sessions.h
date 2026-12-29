@@ -880,6 +880,7 @@ private:
         std::uint64_t delivery_only_answer_turn = 0;
         // The live driver can still answer while it closes. A cold open has the durable write intent.
         std::uint64_t uncertain_person_turn = 0;
+        std::uint64_t person_write_buffered_end = 0;
         bool read_predates_prompt() const {
             // A refused intent can leave the released frame waiting for another poll.
             return snap.deferred_person_prompt.has_value() || snap.deferred_bus_prompt.has_value() ||
@@ -1280,7 +1281,7 @@ private:
     void park_stopped_driver(Runtime& rt, std::uint64_t now_ms, bool graceful = false);
     void park_at_shutdown(Runtime& rt, bool graceful);
     Status persist_shutdown_session(Runtime& rt);
-    void store_driver_end(Runtime& rt);
+    void store_driver_end(Runtime& rt, const ProcessHandle& driver);
     void poll_reaps(std::uint64_t now_ms, bool ending_server = false);
     bool old_driver_ending(const std::string& session_id) const;
     // Ask for immediate termination. Only a subsequent reap confirms the driver has gone.

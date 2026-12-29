@@ -111,7 +111,7 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) 
             // to leave the live mark behind for recovery when the shutdown grace is spent.
             if (exited || (act == DriverEnding::Act::done && row.force_stop_accepted)) {
                 const auto it = sessions_.find(row.session_id);
-                if (it != sessions_.end()) store_driver_end(it->second);
+                if (it != sessions_.end()) store_driver_end(it->second, *row.proc);
             }
             if (act == DriverEnding::Act::terminate) (void)row.proc->terminate(false);
             if (act == DriverEnding::Act::kill) row.force_stop_accepted = row.proc->terminate(true).is_ok();
@@ -126,7 +126,7 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) 
         if (!exited) exited = row.proc->poll_exit().exited;
         if (row.immediate_shutdown && (exited || row.force_stop_accepted)) {
             const auto it = sessions_.find(row.session_id);
-            if (it != sessions_.end()) store_driver_end(it->second);
+            if (it != sessions_.end()) store_driver_end(it->second, *row.proc);
         }
         // A final server stop has no replacement waiting on this handle. Release it after the force attempt
         // and finish any detached job sweeps before joining workers, even if the process has not yet reaped.

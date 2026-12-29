@@ -44,6 +44,8 @@ public:
     bool throw_before_accept = false;
     std::function<void()> before_rejection;
     bool throw_after_accept = false;
+    bool buffer_prompt_before_broken_pipe = false;
+    bool saw_broken_pipe = false;
     unsigned refusals = 0;
     unsigned approval_writes = 0;
 
@@ -81,6 +83,11 @@ private:
         ProcessWriteResult write_line_with_evidence(std::string_view line) override {
             JsonValue request;
             CHECK(parse_json(line, request).is_ok());
+            if (request.get_str("method") == "turn/start" &&
+                std::exchange(host_.buffer_prompt_before_broken_pipe, false)) {
+                buffered_prompt_ = true;
+                return {Status::ok(), false, 1};
+            }
             if (request.get_str("method") == "turn/start" && !host_.reject_prompt.empty()) {
                 const auto* params = request.get("params");
                 CHECK(params && params->get_str("displayText") == host_.reject_prompt);
@@ -97,8 +104,16 @@ private:
             }
             return child_->write_line_with_evidence(line);
         }
+        bool stdin_written_through(std::uint64_t end) const override { return end == 0; }
         Status close_stdin() override { return child_->close_stdin(); }
         Status read_lines(int timeout, std::vector<std::string>& lines, bool& eof) override {
+            // POSIX can accept the frame into its stdin buffer and fail a later flush.
+            if (std::exchange(buffered_prompt_, false)) {
+                host_.saw_broken_pipe = true;
+                lines.clear();
+                eof = false;
+                return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
+            }
             return child_->read_lines(timeout, lines, eof);
         }
         ProcessExit poll_exit() override { return child_->poll_exit(); }
@@ -109,6 +124,7 @@ private:
     private:
         WriteEvidenceHost& host_;
         std::unique_ptr<ProcessHandle> child_;
+        bool buffered_prompt_ = false;
     };
 };
 
@@ -776,6 +792,35 @@ void a_written_unanswered_prompt_warns_only_after_a_power_cut() {
     }
 }
 
+void a_lost_buffered_prompt_keeps_its_warning_at_orderly_stop() {
+    Rig r("model-a", false, true);
+    CHECK(r.mgr->start_driver("s").is_ok());
+    r.polls();
+    CHECK(!r.mgr->driver_not_ready("s"));
+
+    constexpr auto prompt = "accepted into a buffer that never reached Muse";
+    r.host.buffer_prompt_before_broken_pipe = true;
+    r.prompt(prompt);
+    const auto turn = r.snap().open_turn;
+    CHECK(turn != 0 && r.snap().deferred_write_turn == turn);
+    CHECK(!r.host.buffer_prompt_before_broken_pipe && r.count("turn/start") == 0);
+
+    // The transport reports the failure before shutdown begins. No later read repeats the error.
+    r.polls(1);
+    CHECK(r.host.saw_broken_pipe);
+    r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+        r.now += static_cast<std::uint64_t>(ms);
+        r.host.exit_all(0);
+    });
+    r.mgr->shutdown();
+    r.mgr.reset();
+    r.store.reset();
+    r.open(r.now);
+    CHECK(delivery_warnings(r, turn) == 1);
+    CHECK(r.count("turn/start") == 0);
+    for (const auto& queued : r.snap().queue) CHECK(queued.text != prompt);
+}
+
 void a_cut_before_an_immediate_person_write_warns_once() {
     Rig r("model-a", false, true);
     r.prompt("one");
@@ -1320,6 +1365,7 @@ int main() {
     RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_written_unanswered_prompt_warns_only_after_a_power_cut());
+    RUN(a_lost_buffered_prompt_keeps_its_warning_at_orderly_stop());
     RUN(a_cut_before_an_immediate_person_write_warns_once());
     RUN(a_tool_confirms_only_the_turn_that_started_it(true));
     RUN(a_tool_confirms_only_the_turn_that_started_it(false));
