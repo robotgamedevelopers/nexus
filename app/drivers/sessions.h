@@ -209,6 +209,8 @@ struct SessionSnapshot {
         bool person = true;
         std::optional<std::vector<std::string>> bus_shown{};
         std::uint64_t give = 0;
+        // Scrubbed text owned by this pending steer until its write intent commits.
+        std::optional<std::string> recovery_text{};
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
@@ -532,7 +534,8 @@ public:
     // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
-                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                           bool* delivery_uncertain = nullptr);
 
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
 
@@ -544,7 +547,8 @@ public:
                              std::optional<std::vector<std::string>> bus_shown = std::nullopt,
                              bool* delivery_uncertain = nullptr);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
-                          std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                          std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                          bool* delivery_uncertain = nullptr);
     BusGiven bus_given(std::uint64_t bus_session) const;
     bool has_queued_bus_attempt(std::uint64_t attempt) const;
     std::vector<std::uint64_t> cut_gives(const std::string& session_id) const;
@@ -1039,7 +1043,7 @@ private:
                                 const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms,
                                           const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
-    Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
+    Status push_pending_steers(Runtime& rt, std::uint64_t now_ms, std::uint64_t* uncertain_steer = nullptr);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work, bool with_return) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;

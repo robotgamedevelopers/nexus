@@ -344,38 +344,56 @@ void an_unwritten_person_prompt_survives_ordered_shutdown() {
     std::printf("  PASS an_unwritten_person_prompt_survives_ordered_shutdown\n");
 }
 
-// shutdown can be the first call to park this driver. No ordered end_drivers
-// checkpoint has moved the deferred prompt or its pending steer into the queue.
-void an_unwritten_person_prompt_survives_immediate_shutdown() {
+// Neither an immediate shutdown nor a power cut has an ordered end_drivers checkpoint.
+// A second cut before polling must leave the accepted steer owed exactly once.
+void an_unwritten_person_steer_survives_shutdown(bool power_cut) {
     Rig r(Harness::Claude);
     const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
     constexpr auto steer = "a steer waiting behind the first prompt";
+    constexpr auto note = "a delivery notice waiting behind the steer";
     CHECK(r.mgr->steer_open_turn("s", steer, true, nullptr, 1520).is_ok());
-    CHECK(r.snap().pending_steers.size() == 1 && r.snap().pending_steers.front().text == steer);
+    CHECK(r.mgr->steer_open_turn("s", note, false, nullptr, 1530).is_ok());
+    CHECK(r.snap().pending_steers.size() == 2);
+    CHECK(r.snap().pending_steers.front().text == steer && r.snap().pending_steers.front().person);
+    CHECK(r.snap().pending_steers.back().text == note && !r.snap().pending_steers.back().person &&
+          r.snap().pending_steers.back().give == 0);
     CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(steer) == 0 && r.count(kLaterQueuedPrompt) == 0);
+    CHECK(r.count(note) == 0);
 
-    r.mgr->shutdown();
-    r.mgr.reset();
-    r.store.reset();
-    CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
-    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    for (int reopen = 0; reopen < (power_cut ? 2 : 1); ++reopen) {
+        if (power_cut) r.mem.kill();
+        else r.mgr->shutdown();
+        r.mgr.reset();
+        r.store.reset();
+        if (power_cut) r.mem.clean_reboot();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(!r.snap().stopped_by_person);
+        CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(steer) == 0 && r.count(kLaterQueuedPrompt) == 0);
+        CHECK(r.count(note) == 0);
+    }
     r.mgr->set_admin_authority([](const std::string&) { return true; });
     CHECK(r.mgr->poll_session("s", 0, 2010).is_ok());
     CHECK(r.mgr->poll_session("s", 0, 2020).is_ok());
     if (r.snap().open_turn_is_wake) {
         CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(steer) == 0 && r.count(kLaterQueuedPrompt) == 0);
+        CHECK(r.count(note) == 0);
         r.out(kResult, 2030);
     }
     CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(steer) == 0 && r.count(kLaterQueuedPrompt) == 0);
+    CHECK(r.count(note) == 0);
     r.out(kResult, 2040);
-    CHECK(r.count(steer) == 1 && r.count(kLaterQueuedPrompt) == 0);
+    CHECK(r.count(steer) == 1 && r.count(note) == 0 && r.count(kLaterQueuedPrompt) == 0);
     r.out(kResult, 2050);
-    CHECK(r.count(kLaterQueuedPrompt) == 1);
+    CHECK(r.snap().open_turn_is_peer && r.count(note) == 1 && r.count(kLaterQueuedPrompt) == 0);
     r.out(kResult, 2060);
+    CHECK(r.count(kLaterQueuedPrompt) == 1);
+    r.out(kResult, 2070);
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
     CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(steer) == 1 && r.count(kLaterQueuedPrompt) == 1);
+    CHECK(r.count(note) == 1);
     check_first_prompt_appears_once(r, original_turn);
-    std::printf("  PASS an_unwritten_person_prompt_survives_immediate_shutdown\n");
+    std::printf("  PASS an_unwritten_person_steer_survives_%s\n", power_cut ? "two_power_cuts" : "immediate_shutdown");
 }
 
 void an_unwritten_person_prompt_survives_driver_exit() {
@@ -1004,7 +1022,8 @@ int main() {
     a_refused_write_checkpoint_sends_nothing();
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
-    an_unwritten_person_prompt_survives_immediate_shutdown();
+    an_unwritten_person_steer_survives_shutdown(false);
+    an_unwritten_person_steer_survives_shutdown(true);
     an_unwritten_person_prompt_survives_driver_exit();
     cold_open_distinguishes_held_output_from_a_persons_answer();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();

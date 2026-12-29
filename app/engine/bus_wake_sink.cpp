@@ -107,7 +107,13 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
                                 req.startup_replay || (replay && held_start)};
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
-            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);
+            bool delivery_uncertain = false;
+            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown, &delivery_uncertain);
+            if (delivery_uncertain) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+                out.detail = "steer delivery could not be confirmed for driver session " + sid;
+                return out;
+            }
             if (st.is_ok()) {
                 out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
                 out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
