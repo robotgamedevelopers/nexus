@@ -42,7 +42,7 @@ void acp_ends(Harness h, const std::string& reason) {
     const std::string usage = (h == Harness::Grok)
         ? R"(","_meta":{"usage":{"inputTokens":10,"outputTokens":3}}})"
         : R"(","usage":{"inputTokens":10,"outputTokens":3}})";
-    f.line(R"({"jsonrpc":"2.0","id":2,"result":{"stopReason":")" + reason + usage + "})", 7);
+    f.line(R"({"jsonrpc":"2.0","id":2,"result":{"stopReason":")" + reason + usage + "}", 7);
     std::string said;
     for (const auto& t : f.all<proto::Text>()) said += t.delta;
     CHECK(said == "Once upon");

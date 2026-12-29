@@ -527,7 +527,9 @@ void verification_exit_owes_no_recovery() {
     CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "account-verification");
     CHECK(!r.snap().credits.out() && !r.snap().driver_down && r.snap().queue.empty());
     const std::string shown = r.ai_text();
-    constexpr const char* kLink = "[Verify your account](https://accounts.google.com";
+    // This Rig feeds no Cloud Code answer, so the driver has no one-time link to give: the person is told
+    // the bare accounts.google.com (the markdown link needs the harness's validation_url). Shown once.
+    constexpr const char* kLink = "https://accounts.google.com";
     std::size_t links = 0;
     for (std::size_t at = shown.find(kLink); at != std::string::npos; at = shown.find(kLink, at + 1)) ++links;
     if (links != 1) std::fprintf(stderr, "verification_exit: links=%zu shown=%s\n", links, shown.c_str());
