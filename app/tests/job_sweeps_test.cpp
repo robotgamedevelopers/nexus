@@ -332,6 +332,21 @@ void test_a_turn_with_a_summary_waits_for_what_the_machine_says() {
     CHECK(r.sweeps.lines("bo").size() == 1);
 }
 
+void test_a_run_cut_by_a_stop_keeps_its_job() {
+    jobs::ManualClock clock;
+    Store store;
+    Rig r(clock, store);
+    broker::CommandOutput out;
+    out.spawn_error = "the AI was stopped";
+    CHECK(!has(r.finish(out), kJob) && r.held() == 0);  // ssh was never started
+    out.interrupted = true;
+    CHECK(has(r.finish(out), "(remote nexus_ssh job " + kJob + " on bench1 continues running in the background)"));
+    CHECK(r.held() == 1);
+    r.sweep();
+    r.say(MachineSays::exited);
+    CHECK(r.held() == 0);
+}
+
 void test_a_noisy_shell_does_not_hide_a_jobs_state() {
     const std::string noise = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
     using broker::ssh_job::read_machine_answer;
@@ -363,6 +378,7 @@ int main() {
     test_an_edge_waits_for_the_ask_under_way();
     test_a_noisy_shell_does_not_hide_a_jobs_state();
     test_the_audit_log_holds_no_command();
+    test_a_run_cut_by_a_stop_keeps_its_job();
     test_a_turn_with_a_summary_waits_for_what_the_machine_says();
     test_a_machine_that_does_not_answer_holds_up_nobody_else();
     return check::finish("app_job_sweeps_test");

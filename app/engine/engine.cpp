@@ -4949,6 +4949,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             drivers_->person_gives({}, {});
             if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
+            // Before the calls under way end: a nexus_ssh job one of them had started is on the ledger after it, as v1.
+            if (stop_or_restart && !seat_name.empty()) drop_declarations(seat_name);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {
@@ -4960,7 +4962,6 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                     stop_ai_async_jobs(seat_ai);
                 }
             }
-            if (stop_or_restart && !seat_name.empty()) drop_declarations(seat_name);
             if (stop_or_restart && !submitted.is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
                              route->op.c_str(), row.session_id.c_str(), submitted.message().c_str());

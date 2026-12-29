@@ -1198,8 +1198,22 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     const std::string& action = plan.action;
     const std::string& host = plan.target;
     if (action == "login") return finish_ssh_login(plan, out);
+    // v1 _record_ssh_ledger: a run the machine may still be running is on the caller's ledger until a wait finds it ended.
+    const auto declare_job = [&] {
+        std::string own_id, own_err;
+        const std::pair<std::string, std::string> at{host, plan.ssh_job};
+        if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
+                           "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err, &at)) {
+            ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
+        }
+    };
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, plan.capability, host, action, plan.domain, plan.key_names};
+        std::string text = "SSH ERROR: " + out.spawn_error;
+        if (out.interrupted && (action == "run" || action == "wait")) {
+            text += "\n(remote nexus_ssh job " + plan.ssh_job + " on " + host + " continues running in the background)";
+            if (action == "run") declare_job();
+        }
+        return BrokerInfraResult{false, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
     }
     if (action == "copy_from" && !out.timed_out && out.exit_code == 0 && plan.stage && !plan.copy_in_scratch) {
         std::string commit_err;
@@ -1222,18 +1236,11 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     }
     std::string body = joined_output(out);
     if (action == "run" || action == "wait") {
-        // v1 job_reply, and v1 _record_ssh_ledger: a run the machine may still be running is declared in the caller's
-        // ledger until a wait finds it ended.
         const ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
         if (action == "run" && r.said == "running") {
-            std::string own_id, own_err;
-            const std::pair<std::string, std::string> at{host, plan.ssh_job};
-            if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err, &at)) {
-                ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
-            }
+            declare_job();
         } else if (action == "wait" && r.completed) {
             std::string own_id, rel_err;
             if (!ledger.take_ssh_job_own_id(caller.ai_name, host, plan.ssh_job, own_id)) {
