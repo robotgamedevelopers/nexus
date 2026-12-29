@@ -449,6 +449,27 @@ void a_refused_model_keeps_the_prompt() {
     }
 }
 
+// Another account of Muse's may have the model the one before refused: what was kept goes there, with nobody typing.
+void a_kept_prompt_goes_on_the_new_account() {
+    Rig r("model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.choose("model-b");
+    r.refuse = "session/setModel";
+    r.prompt("two");
+    r.polls(2);
+    CHECK(r.snap().queue.size() == 1 && r.count("turn/start") == 1);
+    r.refuse.clear();
+    const auto was = r.snap().config;
+    DriverSessionManager::AccountChange change;
+    change.next = {"another", was.harness, was.binary, was.account_home, {}, {}, was.limited, was.api_billed};
+    CHECK(r.mgr->set_account("s", std::move(change), r.now += 10).is_ok());
+    r.polls(16);
+    CHECK(r.snap().config.account == "another" && r.snap().queue.empty() && r.count("turn/start") == 2);
+}
+
 // The person stops the turn while it waits for the model: its prompt never goes, and the turn ends at the answer.
 void a_stop_before_the_prompt_goes_ends_the_turn() {
     Rig r("model-a");
@@ -1495,6 +1516,7 @@ int main() {
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
     RUN(a_turn_not_begun_settles_no_summary());
     RUN(a_refused_model_keeps_the_prompt());
+    RUN(a_kept_prompt_goes_on_the_new_account());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
     RUN(a_stopped_child_cannot_resume_an_unwritten_replacement());
     RUN(refused_restart_checkpoint_drops_the_deferred_person_prompt());

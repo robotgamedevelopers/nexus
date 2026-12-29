@@ -767,11 +767,36 @@ void test_live_edits(const char* repo_root) {
             hear();
             require((*reader.transcript(4244)->entries)[1200].text == "said otherwise" && own[1200].text == "said otherwise" &&
                         own.size() == 3001 && own[1199].text.rfind("line 1199", 0) == 0, "both have it as it is now");
+            // Another prompt after the command, and then the newest page alone again with the older ones after it, as when the
+            // link was lost: the command stands where it was given.
+            in.transcript_entries.push_back(in.transcript_entries.back());
+            in.transcript_entries.back().kind = sync::SyncedTranscriptKind::Person;
+            in.transcript_entries.back().text = "after the command";
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a prompt is said");
+            pump_later(4);
+            hear();
+            const auto in_order = [&] {
+                const auto all = shell.prompt_history(4244);
+                return all.size() == 31 && all[0] == "after the command" && all[1] == "/now";
+            };
+            require(in_order(), "the command before the prompt after it");
+            require(latest.send_hello(/*force_resync=*/true).is_ok(), "all of it again");
+            pump_later(4);
+            hear();
+            latest.want_history(4244);
+            for (int i = 0; i < 400 && latest.history_first(4244) != 1; ++i) {
+                pump_later(1);
+                hear();
+            }
+            pump_later(2);
+            hear();
+            require(latest.history_first(4244) == 1 && own.size() == 3002, "it is all there again");
+            require(in_order(), "and the command is where it was");
             // One is changed while another that has just come cannot be read: once that one can, the change is seen too.
             in.transcript_entries[1300].text = "said otherwise too";
             in.transcript_entries.push_back(in.transcript_entries.back());
             require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one changed and one more");
-            const auto entry_key = sync::transcript_entry_key(4244, 3002);
+            const auto entry_key = sync::transcript_entry_key(4244, 3003);
             const auto good_entry = server.store().get(sync::kKindSessionTranscriptEntry, entry_key);
             require(good_entry.has_value(), "the new one");
             const auto put_entry = [&](const store::Bytes& bytes) {
@@ -782,9 +807,9 @@ void test_live_edits(const char* repo_root) {
                 hear();
             };
             put_entry(store::Bytes{0});
-            require(own.size() == 3001 && own[1300].text.rfind("line 1300", 0) == 0, "what cannot be read changes nothing");
+            require(own.size() == 3002 && own[1300].text.rfind("line 1300", 0) == 0, "what cannot be read changes nothing");
             put_entry(good_entry->value);
-            require(own.size() == 3002 && own[1300].text == "said otherwise too", "and then both are there");
+            require(own.size() == 3003 && own[1300].text == "said otherwise too", "and then both are there");
         }
         require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
                 "and a record's version");
