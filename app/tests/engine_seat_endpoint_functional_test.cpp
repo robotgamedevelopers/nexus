@@ -1413,17 +1413,17 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         pump_until_lines(eng, cfd, rx, lines, 1, 200);
         CHECK(lines.size() == 1u && lines[0].find("\"id\":8") != std::string::npos);
         CHECK(reset_within(p1, 5000));
-        const int second = lingering_tcp(l2, p2, 20);  // longer than the bound below, and over by itself where a close waits it out
+        const int second = lingering_tcp(l2, p2);
         CHECK(send_with_fd(cfd, "x", second));
         seps->release("51", false);  // the last section that uses this endpoint
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
-        // The peers first: with them the linger ends, for macOS has the close of cfd wait for what is queued in it.
+        CHECK(reset_within(p2, 5000));  // taken out of the connection as it closed, for its linger is the AI's choice
         for (const int fd : {p1, p2, l1, l2, cfd}) ::close(fd);
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
 
-    // ---- (r) The same socket inside the one that is passed, where no option can be set on it: the close
-    //          waits out the linger, and only this AI's own closes and reads wait with it ----
+    // ---- (r) The same socket inside the one that is passed, in a connection nobody has accepted yet, and in a socket
+    //          inside that one: each is taken out and reset, and nobody waits ----
     {
         drivers::SessionConfig sa;
         sa.session_id = "51";
@@ -1440,33 +1440,34 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(cfd >= 0 && other >= 0);
         eng.pump_seat_endpoints();
         int l = -1, p = -1, out[2] = {-1, -1};
-        // One deep: a Unix socket that is itself in flight may be closed by Linux's own collector, not by who closes last.
         CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, out) == 0);
-        CHECK(send_with_fd(out[1], "x", lingering_tcp(l, p, 20)));
+        CHECK(send_with_fd(out[1], "x", lingering_tcp(l, p)));
         CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
         ::close(out[1]);
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < 100 && seps->passed_closing("51", false) == 0u; ++i) eng.pump_seat_endpoints();
-        CHECK(!reset_within(p, 1000));
-        if (seps->passed_closing("51", false) != 1u) {
-            std::fprintf(stderr, "closing %zu, reset %d\n", seps->passed_closing("51", false), reset_within(p, 0) ? 1 : 0);
-        }
-        CHECK(seps->passed_closing("51", false) == 1u);  // its close is waiting, and the loop is not
+        CHECK(reset_within(p, 5000));
         CHECK(write_line_fd(other, batch_call(82)));
         std::string rx, rx_other;
         std::vector<std::string> lines, lines_other;
         pump_until_lines(eng, other, rx_other, lines_other, 1, 200);
         CHECK(lines_other.size() == 1u && lines_other[0].find("\"id\":82") != std::string::npos);
-        // The connection that passed it goes away too, and its endpoint with it.
+        // The connection that passed it goes away too, and its endpoint with it, and one that was never accepted.
         ::close(cfd);
         eng.pump_seat_endpoints();
+        const int late = connect_unix_stream(a2.mcp_socket);
+        int ll = -1, lp = -1, deep[2] = {-1, -1};
+        CHECK(late >= 0 && ::socketpair(AF_UNIX, SOCK_STREAM, 0, deep) == 0);
+        CHECK(send_with_fd(deep[1], "x", lingering_tcp(ll, lp)));
+        CHECK(send_with_fd(late, "x", deep[0]));
+        ::close(deep[1]);
         seps->release("51", false);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (took >= 10.0) std::fprintf(stderr, "the loop waited %.1f s for a nested lingering socket\n", took);
         CHECK(took < 10.0);
-        // The peer gone, the linger ends: the AI's next endpoint is read as before.
-        ::close(p);
-        ::close(l);
+        CHECK(reset_within(lp, 5000));
+        for (const int fd : {p, l, lp, ll, late}) ::close(fd);
+        // The AI's next endpoint is read as before.
         drivers::DriverSessionManager::SeatMcpBinding a3;
         CHECK(seps->acquire(sa, /*admin=*/true, /*is_child=*/false, a3).is_ok());
         const int again = connect_unix_stream(a3.mcp_socket);
