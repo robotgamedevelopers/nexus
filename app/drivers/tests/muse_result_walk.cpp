@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
         const auto context = r.adapter().snapshot_turn_context();
         std::set<std::string> ready;
         for (const auto& item : context.muse_results) ready.insert(item.first);
-        const auto& cancelled = r.adapter().stopped_result_ids();
+        auto cancelled = r.adapter().stopped_result_ids();
         const bool own = std::string_view(op) == "ownbegins";
         bool interrupted = r.stops > stops;
         stops = r.stops;
@@ -48,6 +48,8 @@ int main(int argc, char** argv) {
         } else if (!mutated && fault == "--faulty-wrongfirst" && ready.size() == 1 && ready.count("c2")) {
             ready = {"c1"};  // same counts, wrong identity
             mutated = true;
+        } else if (fault == "--faulty-sticky" && std::string_view(op) == "retask") {
+            mutated = cancelled.insert("c1").second;
         } else if (fault == "--faulty-nointerrupt" && own && interrupted) {
             interrupted = false;
             mutated = true;
