@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ public:
     bool eof_before_exit = false;
     int spawn_tries = 0;
     std::string reject_frame_once;
+    std::string throw_after_frame_once;
     int rejected_frames = 0;
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
                  std::unique_ptr<ProcessHandle>& out) override {
@@ -64,7 +66,15 @@ private:
         }
         ProcessWriteResult write_line_with_evidence(std::string_view line) override {
             if (host_.refuse_writes || host_.rejects(line)) return {Status::failed("driver stdin closed"), true};
-            return h_->write_line_with_evidence(line);
+            const bool throws = !host_.throw_after_frame_once.empty() &&
+                                line.find(host_.throw_after_frame_once) != std::string_view::npos;
+            const auto written = h_->write_line_with_evidence(line);
+            if (throws) {
+                host_.throw_after_frame_once.clear();
+                CHECK(written.status.is_ok());
+                throw std::runtime_error("the peer steer transport threw after accepting the frame");
+            }
+            return written;
         }
         Status close_stdin() override { return h_->close_stdin(); }
         Status read_lines(int t, std::vector<std::string>& l, bool& eof) override {
@@ -538,6 +548,31 @@ void a_pending_bus_steer_keeps_its_display(bool cut_at_acceptance) {
     r.out(kResult, 2060);
     CHECK(r.count("WIRE-ONLY") == 1 && r.count(kLaterQueuedPrompt) == 1);
     check_display();
+}
+
+void a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer() {
+    Rig r(Harness::Claude);
+    submit_prompt_behind_claudes_own_turn(r);
+    constexpr auto mail = "AMBIGUOUS-DEFERRED-PEER-STEER";
+    constexpr BusGive give{17, 42};
+    CHECK(r.mgr->steer_bus_turn("s", mail, give).is_ok());
+    CHECK(r.snap().pending_steers.size() == 1 && r.count(mail) == 0);
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{give.attempt});
+
+    r.faulty.throw_after_frame_once = mail;
+    r.out(kResult, 1600);
+    CHECK(r.faulty.throw_after_frame_once.empty() && r.count(mail) == 1);
+
+    // Do not poll exit or give the old driver a chance to acknowledge the steer.
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    CHECK(r.mgr->cut_gives("s") == std::vector<std::uint64_t>{give.attempt});
+    CHECK(r.mgr->unwritten_cut_gives("s").empty() && !r.mgr->has_queued_bus_attempt(give.attempt));
+    CHECK(r.mgr->bus_given(give.bus_session).attempt == give.attempt);
 }
 
 void cold_open_distinguishes_held_output_from_a_persons_answer() {
@@ -1112,6 +1147,7 @@ int main() {
     an_unwritten_person_steer_survives_shutdown(false);
     an_unwritten_person_steer_survives_shutdown(true);
     an_unwritten_person_prompt_survives_driver_exit();
+    a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer();
     cold_open_distinguishes_held_output_from_a_persons_answer();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
     what_a_rate_limit_left_goes_after_its_wait();
