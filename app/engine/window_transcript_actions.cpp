@@ -1,4 +1,5 @@
 #include "app/engine/window_transcript_actions.h"
+#include "app/engine/engine.h"
 
 #include "app/engine/attachment_receive.h"
 #include "app/engine/window_facts_reader.h"
