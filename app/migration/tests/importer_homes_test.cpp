@@ -41,6 +41,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -437,6 +438,21 @@ void memory() {
     check(fs::exists(r.v1 + "/ais/ash/memory/MEMORY.md"), "v1's stays");
 }
 
+void memory_not_read() {
+    if (::geteuid() == 0) return;  // nothing is shut to root
+    Rig r;
+    const std::string shut = r.v1 + "/ais/ash/memory/shut.md";
+    fixture_put(shut, "not to be read\n");
+    check(::chmod(shut.c_str(), 0) == 0, "the file is shut");
+    const bool ran = r.run();
+    (void)::chmod(shut.c_str(), 0600);
+    if (!ran) return;
+    check(slurp(r.to + "/ais/ash/memory/MEMORY.md") == "- beans by the wall\n" && !fs::exists(r.to + "/ais/ash/memory/shut.md"),
+          "the rest of the memory comes");
+    const std::string said = r.notices("memory");
+    check(said.find(kCameWithout) != std::string::npos && said.find("shut.md") != std::string::npos, "and the file is named: " + said);
+}
+
 void added_after() {
     Rig r;
     const HomeSeat& ash = kHomeSeats[0];  // Claude's
@@ -563,6 +579,7 @@ int main() {
     taken_whole();
     login();
     further();
+    memory_not_read();
     renamed();
     memory();
     added_after();

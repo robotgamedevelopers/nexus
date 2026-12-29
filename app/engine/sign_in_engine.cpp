@@ -78,7 +78,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         if (!harness || !drivers_ || !secrets_) return std::nullopt;
         const auto known = binaries.find(account.provider);
         const auto home_of = [&](const std::string& ai, const std::string& session_home = {}) {
-            return session_home.empty() ? home_of_account(root.parent_path().string(), launch_roster_, *harness, ai, account.name)
+            return session_home.empty() ? home_of_account(launch_roster_.state_dir, launch_roster_, *harness, ai, account.name)
                                         : session_home;
         };
         const bool claude = *harness == drivers::Harness::Claude;
@@ -168,8 +168,7 @@ std::string UnifiedServerEngine::login_home_holder(drivers::Harness harness, con
 std::string UnifiedServerEngine::login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
                                                   const std::string& account) const {
     if (!login_in_home(harness)) return {};
-    std::error_code ec;
-    const std::string state = std::filesystem::absolute(cfg_.state_dir, ec).string();
+    const std::string& state = launch_roster_.state_dir;
     const std::string shared = drivers::harness_home(state, harness, ai);
     const std::string in = home.empty() ? home_of_account(state, launch_roster_, harness, ai, account) : home;
     if (sign_ins_) {
@@ -206,8 +205,7 @@ std::optional<drivers::SessionConfig> UnifiedServerEngine::on_account(const driv
     if (const auto ai = launch_roster_.ais.find(cfg.ai_name); ai != launch_roster_.ais.end()) {
         next.limited = roster_limited(ai->second.settings, launch_roster_.subscriptions, account);
     }
-    std::error_code ec;
-    next.account_home = home_of_account(std::filesystem::absolute(cfg_.state_dir, ec).string(), launch_roster_, *harness,
+    next.account_home = home_of_account(launch_roster_.state_dir, launch_roster_, *harness,
                                         cfg.ai_name, account);
     if (*harness != cfg.harness) {
         // Another harness takes no program, model or effort of the old one (settle_account).
@@ -217,7 +215,11 @@ std::optional<drivers::SessionConfig> UnifiedServerEngine::on_account(const driv
         next.effort.clear();
         if (next.binary.empty()) return std::nullopt;
     }
-    if (next.account_home.empty() || !tab_start_refusal(launch_roster_, next).empty()) return std::nullopt;
+    if (next.account_home.empty()) return std::nullopt;
+    if (const std::string why = tab_start_refusal(launch_roster_, next); !why.empty()) {
+        std::fprintf(stderr, "nexus engine: session %s cannot go to %s: %s\n", cfg.session_id.c_str(), account.c_str(), why.c_str());
+        return std::nullopt;
+    }
     return next;
 }
 

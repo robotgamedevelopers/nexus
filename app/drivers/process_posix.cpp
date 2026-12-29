@@ -250,8 +250,11 @@ public:
         // the buffer began with older frames. An accepted frame can still be buffered after success.
         Status flushed = flush_stdin();
         const bool definitely_unwritten = !flushed.is_ok();
-        return {std::move(flushed), definitely_unwritten};
+        const auto buffered_end = pending_input_.empty() ? 0 : stdin_bytes_written_ + pending_input_.size() - input_offset_;
+        return {std::move(flushed), definitely_unwritten, buffered_end};
     }
+
+    bool stdin_written_through(std::uint64_t end) const override { return stdin_bytes_written_ >= end; }
 
     Status close_stdin() override {
         stdin_closing_ = true;
@@ -474,6 +477,7 @@ private:
                 if (err == EPIPE) return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
                 return Status::failed("write to driver stdin failed: errno " + std::to_string(err));
             }
+            stdin_bytes_written_ += static_cast<std::uint64_t>(n);
             input_offset_ += static_cast<std::size_t>(n);
             if (input_offset_ < pending_input_.size()) return Status::ok();
             std::string().swap(pending_input_);
@@ -492,6 +496,7 @@ private:
     int err_fd_ = -1;
     bool read_slice_full_ = false;
     bool stdin_closing_ = false;
+    std::uint64_t stdin_bytes_written_ = 0;
     std::string pending_input_;
     std::size_t input_offset_ = 0;
     bool reaped_ = false;

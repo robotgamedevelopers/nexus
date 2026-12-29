@@ -77,6 +77,15 @@ int main() {
     CHECK(home(r, H::Codex, "spare") == "/s/harness-accounts/codex/ivy/spare");
     CHECK(home(r, H::Grok, "any") == "/s/harness-accounts/grok/ivy/any");  // nobody's first home is not taken for one
     CHECK(home(r, H::Claude, "moon") == "/s/harness/claude/ivy" && home(r, H::Claude, "sun") == home(r, H::Claude, "moon"));
+    auto placed = r;
+    placed.state_dir = "/s";
+    auto spare = tab(H::Codex, "spare");
+    spare.account_home = home(r, H::Codex, "sub");
+    refuses(placed, spare, "its codex home is another account's", __LINE__);
+    spare.account_home = home(r, H::Codex, "spare");
+    starts(placed, spare, __LINE__);
+    spare.account_home = "/elsewhere";
+    starts(placed, spare, __LINE__);
     CHECK(home(r, H::Codex, "../x").empty() && home(r, H::Codex, "a/b").empty());
     // Claude is given its account's own token at each start.
     starts(r, tab(H::Claude, "moon"), __LINE__);

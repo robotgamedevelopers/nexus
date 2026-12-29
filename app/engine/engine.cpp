@@ -80,6 +80,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <random>
 #include <thread>
 #include <utility>
@@ -1066,14 +1067,14 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             const bool servers_own = PlatformWallEnforcer::directory_holds((root / "harness").string(), config.account_home) ||
                                      PlatformWallEnforcer::directory_holds((root / "harness-accounts").string(), config.account_home);
             if (config.account_home.empty() || legacy_home || servers_own) {
-                config.account_home = home_of_account(root.string(), launch, config.harness, ai, config.account);
+                config.account_home = home_of_account(launch.state_dir, launch, config.harness, ai, config.account);
             }
             if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
             // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
             std::vector<std::string> notes;
             if (i < roster.settings.size()) {
-                apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
-                config.limited = roster_limited(roster.settings[i], roster.subscriptions, config.account);
+                apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
+                config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
                 const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
                 if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
                 if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
@@ -1798,6 +1799,45 @@ UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg)
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
+drivers::DriverSessionManager::ReplaysOpeningGive opening_replay_probe(store::Store& records, bus::Clock& clock) {
+    // Replay replaces the recovery prompt only if it will restore the whole opening batch.
+    struct OpeningReplay {
+        bool complete = true;
+        bool needs_unwritten = false;
+    };
+    using Index = std::map<std::uint64_t, OpeningReplay>;
+    return [&records, &clock, opening_replays = std::optional<Index>{}](std::uint64_t attempt, bool unwritten) mutable {
+        if (!opening_replays) {
+            opening_replays.emplace();
+            A2StoreBusBackend backend(records);
+            bus::BuiltinSecretScanner scanner;
+            bus::NullWakeSink sink;
+            bus::BusOptions opts;
+            opts.strict_quarantine = false;
+            bus::BusEngine reader(backend, clock, scanner, sink, opts);
+            bus::BusState state;
+            if (reader.snapshot_checked(state).ok) {
+                for (const auto& message : state.messages) {
+                    if (message.attempt == 0) continue;
+                    auto& replay = (*opening_replays)[message.attempt];
+                    const auto* origin = bus::find_session(state, message.origin_session);
+                    const auto* recipient = bus::find_ai(state, message.to_ai);
+                    const bool recoverable = message.stage == bus::MessageStage::Delivered ||
+                                             message.stage == bus::MessageStage::TakenPending;
+                    const bool self_wake = message.from_timer &&
+                                           bus::ascii_lower(message.from_ai) == bus::ascii_lower(message.to_ai);
+                    replay.complete = replay.complete && recoverable && origin && !origin->archived &&
+                                      recipient && !recipient->removed && !self_wake;
+                    replay.needs_unwritten = replay.needs_unwritten || message.from_timer;
+                }
+            }
+        }
+        const auto replay = opening_replays->find(attempt);
+        return replay != opening_replays->end() && replay->second.complete &&
+               (!replay->second.needs_unwritten || unwritten);
+    };
+}
+
 Status UnifiedServerEngine::open(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
     if (open_) return Status{};
@@ -2142,38 +2182,7 @@ Status UnifiedServerEngine::open_components(
         [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
             if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
         }));
-    // A turn record can outlive its mail or hold only a timer and an older UNKNOWN notice. Check the bus's
-    // durable mail before the manager decides whether this exact opening can be replayed during startup.
-    std::optional<std::set<std::uint64_t>> replayable_openings;
-    std::set<std::uint64_t> unwritten_wake_openings;
-    const auto replays_opening_give = [&](std::uint64_t attempt, bool unwritten) {
-        if (!replayable_openings) {
-            replayable_openings.emplace();
-            A2StoreBusBackend backend(*store_);
-            bus::BuiltinSecretScanner scanner;
-            bus::NullWakeSink sink;
-            bus::BusOptions opts;
-            opts.strict_quarantine = false;
-            bus::BusEngine reader(backend, *bus_clock_, scanner, sink, opts);
-            bus::BusState state;
-            if (reader.snapshot_checked(state).ok) {
-                for (const auto& message : state.messages) {
-                    if (message.attempt == 0 ||
-                        (message.stage != bus::MessageStage::Delivered &&
-                         message.stage != bus::MessageStage::TakenPending)) continue;
-                    const auto* origin = bus::find_session(state, message.origin_session);
-                    const auto* recipient = bus::find_ai(state, message.to_ai);
-                    if (origin && !origin->archived && recipient && !recipient->removed) {
-                        if (!message.from_timer) replayable_openings->insert(message.attempt);
-                        else if (bus::ascii_lower(message.from_ai) != bus::ascii_lower(message.to_ai))
-                            unwritten_wake_openings.insert(message.attempt);
-                    }
-                }
-            }
-        }
-        return replayable_openings->count(attempt) != 0 ||
-               (unwritten && unwritten_wake_openings.count(attempt) != 0);
-    };
+    const auto replays_opening_give = opening_replay_probe(*store_, *bus_clock_);
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
             *store_, *driver_proc_host_, server_guid_, driver_home,
@@ -2236,7 +2245,12 @@ Status UnifiedServerEngine::open_components(
                     for (const char* drv : {"claude", "codex", "antigravity", "grok", "muse"}) {
                         push_if_abs((sroot / "harness" / drv / other).string());
                         push_if_abs((sroot / "server" / "harness" / drv / other).string());
-                        push_if_abs((sroot / "harness-accounts" / drv / other).string());
+                        // One by one: beside them lie the sign-ins to them, which are nobody's (login_home.h beside).
+                        const auto its = launch_roster_.ais.find(other);
+                        if (its == launch_roster_.ais.end()) continue;
+                        for (const std::string& account : its->second.accounts) {
+                            if (!roster_name_unsafe(account)) push_if_abs((sroot / "harness-accounts" / drv / other / account).string());
+                        }
                     }
                 }
             }
@@ -2728,9 +2742,6 @@ Status UnifiedServerEngine::open_components(
     }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
     if (!cfg_.state_dir.empty()) {
-        // Once v1 is stopped and imported, the grants and the fleet's configuration are this directory's own; until then
-        // v1's are read where they are (broker::default_tool_grants_path).
-        if (migration::state_dir_owns_grants(cfg_.state_dir)) bcfg.directory.server_dir = cfg_.state_dir;
         const std::string broker_dir = cfg_.state_dir + "/broker";
         const std::string gh_empty = broker_dir + "/gh-empty";
         {
@@ -3615,8 +3626,8 @@ void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const
     if (const Status st = git_grant_->open(); !st.ok()) {
         std::fprintf(stderr, "nexus engine: no walled AI's git reaches a git host: %s\n", st.what.c_str());
     }
-    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, drivers::GitSettings& out) {
-        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out)
+    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, bool look, drivers::GitSettings& out) {
+        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out, look)
                                                     : Status{};
         return st.ok() ? drivers::Status::ok() : drivers::Status::refused(st.what);
     });
@@ -3709,6 +3720,8 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     next.subscriptions = loaded.subscriptions;
     next.programs = programs;
     next.host_name = local_host_name();
+    std::error_code whole;
+    next.state_dir = std::filesystem::absolute(cfg_.state_dir, whole).lexically_normal().string();
     next.incomplete = loaded.incomplete;
     next.machine = server_machine(cfg_.machine_name, next.host_name);
     const bus::BusState state = bus_->snapshot();
@@ -3767,7 +3780,7 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
                     // the new one, made in its place, makes the rename last. Only then does the record change.
                     std::string why = cold_start && running.count(ai) == 0 ? "" : "a driver of it may still run";
                     if (why.empty()) {
-                        if (const auto gone = drivers_->forget_conversations(ai, harness); !gone.is_ok()) why = gone.message();
+                        if (const auto gone = drivers_->forget_conversations(ai, harness, drivers::harness_home(next.state_dir, harness, ai)); !gone.is_ok()) why = gone.message();
                     }
                     if (why.empty()) {
                         std::filesystem::rename(root / ai, aside, ec);
@@ -3800,7 +3813,10 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
                 if (tab == tabs.front() && now.empty() && is_own(loaded.accounts[i])) now = loaded.accounts[i];
             }
             if (now.empty() && is_own(loaded.accounts[i])) now = loaded.accounts[i];
-            if (now.empty()) continue;  // nothing of it runs or ran on this harness yet
+            if (now.empty()) {  // nothing of it runs or ran on this harness yet, or all of it in homes of their own
+                if (!was.empty()) changed[key].clear();
+                continue;
+            }
             next.home_account[key] = now;
             changed[key] = now;
         }
@@ -3808,7 +3824,8 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     if (!changed.empty()) {
         const auto stored = store_->transact([&](store::Transaction& tx) {
             for (const auto& [key, account] : changed) {
-                if (auto st = tx.put("roster", "home:" + key, str_to_bytes(account)); !st.is_ok()) return st;
+                const auto st = account.empty() ? tx.erase("roster", "home:" + key) : tx.put("roster", "home:" + key, str_to_bytes(account));
+                if (!st.is_ok()) return st;
             }
             return store::Status::ok();
         });
@@ -3835,7 +3852,7 @@ bool UnifiedServerEngine::move_legacy_account_homes() {
             config.account_home != (root / "accounts" / config.account).string()) {
             continue;
         }
-        config.account_home = home_of_account(root.string(), launch_roster_, config.harness, config.ai_name, config.account);
+        config.account_home = home_of_account(launch_roster_.state_dir, launch_roster_, config.harness, config.ai_name, config.account);
         const auto moved = drivers_->create_or_update_session(config);
         if (moved.is_ok()) continue;
         if (moved.code() == drivers::Status::Code::Conflict) {

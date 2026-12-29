@@ -1403,6 +1403,12 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
 
         if(NOT WIN32)  # the login copy is POSIX only
+            # The homes and logins of an AI's accounts (engine/models/AccountHomes.tla).
+            add_executable(app_engine_account_homes_walk tests/account_homes_walk.cpp)
+            target_link_libraries(app_engine_account_homes_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_account_homes_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_definitions(app_engine_account_homes_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_account_homes_walk PRIVATE ${app_warnings})
             add_executable(app_engine_login_seed_walk tests/engine_login_seed_walk.cpp)
             target_link_libraries(app_engine_login_seed_walk PRIVATE nexus_app_engine)
             target_include_directories(app_engine_login_seed_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -2030,6 +2036,21 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY Matches
                        WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 10889 STEPS 180
                        FAULTY partial-shift)
+
+            # Each of an AI's accounts has a home of its own: no login is lost, none is in two homes or used by two.
+            engine_tlc(app_engine_tlc_account_homes AccountHomes AccountHomes.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_shared AccountHomes witnesses/WAccountHomesShared.cfg invariant PROPERTY OwnLogin NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_kill AccountHomes witnesses/WAccountHomesKill.cfg invariant PROPERTY NeverLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_copy AccountHomes witnesses/WAccountHomesCopy.cfg invariant PROPERTY OneHome NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_at_once AccountHomes witnesses/WAccountHomesAtOnce.cfg invariant PROPERTY NotUsedTwice NODEADLOCK)
+            if(NOT WIN32)
+                foreach(seed 1 2 3 4)
+                    engine_tlc(app_engine_tlc_account_homes_trace_${seed} AccountHomesTrace AccountHomesTrace.cfg pass
+                               WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED ${seed} STEPS 150)
+                endforeach()
+                engine_tlc(app_engine_tlc_account_homes_trace_bad AccountHomesTrace AccountHomesTrace.cfg invariant PROPERTY Matches
+                           WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED 1 STEPS 150 FAULTY stay)
+            endif()
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
@@ -2736,11 +2757,10 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_settle_test)
         set_tests_properties(app_engine_account_settle_test PROPERTIES LABELS unit TIMEOUT 60)
 
-        # /account: a session goes to another of its AI's accounts, each in a home of its own.
+        # A session goes to another of its AI's accounts, each in a home of its own.
         add_executable(app_engine_account_switch_test tests/engine_account_switch_test.cpp)
         target_link_libraries(app_engine_account_switch_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_account_switch_test PRIVATE ${app_warnings})
-        target_compile_definitions(app_engine_account_switch_test PRIVATE NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_switch_test)
         add_test(NAME app_engine_account_switch_test COMMAND app_engine_account_switch_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_switch_test)
@@ -2976,6 +2996,19 @@ if(NEXUS_UNIFIED_ENGINE)
                 list(GET parts 1 seed)
                 cut_mail_tlc(app_engine_tlc_cut_mail_trace_faulty_${fault} ${cut_mail_walk} -DSEED=${seed} -DFAULTY=${fault}
                              -DEXPECT=invariant -DPROPERTY=TraceMatches -DNODEADLOCK=ON)
+            endforeach()
+            set(cut_mail_mixed_walk -DMODULE=AppCutMailMixedTrace -DCFG=AppCutMailMixedTrace.cfg
+                -DWALK=$<TARGET_FILE:app_engine_cut_mail_walk> -DDATA=AppCutMailMixedData -DSTEPS=1)
+            foreach(seed RANGE 8101 8107)
+                cut_mail_tlc(app_engine_tlc_cut_mail_mixed_trace_${seed} ${cut_mail_mixed_walk} -DSEED=${seed} -DEXPECT=pass)
+            endforeach()
+            foreach(pair mixedorder:8101 mixedsize:8103 mixedretry:8105 mixedowner:8102
+                         mixedwire:8104 mixedturn:8104 mixedactive:8107 mixedinput:8101)
+                string(REPLACE ":" ";" parts "${pair}")
+                list(GET parts 0 fault)
+                list(GET parts 1 seed)
+                cut_mail_tlc(app_engine_tlc_cut_mail_mixed_trace_faulty_${fault} ${cut_mail_mixed_walk}
+                             -DSEED=${seed} -DFAULTY=${fault} -DEXPECT=invariant -DPROPERTY=MixedMatches -DNODEADLOCK=ON)
             endforeach()
         endif()
 

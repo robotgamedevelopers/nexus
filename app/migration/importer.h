@@ -566,9 +566,6 @@ std::unique_ptr<ImportKind> make_services_kind();
 // v1's tool-grants, at the switch only; written, empty if need be, whenever v1 is stopped, and from then on the one file v2
 // reads. Count: the grants.
 std::unique_ptr<ImportKind> make_tool_grants_kind();
-// Whether v2 reads the grants (and the fleet's configuration beside them) of its own state directory and not v1's: a
-// tool-grants is there, or an import made with v1 stopped was.
-bool state_dir_owns_grants(const std::string& state_dir);
 
 // The host's build slots (reserve/capacity). Count: 1 when v1 has set it.
 std::unique_ptr<ImportKind> make_reserve_kind();

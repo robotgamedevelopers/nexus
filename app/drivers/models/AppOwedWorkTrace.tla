@@ -32,6 +32,7 @@ Step(r) ==
       [] r.op = "fail"     -> M!FailTurn
       [] r.op = "crash"    -> M!Crash
       [] r.op = "kids"     -> M!Kids
+      [] r.op = "freshchild" -> M!FreshChild
       [] r.op = "stop"     -> M!Stop
       [] r.op \in {"restart", "shutdown"} -> M!Restart
       [] r.op = "poll"     -> M!Poll(r.n, TRUE)
@@ -41,6 +42,7 @@ Step(r) ==
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ s.alive = r.alive /\ s.turn = r.turn /\ s.kids = r.kids /\ s.queue = r.queue
+             /\ s.stoppedKids = r.stoppedKids
              /\ s.stopped = r.stopped /\ s.fails = r.fails /\ s.held = r.held
              /\ s.err = r.err /\ s.down = r.down /\ (s.refused /\ ~s.alive) = r.refused
              /\ r.drivers = IF s.alive THEN 1 ELSE 0

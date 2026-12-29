@@ -1482,9 +1482,17 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                     const std::size_t slash = rel.find('/');
                     return slash != std::string::npos && slash > 0 && slash + 1 < rel.size();
                 };
+                // <driver>/<ai>/<account> (drivers/rooms.h harness_home): what holds an AI's accounts is no home.
+                auto under_three_seg_harness = [&](const std::string& hroot) -> bool {
+                    if (!under_two_seg_harness(hroot)) return false;
+                    const std::size_t ai = cand.find('/', cand.find('/', hroot.size() + 1) + 1);
+                    return ai != std::string::npos && ai + 1 < cand.size();
+                };
                 const bool under_harness_account =
                     under_two_seg_harness(nexus_dir + "/server/harness") ||
-                    under_two_seg_harness(nexus_dir + "/harness");
+                    under_two_seg_harness(nexus_dir + "/harness") ||
+                    under_three_seg_harness(nexus_dir + "/server/harness-accounts") ||
+                    under_three_seg_harness(nexus_dir + "/harness-accounts");
                 auto under_releases_drivers = [&](const std::string& rel_root) -> bool {
                     if (!under_strict_child(rel_root) || cand.size() <= rel_root.size() + 1) return false;
                     const std::string rel = cand.substr(rel_root.size() + 1);
@@ -2090,7 +2098,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 is_account_home_of(raw_cand, state + "/harness-accounts")) return true;
         }
         return std::any_of(login_home_forms.begin(), login_home_forms.end(), [&](const std::string& lh) {
-            return !lh.empty() && is_seat_home_of(cand, lh + "/.nexus/harness");
+            return !lh.empty() && (is_seat_home_of(cand, lh + "/.nexus/harness") ||
+                                   is_account_home_of(cand, lh + "/.nexus/harness-accounts"));
         });
     };
     auto has_nested_secret_entry_on_disk = [&](const std::string& dir) -> bool {
@@ -2263,7 +2272,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             if (under_os_path(cand, oh)) return true;
         }
         for (const std::string& oa : own_account_forms) {
-            if (is_valid_server_harness_seat_shape(oa) && under_os_path(cand, oa)) {
+            if (is_valid_harness_seat_shape(oa) && under_os_path(cand, oa)) {
                 return true;
             }
         }
@@ -2302,7 +2311,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     if (!under_os_path(cand, ais_root + "/" + spec.seat_name + "/memory")) return true;
                 }
             }
-            for (const std::string& root_harn : {lh + "/.nexus/server/harness", lh + "/.nexus/harness"}) {
+            for (const std::string& root_harn : {lh + "/.nexus/server/harness", lh + "/.nexus/harness",
+                                                 lh + "/.nexus/server/harness-accounts", lh + "/.nexus/harness-accounts"}) {
                 if (under_os_path(cand, root_harn)) {
                     for (const std::string& oh : own_harness_forms) {
                         if (under_os_path(cand, oh)) return false;

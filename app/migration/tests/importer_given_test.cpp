@@ -154,9 +154,6 @@ void stopped() {
               r.notices("dashboards").find("`asked-every` is carried") != std::string::npos &&
               r.notices("credential_names").empty(),
           "and what else is carried for later");
-    check(state_dir_owns_grants(r.to), "the state directory owns its grants");
-    fs::remove(r.to + "/tool-grants");
-    check(state_dir_owns_grants(r.to), "also once the person deleted them all: v1's never come back");
 }
 
 void running() {
@@ -171,7 +168,6 @@ void running() {
         check(said.find("at the switch only") != std::string::npos && said.find('\n') + 1 == said.size() && r.count(kind) == 0,
               std::string(kind) + " says so, once: " + said);
     }
-    check(!state_dir_owns_grants(r.to), "v2 still reads v1's grants");
     ::close(lock);
     const Status refused = r.release();
     check(refused.code == StatusCode::Refused && refused.message.find("made while v1 ran") != std::string::npos,
