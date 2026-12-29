@@ -1500,6 +1500,12 @@ void test_disk_headroom_refusal_keeps_the_store_writable() {
         public:
             LimitedLog(std::unique_ptr<AppendFile> log, const std::uint64_t& available)
                 : log_(std::move(log)), available_(available) {}
+            static void check_boundaries() {
+                CHECK(check_disk_blocks("log", 2, 4096, 4096, 1).code() == Status::Code::Refused);
+                CHECK(check_disk_blocks("log", 3, 4096, 4096, 1).is_ok());
+                CHECK(check_disk_blocks("log", 3, 4096, 4097, 1).code() == Status::Code::Refused);
+                CHECK(check_disk_blocks("log", UINT64_MAX, 1, UINT64_MAX, 1).code() == Status::Code::Refused);
+            }
             Status size(std::uint64_t& bytes) const override { return log_->size(bytes); }
             Status append(ByteSpan data) override { return log_->append(data); }
             Status sync() override { return log_->sync(); }
@@ -1512,6 +1518,7 @@ void test_disk_headroom_refusal_keeps_the_store_writable() {
             const std::uint64_t& available_;
         };
     public:
+        static void check_boundaries() { LimitedLog::check_boundaries(); }
         Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
                            std::uint64_t* size_out) override {
             std::unique_ptr<AppendFile> log;
@@ -1522,7 +1529,8 @@ void test_disk_headroom_refusal_keeps_the_store_writable() {
         std::uint64_t available = 1024 * 1024;
     } fs;
     OpenOptions opts;
-    opts.auto_compact_bytes = 1;
+    LimitedFs::check_boundaries();
+    opts.auto_compact_bytes = 512;
     std::unique_ptr<Store> store;
     CHECK(Store::open(fs, "headroom", opts, store).is_ok());
     const Bytes prior(512, 'a');
@@ -1553,17 +1561,20 @@ void test_disk_headroom_refusal_keeps_the_store_writable() {
     CHECK(fs.read_whole("headroom/snapshot", got).is_ok() && got == snapshot);
     CHECK(store->compact().code() == Status::Code::Refused);
     CHECK(fs.read_whole("headroom/snapshot.tmp", got).code() == Status::Code::NotFound);
-    CHECK(store->close().is_ok());
+    // A refused optional snapshot must not trigger another whole measurement on every small write.
+    fs.available = 1024 * 1024;
+    CHECK(store->transact([](Transaction& tx) { return tx.put("k", "c", bytes_of("after pressure")); }, &ack).is_ok());
+    CHECK(ack == 3 && store->log_bytes() > snapshot.size());
+    fs.crash(MemFs::CrashPlan{});
     store.reset();
 
-    fs.available = 1024 * 1024;
     CHECK(Store::open(fs, "headroom", opts, store).is_ok());
     const auto old = store->get("k", "a");
     const auto replayed = store->get("k", "b");
-    CHECK(store->seq() == 2 && old && old->value == prior && replayed && replayed->value == value);
+    CHECK(store->seq() == 3 && old && old->value == prior && replayed && replayed->value == value);
+    CHECK(store->get("k", "c") && store->get("k", "c")->value == bytes_of("after pressure"));
     CHECK(store->compact().is_ok() && store->log_bytes() == 0);
-    CHECK(store->transact([](Transaction& tx) { return tx.put("k", "c", bytes_of("after pressure")); }, &ack).is_ok());
-    CHECK(ack == 3);
+    CHECK(store->transact(put, &ack).is_ok() && ack == 4);
 }
 
 void test_snapshot_compaction_and_crashes() {
