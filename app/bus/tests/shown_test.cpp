@@ -161,10 +161,47 @@ void test_timed_messages() {
     check(shown[0].find("[2 of 2] OVERDUE") != std::string::npos, "the second of them");
 }
 
+// The ledger, and the return summary made of it: a message its driver still has counts as waiting, before what nexus
+// holds, and its sender reads the line the drivers' answer gives. Without that answer it was given, as the bus has it.
+void test_mail_in_a_driver_is_in_the_ledger() {
+    BusState st;
+    const auto add = [&](std::uint64_t seq, const char* from, const char* to, MessageStage stage) {
+        BusMessage m;
+        m.seq = seq;
+        m.id = "nx-" + std::to_string(seq);
+        m.from_ai = from;
+        m.to_ai = to;
+        m.subject = "s" + std::to_string(seq);
+        m.stage = stage;
+        m.sent_at_ms = 1'796'000'000'000ull + seq * 60'000;
+        st.messages.push_back(m);
+    };
+    add(1, "emma", "rowan", MessageStage::Queued);
+    add(2, "emma", "rowan", MessageStage::Delivered);   // in its driver's queue
+    add(3, "emma", "rowan", MessageStage::Delivered);   // taken in
+    LedgerView bare;
+    fill_ledger_mail(bare, st, "rowan", Presence{});
+    check(bare.waiting.size() == 1 && bare.waiting[0].subject == "s1", "the bus alone");
+    LedgerMail mail;
+    mail.in_driver = [](const BusMessage& m) { return m.seq == 2; };
+    mail.sent_line = [](const BusState&, const BusMessage& m) { return "LINE " + m.id; };
+    LedgerView view;
+    fill_ledger_mail(view, st, "rowan", Presence{}, {}, mail);
+    check(view.waiting.size() == 2 && view.waiting[0].subject == "s2" && view.waiting[1].subject == "s1", "its driver's first");
+    if (view.waiting.size() == 2) {
+        check_eq(view.waiting[0].where, "for this turn or the next", "in the driver");
+        check_eq(view.waiting[1].where, "held by nexus", "in nexus");
+    }
+    LedgerView hers;
+    fill_ledger_mail(hers, st, "emma", Presence{}, {}, mail);
+    check(hers.sent.size() == 2 && hers.sent[0].where == "LINE nx-1" && hers.sent[1].where == "LINE nx-2", "what she sent");
+}
+
 }  // namespace
 
 int main() {
     test_messages_of_one_delivery_each_have_an_entry();
+    test_mail_in_a_driver_is_in_the_ledger();
     test_outside_sender_goes_by_its_bare_name();
     test_the_mark_is_drawn();
     test_the_mark_is_not_of_the_message();

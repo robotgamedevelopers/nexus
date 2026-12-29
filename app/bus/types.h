@@ -45,7 +45,6 @@ inline constexpr std::size_t kMaxHeldNotes = 50;
 inline constexpr std::uint64_t kFriendsEveryMs = 1000;
 inline constexpr std::uint64_t kFriendsHeartbeatMs = 60'000;
 inline constexpr std::uint64_t kReturnGapMs = 2ull * 60 * 60 * 1000;
-inline constexpr std::size_t kMaxReturnMail = 20;
 
 struct [[nodiscard]] Status {
     bool ok = true;
@@ -460,6 +459,7 @@ struct DriverSessionState {
     std::uint64_t active_children = 0;
     std::uint64_t last_turn_at_ms = 0;
     bool restarted_since_last_turn = false;
+    bool server_started = false;  // the server started again since its last turn, which its next return summary says
     bool is_human_turn = false;
     bool not_ready = false;  // the driver is starting or ending: what waits is not taken until it takes a prompt
     std::size_t person_queued = 0;  // the person's prompts waiting in the session: they go before other AIs' mail

@@ -835,6 +835,7 @@ private:
     AsyncConnectionTag sweep_conn_;
     [[nodiscard]] broker::CallerContext seat_caller(const std::string& ai) const;
     void open_job_sweeps();
+    void open_return_summary();  // what the engine knows for the bus's return summaries (engine_status.cpp)
     // Whether the person's prompt `row` waits for what the machines say of its AI's jobs (JobSweeps::turn_waits), and with
     // it what the person sent its session after it. `held`: the sessions this pass of the outbox found waiting.
     bool prompt_waits_for_jobs(const sync::PromptOutboxRecord& row, std::set<std::string>& held);

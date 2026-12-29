@@ -430,7 +430,10 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
 }
 
 Status DriverSessionManager::open_go_on(Runtime& rt, std::string words, std::uint64_t now_ms, std::uint64_t* turn_out) {
-    if (!rt.snap.goal_clear_owed) return open_turn_internal(rt, std::move(words), true, now_ms, turn_out);
+    if (!rt.snap.goal_clear_owed) {
+        const auto word = SessionSnapshot::QueuedPrompt::go_on(words);
+        return open_turn_internal(rt, std::move(words), true, now_ms, turn_out, false, &word);
+    }
     // Before what waits, as with no clear owed, and behind the clear of the goal the person stopped (drain_queue_internal).
     // One that waits there already is the same one, asked for again.
     if (turn_out) *turn_out = 0;

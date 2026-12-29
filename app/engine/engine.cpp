@@ -6560,6 +6560,7 @@ void UnifiedServerEngine::open_job_sweeps() {
                               [this](const std::string& ai, const std::vector<std::string>& lines) {
                                   if (job_sweeps_) job_sweeps_->told(ai, lines);
                               });
+    open_return_summary();
     bus_->set_due_declarations_fn(
         [this](const std::string& ai) { return stored_owned_work_ ? stored_owned_work_->due(ai) : std::vector<std::string>{}; },
         [this](const std::string& ai, const std::vector<std::string>& lines) {
@@ -6574,7 +6575,7 @@ void UnifiedServerEngine::open_job_sweeps() {
         const auto* snap = drivers_->session(sid);
         if (bus_sid == 0 || snap == nullptr) continue;
         bus::DriverSessionState state;
-        state.restarted_since_last_turn = true;
+        state.restarted_since_last_turn = state.server_started = true;
         state.replied = has_answer(*snap);
         bus_->on_driver_state(bus_sid, state);
     }

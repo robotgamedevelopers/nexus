@@ -501,7 +501,7 @@ int large_replay_case(bool cut_timer) {
     const auto replay = 2 + 2 * prefix;
     if (w.prompts.size() != replay + 3 || !marked(w.prompts[replay], first, a) ||
         !marked(w.prompts[replay + 1], second, b) ||
-        w.prompts[replay].find("nexus restarted or your driver started fresh while you were away.") == std::string::npos ||
+        w.prompts[replay].find("The nexus server started again at ") == std::string::npos ||
         w.prompts.back().find(person) == std::string::npos)
         return fail("expected exactly two marked replays then the person");
     for (std::size_t i = prefix + 2; i < w.prompts.size(); ++i) {

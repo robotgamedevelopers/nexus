@@ -18,6 +18,7 @@ set(app_drivers_limits_credits_cases
     reset_kept_by_check_without_time
     reset_lifts_hold_bubble_stays
     kept_wake_goes_at_reset
+    kept_wake_leaves_the_summary
     held_peer_goes_after_reset
     person_prompt_goes_past_held_wake
     limit_wake_owed_only_with_a_reset

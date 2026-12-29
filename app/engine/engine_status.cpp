@@ -128,7 +128,8 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
 }
 
 void UnifiedServerEngine::fill_ledger(const std::string& ai, std::uint64_t session, broker::LedgerView& view) const {
-    if (stored_owned_work_) view.owned = broker::owned_lines(stored_owned_work_->list(ai));
+    if (job_sweeps_) view.owned = job_sweeps_->lines(ai);
+    else if (stored_owned_work_) view.owned = broker::owned_lines(stored_owned_work_->list(ai));
     if (!drivers_) return;
     std::map<std::uint64_t, const drivers::SessionSnapshot*> mine;  // oldest first
     for (const std::string& sid : drivers_->session_ids()) {
@@ -163,6 +164,37 @@ void UnifiedServerEngine::fill_ledger(const std::string& ai, std::uint64_t sessi
         }
         view.others.push_back(line + ". nexus started nothing there for you");
     }
+}
+
+// The lines each session's return summaries named (v1 src/sync/hub.cpp toldKey): a record a session, a line each. An older
+// build does not read it.
+constexpr const char* kToldRunningKind = "bus.told_running";
+
+void UnifiedServerEngine::open_return_summary() {
+    bus_->set_return_facts_fn([this](const std::string& ai, std::uint64_t session, bus::ReturnFacts& facts) {
+        fill_ledger(ai, session, facts.view);
+        facts.mail = broker::ledger_mail([this](std::uint64_t id) { return held_by_driver(id); }, engine_now_ms());
+        const auto* snap = drivers_ ? drivers_->session(std::to_string(session)) : nullptr;
+        if (snap != nullptr) facts.account = snap->config.account;
+    });
+    std::map<std::uint64_t, std::set<std::string>> told;
+    for (const auto& record : store_->list(kToldRunningKind)) {
+        std::uint64_t session = 0;
+        const char* end = record.key.data() + record.key.size();
+        if (const auto r = std::from_chars(record.key.data(), end, session); r.ec != std::errc{} || r.ptr != end) continue;
+        std::istringstream lines(std::string(record.value.begin(), record.value.end()));
+        for (std::string line; std::getline(lines, line);) told[session].insert(line);
+    }
+    bus_->set_told_running(std::move(told), [this](std::uint64_t session, const std::set<std::string>& lines) {
+        std::string text;
+        for (const std::string& line : lines) text += line + "\n";
+        const auto kept = store_->transact([&](store::Transaction& tx) {
+            return tx.put(kToldRunningKind, std::to_string(session), store::Bytes(text.begin(), text.end()));
+        });
+        if (!kept.is_ok()) {
+            std::fprintf(stderr, "nexus engine: what a return summary named is not kept, and is named again: %s\n", kept.message().c_str());
+        }
+    });
 }
 
 void UnifiedServerEngine::configure_house(broker::BrokerConfig& config) const {
