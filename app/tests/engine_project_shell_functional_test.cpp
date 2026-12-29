@@ -696,9 +696,9 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     std::fprintf(stderr, "64 MB: the loop's longest turn %.1f ms\n", rig.slowest_turn_ms);
     CHECK(rig.slowest_turn_ms < 1000);
 
-    // A secret by its shape is hidden, as in every answer.
+    // Text that only looks like a secret is the AI's own output, and stays (test_files_as_they_are).
     a = rig.one("printf 'key sk-ant-%s end' api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
-    EXPECT(a, !a.error && !has(a.text, "AbCdEfGhIjKlMnOp") && has(a.text, "end"));
+    EXPECT(a, !a.error && has(a.text, "key sk-ant-api03-AbCdEfGhIjKlMnOp") && has(a.text, "end"));
 
     // A tool nexus does not serve is refused where the harness asks, and only that call: the next goes.
     {
