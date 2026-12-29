@@ -1450,7 +1450,10 @@ Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeat
         return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
     }
     out = std::move(*seat);
-    if (cfg_.wall_builder != nullptr) out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+    if (cfg_.wall_builder != nullptr) {
+        out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+        out.written_dirs = cfg_.wall_builder->written_dirs_of(out.seat_name);
+    }
     return Status{};
 }
 
@@ -1686,6 +1689,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
         wreq.sibling_homes = seat.sibling_homes;
+        wreq.written_dirs = seat.written_dirs;
         wreq.own_command = req.own_command;
         wreq.stand_in_dir = req.stand_in_dir;
         wreq.own_harness_reads = req.own_harness_reads;

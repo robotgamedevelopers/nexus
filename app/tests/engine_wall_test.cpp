@@ -1603,6 +1603,28 @@ void test_walled_job_and_driver_enforcement() {
                                              : std::vector<std::string>{};
                     });
                     CHECK(refused_for_link(tab));
+                    // A tool's run is built on a worker while the loop goes on changing those lists: it takes the one it was
+                    // given when it was asked for, and never asks.
+                    {
+                        int asked = 0;
+                        custom_enf.set_written_dirs_provider([&](std::string_view) {
+                            ++asked;
+                            return std::vector<std::string>{ada_work.string(), second.string()};
+                        });
+                        engine::SeatWallRequest tool;
+                        tool.seat_name = "ada";
+                        tool.account_home = tab.account_home;
+                        tool.working_directory = second.string();
+                        tool.rw_paths = {second.string(), tab.memory_dir};
+                        tool.written_dirs = custom_enf.written_dirs_of("ada");
+                        CHECK(asked == 1 && tool.written_dirs.size() == 2);
+                        std::vector<std::string> argv = {"/bin/sh"}, env;
+                        std::vector<int> fds;
+                        const auto led = custom_enf.wrap_seat_argv(tool, argv, env, fds);
+                        for (int fd : fds) ::close(fd);
+                        CHECK(asked == 1);
+                        CHECK(!led.ok() && led.what.find("notes is a link") != std::string::npos);
+                    }
                     fs::remove(ada_work / "notes", ec);
                     // A real directory in the other session's home is this session's grant.
                     tab.memory_dir = nested_in_proj.string();
