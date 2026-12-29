@@ -50,33 +50,41 @@ calls.update(project_shell={"command": "echo fixture"}, nexus_health={}, nexus_b
              nexus_bus_send=dict(to="ai-" + peer, subject="Tool day", body="TOOL_BODY " + words),
              nexus_source=dict(action="read", path="notes.txt"),
              nexus_ask_secret=dict(account="fixture", what="file", why="test the synthetic seat"))
-invalid = dict(project_shell={"command": ""}, nexus_duty={"state": "wrong"},
+invalid = dict(project_shell={"command": ""}, nexus_duty={"note": "missing state"},
+               nexus_own={"action": "declare"}, nexus_bus_status={"action": "status"},
                nexus_github={"args": []}, nexus_registry={"args": []},
-               nexus_bus_send={}, nexus_ask_secret={}, nexus_ssh={"action": "run", "host": "", "command": "echo fixture"},
+               nexus_bus_send={"to": "ai-"+seat, "subject": "Wake", "body": "Check notes", "every": "5m"},
+               nexus_ask_secret={}, nexus_ssh={"action": "run", "host": "", "command": "echo fixture"},
                nexus_sprint={"action": "?"}, nexus_secrets={"action": "names", "unexpected": "field"})
 wrong_text = dict(source="about, list, read or grep", rough_edge="report or mine", asked="show or answer",
                   ui="show, set, unset, undo or history", discord="guilds, channels, read, send, reply or react",
                   mail="list, read, send, or reply", bsky="timeline, notifications, post, reply, or follow")
 errors = {"nexus_" + k: 'Unknown action "wrong": use ' + v + "." for k, v in wrong_text.items()}
-errors.update(nexus_bus_send="Supply a recipient, a subject and a message body.",
+errors.update(nexus_bus_send="A timer needs a key (a slug, such as daily-review)",
               project_shell="Supply a nonempty project command", nexus_github="Give gh's arguments as a list of strings.",
               nexus_ssh="Name a fleet machine by its ssh name.", nexus_version='Unknown field "extra".',
               nexus_own="Invalid ledger call: see the tool's schema.", nexus_duty="Invalid ledger call: see the tool's schema.",
               nexus_tools='unsupported toolkit operation (action "wrong"', nexus_reserve="unknown reservation action",
               nexus_config="invalid config arguments: action is", nexus_sprint="is not a nova-sprint verb",
               nexus_registry="nova-config: give its arguments in args", nexus_roadmap="unknown roadmap action",
-              nexus_secrets="refused: malformed (unknown field unexpected)", nexus_cairn='unknown note action "wrong"',  nexus_bus_status="Invalid status query:",
+              nexus_secrets="refused: malformed (unknown field unexpected)", nexus_cairn='unknown note action "wrong"',  nexus_bus_status="Give the status action text",
               nexus_ask_secret="refused: malformed (account", nexus_board="No board action ran.",
               nexus_child_batch="Invalid action: expected submit, status, wait, results, or cancel.")
 
 
+if seat == "claude":
+    # drivers/claude/src/bus-sender.ts ledgerTools validates these itself.
+    errors.update(nexus_own="Give what with declare, and only with it.",
+                  nexus_duty="Give until and note with a state.")
 for tool in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"):
     invalid[tool] = dict(action="help" if tool != "nexus_go_cache_clean" else "dry-run", timeoutSeconds=-1)
     errors[tool] = "timeoutSeconds is a whole number of seconds, 1 or more"
-expected_fail = dict(nexus_ssh="fixture is not a fleet machine", nexus_board="No board action ran.",
+expected_fail = dict(nexus_board="No board action ran.",
                      nexus_mail="no Mox mailbox for ai-" + seat, nexus_discord="no Discord bot credential for ai-" + seat,
-                     nexus_bsky="no Bluesky credential for ai-" + seat, nexus_github="GH_TOKEN")
-facts = dict(nexus_health="Tools: up (this call came over them).", nexus_bus_send="nx-", nexus_bus_status="Waiting 0",
+                     nexus_bsky="no Bluesky credential for ai-" + seat)
+facts = dict(nexus_ssh="Exit 0", nexus_github="Exit 0", project_shell="Exit 0",
+             nexus_reserve="this nexus server's reservations", nexus_config="Source:",
+             nexus_health="Tools: up (this call came over them).", nexus_bus_send="nx-", nexus_bus_status="Waiting 0",
              nexus_own="Nothing is in flight.", nexus_duty="Your presence: on duty.", nexus_tools="nexus tools:",
              nexus_secrets="(no configured secret names)", nexus_source="Source:",
              nexus_rough_edge="You have reported no rough edges.", nexus_asked="No round has been asked yet.",
@@ -127,7 +135,9 @@ def compare(state, requests):
             check(key, bool(text) and err == (name in expected_fail) and fact in text, repr(text[:120]))
             if name == "nexus_version":
                 check("client/version", "client: " in text and "version not reported" not in text, repr(text[:155]))
-            if name in ("project_shell", "nexus_source"):
+            if name in ("project_shell", "nexus_source", "nexus_ssh", "nexus_github", "nexus_sprint",
+                        "nexus_registry", "nexus_cairn", "nexus_roadmap", "nexus_fleet", "nexus_sandbox",
+                        "nexus_go_cache_clean") and not err:
                 check(key + "/prose", words in text, repr(text[:126]))
 
 
@@ -148,7 +158,8 @@ def notices(state):
         elif stage == "note":
             check("note/prose", words in lines)
         elif stage in ("timer", "repeat", "peer", "batch"):
-            check(stage + "/prose", lines.count(plain) == (3 if stage == "batch" else 1))
+            check(stage + "/prose", sum(max((s.count(plain) for s in strings(f)), default=0) for f in frames)
+                  == (3 if stage == "batch" else 1))
             if stage == "timer":
                 check(stage, "Note from ai-" + seat + ", set for " in lines and "DAY_TIMER" in lines)
             elif stage == "repeat":
@@ -189,6 +200,9 @@ with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
     source.mkdir(parents=True)
     (source / "notes.txt").write_text(words + "\n")
     (source / "NEXUS-SOURCE").write_text("commit 0123abc\nchanges none\nversion 1.0.80\nfiles 2\n")
+    config = state / "nexus-config"
+    config.mkdir()
+    (config / "nova-registry.json").write_text(json.dumps({"dsn": "postgres://reader@db.fixture.test/fleet"}))
     helpers = state / "bin"
     helpers.mkdir()
     for suffix in ("config sprint reserve secrets registry cairn roadmap fleet sandbox go-cache-clean tools").split():
@@ -196,6 +210,9 @@ with tempfile.TemporaryDirectory(prefix="tool-day-") as tmp:
             stub = helpers / (prefix + suffix)
             stub.write_text("#!/bin/sh\nexit 126\n")
             stub.chmod(0o755)
+    fake_gh = helpers / "gh"
+    fake_gh.write_text("#!/bin/sh\nexit 126\n")
+    fake_gh.chmod(0o755)
     cache = state / "cache"
     cache.mkdir()
     (cache / "README").write_text("This directory holds cached build artifacts from the Go build system.\n")

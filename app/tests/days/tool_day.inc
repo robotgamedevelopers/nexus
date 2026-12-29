@@ -12,6 +12,12 @@
     };
     cfg.window_painter = window_prax::make_prax_painter();
     reopen();
+    // Synthetic value in this run's throwaway store only. The stand-in runner
+    // returns a fixed sentence without executing a program or reading its env.
+    vault::PqIdentity fixture;
+    require(server.vault().load_local_identity("server", fixture).ok(), "fixture identity");
+    require(server.vault().accept_secret("server", "GH_TOKEN",
+        vault::SecretBytes(std::string_view("made-up-tool-day-value")), fixture).ok(), "fixture value");
     prompt(a, "FIRST_PROMPT");
     prompt(b, "OTHER_TAB");
     settle();
