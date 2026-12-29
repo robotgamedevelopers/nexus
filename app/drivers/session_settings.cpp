@@ -205,6 +205,8 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
         used.effort.clear();
         cfg.effort.clear();
     }
+    // A model changed in the same step as its refused effort: the effort in use is what the session shows, and the
+    // refused value is never told to the new model.
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
     std::string levels;
     if (opt) {
