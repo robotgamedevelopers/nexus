@@ -37,6 +37,7 @@
 #include <vector>
 
 #include <stdlib.h>
+#include <unistd.h>  // mkdtemp on macOS
 
 namespace fs = std::filesystem;
 namespace ae = nexus::app::engine;

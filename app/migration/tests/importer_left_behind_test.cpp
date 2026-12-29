@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <stdlib.h>
+#include <unistd.h>  // mkdtemp on macOS
 
 namespace fs = std::filesystem;
 using namespace nexus::app::migration;
