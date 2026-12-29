@@ -611,6 +611,28 @@ void test_a_missing_floor_is_told() {
     std::printf("  PASS test_a_missing_floor_is_told\n");
 }
 
+// The snapshot and the floor are gone, and the one change left in the log is torn: its header tells that it was the fifth. The
+// store was never new, so it is refused and nothing is changed.
+void test_a_later_change_alone_is_no_new_store() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(4, ends);
+    {
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+        CHECK(s->transact([](Transaction& tx) { return tx.put("made", "5", bytes_of("change")); }).is_ok());
+        CHECK(s->close().is_ok());
+    }
+    CHECK(mem.remove(kDir + "/log.floor").is_ok() && mem.remove(kDir + "/snapshot").is_ok() && mem.sync_dir(kDir).is_ok());
+    CHECK(mem.truncate_and_sync(kDir + "/log", mem.durable_size(kDir + "/log") - 3).is_ok());
+    Bytes was, is;
+    CHECK(mem.read_whole(kDir + "/log", was).is_ok());
+    std::unique_ptr<Store> s;
+    const Status st = Store::open(mem, kDir, OpenOptions{}, s);
+    CHECK(!st.is_ok() && st.message().find("nothing was changed") != std::string::npos);
+    CHECK(mem.read_whole(kDir + "/log", is).is_ok() && is == was);
+    std::printf("  PASS test_a_later_change_alone_is_no_new_store\n");
+}
+
 // A log that begins past 1 beside no snapshot: a full store would open empty.
 void test_a_missing_snapshot_is_refused() {
     std::vector<std::uint64_t> ends;
@@ -672,6 +694,7 @@ int main() {
     test_a_snapshot_that_is_only_seen_empties_no_log();
     test_a_snapshot_that_cannot_be_read_empties_no_log();
     test_a_missing_floor_is_told();
+    test_a_later_change_alone_is_no_new_store();
     test_a_missing_snapshot_is_refused();
     test_a_list_that_leaves_the_snapshot_out();
     std::printf("store_aside: ALL PASSED (%d assertions)\n", g_checks);

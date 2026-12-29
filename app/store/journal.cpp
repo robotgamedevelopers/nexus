@@ -569,9 +569,11 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     const bool apart = first_kept != 0 && (kept_seq < out.snapshot_seq || first_kept > out.snapshot_seq + 1);
     // A store that has saved anything has a floor. With none, and nothing to read in the log, this is a very first write that was
     // cut short, which its header or its size tells, or a store whose floor went too: then what is there is kept, and it is said.
-    const bool no_floor = !has_floor_ && out.snapshot_seq == 0 && kept_seq == 0 && log.size() >= kBatchHeaderBytes &&
-                          break_seq != 1 && !hole;
-    const bool damaged = !verified_floor || floor_unreadable || hole || apart || no_floor;
+    // A header that was read and tells of a later change is no first write: changes came before it, and they are not there.
+    const bool unread = !has_floor_ && out.snapshot_seq == 0 && kept_seq == 0 && log.size() >= kBatchHeaderBytes &&
+                        break_seq != 1 && !hole;
+    const bool no_floor = unread && break_seq == 0;
+    const bool damaged = !verified_floor || floor_unreadable || hole || apart || unread;
     if (damaged && fault_ != Fault::IgnoreMidCorrupt) {
         if (read_only_) {
             return Status::failed("journal " + dir_ + ": mid-log corruption or missing committed batch at byte offset " +
