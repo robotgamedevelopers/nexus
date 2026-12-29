@@ -977,7 +977,7 @@ void test_acp_refused_billing_during_the_wait_ends_the_driver() {
         CHECK(r.count("\"session/prompt\"") == 0);  // v1 checks billing before it sends anything
         CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
         CHECK(r.snap().driver_down);                  // the driver ended on its failed check
-        CHECK(r.snap().shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
+        CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
         // The prompt the failed check ended sits at the FRONT of the queue, exactly once, with its owner.
         CHECK(r.snap().queue.size() == 1);
         const auto& back = r.snap().queue.front();
