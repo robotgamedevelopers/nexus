@@ -4699,6 +4699,14 @@ store::Status UnifiedServerEngine::finish_session_create(const store::Record& re
     });
 }
 
+// Made and shown, its opening alone still owed (import_hold.h). A receipt can be of an earlier request of the same name, a
+// session closed as its AI's last a second time: it names another session.
+static bool only_opening_owed(const store::Store& store, const store::Record& request, const SessionCreate& row) {
+    if (row.allocated_id == 0) return false;
+    const auto receipt = store.get("roster", "created:" + request.key);
+    return receipt && bytes_to_str(receipt->value) == std::to_string(row.allocated_id);
+}
+
 store::Status UnifiedServerEngine::provision_window_sessions() {
     const auto pending = store_->list(kKindSessionCreate);
     if (pending.empty()) return store::Status::ok();
@@ -4715,7 +4723,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
-        if (store_->get("roster", "created:" + record.key)) {
+        if (only_opening_owed(*store_, record, row)) {
             // Made while an import held the AIs (import_hold.h): its opening goes with the person's word, and it is all
             // that is left to do. The session is theirs since, its name and all.
             if (import_held_) continue;
@@ -4827,7 +4835,7 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
-        if (row.allocated_id && !store_->get("roster", "created:" + record.key)) incomplete.insert(row.allocated_id);
+        if (row.allocated_id && !only_opening_owed(*store_, record, row)) incomplete.insert(row.allocated_id);
     }
     std::map<std::string, store::Bytes> rows;
     std::set<std::string> archived;

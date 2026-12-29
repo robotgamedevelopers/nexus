@@ -324,6 +324,13 @@ void the_last_one(const char* root) {
     require(r.desktop->pump_until([&] { return r.snap(fresh).transcript.size() == 2; }), "the person's prompt starts it");
     require(!r.server->bus().stopped("alpha"), "and ends the stop");
     require(r.desktop->tab("beta").session_id != 0, "the other AI is as it was");
+    // Loaded, and closed as the last one a second time: a fresh one is there again.
+    r.act(sync::kCmdSessionLoad, only);
+    r.act(sync::kCmdSessionClose, fresh);
+    require(r.open_sessions() == std::vector<std::uint64_t>{only}, "the first is the last again");
+    r.act(sync::kCmdSessionClose, only);
+    require(r.desktop->pump_until([&] { return !r.is_open(only) && r.open_sessions().size() == 1; }), "archived again");
+    require(r.shown() != only && r.shown() != fresh && r.snap(r.shown()).transcript.empty(), "with another fresh one");
 }
 
 // Another of the AI's accounts, from the next turn on; it stays over a restart, and a new session starts on it.
