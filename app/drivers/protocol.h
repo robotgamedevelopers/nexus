@@ -37,8 +37,9 @@ inline constexpr std::size_t kOversizedRedactBytes = 64u * 1024u;
 // The most JSON values one vendor line may hold (row 2.18): a 64 MiB line of small values would otherwise be one to two
 // GiB while parsed. A real line holds a few thousand; one past this is refused by the parser as any unparseable line.
 inline constexpr std::size_t kMaxVendorLineValues = 1u << 20;
-// Outbound prompt-line cap (driver stdin): allows multi-MB pasted images in base64 while staying bounded.
-inline constexpr std::size_t kMaxWriteLineBytes = 16u << 20;
+// Outbound prompt-line cap (driver stdin): a prompt's pictures together (image_fit.h kPromptImageBytes) are a third more
+// in base64, with its text beside them.
+inline constexpr std::size_t kMaxWriteLineBytes = 24u << 20;
 inline constexpr std::uint64_t kMaxInteger = (std::uint64_t{1} << 53) - 1;
 inline constexpr std::uint64_t kMaxTurn = kMaxInteger;
 inline constexpr std::size_t kMaxChildLabel = 480;

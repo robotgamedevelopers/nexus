@@ -124,6 +124,11 @@ add_executable(app_drivers_vendor_update_walk vendor_update_walk.cpp)
 target_link_libraries(app_drivers_vendor_update_walk PRIVATE nexus_app_drivers_base)
 target_compile_options(app_drivers_vendor_update_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk over prompts that wait for their pictures (models/PromptImagesTrace.tla).
+add_executable(app_drivers_prompt_images_walk prompt_images_walk.cpp)
+target_link_libraries(app_drivers_prompt_images_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_prompt_images_walk PRIVATE ${app_drivers_test_warnings})
+
 # The usage book's trace walk (models/UsageBookTrace.tla).
 add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
 target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
@@ -375,6 +380,22 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_own_turn COMMAND app_drivers_own_turn_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_own_turn)
     set_tests_properties(app_drivers_own_turn PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A prompt's pictures: made to fit, given in each harness's form, and waited for (image_fit.h, prompt_images.cpp).
+    add_executable(app_drivers_prompt_images_test prompt_images_test.cpp)
+    target_link_libraries(app_drivers_prompt_images_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_prompt_images_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/prompt_images)
+    add_test(NAME app_drivers_prompt_images COMMAND app_drivers_prompt_images_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/prompt_images)
+    set_tests_properties(app_drivers_prompt_images PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A pasted picture read, scaled down and written with no image tool (png_scale.h; v1's png.ts and its cases).
+    add_executable(app_drivers_png_scale_test png_scale_test.cpp)
+    target_link_libraries(app_drivers_png_scale_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_png_scale_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_png_scale COMMAND app_drivers_png_scale_test)
+    set_tests_properties(app_drivers_png_scale PROPERTIES LABELS unit TIMEOUT 60)
 
     # The turns Grok begins itself, on its recorded traffic (grok_own_turn.cpp).
     add_executable(app_drivers_grok_own_turn_test grok_own_turn_test.cpp)

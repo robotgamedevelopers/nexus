@@ -583,6 +583,18 @@ public:
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();
+    // Reads and fits a prompt's pictures off the loop, then calls `done` on it (app/engine/image_fitter.h). A prompt or a
+    // steer that names pasted files is not sent before they are read; what waits behind it waits with it. With none set
+    // they are read as the line is encoded, and only a PNG can be made smaller. False: it could not be started.
+    struct PromptImagesJob {
+        std::string prompt;
+        std::string cwd;
+    };
+    using ImageFitter = std::function<bool(PromptImagesJob job, std::function<void(PromptImages)> done)>;
+    void set_image_fitter(ImageFitter fitter);
+    // The prompt whose pictures are being read, "" when none are (a trace walk's).
+    std::string images_awaited(const std::string& session_id) const;
+
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     using ReplaysOpeningGive = std::function<bool(std::uint64_t attempt, bool unwritten)>;
@@ -1082,6 +1094,7 @@ private:
             };
             bool join_next = false;             // the person's next queued open takes every one of theirs, joined
             std::string join;
+            bool reads_pictures = false;        // it is taken once the pictures of what is queued are read
             std::uint64_t stopped_turn = 0;     // the turn it stopped: once
             std::vector<Steered> steered;       // written into the open turn, each with its entry; none once it ends
             std::deque<std::string> returned;   // not taken in: queued again, first, their entries shown already
@@ -1134,6 +1147,10 @@ private:
         // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
         // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
         bool stopped_for_oversized_line = false;
+        // prompt_images.cpp: the prompt or steer whose pictures were read last (images) or are being read now.
+        std::string images_prompt;
+        std::shared_ptr<const PromptImages> images;
+        std::uint64_t images_job = 0;  // the job that reads them, 0 when none does
         // Swap row 3.10: its input was closed by stop_idle_for_upgrade, or by run_recovery for a fresh driver; the exit
         // path gives it kUpgradeEndGraceMs and reaps it quietly. Cleared when the driver is reaped.
         bool upgrade_ending = false;
@@ -1239,6 +1256,11 @@ private:
     void goal_refused(Runtime& rt, const std::string& why) const;
     // One command into Claude's running turn; `written` says whether it has it.
     Status goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
+    // The same for Claude, with the clear that is owed before it.
+    Status claude_goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
+    // The goals that waited behind a message whose pictures were being read, in their order; with only_first, those
+    // nothing in the queue stands before.
+    Status goals_into_turn(Runtime& rt, bool only_first, std::uint64_t now_ms);
     Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);
     // sign_in.cpp: the refusal of a login (ErrorCode::NoCredential), whether a session is held for its login or its
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
@@ -1479,6 +1501,15 @@ private:
     static constexpr std::string_view kLoginWake = "The login is ready; resuming pending work.";
     static constexpr std::string_view kHeldForSignIn = "held for sign-in: its sender keeps it until the account signs in";
     void sync_steer_tracking(Runtime& rt);
+    // prompt_images.cpp. False: the pictures `text` names are being read, and it waits for them.
+    bool images_ready(Runtime& rt, const std::string& text);
+    // The same for a message into the open turn; Grok's carries text alone.
+    bool steer_images_ready(Runtime& rt, const std::string& text);
+    // The most a line may grow by the pictures `text` names, while they are still to be read.
+    std::size_t pictures_to_come(const Runtime& rt, std::string_view text) const;
+    void images_read(const std::string& session_id, std::uint64_t job, PromptImages images);
+    static void forget_images(Runtime& rt);
+    void images_given(Runtime& rt, std::string_view text, std::uint64_t turn);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
     // Entries put into the transcript now, below what the AI has said so far; its reply goes on under them.
@@ -1680,6 +1711,9 @@ private:
     std::vector<JobSweep> job_sweeps_;
     std::uint64_t jobs_looked_ms_ = 0;
     TurnRedactorFactory redactor_factory_;
+    ImageFitter image_fitter_;
+    std::uint64_t image_jobs_ = 0;
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // what a picture job's answer checks first
     DriverLog driver_log_;
     FailureWords failure_words_;
     HarnessUpdaterEngine updater_;
