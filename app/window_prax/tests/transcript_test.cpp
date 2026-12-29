@@ -1302,8 +1302,8 @@ void a_copy_across_pieces_is_the_text() {
               "copied: [" + copied.substr(0, 600) + "]");
     };
     // 10 bytes a line, 205 lines a piece: the last has 10 of them.
-    // The prose is cut after 228 words, and the last piece has 76.
-    std::string code, prose;
+    // The prose, under a line of its own (a reply of one plain run is not cut), is cut after 228 words: the last has 76.
+    std::string code, prose = "Words:\n\n";
     for (int i = 1000; i < 1625; ++i) code += "line " + std::to_string(i) + "\n";
     across("```\n" + code + "```", "line 1624", "line 1614\nline 1615");
     for (int i = 1000; i < 1760; ++i) prose += (i != 1000 ? " word" : "word") + std::to_string(i);
