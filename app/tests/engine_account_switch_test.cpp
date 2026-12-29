@@ -138,6 +138,7 @@ struct Server {
         cfg.driver_process_host_override = &host;
         cfg.clock_override = &clock;
         cfg.login_reaches_drivers = true;
+        cfg.local_roster_window = true;     // the person's own window, which may send session.set_account
         cfg.wall_exec_bin = (base / "bin/nexus-wall-exec").string();
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto st = eng->open();

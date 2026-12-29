@@ -351,8 +351,14 @@ void test_mail_at_the_turns_end_asks_the_new_account() {
     CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().credits.out());
     // What the bus asks before it gives a message (bus_wake_sink.cpp).
     CHECK(r.snap().open_turn == 0 && !r.snap().credits.can_auto_send(r.now, Harness::Claude, false));
+    // The driver that left this account a moment ago may still be storing its login: the prompt is kept until it has gone.
     r.send("mine");
-    CHECK(r.snap().open_turn != 0 && r.lines.back().find("mine") != std::string::npos);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.lines.back().find("mine") == std::string::npos);
+    for (int i = 0; i < 3; ++i) {
+        r.now += 3000;
+        r.poll();
+    }
+    CHECK(r.snap().open_turn != 0 && r.snap().queue.empty() && r.lines.back().find("mine") != std::string::npos);
 }
 
 // The limit and the billing are the account's: they come with it, over a server's end too, before its first driver starts.
