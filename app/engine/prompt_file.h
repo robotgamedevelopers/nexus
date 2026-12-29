@@ -7,12 +7,15 @@
 
 #include "core/platform/platform.h"
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
-#include <condition_variable>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -58,13 +61,7 @@ public:
     std::shared_ptr<PromptDropBody> body;
 };
 
-// Files of one drop take turns in the order they were given. The stat runs first; the turn is the budget.
-struct PromptFileOrder {
-    std::mutex mu;
-    std::condition_variable cv;
-    std::uint64_t admit = 1;
-    std::map<std::uint64_t, std::uint64_t> reserved;
-};
+enum class PromptFileWork : std::uint8_t { Stat, Read };
 
 struct PromptFileJob {
     std::uint64_t load = 0;
@@ -75,8 +72,23 @@ struct PromptFileJob {
     std::shared_ptr<core::platform::Handle> image;
     std::uint64_t image_bytes = 0;
     bool is_image = false;
-    std::uint64_t order = 0; // 0: an image, which does not take a file's turn
-    std::shared_ptr<PromptFileOrder> gate;
+    PromptFileWork work = PromptFileWork::Stat;
+    std::uint64_t order = 0;
+    std::uint64_t admitted_size = 0;
+};
+
+// What a reader posts. The reader never holds the window. The window admits a stat and starts the read.
+struct PromptFileNote {
+    PromptFileWork work = PromptFileWork::Stat;
+    std::uint64_t load = 0;
+    std::uint64_t session = 0;
+    std::uint64_t order = 0;
+    bool directory = false;
+    bool known = false;
+    std::uint64_t size = 0;
+    std::string error;
+    std::vector<std::uint8_t> bytes;
+    PromptFileJob job;
 };
 
 struct PromptFileResult {
@@ -94,9 +106,38 @@ struct PromptFileInbox {
 struct PromptFileSlot {
     std::shared_ptr<PromptFileInbox> inbox = std::make_shared<PromptFileInbox>();
     std::vector<PromptFileJob> queued;
-    std::shared_ptr<PromptFileOrder> gate = std::make_shared<PromptFileOrder>();
+    std::map<std::uint64_t, std::uint64_t> reserved;
     std::uint64_t next = 1;
     std::uint64_t next_order = 1;
+};
+
+// v1.0.80 src/frame_host.h kAttachmentReaders, src/frame_host.cpp startReads. Four readers, one queue.
+// They share this pool and nothing of the window. A reader blocked in one file leaves the other three free.
+struct PromptFilePool : std::enable_shared_from_this<PromptFilePool> {
+    static constexpr int kReaders = 4;
+
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<PromptFileJob> queue;
+    std::vector<PromptFileNote> notes;
+    std::unordered_set<std::uint64_t> skipped;
+    int busy = 0;
+    int live = 0;
+    int spawned = 0;
+    int exited = 0;
+    bool stopping = false;
+    bool started = false;
+    std::vector<std::thread> threads;
+
+    void ensure_started();
+    void enqueue(PromptFileJob job);
+    void skip(std::uint64_t load);
+    std::vector<PromptFileNote> drain();
+    void shutdown();
+    void wait_until_exited();
+
+private:
+    void reader();
 };
 
 }  // namespace nexus::app::engine

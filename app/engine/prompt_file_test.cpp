@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -827,6 +828,69 @@ void drop_on_another_tab_attaches_nothing(const char* repo_root, ae::AnimationCl
     CHECK(file_bytes(notes) == "pebble");
 }
 
+
+// Real readers: several files, a chip removed, another drop, then the engine ends.
+// The clock is held and prompt_file_threaded_reads starts the four readers. No other test does.
+void readers_run_while_chips_change(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-readers");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    std::vector<fs::path> paths;
+    std::vector<std::string> names;
+    for (int i = 0; i < 7; ++i) {
+        const std::string name = "nexus-pf-r" + std::to_string(i) + ".txt";
+        const fs::path path = tmp.path / name;
+        CHECK(write_file(path, "r" + std::to_string(i)));
+        paths.push_back(path);
+        names.push_back(name);
+    }
+
+    std::shared_ptr<ae::PromptFilePool> first_pool;
+    {
+        ae::EngineConfig config;
+        arm(config, repo_root, at);
+        config.prompt_file_threaded_reads = true;
+        ae::UnifiedWindowEngine engine(config);
+        if (!open_prompt(engine)) return;
+        auto& draft = engine.shell().draft_for_session(101);
+        std::vector<std::string> first;
+        for (int i = 0; i < 6; ++i) first.push_back(paths[static_cast<std::size_t>(i)].string());
+        engine.route_input(file_drop(std::move(first)));
+        CHECK(draft.quoted_images.size() == 6);
+        engine.dismiss_newest_prompt_file(101);
+        CHECK(find_chip(draft.quoted_images, names[5]) == nullptr);
+        engine.route_input(file_drop({paths[6].string()}));
+        engine.finish_prompt_files(at);
+        CHECK(find_chip(draft.quoted_images, names[5]) == nullptr);
+        CHECK(draft.quoted_images.size() == 6);
+        for (int i : {0, 1, 2, 3, 4, 6}) {
+            const auto* chip = find_chip(draft.quoted_images, names[static_cast<std::size_t>(i)]);
+            CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready);
+            CHECK(chip != nullptr && bytes_of(chip->original_bytes) == "r" + std::to_string(i));
+        }
+        first_pool = engine.prompt_file_readers();
+    }
+    CHECK(first_pool != nullptr);
+    if (first_pool) first_pool->wait_until_exited();
+
+    std::shared_ptr<ae::PromptFilePool> second_pool;
+    {
+        ae::EngineConfig config;
+        arm(config, repo_root, at);
+        config.prompt_file_threaded_reads = true;
+        ae::UnifiedWindowEngine engine(config);
+        if (!open_prompt(engine)) return;
+        const fs::path extra = tmp.path / "nexus-pf-r-extra.txt";
+        const fs::path extra2 = tmp.path / "nexus-pf-r-extra-2.txt";
+        CHECK(write_file(extra, "extra"));
+        CHECK(write_file(extra2, "extra-2"));
+        engine.route_input(file_drop({extra.string(), extra2.string()}));
+        second_pool = engine.prompt_file_readers();
+    }
+    CHECK(second_pool != nullptr);
+    if (second_pool) second_pool->wait_until_exited();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -847,6 +911,7 @@ int main(int argc, char** argv) {
     png_rule_and_a_dropped_picture(argv[1], t0 + std::chrono::seconds(80));
     unknown_size_is_reserved_by_the_job(argv[1], t0 + std::chrono::seconds(90));
     drop_on_another_tab_attaches_nothing(argv[1], t0 + std::chrono::seconds(100));
+    readers_run_while_chips_change(argv[1], t0 + std::chrono::seconds(110));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

@@ -94,7 +94,7 @@ bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
     if (name == "remove_image") {
         auto& draft = shell_.draft_for_session(sid);
         if (draft.quoted_images.empty() || draft.caret != 0 || draft.selection_anchor != 0) return false;
-        if (!input.repeated) composer::remove_newest_image(draft);
+        if (!input.repeated) dismiss_newest_prompt_file(sid);
         return true;
     }
     if (input.repeated && prompt_repeats_.count(name) == 0) return shell_.browsing_prompts();

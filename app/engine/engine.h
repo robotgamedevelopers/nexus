@@ -214,6 +214,9 @@ struct EngineConfig {
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
+    // Paste and drop readers stay live even when the frame clock is held. Tests that hold the clock and leave this
+    // unset keep the queued path.
+    bool prompt_file_threaded_reads = false;
     AsyncMcpToolPlanner async_mcp_planner;
     // Forces live Unix socket / Linux dial_fd seat endpoints even when driver_process_host_override is set.
     bool seat_endpoints_live_transport = false;
@@ -863,6 +866,10 @@ public:
                         PromptDropSource source = {});
     // Runs reads a test queued. `now` is the test's clock. The frame path only applies an inbox.
     void finish_prompt_files(AnimationClock::Clock::time_point now);
+    // The four readers. Empty until a file is queued on that path. A test may hold this across the engine's end.
+    std::shared_ptr<PromptFilePool> prompt_file_readers();
+    // Drops the newest chip and tells a reader not to start it.
+    void dismiss_newest_prompt_file(std::uint64_t session);
 
     // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only
     // there. The caller's, and read and written by each frame until set again.
@@ -1015,7 +1022,12 @@ private:
     std::uint64_t staged_attachment_bytes() const;
     std::uint64_t bytes_staged_without_reserve() const;
     void queue_prompt_file(PromptFileJob job);
+    bool prompt_files_are_manual() const;
+    bool prompt_file_still_loading(std::uint64_t session, std::uint64_t load) const;
+    void admit_prompt_file(PromptFileNote note, bool read_now);
+    void apply_prompt_file_read(PromptFileNote note);
     std::unique_ptr<PromptFileSlot> prompt_files_;
+    std::shared_ptr<PromptFilePool> prompt_file_pool_;
     // A command pressed while an earlier message's files are on their way: sent after it, in the order pressed.
     struct AfterUpload {
         std::string text;

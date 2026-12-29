@@ -10,9 +10,9 @@
 #include <chrono>
 #include <cstring>
 #include <condition_variable>
-#include <functional>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -120,11 +120,41 @@ bool read_source(const PromptDropBody& body, const std::string& name, std::strin
     return true;
 }
 
-PromptFileResult run_prompt_file_job(const PromptFileJob& job,
-                                     const std::function<std::uint64_t()>& ready_bytes) {
-    PromptFileResult result;
-    result.load = job.load;
-    result.session = job.session;
+PromptFileNote stat_prompt_file(const PromptFileJob& job) {
+    PromptFileNote note;
+    note.work = PromptFileWork::Stat;
+    note.load = job.load;
+    note.session = job.session;
+    note.order = job.order;
+    const bool from_source = job.source.body && job.source.body->path == job.path;
+    if (from_source && job.source.body->directory) {
+        note.directory = true;
+        return note;
+    }
+    if (from_source && job.source.body->fd >= 0 && job.source.body->known_size) {
+        note.known = true;
+        note.size = job.source.body->size;
+        return note;
+    }
+    if (core::platform::directory_exists(job.path)) {
+        note.directory = true;
+        return note;
+    }
+    std::uint64_t size = 0;
+    const auto sized_ok = core::platform::file_size(job.path, size);
+    if (sized_ok.ok()) {
+        note.known = true;
+        note.size = size;
+    }
+    return note;
+}
+
+PromptFileNote read_prompt_file(PromptFileJob job) {
+    PromptFileNote note;
+    note.work = PromptFileWork::Read;
+    note.load = job.load;
+    note.session = job.session;
+    note.order = job.order;
     if (job.is_image) {
         const bool sized = job.image && job.image->valid() && job.image_bytes > 0 &&
                            job.image_bytes <= kMaxAttachmentBytes;
@@ -146,8 +176,8 @@ PromptFileResult run_prompt_file_job(const PromptFileJob& job,
             ok = ok && filled == bytes.size() && !bytes.empty();
         }
         if (!ok) {
-            result.error = kImageSentence;
-            return result;
+            note.error = kImageSentence;
+            return note;
         }
         const auto* data = reinterpret_cast<const std::uint8_t*>(bytes.data());
         PromptShot shot;
@@ -155,95 +185,41 @@ PromptFileResult run_prompt_file_job(const PromptFileJob& job,
             std::memcmp(data, kPngSignature, sizeof(kPngSignature) - 1) == 0) {
             shot = prompt_shot(data, bytes.size(), nullptr, 0, 0, 0);
         } else {
-            result.error = kImageSentence;
-            return result;
+            note.error = kImageSentence;
+            return note;
         }
         if (!shot.ok || shot.bytes.empty() || shot.bytes.size() > kMaxAttachmentBytes) {
-            result.error = shot.failed.empty() ? std::string(kImageSentence) : shot.failed;
-            return result;
+            note.error = shot.failed.empty() ? std::string(kImageSentence) : shot.failed;
+            return note;
         }
-        result.bytes = std::move(shot.bytes);
-        return result;
+        note.bytes = std::move(shot.bytes);
+        return note;
     }
 
-    // Size and kind first. Nothing is read until those are known, and a reserve waits its turn in drop order.
-    bool directory = false;
-    bool known = false;
-    std::uint64_t size = 0;
     const bool from_source = job.source.body && job.source.body->path == job.path;
-    if (from_source && job.source.body->directory) {
-        directory = true;
-    } else if (from_source && job.source.body->fd >= 0 && job.source.body->known_size) {
-        known = true;
-        size = job.source.body->size;
-    } else if (core::platform::directory_exists(job.path)) {
-        directory = true;
-    } else {
-        const auto sized_ok = core::platform::file_size(job.path, size);
-        if (sized_ok.ok()) known = true;
-    }
-
-    if (job.order != 0 && job.gate) {
-        std::unique_lock<std::mutex> turn(job.gate->mu);
-        job.gate->cv.wait(turn, [&] { return job.gate->admit == job.order; });
-        turn.unlock();
-        const std::uint64_t ready = ready_bytes ? ready_bytes() : 0;
-        turn.lock();
-        const auto refuse = [&](std::string sentence) {
-            result.error = std::move(sentence);
-            ++job.gate->admit;
-            job.gate->cv.notify_all();
-        };
-        if (directory || (known && size > kMaxAttachmentBytes)) {
-            refuse(kSizeSentence);
-            return result;
-        }
-        if (!known) {
-            refuse(could_not_read(job.name));
-            return result;
-        }
-        std::uint64_t held = ready;
-        for (const auto& reserved : job.gate->reserved) held += reserved.second;
-        const auto budget = static_cast<std::uint64_t>(kMaxStagedAttachmentBytes);
-        if (held > budget || size > budget - held) {
-            refuse(kBudgetSentence);
-            return result;
-        }
-        job.gate->reserved[job.load] = size;
-        ++job.gate->admit;
-        job.gate->cv.notify_all();
-        turn.unlock();
-    } else if (directory || (known && size > kMaxAttachmentBytes)) {
-        result.error = kSizeSentence;
-        return result;
-    } else if (!known) {
-        result.error = could_not_read(job.name);
-        return result;
-    }
-
-    if (from_source && job.source.body && job.source.body->fd >= 0 && known && !directory) {
+    if (from_source && job.source.body->fd >= 0 && job.source.body->known_size && !job.source.body->directory) {
         std::string bytes;
         std::string error;
         if (!read_source(*job.source.body, job.name, bytes, error)) {
-            result.error = std::move(error);
-            return result;
+            note.error = std::move(error);
+            return note;
         }
-        result.bytes.assign(bytes.begin(), bytes.end());
-        return result;
+        note.bytes.assign(bytes.begin(), bytes.end());
+        return note;
     }
     std::string bytes;
     const auto read = core::platform::read_file(job.path, kMaxAttachmentBytes, bytes);
     if (!read.ok() || bytes.empty() || bytes.size() > kMaxAttachmentBytes) {
-        result.error = read.code == core::platform::Code::too_long ? std::string(kSizeSentence)
-                                                                  : could_not_read(job.name);
-        return result;
+        note.error = read.code == core::platform::Code::too_long ? std::string(kSizeSentence)
+                                                                : could_not_read(job.name);
+        return note;
     }
-    if (known && bytes.size() != size) {
-        result.error = could_not_read(job.name);
-        return result;
+    if (job.admitted_size != 0 && bytes.size() != job.admitted_size) {
+        note.error = could_not_read(job.name);
+        return note;
     }
-    result.bytes.assign(bytes.begin(), bytes.end());
-    return result;
+    note.bytes.assign(bytes.begin(), bytes.end());
+    return note;
 }
 
 }  // namespace
@@ -322,9 +298,8 @@ std::uint64_t UnifiedWindowEngine::bytes_staged_without_reserve() const {
 
 std::uint64_t UnifiedWindowEngine::staged_attachment_bytes() const {
     std::uint64_t total = bytes_staged_without_reserve();
-    if (prompt_files_ && prompt_files_->gate) {
-        std::lock_guard<std::mutex> hold(prompt_files_->gate->mu);
-        for (const auto& reserved : prompt_files_->gate->reserved) total += reserved.second;
+    if (prompt_files_) {
+        for (const auto& reserved : prompt_files_->reserved) total += reserved.second;
     }
     return total;
 }
@@ -338,70 +313,164 @@ bool UnifiedWindowEngine::prompt_files_loading() const {
     return false;
 }
 
+bool UnifiedWindowEngine::prompt_files_are_manual() const {
+    return !cfg_.prompt_file_threaded_reads &&
+           (cfg_.async_jobs_manual_executor || cfg_.frame_time_override != nullptr);
+}
+
+std::shared_ptr<PromptFilePool> UnifiedWindowEngine::prompt_file_readers() {
+    if (!prompt_file_pool_) prompt_file_pool_ = std::make_shared<PromptFilePool>();
+    return prompt_file_pool_;
+}
+
 void UnifiedWindowEngine::queue_prompt_file(PromptFileJob job) {
     auto& slot = prompt_file_slot();
-    const bool manual = cfg_.async_jobs_manual_executor || cfg_.frame_time_override != nullptr;
-    if (manual) {
+    if (prompt_files_are_manual()) {
         slot.queued.push_back(std::move(job));
         return;
     }
-    auto inbox = slot.inbox;
-    std::thread([inbox, job = std::move(job), ready = std::function<std::uint64_t()>([this] {
-                     return bytes_staged_without_reserve();
-                 })]() mutable {
-        auto result = run_prompt_file_job(job, ready);
-        std::lock_guard<std::mutex> hold(inbox->mu);
-        inbox->done.push_back(std::move(result));
-    }).detach();
+    prompt_file_readers()->enqueue(std::move(job));
+}
+
+bool UnifiedWindowEngine::prompt_file_still_loading(std::uint64_t session, std::uint64_t load) const {
+    if (session == 0 || load == 0) return false;
+    const auto& drafts = shell_.composer_drafts();
+    const auto found = drafts.find(session);
+    if (found == drafts.end()) return false;
+    for (const auto& image : found->second.quoted_images) {
+        if (image.file_load == load && image.file_state == window::QuotedFileState::Loading) return true;
+    }
+    return false;
+}
+
+void UnifiedWindowEngine::apply_prompt_file_read(PromptFileNote note) {
+    if (prompt_files_) prompt_files_->reserved.erase(note.load);
+    if (!prompt_file_still_loading(note.session, note.load)) return;
+    auto& draft = shell_.draft_for_session(note.session);
+    for (auto& image : draft.quoted_images) {
+        if (image.file_load != note.load || image.file_state != window::QuotedFileState::Loading) continue;
+        if (!note.error.empty()) {
+            image.file_state = window::QuotedFileState::Failed;
+            image.original_bytes.clear();
+            image.file_error = note.error;
+            image.file_load = 0;
+            prompt_file_note(note.session, note.error);
+        } else {
+            image.file_state = window::QuotedFileState::Ready;
+            image.original_bytes = std::move(note.bytes);
+            image.header = window::inspect_image_header(image.original_bytes);
+            image.file_error.clear();
+            image.file_load = 0;
+        }
+        break;
+    }
+}
+
+void UnifiedWindowEngine::admit_prompt_file(PromptFileNote note, bool read_now) {
+    if (!prompt_file_still_loading(note.session, note.load)) return;
+    auto& slot = prompt_file_slot();
+    if (note.directory || (note.known && note.size > kMaxAttachmentBytes)) {
+        note.error = kSizeSentence;
+        note.bytes.clear();
+        apply_prompt_file_read(std::move(note));
+        return;
+    }
+    if (!note.known) {
+        note.error = could_not_read(note.job.name);
+        note.bytes.clear();
+        apply_prompt_file_read(std::move(note));
+        return;
+    }
+    auto fits = [&](std::uint64_t reserve) {
+        const std::uint64_t budget = kMaxStagedAttachmentBytes;
+        const std::uint64_t staged = staged_attachment_bytes();
+        return staged <= budget && reserve <= budget - staged;
+    };
+    if (!fits(note.size)) {
+        note.error = kBudgetSentence;
+        note.bytes.clear();
+        apply_prompt_file_read(std::move(note));
+        return;
+    }
+    slot.reserved[note.load] = note.size;
+    note.job.work = PromptFileWork::Read;
+    note.job.admitted_size = note.size;
+    if (read_now) {
+        apply_prompt_file_read(read_prompt_file(std::move(note.job)));
+        return;
+    }
+    prompt_file_readers()->enqueue(std::move(note.job));
 }
 
 void UnifiedWindowEngine::apply_prompt_file_inbox() {
-    if (!prompt_files_) return;
+    std::vector<PromptFileNote> notes;
+    if (prompt_file_pool_) notes = prompt_file_pool_->drain();
     std::vector<PromptFileResult> done;
-    {
+    if (prompt_files_) {
         std::lock_guard<std::mutex> hold(prompt_files_->inbox->mu);
         done.swap(prompt_files_->inbox->done);
     }
+    std::vector<PromptFileNote> stats;
+    std::vector<PromptFileNote> reads;
+    for (auto& note : notes) {
+        if (note.work == PromptFileWork::Stat) stats.push_back(std::move(note));
+        else reads.push_back(std::move(note));
+    }
+    std::stable_sort(stats.begin(), stats.end(),
+                     [](const PromptFileNote& a, const PromptFileNote& b) { return a.order < b.order; });
+    for (auto& note : reads) apply_prompt_file_read(std::move(note));
+    for (auto& note : stats) admit_prompt_file(std::move(note), false);
     for (auto& result : done) {
-        if (prompt_files_->gate) {
-            std::lock_guard<std::mutex> reserved(prompt_files_->gate->mu);
-            prompt_files_->gate->reserved.erase(result.load);
-        }
-        if (result.session == 0) continue;
-        auto& draft = shell_.draft_for_session(result.session);
-        for (auto& image : draft.quoted_images) {
-            if (image.file_load != result.load || image.file_state != window::QuotedFileState::Loading) continue;
-            if (!result.error.empty()) {
-                image.file_state = window::QuotedFileState::Failed;
-                image.original_bytes.clear();
-                image.file_error = result.error;
-                image.file_load = 0;
-                prompt_file_note(result.session, result.error);
-            } else {
-                image.file_state = window::QuotedFileState::Ready;
-                image.original_bytes = std::move(result.bytes);
-                image.header = window::inspect_image_header(image.original_bytes);
-                image.file_error.clear();
-                image.file_load = 0;
-            }
-            break;
-        }
+        PromptFileNote note;
+        note.work = PromptFileWork::Read;
+        note.load = result.load;
+        note.session = result.session;
+        note.error = std::move(result.error);
+        note.bytes = std::move(result.bytes);
+        apply_prompt_file_read(std::move(note));
     }
 }
 
 void UnifiedWindowEngine::finish_prompt_files(AnimationClock::Clock::time_point now) {
     (void)now;
-    if (!prompt_files_) return;
-    std::vector<PromptFileJob> queued;
-    queued.swap(prompt_files_->queued);
-    const auto ready = [this] { return bytes_staged_without_reserve(); };
-    for (const auto& job : queued) {
-        auto result = run_prompt_file_job(job, ready);
-        std::lock_guard<std::mutex> hold(prompt_files_->inbox->mu);
-        prompt_files_->inbox->done.push_back(std::move(result));
+    if (prompt_files_are_manual()) {
+        if (!prompt_files_) return;
+        std::vector<PromptFileJob> queued;
+        queued.swap(prompt_files_->queued);
+        for (auto& job : queued) {
+            if (job.is_image || job.work == PromptFileWork::Read) {
+                apply_prompt_file_read(read_prompt_file(std::move(job)));
+                continue;
+            }
+            auto note = stat_prompt_file(job);
+            note.job = std::move(job);
+            admit_prompt_file(std::move(note), true);
+        }
+        return;
     }
-    queued.clear();
-    apply_prompt_file_inbox();
+    if (!prompt_file_pool_) return;
+    auto pool = prompt_file_pool_;
+    std::unique_lock<std::mutex> hold(pool->mu);
+    for (;;) {
+        hold.unlock();
+        apply_prompt_file_inbox();
+        hold.lock();
+        if (pool->queue.empty() && pool->busy == 0 && pool->notes.empty()) break;
+        if (pool->live == 0 && pool->busy == 0 && pool->notes.empty()) break;
+        pool->cv.wait(hold, [&] {
+            return !pool->notes.empty() || pool->live == 0 || (pool->queue.empty() && pool->busy == 0);
+        });
+    }
+}
+
+void UnifiedWindowEngine::dismiss_newest_prompt_file(std::uint64_t session) {
+    if (session == 0) return;
+    auto& draft = shell_.draft_for_session(session);
+    if (draft.quoted_images.empty()) return;
+    const auto load = draft.quoted_images.back().file_load;
+    if (prompt_files_ && load != 0) prompt_files_->reserved.erase(load);
+    window::composer::remove_newest_image(draft);
+    if (load != 0 && prompt_file_pool_) prompt_file_pool_->skip(load);
 }
 
 void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, core::platform::Handle image,
@@ -501,7 +570,7 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
             job.name = name;
             job.path = path;
             job.order = order;
-            job.gate = slot.gate;
+            job.work = PromptFileWork::Stat;
             if (from_source) job.source = source;
             queue_prompt_file(std::move(job));
         }
@@ -523,16 +592,14 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
         }
         auto& slot = prompt_file_slot();
         const auto id = slot.next++;
-        {
-            std::lock_guard<std::mutex> hold(slot.gate->mu);
-            slot.gate->reserved[id] = reserve;
-        }
+        slot.reserved[id] = reserve;
         list(kName, window::QuotedFileState::Loading, id, {});
         PromptFileJob job;
         job.load = id;
         job.session = sid;
         job.name = kName;
         job.is_image = true;
+        job.work = PromptFileWork::Read;
         job.image_bytes = input.image_bytes;
         job.image = std::make_shared<core::platform::Handle>(std::move(image));
         queue_prompt_file(std::move(job));
@@ -540,6 +607,104 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     }
     }
     checkpoint_composers();
+}
+
+void PromptFilePool::ensure_started() {
+    std::lock_guard<std::mutex> hold(mu);
+    if (started || stopping) return;
+    started = true;
+    auto self = shared_from_this();
+    for (int i = 0; i < kReaders; ++i) {
+        try {
+            threads.emplace_back([self] {
+                self->reader();
+                std::lock_guard<std::mutex> done(self->mu);
+                ++self->exited;
+                self->cv.notify_all();
+            });
+            ++live;
+            ++spawned;
+        } catch (const std::system_error&) {
+            break;
+        }
+    }
+}
+
+void PromptFilePool::enqueue(PromptFileJob job) {
+    ensure_started();
+    {
+        std::lock_guard<std::mutex> hold(mu);
+        if (stopping) return;
+        queue.push_back(std::move(job));
+    }
+    cv.notify_all();
+}
+
+void PromptFilePool::skip(std::uint64_t load) {
+    {
+        std::lock_guard<std::mutex> hold(mu);
+        skipped.insert(load);
+    }
+    cv.notify_all();
+}
+
+std::vector<PromptFileNote> PromptFilePool::drain() {
+    std::lock_guard<std::mutex> hold(mu);
+    std::vector<PromptFileNote> out;
+    out.swap(notes);
+    return out;
+}
+
+void PromptFilePool::shutdown() {
+    {
+        std::lock_guard<std::mutex> hold(mu);
+        stopping = true;
+        queue.clear();
+    }
+    cv.notify_all();
+    for (auto& thread : threads) {
+        if (thread.joinable()) thread.detach();
+    }
+    threads.clear();
+}
+
+void PromptFilePool::wait_until_exited() {
+    std::unique_lock<std::mutex> hold(mu);
+    cv.wait(hold, [&] { return exited == spawned; });
+}
+
+void PromptFilePool::reader() {
+    for (;;) {
+        PromptFileJob job;
+        {
+            std::unique_lock<std::mutex> hold(mu);
+            cv.wait(hold, [&] { return stopping || !queue.empty(); });
+            if (stopping) break;
+            job = std::move(queue.front());
+            queue.pop_front();
+            if (skipped.count(job.load) != 0) {
+                cv.notify_all();
+                continue;
+            }
+            ++busy;
+        }
+        PromptFileNote note;
+        if (job.work == PromptFileWork::Read || job.is_image) {
+            note = read_prompt_file(std::move(job));
+        } else {
+            note = stat_prompt_file(job);
+            note.job = std::move(job);
+        }
+        {
+            std::lock_guard<std::mutex> hold(mu);
+            --busy;
+            if (!stopping) notes.push_back(std::move(note));
+            cv.notify_all();
+        }
+    }
+    std::lock_guard<std::mutex> hold(mu);
+    --live;
+    cv.notify_all();
 }
 
 }  // namespace nexus::app::engine

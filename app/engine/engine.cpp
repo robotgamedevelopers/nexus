@@ -6122,6 +6122,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() {
+    if (prompt_file_pool_) prompt_file_pool_->shutdown();
     if (!terminals_handed_over_) save_terminals();      // else it is the next engine's, which may have written it since
 }
 
