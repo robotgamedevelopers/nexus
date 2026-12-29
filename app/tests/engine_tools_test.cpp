@@ -18,6 +18,7 @@
 #include <iterator>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -339,7 +340,11 @@ void test_every_field_v1_had_reaches_its_handler() {
                 continue;
             }
             // nexus_ssh's vaultJob, secret and login come with their handler (row 5.4).
-            const bool same = broker::dump_json(*tool.find("inputSchema")) == broker::dump_json(*old->find("inputSchema"));
+            // {default} stands for the tool's own bound in that file, and v1 never published it (served.py).
+            std::string shape = broker::dump_json(*old->find("inputSchema"));
+            if (const auto at = shape.find("{default}"); at != std::string::npos) shape.replace(at, 9, "10800");
+            const bool same = broker::dump_json(*tool.find("inputSchema")) == shape;
+            CHECK(!has(broker::dump_json(tool), "{default}"));
             if (!same && name != "nexus_ssh") {
                 std::fprintf(stderr, "%s has another schema than v1's; missing: %s\n", name.c_str(),
                              nexus::app::test::fields_missing(*tool.find("inputSchema"), *old->find("inputSchema")).c_str());
@@ -546,6 +551,37 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
     eng.close();
 }
 
+// Whether a listed tool is v1.0.80's, word for word and field for field, but for what is agreed here. The comparison is
+// Stella's (app/tests/days/tool_day.py).
+bool says_and_takes_v1s(const broker::JsonValue& tool, const broker::JsonValue* v1) {
+    // What v2 does not do yet, said after v1's words.
+    static const std::map<std::string, std::string> less = {
+        {"nexus_sprint", " In v2 show and queue are not summed up yet, with full or without, and --repo takes no directory."},
+        {"nexus_reserve", " Not served in v2 yet: every call is refused."},
+        {"nexus_config", " Not served in v2 yet: use nexus_registry."},
+        {"nexus_tools", " The catalog and manuals are v1's; in v2 nexus_reserve and nexus_config are not served yet."},
+        {"nexus_secrets", " In v2 exec is for the admin AI and its children alone."},
+        {"nexus_bus_send", " In v2 an AI outside nexus, and all of an AI's tabs at once, are not reached yet."},
+        {"nexus_bus_status", " In v2 start and restart are not served yet, and no AI outside nexus is listed."},
+    };
+    std::string name, said, was;
+    if (v1 == nullptr || !tool.get_string("name", name) || !tool.get_string("description", said) ||
+        !v1->get_string("description", was) || tool.find("inputSchema") == nullptr) {
+        return false;
+    }
+    if (const auto more = less.find(name); more != less.end()) was += more->second;
+    if (name == "nexus_ui") {  // v2 keeps the person's layer in its store: there is no file to delete
+        const std::string end = "undo, or deleting ~/.nexus/client/ui-layer.json, restores the defaults.";
+        const auto at = was.find(end);
+        if (at == std::string::npos) return false;
+        was.replace(at, end.size(), "Use unset to restore a setting to its default, or undo to revert the last change.");
+    }
+    std::string shape = broker::dump_json(*v1->find("inputSchema"));  // v1's served.py fills {default} in
+    if (const auto at = shape.find("{default}"); at != std::string::npos) shape.replace(at, 9, "10800");
+    // nexus_ssh's vaultJob and secret come with their handler (row 5.4).
+    return said == was && (name == "nexus_ssh" || broker::dump_json(*tool.find("inputSchema")) == shape);
+}
+
 // Each harness's own list against v1.0.80's (drivers/rpc/nexus_rpc/project_tools.py listed_tools, drivers/claude/src/driver.ts
 // secretMcpServer): what v1 offered it and v2 does not is named here, and nothing else is missing or new. With
 // NEXUS_TOOLS_DUMP naming a directory, each list is written there as v2's half of a comparison with v1's tree.
@@ -587,6 +623,10 @@ void test_each_harness_is_offered_v1s_tools() {
                 std::string tool_name;
                 (void)tool.get_string("name", tool_name);
                 CHECK(offered.insert(tool_name).second);
+                if (!says_and_takes_v1s(tool, had.find(tool_name))) {
+                    std::fprintf(stderr, "%s: %s differs from v1's\n", name.c_str(), tool_name.c_str());
+                    CHECK(false);
+                }
             }
         }
         std::set<std::string> v1;
