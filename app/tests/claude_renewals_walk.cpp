@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> records;
     std::uint64_t now = 1'800'000'000'000ULL;
     std::uint64_t next_look = now;      // when the pace allows another run
+    int deferred = 0;                   // deferrals in a row
     const auto emit = [&](const char* op, const char* then) {
         const auto v = book.view(kAccount, now);
         records.push_back(std::string("[op |-> \"") + op + "\", running |-> " + walk::boolean(v.running) + ", forced |-> " +
@@ -44,7 +45,7 @@ int main(int argc, char** argv) {
     emit("init", "none");
     while (static_cast<int>(records.size()) <= args.steps) {
         const auto v = book.view(kAccount, now);
-        switch (random.below(10)) {
+        switch (random.below(11)) {
             case 0:
             case 1: {
                 const bool faulty = args.faulty == "forget-refusal" && v.running && !v.caught && v.answers < 2;
@@ -64,7 +65,7 @@ int main(int argc, char** argv) {
             case 5: {
                 const auto runs = book.due({{kAccount, random.below(2) == 0}}, now);
                 if (runs.empty()) break;
-                next_look = now + ClaudeRenewals::kLookMs;
+                next_look = now + (deferred >= ClaudeRenewals::kDeferredSlow ? ClaudeRenewals::kSlowMs : ClaudeRenewals::kLookMs);
                 emit("run", "none");
                 break;
             }
@@ -80,6 +81,9 @@ int main(int argc, char** argv) {
                     RenewalOutcome::renewed, RenewalOutcome::not_due, RenewalOutcome::revoked, RenewalOutcome::interrupted,
                     RenewalOutcome::deferred, RenewalOutcome::no_settings, RenewalOutcome::other_email, RenewalOutcome::none};
                 const unsigned i = random.below(8);
+                // A bad answer about a login since replaced is none (ended).
+                const bool replaced = v.replaced && kEnds[i] != RenewalOutcome::renewed;
+                deferred = kEnds[i] == RenewalOutcome::deferred && !replaced ? deferred + 1 : 0;
                 const auto end = book.ended(kAccount, kEnds[i], now);
                 // No sign-in stored is a bad answer only to those who wait for one.
                 const bool waited = v.forced || v.caught || v.start;
@@ -87,6 +91,11 @@ int main(int argc, char** argv) {
                      told(end.then));
                 break;
             }
+            case 10:
+                if (random.below(4) != 0 || v.running || v.asked || v.start_now || !(v.start || v.owed)) break;
+                book.nobody_waits(kAccount);
+                emit("nobody", "none");
+                break;
             case 9:
                 if (random.below(3) != 0) break;
                 book.look(kAccount);
@@ -96,6 +105,7 @@ int main(int argc, char** argv) {
                 if (random.below(6) == 0) {
                     book.signed_in(kAccount);
                     next_look = now;
+                    deferred = 0;
                     emit("signed-in", "release");
                 }
                 break;

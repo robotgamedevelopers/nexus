@@ -379,6 +379,8 @@ public:
         bool busy = false;
     };
     std::vector<LoginUse> claude_login_uses() const;
+    // Whether an open tab on `account` waits for its login: a start, a cut turn's "go on" or a prompt.
+    bool login_waited_for(const std::string& account) const;
     // The account's stored login works: what waited for it goes on. `renewed`: its token is a new one, so a driver
     // started before is replaced at its next turn.
     std::vector<std::string> login_renewed(const std::string& account, bool renewed, std::uint64_t now_ms);
@@ -957,6 +959,7 @@ private:
     Status goal_reported(Runtime& rt, const proto::Goal& said);
     // sign_in.cpp: the refusal of a login (ErrorCode::NoCredential), whether a session is held for its login or its
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
+    static bool persons_wait(const Runtime& rt);
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
     // The account's provider is being asked for, or cannot be reached: no start (start_gate.cpp), and, for a driver that

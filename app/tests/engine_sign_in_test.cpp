@@ -789,6 +789,27 @@ void held_import(const std::string& root) {
     require(read(r.state / "harness/codex/alpha/.codex/auth.json") == kCodex, "the login");
 }
 
+// The login of a tab that was closed in the middle of its turn is refused: nobody is asked to sign its account in. An open
+// tab's is asked for.
+void a_closed_tab_asks_for_nobody(const std::string& root) {
+    for (const bool closed : {true, false}) {
+        Rig r("engine-sign-in-closed", "codex", "exit 1", root);
+        const std::string sid = r.session("alpha").config.session_id;
+        std::uint64_t turn = 0;
+        require(r.server->drivers().submit_prompt(sid, "first", &turn, false, r.clock.now_ms()).is_ok() && turn != 0, "a turn");
+        if (closed) require(r.server->bus().archive_session(std::stoull(sid)).ok, "it is closed");
+        drivers::proto::Error e;
+        e.turn = turn;
+        e.code = drivers::proto::ErrorCode::NoCredential;
+        e.cause = "sign in required";
+        r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(e));
+        (void)r.server->drivers().poll_session(sid, 0, r.clock.now_ms());
+        r.until([&] { return r.session("alpha").sign_in_held; }, "the hold");
+        for (int i = 0; i < 40; ++i) r.desktop->pump(1);
+        require(r.server->secrets()->hub().sign_ins().live("acct-one") == !closed, closed ? "nobody is asked" : "the person is asked");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -823,5 +844,6 @@ int main(int argc, char** argv) {
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("an import that is held", [&] { held_import(root); });
     run("restart", [&] { restart(root); });
+    run("a closed tab", [&] { a_closed_tab_asks_for_nobody(root); });
     return failed == 0 ? 0 : 1;
 }

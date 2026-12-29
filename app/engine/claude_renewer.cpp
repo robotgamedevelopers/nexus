@@ -101,13 +101,13 @@ std::shared_ptr<TokenEndpoint> make_system_token_endpoint() { return std::make_s
 
 void renewal_pause() { std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
 
-std::function<void()> sign_in_save_pause(std::function<bool()> stopped, std::function<void()> wait) {
-    return [stopped = std::move(stopped), wait = std::move(wait), left = kRenewalWorstMs / 100]() mutable {
+std::function<void()> sign_in_save_pause(std::function<bool()> stopped, std::function<void()> pause) {
+    return [stopped = std::move(stopped), pause = std::move(pause), left = kRenewalWorstMs / 100]() mutable {
         if (stopped && stopped()) {
             if (left == 0) return;  // the tries that are left run out at once
             --left;
         }
-        wait();
+        pause();
     };
 }
 

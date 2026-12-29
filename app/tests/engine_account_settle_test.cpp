@@ -254,8 +254,40 @@ void another_account_starts_its_own_conversation() {
     s.start(R"(["b"])");
     CHECK(s.snap(id).config.account == "b" && s.snap(id).vendor_session_id.empty());
     CHECK(s.snap(id).transcript.size() == said);  // the person sees their conversation as it was, and no word of this
+    const auto line = [&](const char* words) {
+        std::string found;
+        for (const auto& l : s.host.lines) if (l.find(words) != std::string::npos) found = l;
+        return found;
+    };
     talk("third-words", "of-b");
     CHECK(resumes().empty());
+    // The AI is told what was said, once, ahead of the prompt.
+    CHECK(line("third-words").find("continues in a fresh harness session") != std::string::npos);
+    CHECK(line("third-words").find("The person: first-words") != std::string::npos);
+    CHECK(line("third-words").find("The person: second-words") != std::string::npos);
+    CHECK(line("third-words").find("The person: third-words") == std::string::npos && !s.snap(id).summary_owed);
+    talk("fourth-words", "of-b");
+    CHECK(line("fourth-words").find("fresh harness session") == std::string::npos);
+}
+
+// A closed tab whose account was signed out, with a prompt left in it: a login that lands runs nothing of it.
+void a_closed_tab_runs_nothing_when_a_login_lands() {
+    for (const bool closed : {true, false}) {
+        Server s("closed");
+        s.start(R"(["a","b"])");
+        const std::string tab = s.tab("b");
+        s.start(R"(["a","b"])");
+        CHECK(s.eng->drivers().submit_prompt(tab, "first-words", nullptr, false, s.clock.now_ms()).is_ok());
+        CHECK(s.eng->drivers().submit_prompt(tab, "left-words", nullptr, false, s.clock.now_ms()).is_ok());
+        s.host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"v"})");
+        s.host.enqueue_stdout_all(R"({"type":"assistant","error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"Please run /login"}]},"session_id":"v"})");
+        CHECK(s.eng->drivers().poll_session(tab, 0, s.clock.now_ms()).is_ok());
+        CHECK(s.snap(tab).sign_in_held && s.snap(tab).queue.size() == 1);
+        if (closed) CHECK(s.eng->bus().archive_session(std::stoull(tab)).ok);
+        (void)s.eng->drivers().clear_account_sign_in_hold("b", s.clock.now_ms());
+        for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+        CHECK(!s.snap(tab).sign_in_held && s.host.sent("left-words") == (closed ? 0u : 1u));
+    }
 }
 
 // One tab of bo's is signed out: bo is not, and another AI's message for the good tab is not held. A closed tab holds nothing.
@@ -296,6 +328,7 @@ void one_tabs_hold_is_not_the_ais() {
 int main() {
     another_account_starts_its_own_conversation();
     one_tabs_hold_is_not_the_ais();
+    a_closed_tab_runs_nothing_when_a_login_lands();
     to_another_provider();
     nothing_to_run_on();
     from_the_retired_shared_home();

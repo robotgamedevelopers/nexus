@@ -43,6 +43,12 @@ void ClaudeRenewals::signed_in(const std::string& account) {
     a.replaced = running;
 }
 
+void ClaudeRenewals::nobody_waits(const std::string& account) {
+    const auto it = accounts_.find(account);
+    if (it == accounts_.end() || it->second.running || it->second.asked || it->second.start_now) return;
+    it->second.start = it->second.owed = false;
+}
+
 bool ClaudeRenewals::waits(const std::string& account) const {
     const auto it = accounts_.find(account);
     if (it == accounts_.end()) return false;
@@ -87,7 +93,7 @@ std::vector<ClaudeRenewals::Run> ClaudeRenewals::due(const std::vector<Use>& use
         if (a.running) continue;
         if (!(in_use && !a.none) && !a.asked && !a.owed && !a.start && !a.start_now) continue;
         if (a.next_ms > now_ms && !a.asked && !a.start_now) continue;
-        a.next_ms = now_ms + kLookMs;
+        a.next_ms = now_ms + (a.deferred >= kDeferredSlow ? kSlowMs : kLookMs);
         a.running = true;
         a.forced = a.asked || a.owed;
         a.asked = a.owed = a.start_now = a.replaced = false;

@@ -1829,7 +1829,7 @@ if(NEXUS_UNIFIED_ENGINE)
             file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_in_test)
             add_test(NAME app_engine_sign_in_test COMMAND app_engine_sign_in_test ${CMAKE_CURRENT_SOURCE_DIR}/..
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_in_test)
-            set_tests_properties(app_engine_sign_in_test PROPERTIES LABELS functional TIMEOUT 120)
+            set_tests_properties(app_engine_sign_in_test PROPERTIES LABELS functional TIMEOUT 240)
         endif()
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
@@ -2171,6 +2171,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NothingLeft NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_login_wait_in_order ClaudeLoginWait witnesses/WClaudeLoginWaitInOrder.cfg
                        invariant PROPERTY PersonGoes NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_login_wait_newest ClaudeLoginWait witnesses/WClaudeLoginWaitNewestFirst.cfg
+                       invariant PROPERTY TheirOrder NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_login_wait_forget ClaudeLoginWait witnesses/WClaudeLoginWaitForgetStart.cfg
                        invariant PROPERTY NothingLeft NODEADLOCK)
             foreach(seed 1 2 3)

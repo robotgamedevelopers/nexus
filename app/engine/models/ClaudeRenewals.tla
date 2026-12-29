@@ -76,6 +76,12 @@ Look ==
     /\ startNow' = (startNow \/ ~running) /\ then' = "none"
     /\ UNCHANGED <<running, forced, asked, owed, caught, start, replaced, answers, due, refusals, starts, early, onEnding>>
 
+\* Nobody waits on the account any more (nobody_waits): what was owed is owed no longer.
+NobodyWaits ==
+    /\ ~running /\ ~asked /\ ~startNow /\ (start \/ owed)
+    /\ start' = FALSE /\ owed' = FALSE /\ refusals' = FALSE /\ starts' = FALSE /\ then' = "none"
+    /\ UNCHANGED <<running, forced, asked, caught, startNow, replaced, answers, due, early, onEnding>>
+
 \* A start on a token with life left: only while nothing waits.
 Start ==
     /\ ~Waits \/ (Fault = "no-wait" /\ running)
@@ -127,7 +133,7 @@ SignedIn ==
     /\ UNCHANGED <<running, forced, early, onEnding>>
 
 Ends == \E how \in {"renewed", "live", "bad", "none"} : End(how)
-Next == Refused \/ EndedToken \/ Look \/ Start \/ Run \/ Minute \/ Window \/ SignedIn \/ Ends
+Next == Refused \/ EndedToken \/ Look \/ NobodyWaits \/ Start \/ Run \/ Minute \/ Window \/ SignedIn \/ Ends
 \* The loop ticks and runs end.
 Turns == WF_vars(Run) /\ WF_vars(Minute) /\ WF_vars(Ends)
 Spec == Init /\ [][Next]_vars /\ Turns

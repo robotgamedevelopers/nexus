@@ -15,6 +15,7 @@
 #include "common/structural_scan.h"
 #include "give_back.h"
 #include "driver_messages.h"
+#include "fresh_summary.h"
 #include "tool_line.h"
 
 #include "json.h"
@@ -2338,8 +2339,11 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     // A harness that would not start is tried again after the recovery's wait (v1: its driver fails the turn, and a fresh
     // one follows), at the next poll once those are spent; kMaxFailedStarts in a row end it either way.
     start_what_waits(rt);
-    // Not when the network cut it: its login is asked about again by itself, or it was given up for good (sign_in.cpp).
-    if (!rt.snap.sign_in_held && !rt.recovery.spent() && !network_cut(rt) && rt.reach.said <= kMaxCutsSaid) {
+    // Not when the network cut it: its login is asked about again by itself, or it was given up for good (sign_in.cpp): that
+    // failure stands until the next prompt.
+    const bool given_up = rt.reach.said > kMaxCutsSaid;
+    if (given_up) rt.work_owed = false;
+    if (!rt.snap.sign_in_held && !rt.recovery.spent() && !network_cut(rt) && !given_up) {
         owe_recovery(rt, false, last_now_ms_);
         if (rt.recovery.owed) rt.work_owed = false;
     }
@@ -2519,6 +2523,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     auto previous_id = std::exchange(rt.snap.vendor_session_id, id);
     rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
+    rt.snap.vendor_session_dir = rt.snap.config.project_dir;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         rt.snap.vendor_session_id = std::move(previous_id);
@@ -3066,7 +3071,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
-    bool person_first = owed;
+    bool person_first = owed && !persons_wait(rt);
     if (rt.snap.stopped_by_person || rt.snap.await_person) {
         if (is_peer) {
             std::string scrubbed = scrub_text(prompt);
@@ -4024,6 +4029,13 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
         Runtime& rt = sessions_.at(sid);
         const std::uint64_t before = rt.snap.next_turn;
         const bool was_held = rt.snap.sign_in_held;
+        if (!session_is_live(sid)) {  // a closed tab: its hold is over, and nothing of it runs
+            if (was_held) {
+                rt.snap.sign_in_held = false;
+                (void)persist_session(rt.snap);
+            }
+            continue;
+        }
         if (was_held) {
             (void)resume_after_sign_in(sid, now_ms);
         } else if (rt.snap.open_turn == 0) {
@@ -4223,6 +4235,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.vendor_session_id = ses->id;
         rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
         rt.resuming = false;
+        rt.snap.vendor_session_dir = rt.snap.config.project_dir;
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools) {
             write_antigravity_seat_mcp_config(rt);
         }

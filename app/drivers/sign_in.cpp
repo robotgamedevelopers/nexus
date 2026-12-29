@@ -77,6 +77,11 @@ bool DriverSessionManager::owes_go_on(const std::string& session_id) const {
     return it != sessions_.end() && it->second.go_on_owed;
 }
 
+// Whether a prompt of the person's waits. It takes the place of a cut turn's "go on", and one typed after it goes behind it.
+bool DriverSessionManager::persons_wait(const Runtime& rt) {
+    return std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; });
+}
+
 bool DriverSessionManager::hold_for_renewal(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms) {
     if (!login_refused_ || rt.snap.config.harness != Harness::Claude || rt.snap.config.account.empty()) return false;
     if (account_signed_out(rt.snap.config.account)) return false;
@@ -84,8 +89,7 @@ bool DriverSessionManager::hold_for_renewal(Runtime& rt, std::uint64_t failed_tu
     if (!driver_older_than_refusal(rt) && !login_refused_(rt.snap.config.account)) return false;
     rt.refused_login = rt.proc != nullptr;
     // A prompt of the person's that waits takes the place of the "go on", as one typed now would (submit_prompt).
-    if (failed_turn != 0 && std::none_of(rt.snap.queue.begin(), rt.snap.queue.end(),
-                                         [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
+    if (failed_turn != 0 && !persons_wait(rt)) {
         if (!rt.go_on_owed) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
         rt.go_on_owed = true;
     }
@@ -107,6 +111,14 @@ std::vector<DriverSessionManager::LoginUse> DriverSessionManager::claude_login_u
     return uses;
 }
 
+bool DriverSessionManager::login_waited_for(const std::string& account) const {
+    return std::any_of(sessions_.begin(), sessions_.end(), [&](const auto& one) {
+        const Runtime& rt = one.second;
+        return rt.snap.config.account == account && (waits_to_start(rt) || rt.go_on_owed || !rt.snap.queue.empty()) &&
+               session_is_live(one.first);
+    });
+}
+
 std::vector<std::string> DriverSessionManager::login_renewed(const std::string& account, bool renewed,
                                                              std::uint64_t now_ms) {
     if (renewed) last_refusal_[account] = ++login_seq_;
@@ -122,7 +134,7 @@ void DriverSessionManager::login_lost(const std::string& account, std::uint64_t 
     last_refusal_[account] = ++login_seq_;
     (void)usage_book_.forget(account);  // as hold_for_sign_in
     for (auto& [sid, rt] : sessions_) {
-        if (rt.snap.config.account != account || rt.snap.open_turn != 0) continue;
+        if (rt.snap.config.account != account || rt.snap.open_turn != 0 || !session_is_live(sid)) continue;
         rt.snap.sign_in_held = true;
         rt.snap.driver_down = true;
         if (rt.login_wait) {
@@ -137,7 +149,7 @@ void DriverSessionManager::hold_for_sign_in(Runtime& rt, std::uint64_t failed_tu
     rt.snap.sign_in_held = true;
     rt.snap.driver_down = true;
     rt.refused_login = rt.proc != nullptr;
-    if (failed_turn != 0) {
+    if (failed_turn != 0 && !persons_wait(rt)) {
         if (!rt.go_on_owed) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
         rt.go_on_owed = true;
     }
@@ -237,7 +249,7 @@ bool DriverSessionManager::ask_login_reach(Runtime& rt, const proto::Error& refu
     rt.reach.cut = false;
     rt.reach.refusal = refusal.cause;
     rt.refused_login = rt.proc != nullptr;  // its session was refused: the next turn starts a fresh one
-    if (failed_turn != 0) {
+    if (failed_turn != 0 && !persons_wait(rt)) {
         rt.go_on_owed = true;
         rt.go_on_due_ms = now_ms;
     }
@@ -254,7 +266,7 @@ bool DriverSessionManager::login_cut(Runtime& rt, std::uint64_t failed_turn, std
     rt.reach.cut = true;
     rt.reach.retry_ms = now_ms + kLoginRetryMs[std::min(rt.reach.tries, std::size(kLoginRetryMs) - 1)];
     ++rt.reach.tries;
-    if (failed_turn != 0) {
+    if (failed_turn != 0 && !persons_wait(rt)) {
         rt.go_on_owed = true;
         rt.go_on_due_ms = now_ms;
     }
