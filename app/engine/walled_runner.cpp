@@ -608,9 +608,10 @@ Status verify_trusted_helper_directory_path(const fs::path& raw_dir, std::string
 
 class ChainedStreamScrubber {
 public:
-    ChainedStreamScrubber(const vault::Redactor* per_run, const vault::Redactor* shared) {
+    // `shapes` false: an AI's own command, whose output is its files and diffs: only known secrets go.
+    ChainedStreamScrubber(const vault::Redactor* per_run, const vault::Redactor* shared, bool shapes) {
         if (per_run != nullptr) per_run_stream_ = std::make_unique<vault::StreamRedactor>(*per_run);
-        if (shared != nullptr) shared_stream_ = std::make_unique<vault::StreamRedactor>(*shared);
+        if (shared != nullptr) shared_stream_ = std::make_unique<vault::StreamRedactor>(*shared, shapes);
     }
 
     std::string feed(std::string_view chunk) {
@@ -1742,6 +1743,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
     if (req.own_command && req.mode != WalledRunMode::SeatWorkspace) {
         return Status{Code::invalid, 0, "walled runner refused: an AI's own command runs in its seat's workspace only"};
     }
+    out_prepared.own_command = req.own_command;
     out_prepared.one_stream = req.own_command;
     out_prepared.whole_tree = req.own_command;
 
@@ -2296,8 +2298,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             key_st = place_secret_file(state->prepared.scratch_dir, f);
         }
         state->secret_files.clear();
-        ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor);
-        ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor);
+        ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor, !state->prepared.own_command);
+        ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor, !state->prepared.own_command);
 
         auto push_scrubbed = [&](WalledStreamKind kind, std::string scrubbed) {
             if (scrubbed.empty()) return;

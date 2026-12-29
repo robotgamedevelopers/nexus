@@ -1651,6 +1651,15 @@ public:
         broker::strip_control_and_bidi(out);
         return out;
     }
+    std::string redact_known(std::string_view input) const override {
+        std::string out;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            out = redactor_.scrub_known(input);
+        }
+        broker::strip_control_and_bidi(out);
+        return out;
+    }
 
 private:
     mutable std::mutex mu_;
