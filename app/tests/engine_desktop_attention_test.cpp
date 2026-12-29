@@ -40,7 +40,7 @@ std::string call(Desktop& desktop, const char* fn) {
 void test_attention(const char* repo_root) {
     Scratch state("nexus-attention");
     write_roster_fixtures(state.path,
-                          R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"]}]})");
+                          R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"],"admin":true}]})");
     const fs::path game = state.path / "game-copy";
     fs::create_directories(game);
     fs::copy(fs::path(repo_root) / "scripts", game / "scripts", fs::copy_options::recursive);
