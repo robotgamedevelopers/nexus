@@ -1010,7 +1010,7 @@ void run_functional_suite() {
                     more_roots.clear();
                     const bool may = out == memory;
                     std::fprintf(stderr, "9 kept out %s: seat %d, driver %d, runner %d\n", out.c_str(), seat_ok, driver_ok, runner_ok);
-                    kept_right = kept_right && (may || (!seat_ok && !driver_ok && !runner_ok)) && (!may || seat_ok);
+                    kept_right = kept_right && (may || (!seat_ok && !driver_ok && !runner_ok)) && (!may || (driver_ok && runner_ok));
                 }
                 fs::remove_all(kept, ec);
             }
