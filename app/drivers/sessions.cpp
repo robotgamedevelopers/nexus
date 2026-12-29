@@ -5220,7 +5220,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (retry_prompt) rt.snap.queue.push_front(*retry_prompt);
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
-        if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         settle_ended_turn(rt);
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
@@ -5267,6 +5266,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             rt.take = take;
             return ps;
         }
+        if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
         if (retry_prompt) return Status::ok();  // the refused model must not cause immediate resubmission
         if (recovers) owe_recovery(rt, !stopped_turn, now_ms != 0 ? now_ms : last_now_ms_);
@@ -5349,7 +5349,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                                std::move(unwritten));
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
-        if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         settle_ended_turn(rt);
         // Failed with no Error before it (Claude's is_error result): owed a recovery as an Error is.
         const bool recovers = dn->outcome == proto::Outcome::Error && mark_go_on(rt, went_on);
@@ -5359,6 +5358,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             rt.take = take;
             return ps;
         }
+        if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         if (recovers) owe_recovery(rt, went_on, now_ms != 0 ? now_ms : last_now_ms_);
         // Stored: only now are the account's siblings released and woken (DRV-3).
         if (answered && !rt.snap.config.account.empty()) {
