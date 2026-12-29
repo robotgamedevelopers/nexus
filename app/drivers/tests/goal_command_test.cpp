@@ -865,6 +865,31 @@ void test_an_older_epoch_stays_due() {
     std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-epoch");
 }
 
+void test_a_late_answer_keeps_the_new_sessions_due() {
+    Rig r(Harness::Claude, "claude-title-late");
+    r.send("Title turn.");
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
+    CHECK(r.snap().open_turn != 0);
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-old"})");
+    CHECK(r.snap().vendor_session_id == "sess-old");
+    const auto old = r.mgr->begin_claude_title("1");
+    CHECK(old.has_value());
+    r.say(R"({"type":"system","subtype":"init","session_id":"sess-new"})");
+    CHECK(r.snap().vendor_session_id == "sess-new");
+    ClaudeTitleResult late;
+    late.code = ClaudeTitleResult::Code::Ready;
+    late.say = "Old title";
+    late.state.session = "sess-old";
+    late.state.said = "Old title";
+    late.state.ai = "Old title";
+    r.mgr->finish_claude_title("1", old->vendor_id, old->epoch, late);
+    const auto again = r.mgr->begin_claude_title("1");
+    CHECK(again.has_value());
+    CHECK(again->vendor_id == "sess-new");
+    CHECK(called_name(*r.store) != "Old title");
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-late");
+}
+
 void test_a_goal_line_keeps_the_earlier_prompt() {
     Rig r(Harness::Mock);
     r.send("Plant the tree");
@@ -896,6 +921,7 @@ int main() {
     test_an_old_title_does_not_land();
     test_a_move_does_not_reread_the_title();
     test_an_older_epoch_stays_due();
+    test_a_late_answer_keeps_the_new_sessions_due();
     test_a_goal_line_keeps_the_earlier_prompt();
     test_a_stored_line_names_the_session_before_this_prompt();
     test_a_slash_line_does_not_name_the_session();

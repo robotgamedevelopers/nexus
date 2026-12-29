@@ -7509,9 +7509,12 @@ void DriverSessionManager::finish_claude_title(const std::string& session_id, st
                               rt.snap.vendor_session_id == vendor_id && memory.state.session == vendor_id;
     if (!same_session || memory.epoch != epoch) {
         memory.inflight = false;
-        // A different harness or vendor is not this read, and it is not asked again. An older epoch of this same
+        // A late answer for a session already replaced leaves the new one's read due. This one is dropped when it
+        // still names the session held here, or when the harness is no longer Claude. An older epoch of this same
         // session stays due, so the read that replaced it still runs.
-        if (!same_session) memory.due = false;
+        if (!same_session &&
+            (memory.state.session == vendor_id || rt.snap.config.harness != Harness::Claude))
+            memory.due = false;
         return;
     }
     memory.inflight = false;
