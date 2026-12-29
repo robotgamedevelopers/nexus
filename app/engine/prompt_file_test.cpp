@@ -19,6 +19,7 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -1079,6 +1080,52 @@ void a_loading_file_is_quiet_until_the_next_window(const char* repo_root, ae::An
     CHECK(loaded != next.shell().composer_drafts().end() && loaded->second.quoted_images.empty());
 }
 
+
+// A size of 0 is a real size. A file that is no longer empty is refused. An empty file still is ready.
+void an_empty_admission_refuses_a_file_that_grew() {
+    TempDir tmp("nexus-pf-grew");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path grew = tmp.path / "nexus-pf-grew.txt";
+    CHECK(write_file(grew, "hello-grew"));
+    std::string bytes;
+    std::string error;
+    CHECK(!ae::prompt_file_read_admitted(grew.string(), "nexus-pf-grew.txt", 0, bytes, error));
+    CHECK(bytes.empty());
+    CHECK(error == could_not_read("nexus-pf-grew.txt"));
+
+    const fs::path empty = tmp.path / "nexus-pf-grew-empty.txt";
+    CHECK(write_file(empty, ""));
+    bytes.clear();
+    error.clear();
+    CHECK(ae::prompt_file_read_admitted(empty.string(), "nexus-pf-grew-empty.txt", 0, bytes, error));
+    CHECK(bytes.empty());
+    CHECK(error.empty());
+}
+
+#if !defined(_WIN32)
+// A FIFO is not a plain file. finish returns, and the chip fails. An open without O_NONBLOCK would not return.
+void a_fifo_does_not_hold_the_reader(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-fifo");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path fifo = tmp.path / "nexus-pf-fifo";
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    engine.route_input(file_drop({fifo.string()}));
+    engine.finish_prompt_files(at);
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-fifo");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Failed);
+    CHECK(chip != nullptr && chip->original_bytes.empty());
+    CHECK(chip != nullptr && chip->file_error == could_not_read("nexus-pf-fifo"));
+}
+#endif
+
 int main(int argc, char** argv) {
     files_then_image_then_text();
     if (argc != 2) {
@@ -1104,6 +1151,10 @@ int main(int argc, char** argv) {
     a_failed_chip_is_not_held(argv[1], t0 + std::chrono::seconds(150));
     lock_during_a_load_drops_the_chip(argv[1], t0 + std::chrono::seconds(160));
     a_loading_file_is_quiet_until_the_next_window(argv[1], t0 + std::chrono::seconds(170));
+    an_empty_admission_refuses_a_file_that_grew();
+#if !defined(_WIN32)
+    a_fifo_does_not_hold_the_reader(argv[1], t0 + std::chrono::seconds(180));
+#endif
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

@@ -140,4 +140,9 @@ private:
     void reader();
 };
 
+
+// The read after a size was admitted. A test calls it with 0 against a file that is no longer empty.
+bool prompt_file_read_admitted(const std::string& path, const std::string& name, std::uint64_t admitted,
+                               std::string& bytes, std::string& error);
+
 }  // namespace nexus::app::engine

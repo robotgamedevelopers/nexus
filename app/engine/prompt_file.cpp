@@ -30,6 +30,10 @@
 #endif
 
 namespace nexus::app::engine {
+
+static bool (*g_prompt_file_read_admitted)(const std::string&, const std::string&, std::uint64_t, std::string&, std::string&) =
+    nullptr;
+
 namespace {
 
 constexpr char kSizeSentence[] = "Paste individual files up to 32 MiB each.";
@@ -168,7 +172,7 @@ bool read_followed_file(const std::string& path, const std::string& name, std::u
         error = could_not_read(name);
         return false;
     }
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
     if (fd < 0) {
         error = could_not_read(name);
         return false;
@@ -211,7 +215,7 @@ bool read_followed_file(const std::string& path, const std::string& name, std::u
         return false;
     }
 #endif
-    if (admitted != 0 && bytes.size() != static_cast<std::size_t>(admitted)) {
+    if (bytes.size() != static_cast<std::size_t>(admitted)) {
         error = could_not_read(name);
         bytes.clear();
         return false;
@@ -287,7 +291,19 @@ PromptFileNote read_prompt_file(PromptFileJob job) {
     return note;
 }
 
+
+struct PromptFileReadAdmittedRegister {
+    PromptFileReadAdmittedRegister() { g_prompt_file_read_admitted = &read_followed_file; }
+};
+const PromptFileReadAdmittedRegister g_prompt_file_read_admitted_register{};
+
 }  // namespace
+
+bool prompt_file_read_admitted(const std::string& path, const std::string& name, std::uint64_t admitted,
+                               std::string& bytes, std::string& error) {
+    return g_prompt_file_read_admitted(path, name, admitted, bytes, error);
+}
+
 
 PromptDropBody::~PromptDropBody() {
 #if defined(_WIN32)
