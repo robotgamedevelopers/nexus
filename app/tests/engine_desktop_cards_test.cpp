@@ -250,13 +250,14 @@ void run(const std::string& repo_root) {
         require(engine::ui_layer_store::save(server.store(), R"({"settings":{}})", "[]", error), error.c_str());
         desktop.pump();
     }
-    // A value of only spaces is sent for a name that is not a key, and not for a key (v1 LinkSecrets::submit).
+    // Only spaces: v1 askCard does not submit (askValue is empty). A key is the same. Several lines are sent as
+    // typed, and the vault refuses them and keeps the write page (vaultSecretShape).
     say("/secrets set OTHER");
     paste("   ");
     key(kEnter);
-    require(page() == Page::Saving, "spaces on a name that is not a key are sent");
-    desktop.pump();
-    require(page() == Page::Write && secrets.vault().why == "vault_save_failed", "the vault keeps one line");
+    require(page() == Page::Write && secrets.vault().why == "vault_enter_value" &&
+                shell.secret_dialog().card().pill.secret_bytes == "   ",
+            "spaces are not sent");
     key(kEscape);
     desktop.pump();
     say("/secrets set EXAMPLE_API_KEY");

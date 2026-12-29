@@ -540,7 +540,8 @@ void test_opening_is_not_the_name_and_a_stored_name_stays() {
     CHECK(read_session_name(*st, "4") == "Kept");
     CHECK(st->get(kKindSessionName, "4")->value == kept);
     CHECK(st->get(kKindSessionCalled, "4")->value == called->value);
-    store_ns::Bytes opening_name(std::string("Let's begin").begin(), std::string("Let's begin").end());
+    const std::string opening_text = "Let's begin";
+    store_ns::Bytes opening_name(opening_text.begin(), opening_text.end());
     CHECK(st->transact([&](store_ns::Transaction& tx) { return tx.put(kKindSessionName, "5", opening_name); }).is_ok());
     CHECK(read_session_name(*st, "5") == "Let's begin");
 }
