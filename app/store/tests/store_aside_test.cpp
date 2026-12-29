@@ -529,6 +529,68 @@ void test_a_log_the_snapshot_has_is_emptied() {
     std::printf("  PASS test_a_log_the_snapshot_has_is_emptied\n");
 }
 
+// The program was killed with the new snapshot in its place and its name not yet on the disk. The next open sees the name, for
+// that is the running system's; then the power goes, at each step of that open in turn, and takes the name with it. Whatever
+// the open had done by then, the four changes are there after it.
+void test_a_snapshot_that_is_only_seen_empties_no_log() {
+    std::vector<std::uint64_t> ends;
+    MemFs seen = four_changes(0, ends);
+    {
+        std::unique_ptr<Store> s;
+        OpenOptions opts;
+        opts.auto_compact_bytes = 0;
+        CHECK(Store::open(seen, kDir, opts, s).is_ok());
+        seen.fail_next_sync_dir();
+        CHECK(!s->compact().is_ok());
+    }
+    std::vector<std::string> names;
+    CHECK(seen.list(kDir, names).is_ok());
+    CHECK(std::find(names.begin(), names.end(), "snapshot") != names.end() && seen.pending_dir_op_count() != 0);
+    bool whole = false;
+    int step = 1;
+    for (; !whole && step < 100; ++step) {
+        MemFs mem = seen;
+        int at = 0;
+        mem.set_step_observer([&](const char*, const std::string&) {
+            if (++at == step) mem.kill();
+        });
+        std::unique_ptr<Store> s;
+        whole = Store::open(mem, kDir, OpenOptions{}, s).is_ok() && at < step;
+        s.reset();
+        mem.set_step_observer(nullptr);
+        mem.crash(MemFs::CrashPlan{});
+        RecoveryReport rep;
+        const Status st = Store::open(mem, kDir, OpenOptions{}, s, &rep);
+        if (!st.is_ok()) std::fprintf(stderr, "the power went at step %d of the open: %s\n", step, st.message().c_str());
+        CHECK(st.is_ok() && rep.notice.empty());
+        for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
+    }
+    CHECK(whole && step > 5);
+    std::printf("  PASS test_a_snapshot_that_is_only_seen_empties_no_log\n");
+}
+
+// A snapshot whose sum is right and whose content this build cannot read: the open is refused, and the log beside it, which
+// has the same changes, is as it was.
+void test_a_snapshot_that_cannot_be_read_empties_no_log() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(4, ends);
+    Bytes log, after;
+    {
+        MemFs before = four_changes(0, ends);
+        CHECK(before.read_whole(kDir + "/log", log).is_ok() && log.size() == ends[4]);
+    }
+    // As the power left it: the snapshot has all four, and so has the log.
+    CHECK(mem.write_new(kDir + "/log", log).is_ok() && mem.sync_dir(kDir).is_ok());
+    OpenOptions other;
+    other.manifest.strict_kinds = true;       // a build that knows no kind "made"
+    std::unique_ptr<Store> s;
+    CHECK(!Store::open(mem, kDir, other, s).is_ok());
+    CHECK(mem.read_whole(kDir + "/log", after).is_ok() && after == log);
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+    CHECK(s->get("made", "4") && mem.durable_size(kDir + "/log") == 0);
+    std::printf("  PASS test_a_snapshot_that_cannot_be_read_empties_no_log\n");
+}
+
 // Nothing in the log can be read, and the floor is not there either. It is no refusal, for a first write cut short looks the
 // same; it is kept and told.
 void test_a_missing_floor_is_told() {
@@ -607,6 +669,8 @@ int main() {
     test_a_newer_builds_files_are_refused();
     test_a_log_put_back_by_hand_is_told();
     test_a_log_the_snapshot_has_is_emptied();
+    test_a_snapshot_that_is_only_seen_empties_no_log();
+    test_a_snapshot_that_cannot_be_read_empties_no_log();
     test_a_missing_floor_is_told();
     test_a_missing_snapshot_is_refused();
     test_a_list_that_leaves_the_snapshot_out();
