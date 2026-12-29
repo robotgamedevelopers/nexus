@@ -488,6 +488,20 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             back_on_v1()
             print("ok   back without the checkout and the build", flush=True)
 
+        def rehearsal():
+            """The rehearsal on a copy, with v1 up: behind the wall where there is one, and else without any program it would refuse."""
+            words = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--bin", root / "bin", "--push-guard", root / "guard",
+                     "--serve", "2", *([] if sys.platform == "darwin" else ["--no-wall"])]
+            (root / "nothing").mkdir()
+            r = subprocess.run([sys.executable, "-I", source / "tools/nexus-switch", "rehearse", "--work", root / "rehearsal", *words],
+                               env={**os.environ, "PATH": str(root / "nothing")}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+            right((r.returncode, r.stdout), "=== the way back", "v1's copy is byte for byte as it was", "REHEARSED", "the copy is removed")
+            assert "Traceback" not in r.stdout and not (root / "rehearsal").exists(), r.stdout
+            assert held(root / "v1/store") and held(root / "client") and not (root / "v2").exists()
+            back_on_v1()
+            print("ok   the rehearsal on a copy, with v1 up", flush=True)
+
         def stop_fails():
             (root / "nostop").touch()
             result = switch("go", "--way=patience=2")
@@ -500,7 +514,7 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             print("ok   v1's server does not stop: it is there, and that is said", flush=True)
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
-                                                     again, known, broken, stuck, drive_away, stop_fails)}
+                                                     again, known, broken, stuck, drive_away, stop_fails, rehearsal)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])
