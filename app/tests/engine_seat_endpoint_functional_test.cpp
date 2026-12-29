@@ -283,8 +283,15 @@ int lingering_tcp(int& listener, int& peer, int seconds = 300) {
 
 // The other end was closed with its linger taken off: reset, whatever was still unsent.
 bool reset_within(int peer, int wait_ms) {
-    struct pollfd p{peer, 0, 0};
-    return ::poll(&p, 1, wait_ms) == 1 && (p.revents & (POLLHUP | POLLERR)) != 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    for (;;) {
+        // Asked for by name: macOS says nothing of a socket it was asked nothing about. It also wakes for the bytes that
+        // wait there unread, with nothing to say, so the wait is in short steps.
+        struct pollfd p{peer, POLLHUP, 0};
+        if (::poll(&p, 1, 0) == 1 && (p.revents & (POLLHUP | POLLERR)) != 0) return true;
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
 }
 
 // Sends `bytes` with one descriptor attached, and closes the sender's copy of it.
