@@ -20,6 +20,7 @@
 \* Fault names a reversed witness (models/witnesses/WUsageAsks*.cfg):
 \*   old-answer  a /usage answered at once from an older reading while its lookup ran: NeverEarly rejects it
 \*   moved       a lookup's end answers a conversation since moved to another account: NeverEarly rejects it
+\*   twice       a /usage answered at once leaves an earlier one of its conversation waiting: OneCard rejects it
 \*   loses       a conversation since moved is sent away with nothing, its new account asked or not: NobodyLost rejects it
 \*   forgets     a lookup's end answers nobody: NobodyForgotten rejects it
 \*   often       a lookup whatever the time since the last: OneInFiveMinutes rejects it
@@ -40,7 +41,7 @@ Init ==
     /\ on \in [Conversations -> Accounts] /\ waiting = {} /\ answered = {}
     /\ early = 0 /\ lost = 0 /\ soon = 0 /\ unasked = 0
 
-\* c's /usage waits: once, however often it asks.
+\* c's /usage waits: once, however often it asks. The last one's time counts (time is WaitedOut's, which may come always).
 Waits(c) ==
     /\ answered' = {} /\ UNCHANGED lost
     /\ \/ waiting' = waiting \cup {c} /\ UNCHANGED early
@@ -50,8 +51,8 @@ Sends(a) ==
     /\ at' = [at EXCEPT ![a] = "sent"] /\ asked' = [asked EXCEPT ![a] = "now"]
     /\ reset' = [reset EXCEPT ![a] = IF @ = "come" THEN "none" ELSE @]
     /\ soon' = IF asked[a] = "now" /\ reset[a] # "come" THEN soon + 1 ELSE soon
-\* At once, or after the account's renewal. A lookup that cannot begin (signed out, the server closing) is no step: the
-\* /usage is answered at once with what is known.
+\* At once, or after the account's renewal. A lookup that cannot begin (signed out, the server closing) is no
+\* step: the /usage is answered at once.
 Begins(a) ==
     /\ May(a)
     /\ Sends(a) \/ (at' = [at EXCEPT ![a] = "renewing"] /\ UNCHANGED <<asked, reset, soon>>)
@@ -59,6 +60,11 @@ Begins(a) ==
 \* /usage in conversation c: a lookup begins with it, or one is on its way.
 Usage(c) == Begins(on[c]) /\ Waits(c) /\ UNCHANGED <<on, unasked>>
 UsageToo(c) == Flying(on[c]) /\ Waits(c) /\ UNCHANGED <<at, asked, reset, on, soon, unasked>>
+\* None is on its way and none may begin, or it could not: the /usage is answered at once, with what is known. An earlier
+\* one of the same conversation, asked on another account, waits no more: this is its card.
+AtOnce(c) ==
+    /\ ~Flying(on[c]) /\ answered' = {c} /\ waiting' = IF Fault = "twice" THEN waiting ELSE waiting \ {c}
+    /\ UNCHANGED <<at, asked, reset, on, early, lost, soon, unasked>>
 \* The conversation goes to another account: by its person, who asks as /usage does and is answered by nothing, or by the
 \* server, which asks nothing.
 Moves(c, a) ==
@@ -106,7 +112,7 @@ Timer(a) == Fault = "timer" /\ May(a) /\ Sends(a) /\ unasked' = unasked + 1 /\ a
 
 Ends(a) == \E r \in {"keep", "none", "ahead"} : End(a, r)
 Next ==
-    \/ \E c \in Conversations : Usage(c) \/ UsageToo(c) \/ WaitedOut({c}) \/ (\E a \in Accounts : Moves(c, a))
+    \/ \E c \in Conversations : Usage(c) \/ UsageToo(c) \/ AtOnce(c) \/ WaitedOut({c}) \/ (\E a \in Accounts : Moves(c, a))
     \/ \E a \in Accounts : Renewed(a) \/ Ends(a) \/ FiveMinutes(a) \/ ResetComes(a) \/ Timer(a)
 
 Spec == Init /\ [][Next]_vars /\ \A c \in Conversations : WF_vars(WaitedOut({c}))
@@ -118,6 +124,8 @@ TypeOK ==
     /\ waiting \subseteq Conversations /\ answered \subseteq Conversations /\ early \in Nat /\ lost \in Nat /\ soon \in Nat /\ unasked \in Nat
 NeverEarly == early = 0
 NobodyLost == lost = 0
+\* Who was just given a card waits for no other.
+OneCard == answered \cap waiting = {}
 \* While anyone waits a lookup is on its way, whose end looks at everyone again.
 NobodyForgotten == waiting # {} => \E a \in Accounts : Flying(a)
 OneInFiveMinutes == soon = 0

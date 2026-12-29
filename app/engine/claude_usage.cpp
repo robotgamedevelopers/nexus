@@ -233,7 +233,9 @@ bool ClaudeUsageAsks::on_its_way(const std::string& account) const {
     return it != accounts_.end() && it->second.at != At::rest;
 }
 
-void ClaudeUsageAsks::waits(const std::string& session, std::uint64_t now_ms) { waiting_.emplace(session, now_ms); }
+void ClaudeUsageAsks::asks_anew(const std::string& session) { waiting_.erase(session); }
+
+void ClaudeUsageAsks::waits(const std::string& session, std::uint64_t now_ms) { waiting_[session] = now_ms; }
 
 bool ClaudeUsageAsks::waiting(const std::string& session) const { return waiting_.count(session) != 0; }
 

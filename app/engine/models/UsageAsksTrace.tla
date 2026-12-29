@@ -15,8 +15,7 @@ Step(r) ==
       [] r.op = "minutes"     -> FiveMinutes(r.a)
       [] r.op = "reset"       -> ResetComes(r.a)
       \* Asked with none on its way and none allowed: answered at once.
-      [] r.op = "at-once"     -> ~Flying(on[r.c]) /\ ~May(on[r.c]) /\ answered' = {}
-                                 /\ UNCHANGED <<at, asked, reset, on, waiting, early, lost, soon, unasked>>
+      [] r.op = "at-once"     -> AtOnce(r.c) /\ ~May(on[r.c])
       [] OTHER                -> FALSE
 
 TraceInit == Init /\ cursor = 1 /\ on = [c \in Conversations |-> "a"]

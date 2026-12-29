@@ -730,6 +730,35 @@ void a_switch_during_a_lookup_answered_by_the_second_account() {
     CHECK(r.looked.size() == 2 && r.shown().size() == 1 && r.wire->provider.requests == 1);
 }
 
+// Asked on work, whose renewal is out; then on spare, looked up a minute ago: spare's figures at once, and no card more
+// when work's lookup ends.
+void asked_again_on_another_account_draws_one_card() {
+    std::string spare = record_of(7, kStart + 24 * kHour);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    Rig r(true, record_of(1, kStart), "Person@Example.test", spare);
+    r.clock.now += 24 * kHour;
+    r.usage_says(R"({"seven_day":{"utilization":83}})");
+    r.move_to("spare");
+    r.eng->account_chosen("7");
+    (void)r.jobs();
+    r.move_to("work");
+    r.clock.now += 60000;
+    r.ask_usage();
+    (void)r.eng->tick_bus();        // work's renewal is out
+    r.move_to("spare");
+    r.eng->account_chosen("7");
+    CHECK(r.looked.size() == 1 && r.shown().empty());
+    r.ask_usage();
+    (void)r.eng->tick_bus();
+    CHECK(r.shown().size() == 1);
+    for (int i = 0; i < 3; ++i) {
+        (void)r.jobs();
+        (void)r.eng->tick_bus();
+    }
+    CHECK(r.looked.size() == 2 && r.shown().size() == 1);
+}
+
 // A token refused while a lookup is out is renewed at once, as ever; and a signed-out account is not looked up.
 void a_look_never_holds_back_a_refusal() {
     Rig r(true, record_of(1, kStart));
@@ -961,6 +990,13 @@ void a_moved_conversation_gets_one_card() {
         Sessions waits_too_long() {
             return waited_out(now, [this](const std::string&) { return at; });
         }
+        // /usage in it, as the engine's usage_waits: false, it is answered at once.
+        bool usage() {
+            asks_anew("7");
+            if (ask(at, now)) sent(at, now);
+            if (on_its_way(at)) waits("7", now);
+            return waiting("7");
+        }
         // The person's switch, and the lookup it asks for.
         void goes_to(const std::string& account) {
             at = account;
@@ -971,7 +1007,7 @@ void a_moved_conversation_gets_one_card() {
         Asks x;
         x.now = t;
         x.goes_to("a");
-        x.waits("7", t);
+        CHECK(x.usage());
         return x;
     };
     const Sessions card{"7"}, none;
@@ -1000,9 +1036,11 @@ void a_moved_conversation_gets_one_card() {
         CHECK(x.ends("b") == none);
         x.now += 2 * 60000;
         x.goes_to("a");
-        x.waits("7", x.now);
+        CHECK(x.usage());
         x.goes_to("b");
+        Asks y = x;
         CHECK(!x.on_its_way("b") && x.ends("a") == card);
+        CHECK(!y.usage() && y.ends("a") == none);  // and asked again there: at once, and no second card
     }
     {   Asks x = asked();       // the server's own move, to one nobody asked about: what is known of it may be days old
         x.at = "b";
@@ -1011,16 +1049,16 @@ void a_moved_conversation_gets_one_card() {
     {   Asks x = asked();       // asked again on b while it waits: one card
         x.goes_to("b");
         x.now += 5000;
-        x.waits("7", x.now);
+        CHECK(x.usage());
         CHECK(x.ends("a") == none && x.ends("b") == card && x.waits_too_long() == none);
     }
-    {   Asks x = asked();       // twenty seconds from the first time, wherever it is by then, and nothing after
+    {   Asks x = asked();       // twenty seconds from the last time it asked, wherever it is by then, and nothing after
         x.goes_to("b");
-        x.now += 5000;
-        x.waits("7", x.now);
-        x.now = t + 19999;
+        x.now = t + 18000;
+        CHECK(x.usage());
+        x.now = t + 37999;
         CHECK(x.waits_too_long() == none);
-        x.now = t + 20000;
+        x.now = t + 38000;
         CHECK(x.waits_too_long() == card && x.ends("a") == none && x.ends("b") == none);
     }
     {   Asks x = asked();       // the same, b's lookup over and a's still out: b's fresh reading, at once
@@ -1066,6 +1104,7 @@ int main() {
     a_look_signs_nobody_out();
     a_switch_during_a_lookup_draws_no_old_reading();
     a_switch_during_a_lookup_answered_by_the_second_account();
+    asked_again_on_another_account_draws_one_card();
     a_look_never_holds_back_a_refusal();
     a_renewal_nobody_waits_for_is_not_tried_again();
     a_closed_tab_is_told_nothing();

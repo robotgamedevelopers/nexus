@@ -85,8 +85,11 @@ public:
     bool waits_for_renewal(const std::string& account) const;
     bool in_flight(const std::string& account) const;             // the provider is being asked
     bool on_its_way(const std::string& account) const;
-    // `session`'s /usage waits for its account's lookup. It has one entry, with the time it first asked: it is answered
-    // once, however often it asks meanwhile and whatever accounts it is moved to.
+    // `session` asks: whatever /usage of its own still waits is this one now. Said before ask(), whose lookup may end
+    // within the call. Then waits(), if a lookup is on its way; if none is, it is answered at once and never again.
+    void asks_anew(const std::string& session);
+    // `session`'s /usage waits for its account's lookup, from now_ms. It has one entry and is answered once, whatever
+    // accounts it is moved to.
     void waits(const std::string& session, std::uint64_t now_ms);
     bool waiting(const std::string& session) const;  // for the walk
     // The account a session is on now: the answers below are drawn from it.
@@ -109,7 +112,7 @@ private:
     };
     bool asked_lately(const std::string& account, std::uint64_t now_ms) const;
     std::map<std::string, Account> accounts_;
-    std::map<std::string, std::uint64_t> waiting_;  // by session: when it first asked
+    std::map<std::string, std::uint64_t> waiting_;  // by session: when it last asked
 };
 
 }  // namespace nexus::app::engine

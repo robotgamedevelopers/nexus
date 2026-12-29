@@ -284,6 +284,7 @@ void UnifiedServerEngine::claude_sign_in_stored(const std::string& account) {
 // ---- What an account has used, for the person who asks (claude_usage.h) ----
 
 bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_ms) {
+    if (claude_desk_) claude_desk_->asks.asks_anew(sid);
     account_chosen(sid);
     const auto* snap = drivers_->session(sid);
     if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->config.account)) return false;

@@ -85,10 +85,12 @@ int main(int argc, char** argv) {
             case 1:
             case 2: {
                 const std::string account = on[c];
+                asks.asks_anew(c);
                 if (asks.ask(account, now)) begin(account);
                 const bool waits = asks.on_its_way(account);
                 // --faulty-old-answer: the engine before 2026-12-28, which answered at once from an older reading.
                 if (waits && args.faulty != "old-answer") asks.waits(c, now);
+                if (!waits) answered = {c};
                 emit((waits ? "usage\", c |-> \"" : "at-once\", c |-> \"") + c + "\"");
                 break;
             }
