@@ -299,6 +299,11 @@ void a_paste_is_a_file_a_quote_or_a_link() {
     r.type("yes");
     check(r.draft().text == "> Blue moon\n\nyes", "and typing goes on there: " + r.draft().text);
     clear();
+    check(paste("hello") == "> hello\n\n", "a quote");
+    r.key('a', ci::mod::super);
+    r.type("h");
+    check(r.draft().text == "h" && r.draft().caret == 1, "typed over, by the letter it begins with: " + r.draft().text);
+    clear();
     r.type("ab");
     r.key(kLeft);
     check(paste("moon") == "a\n\n> moon\n\nb", "at the caret, a blank line over it: " + r.draft().text);

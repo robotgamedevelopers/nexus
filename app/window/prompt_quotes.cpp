@@ -108,7 +108,7 @@ bool PromptShown::holdsQuote(std::size_t from, std::size_t to) const {
 }
 
 PromptEdit editPrompt(std::string_view draft, const PromptShown& shown, std::string_view edited, std::size_t caret,
-                      std::size_t limit) {
+                      std::size_t limit, PromptRange selected) {
     const std::string_view before = shown.text;
     caret = std::min(caret, edited.size());
     // The replaced range [x, y) of what showed, and what went in: the caret ends what went in, and what follows the
@@ -130,11 +130,22 @@ PromptEdit editPrompt(std::string_view draft, const PromptShown& shown, std::str
         y = before.size() - suffix;
         put = edited.substr(prefix, edited.size() - suffix - prefix);
     }
+    const auto touched = [&](const PromptQuote& quote) {
+        return x < y ? (x < quote.shownTo && y > quote.shownFrom) : (quote.shownFrom < x && x < quote.shownTo);
+    };
+    if (selected.from < selected.to && selected.to <= before.size() &&
+        std::any_of(shown.quotes.begin(), shown.quotes.end(), touched)) {
+        const std::size_t after = before.size() - selected.to;
+        if (edited.size() >= selected.from + after && before.substr(0, selected.from) == edited.substr(0, selected.from) &&
+            before.substr(selected.to) == edited.substr(edited.size() - after)) {
+            x = selected.from;
+            y = selected.to;
+            put = edited.substr(x, edited.size() - after - x);
+        }
+    }
     // A quote the edit touches goes whole.
     for (const auto& quote : shown.quotes) {
-        const bool touched = x < y ? (x < quote.shownTo && y > quote.shownFrom) :
-                                     (quote.shownFrom < x && x < quote.shownTo);
-        if (touched) {
+        if (touched(quote)) {
             x = std::min(x, quote.shownFrom);
             y = std::max(y, quote.shownTo);
         }

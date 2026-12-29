@@ -64,8 +64,13 @@ struct PromptEdit {
     std::size_t omitted = 0;   // the bytes put in that did not fit
 };
 // A draft past `limit` bytes takes only so much of what was put in as fits, cut before a character: what was there stays.
+// `selected`: what was selected before the edit. Where the bytes found begin or end inside a quote they are the selection's
+// instead, if it can have made this edit: what replaces a quote can begin or end as the quote does.
+struct PromptRange {
+    std::size_t from = 0, to = 0;   // in what showed
+};
 PromptEdit editPrompt(std::string_view draft, const PromptShown& shown, std::string_view edited, std::size_t caret,
-                      std::size_t limit = std::string_view::npos);
+                      std::size_t limit = std::string_view::npos, PromptRange selected = {});
 
 // The caret or an end of a selection that a move left inside a quote goes to the quote's far side in the direction it
 // moved (from `before`, where that end was), so the arrows step over a quote as over one character and a selection

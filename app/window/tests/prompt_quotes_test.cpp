@@ -68,6 +68,18 @@ void anEditTouchingAQuoteRemovesItWhole() {
     CHECK(edit("ab\n\n> q\n\ncd", 1, 6, "").draft == "ad");
     // Typing over a selection that holds a quote replaces it whole.
     CHECK(edit("> q\n\ncd", 0, 3, "X").draft == "Xd");
+    // What is typed can begin as the quote does, or be some of it.
+    const auto over = [](const std::string& draft, std::size_t from, std::size_t to, const std::string& put) {
+        const auto shown = showPrompt(draft);
+        std::string edited = shown.text;
+        edited.replace(from, to - from, put);
+        return editPrompt(draft, shown, edited, from + put.size(), std::string_view::npos, {from, to});
+    };
+    CHECK(over("> hello\n\n", 0, 6, "h").draft == "h" && over("> hello\n\n", 0, 6, "h").caret == 1);
+    CHECK(over("ab\n\n> hello\n\ncd", 1, 10, "bold").draft == "abold");
+    CHECK(over("ab\n\n> hello\n\ncd", 2, 9, "\nhe").draft == "ab\nhecd");
+    // A selection that did not make the edit says nothing: the caret places it.
+    CHECK(editPrompt("> q\n\n", showPrompt("> q\n\n"), "q", 1, std::string_view::npos, {0, 1}).draft.empty());
 }
 
 // A deletion beside a quote is placed by the caret: Delete after a quote takes the text after it, not the quote.

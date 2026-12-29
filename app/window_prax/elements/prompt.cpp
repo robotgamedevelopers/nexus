@@ -1099,7 +1099,8 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
         // What the area changed in what shows, as a change of the draft: a quote it touched goes whole.
         const std::string_view now(changed.data, changed.size);
         const auto selection = prUiTextEditSelection(f.ui, edit);
-        auto change = window::editPrompt(draft_, shown_, now, selection.caret, spec_.limit);
+        auto change = window::editPrompt(draft_, shown_, now, selection.caret, spec_.limit,
+                                         {std::min(anchor_before_, caret_before_), std::max(anchor_before_, caret_before_)});
         if (const auto kept = change.draft.size(); change.omitted != 0) {
             f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(kept + change.omitted) + ",\"kept\":" + std::to_string(kept) + "}");
         }
