@@ -611,7 +611,8 @@ const std::set<std::string>& cached_host_ssh_key_algorithms() {
 }  // namespace
 
 bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                              const std::string& how_to_stop, std::string& out_id, std::string& why) {
+                              const std::string& how_to_stop, std::string& out_id, std::string& why,
+                              const std::pair<std::string, std::string>* ssh_job) {
     out_id.clear();
     why.clear();
     if (ai_name.empty()) { why = "empty caller ai"; return false; }
@@ -643,7 +644,8 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         return false;
     }
     if (host_ != nullptr) {
-        if (!host_->declare(ai_name, what, until, how_to_stop, out_id, why)) return false;
+        if (!(ssh_job != nullptr ? host_->declare_ssh_job(ai_name, what, how_to_stop, ssh_job->first, ssh_job->second, out_id, why)
+                                 : host_->declare(ai_name, what, until, how_to_stop, out_id, why))) return false;
     } else {
         std::lock_guard<std::mutex> lock(mu_);
         out_id = "own-" + std::to_string(++next_id_);
@@ -1227,8 +1229,9 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
         if (action == "run" && r.said == "running") {
             std::string own_id, own_err;
+            const std::pair<std::string, std::string> at{host, plan.ssh_job};
             if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err)) {
+                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err, &at)) {
                 ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
             }
         } else if (action == "wait" && r.completed) {

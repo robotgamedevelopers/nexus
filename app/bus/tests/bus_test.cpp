@@ -984,6 +984,56 @@ void test_secret_scanner_gate() {
           "redacted message replaces secret before storage/delivery");
 }
 
+// What an AI left running is named whole in the first summary it is really given, and counted from then on; a start that
+// fails, or a driver that is busy, gave it nothing, and the next one says it all again.
+void test_left_running_is_told_when_it_is_given() {
+    std::printf("-- left_running_is_told_when_it_is_given\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a5").ok, "init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "add AIs");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok, "open");
+    std::vector<std::string> running = {"own-1: a job"};
+    int told = 0;
+    bus.set_left_running_fn([&](const std::string& ai) { return ai == "rowan" ? running : std::vector<std::string>{}; },
+                            [&](const std::string&, const std::vector<std::string>& lines) { told += static_cast<int>(lines.size()); });
+    const auto send = [&](const char* subject) {
+        check(bus.send(SendRequest{e1, {}, "rowan", subject, "x", {}, {}}).status.ok, "send");
+    };
+    const auto has = [&](const char* part) { return !sink.delivered.empty() && sink.delivered.back().prompt.find(part) != std::string::npos; };
+    send("first");
+    check(bus.dispatch_session(r1).delivered_messages == 1 && !has("What you left running"), "a session's first turn has no summary");
+    const auto away = [&] {
+        clock.advance(3 * 3600 * 1000);
+        bus.on_driver_state(r1, DriverSessionState{true, false, 0, clock.now_ms() - 3 * 3600 * 1000 + 1, false, false});
+    };
+    away();
+    send("second");
+    for (const auto kind : {WakeDeliveryOutcome::Kind::BusyRetryLater, WakeDeliveryOutcome::Kind::FailedStart}) {
+        sink.next_kind = kind;
+        (void)bus.dispatch_session(r1);
+        check(has("- own-1: a job") && told == 0, "named to a driver that did not take it");
+        clock.advance(120000);
+    }
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    (void)bus.dispatch_session(r1);
+    check(has("- own-1: a job") && !has("named in an earlier summary") && told == 1, "and named whole again to the one that did");
+    away();
+    running.push_back("own-2: another");
+    send("third");
+    (void)bus.dispatch_session(r1);
+    check(has("- own-2: another") && !has("- own-1: a job") && has("- and 1 more you declared, named in an earlier summary"),
+          "a long gap with work running is reason enough; what was named is counted");
+    send("fourth");
+    (void)bus.dispatch_session(r1);
+    check(!has("- own-1: a job") && !has("- own-2: another") && has("- and 2 more you declared"), "named once, counted after");
+    check(told == 1 + 2 + 2, "told is said once for each summary that was given, and for none that was not");
+}
+
 void test_duty_availability_and_friend_notes() {
     std::printf("-- duty_availability_and_friend_notes\n");
     MemoryStoreBackend store;
@@ -2908,6 +2958,7 @@ int main() {
     test_cut_mail_precedes_older_waiting_mail();
     test_second_cut_mail_precedes_older_waiting_mail();
     test_failed_start_finish_commit();
+    test_left_running_is_told_when_it_is_given();
     test_accepted_finish_refused_is_recorded_later();
     test_kept_finish_recorded_on_driver_exit();
     test_bus_quarantine();

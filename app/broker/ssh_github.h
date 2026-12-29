@@ -50,6 +50,9 @@ public:
     virtual ~OwnedWorkHost() = default;
     virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                          const std::string& how_to_stop, std::string& out_id, std::string& why) = 0;
+    // The same for a nexus_ssh job: `what` and `how_to_stop` are its words, `host` and `job` what the sweep asks by.
+    virtual bool declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
+                                 const std::string& host, const std::string& job, std::string& out_id, std::string& why) = 0;
     virtual bool release(const std::string& ai_name, const std::string& id, std::string& why) = 0;
     virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) = 0;
 };
@@ -58,8 +61,10 @@ public:
 class OwnedWorkLedger {
 public:
     void set_host(OwnedWorkHost* host) { host_ = host; }
+    // `job`: the machine and the id of the nexus_ssh job this is, null for what the AI declares itself.
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                 const std::string& how_to_stop, std::string& out_id, std::string& why);
+                 const std::string& how_to_stop, std::string& out_id, std::string& why,
+                 const std::pair<std::string, std::string>* job = nullptr);
     bool release(const std::string& ai_name, const std::string& id, std::string& why);
     std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
 
