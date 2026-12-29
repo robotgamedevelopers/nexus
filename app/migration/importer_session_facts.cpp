@@ -3,7 +3,7 @@
 //
 // Where v1 keeps it (v1.0.80): the session's info in its store (src/store/store.h Info: goal, goal_next_ms, harness_name,
 // prompt_name, archived_ms, auto_account, clean) and the unfinished turn of its goal (Driver: goal_turn, continuation_prompt),
-// which the sessions kind does not give v2's driver; and the friend notes an AI turned off, one applied counter each,
+// kept here too as v1 had them, though the sessions kind gives v2's driver those of an open session; and the friend notes an AI turned off, one applied counter each,
 // "nexus:notify:<ai>:<kind>", odd while off (src/sync/hub.cpp Hub::notifyOff).
 #include "importer.h"
 #include "importer_v1_state.h"
@@ -32,13 +32,12 @@ public:
         notices_.clear();
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
-        std::size_t goals = 0, names = 0, archived = 0, automatic = 0, clean = 0;
+        std::size_t names = 0, archived = 0, automatic = 0, clean = 0;
         for (const auto& [id, s] : store.sessions) {
             const V1SessionInfo& i = s.info;
             const bool goal_turn = s.driver.goal_turn && !s.driver.continuation_prompt.empty();
             const bool named = !i.harness_name.empty() || !i.prompt_name.empty();
             if (i.goal.empty() && !goal_turn && !named && i.archived_ms == 0 && !i.auto_account && !i.clean) continue;
-            goals += !i.goal.empty() || goal_turn ? 1 : 0;
             names += named ? 1 : 0;
             archived += i.archived_ms != 0 ? 1 : 0;
             automatic += i.auto_account ? 1 : 0;
@@ -50,10 +49,9 @@ public:
             rec.add_u64(i.auto_account ? 1 : 0).add_u64(i.clean ? 1 : 0);
             put(kV1SessionFactsKind, std::to_string(id), rec);
         }
-        if (!puts_.empty()) {
+        if (names + archived + automatic + clean != 0) {
             notices_.push_back("v2 has nothing yet that reads these; they are kept in its store as " +
-                               std::string(kV1SessionFactsKind) + ": the goal of " + std::to_string(goals) +
-                               " sessions (none is pursued), the harness's or first prompt's name of " +
+                               std::string(kV1SessionFactsKind) + ": the harness's or first prompt's name of " +
                                std::to_string(names) + ", when " + std::to_string(archived) +
                                " were archived, the automatic account of " + std::to_string(automatic) +
                                ", the clean mark of " + std::to_string(clean));

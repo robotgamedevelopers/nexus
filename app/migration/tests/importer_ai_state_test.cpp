@@ -200,7 +200,7 @@ void whole() {
               "the kinds of friend notes alder has off, not the one it turned on again");
     }
     const std::string said = notices_of(rep, "session_facts");
-    check(said.find("goal of 1 ") != std::string::npos && said.find("1 AI has turned off") != std::string::npos,
+    check(said.find("name of 1") != std::string::npos && said.find("1 AI has turned off") != std::string::npos,
           "and the receipt says v2 reads neither: " + said);
     check(said.find(kFixtureGoal) == std::string::npos, "without the goal's text");
 
