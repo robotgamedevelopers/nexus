@@ -477,6 +477,7 @@ void UnifiedWindowEngine::leave_new_page(NewSession& made, const char* end) {
     }
     made.entered.clear();
     checkpoint_composers();
+    checkpoint_roster_selection();
 }
 
 void UnifiedWindowEngine::fill_new_session(NewSession& made) {
@@ -530,6 +531,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     sessions.erase(std::remove(sessions.begin(), sessions.end(), made.page), sessions.end());
     (void)shell_.set_tab_sessions(made.tab_id, std::move(sessions));
     checkpoint_composers();
+    checkpoint_roster_selection();      // no key may come before the person quits: it is the one in view then, too
 }
 
 void UnifiedWindowEngine::apply_new_session_results() {
