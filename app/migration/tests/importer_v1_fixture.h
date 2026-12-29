@@ -416,6 +416,7 @@ inline void add_every_entry(V1StoreState& st, std::uint64_t id) {
     put(1, "First the door");
     put(0, "In blue.");
     bus(kCameTooId, "The paint", false);
+    put(0, "The dark one.");
     put(1, ", then the walls, in blue.").continues = true;
     put(2, "The effort is low.");
     put(1, "All painted.");

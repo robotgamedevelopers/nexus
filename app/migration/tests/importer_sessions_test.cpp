@@ -406,6 +406,7 @@ void every_kind_of_entry() {
         {K::AiText, 4, "First the door"},
         {K::UserPrompt, 4, "In blue."},
         {K::Bus, 4, "nexus/birch\nThe paint\n\nLook at it."},
+        {K::UserPrompt, 4, "The dark one."},
         {K::AiText, 4, ", then the walls, in blue.", "continues"},
         {K::Notice, 4, "The effort is low."},
         {K::AiText, 4, "All painted."},
