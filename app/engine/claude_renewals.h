@@ -13,6 +13,8 @@
 //   - While a run is out or asked for, nothing opens a turn on the account's token (waits): a renewal ends the token it
 //     replaces. That is seconds. An answer still owed after a run holds only those who are owed it (owes_answer): the
 //     sessions whose own token was refused, and the starts with no live token; the account's others go on.
+//   - A person's look at the account's usage may want a run too, and is owed nothing: a login that such a run alone finds
+//     lost is the log's (v1.0.82), and no session is asked to sign in for it.
 // v1 runs one helper at a time for all accounts; here each account has its own run. Nothing is stored: a server that
 // starts again looks at each account in use at once. Pure, on the engine's loop; time is an argument.
 #pragma once
@@ -58,6 +60,10 @@ public:
         Then then = Then::nothing;
         // The log is told: the first time an account's runs end so, and after kDeferredTell deferrals in a row.
         bool tell = false;
+        // The run was a person's look's alone: no driver ran on the account, and no start and no refusal waited for it. A
+        // login it finds lost is the log's alone; the next start meets the same answer in the journal, with nothing sent,
+        // and asks for the sign-in then.
+        bool look_alone = false;
     };
 
     // A driver's token on `account` was refused. True: a renewal answers it. False: the login's end.
@@ -96,7 +102,7 @@ public:
 
     struct View {
         bool running = false, forced = false, asked = false, owed = false, caught = false, start = false;
-        bool replaced = false, start_now = false;
+        bool replaced = false, start_now = false, looked = false;
         int answers = 0;  // within the window at that time
     };
     View view(const std::string& account, std::uint64_t now_ms) const;  // the walk's
@@ -110,6 +116,7 @@ private:
         bool caught = false;    // a refusal came while a run was out: that run answers it
         bool start = false;     // a start waits for an answer
         bool start_now = false;  // and no run was tried for it yet; or a person's look wants one
+        bool looked = false;    // the run that is out was started for a look alone
         bool none = false;      // the last run found no verified sign-in, and none was seen since
         bool replaced = false;  // a sign-in was stored while a run was out
         std::uint64_t next_ms = 0;

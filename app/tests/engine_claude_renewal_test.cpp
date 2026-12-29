@@ -3,6 +3,7 @@
 // sign in. Made-up tokens, a stand-in process host, a fake provider, the coordinator's manual executor: no socket, no
 // thread, no real time. POSIX only (the token's descriptor).
 #include "app/engine/async_jobs.h"
+#include "app/engine/claude_renewals.h"
 #include "app/engine/claude_token.h"
 #include "app/engine/claude_usage.h"
 #include "app/engine/engine.h"
@@ -76,7 +77,8 @@ struct Rig {
     std::string home;
 
     // `with_email`: the account's accounts.json entry has one. `record`: verified-claude.json as the importer brings it.
-    Rig(bool with_email, const std::string& record, const std::string& email = "Person@Example.test") {
+    Rig(bool with_email, const std::string& record, const std::string& email = "Person@Example.test",
+        const std::string& spare = {}) {
         base = fs::temp_directory_path() / ("nexus-claude-renewal-" + std::to_string(std::random_device{}()));
         fs::create_directories(base / "nexus-config");
         put("nexus-config/accounts.json", "{\"version\":3,\"owner\":\"pat\",\"accounts\":[{\"name\":\"work\",\"provider\":"
@@ -97,6 +99,7 @@ struct Rig {
         };
         if (!record.empty()) keep("ACCT_WORK_VERIFIED_CLAUDE_JSON", record);
         keep("ACCT_WORK_OAUTH_TOKEN", kLongLived);
+        if (!spare.empty()) keep("ACCT_SPARE_VERIFIED_CLAUDE_JSON", spare);
         usage.script.on_op = [this](const char* op) {
             if (std::string(op) == "connect") usage.sent.wipe();
             if (std::string(op) == "read" && !usage.sent.str().empty()) {
@@ -148,7 +151,7 @@ struct Rig {
         CHECK_MSG(cs.is_ok(), cs.message());
     }
     // The person's /usage, as their window sends it: carried out at the next look of the loop.
-    void ask_usage() {
+    void ask_usage(const std::string& session = "7") {
         sync::SyncCommand cmd;
         cmd.name = sync::kCmdSessionSubmitPrompt;
         cmd.client_id = "window";
@@ -156,8 +159,15 @@ struct Rig {
         cmd.cmd_seq = static_cast<std::uint64_t>(++prompts);
         std::string id;
         CHECK(eng->store().transact([&](store::Transaction& tx) {
-            return sync::enqueue_prompt_in_tx(tx, cmd, {"7", "/usage"}, id);
+            return sync::enqueue_prompt_in_tx(tx, cmd, {session, "/usage"}, id);
         }).is_ok());
+    }
+    // Another conversation of the same AI's on the same account.
+    void second_session() {
+        auto other = snap().config;
+        other.session_id = "8";
+        const auto cs = eng->drivers().create_or_update_session(other);
+        CHECK_MSG(cs.is_ok(), cs.message());
     }
     void move_to(const std::string& account) {
         auto moved = snap().config;
@@ -166,9 +176,9 @@ struct Rig {
         CHECK_MSG(ms.is_ok(), ms.message());
     }
     // What the conversation shows but the prompts and answers.
-    std::vector<std::string> shown() {
+    std::vector<std::string> shown(const std::string& session = "7") {
         std::vector<std::string> out;
-        for (const auto& item : snap().transcript) out.push_back(item.text);
+        for (const auto& item : eng->drivers().session(session)->transcript) out.push_back(item.text);
         return out;
     }
     const drv::SessionSnapshot& snap() { return *eng->drivers().session("7"); }
@@ -479,19 +489,65 @@ void usage_of_an_idle_account_is_renewed_and_shown() {
     r.ask_usage();
     CHECK(r.look() == 0);
     CHECK((r.shown() == std::vector<std::string>{kCard, kCard}));
-    // After five, the number known at once and a new one for the next time: on the token there is, nothing renewed.
+    // After five, a new number, on the token there is, nothing renewed: the one card (the next test).
     r.usage_says(R"({"seven_day":{"utilization":40}})");
     r.clock.now += 5 * 60000;
     r.ask_usage();
     CHECK(r.look() == 1);
-    CHECK((r.shown() == std::vector<std::string>{kCard, kCard, kCard}));
-    r.ask_usage();
-    CHECK(r.look() == 0);
-    CHECK(r.shown().size() == 4 && r.shown().back() == "**Usage**\nWeekly 40% used");
+    CHECK((r.shown() == std::vector<std::string>{kCard, kCard, "**Usage**\nWeekly 40% used"}));
     CHECK(r.looked.size() == 2 && r.wire->provider.requests == 1);
     // And the login still works for a start.
     CHECK(r.person("hello").is_ok());
     CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
+}
+
+// An old reading never answers a /usage whose lookup is on its way (Glenn, 2026-12-28, of a first card with 0% and 0% and
+// a second, moments later, with 19% and 14%: "would be better to wait"): one card in each conversation that asked, with
+// what the lookup read. One that reads nothing, or outlasts the wait, leaves the last reading to show, once.
+void an_old_reading_waits_for_the_lookup() {
+    const std::string old = "**Usage**\nWeekly 0% used\nFable 0% used";
+    const std::string fresh = "**Usage**\nWeekly 19% used\nFable 14% used";
+    const auto with_old = [&](Rig& r) {
+        r.usage_says(R"({"seven_day":{"utilization":0},"seven_day_fable":{"utilization":0}})");
+        r.ask_usage();
+        CHECK(r.look() == 1 && (r.shown() == std::vector<std::string>{old}));
+        r.clock.now += 3 * 60 * 60000;
+        r.usage_says(R"({"seven_day":{"utilization":19},"seven_day_fable":{"utilization":14}})");
+    };
+    {   // Two conversations on the account ask; the lookup is one.
+        Rig r(true, record_of(1, kStart));
+        with_old(r);
+        r.second_session();
+        r.ask_usage();
+        r.ask_usage("8");
+        (void)r.eng->tick_bus();
+        CHECK(r.shown().size() == 1 && r.shown("8").empty());    // nothing yet, and nothing that says it waits
+        (void)r.jobs();
+        CHECK((r.shown() == std::vector<std::string>{old, fresh}) && (r.shown("8") == std::vector<std::string>{fresh}));
+        CHECK(r.looked.size() == 2);
+    }
+    {   // Refused.
+        Rig r(true, record_of(1, kStart));
+        with_old(r);
+        r.usage.script.response = fake::ok_response("{}", "500 Internal Server Error");
+        r.ask_usage();
+        CHECK(r.look() == 1 && (r.shown() == std::vector<std::string>{old, old}));
+    }
+    {   // Past the wait: its own late end answers nobody.
+        Rig r(true, record_of(1, kStart));
+        with_old(r);
+        r.ask_usage();
+        (void)r.eng->tick_bus();
+        r.clock.now += 19999;
+        (void)r.eng->tick_bus();
+        CHECK(r.shown().size() == 1);
+        r.clock.now += 1;
+        (void)r.eng->tick_bus();
+        CHECK((r.shown() == std::vector<std::string>{old, old}));
+        CHECK(r.jobs() == 1 && r.shown().size() == 2);
+        r.ask_usage();
+        CHECK(r.look() == 0 && r.shown().back() == fresh);
+    }
 }
 
 // The person's switch to such an account asks as /usage does, and shows nothing by itself.
@@ -531,7 +587,7 @@ void looks_and_a_prompt_share_one_renewal() {
     CHECK(r.host.sent("hello") == 1);
     int cards = 0;
     for (const auto& text : r.shown()) cards += text == kCard ? 1 : 0;
-    CHECK(cards == 2);
+    CHECK(cards == 1);  // one conversation, one card, however often it asked meanwhile
 }
 
 // Whatever goes wrong, nothing is drawn, nobody is asked for a sign-in that is not needed, and nothing is tried again by
@@ -565,7 +621,11 @@ void a_look_that_fails_draws_nothing() {
             (void)r.look(60000);
         }
         CHECK(r.wire->provider.requests == 2);  // the one resend, never a third
-        CHECK(r.shown().empty() && r.looked.empty() && r.snap().sign_in_held);
+        // The login may be lost: the log's alone. Nobody's turn was refused, and the next start asks for the sign-in.
+        CHECK(r.shown().empty() && r.looked.empty() && !r.snap().sign_in_held && !r.eng->drivers().account_signed_out("work"));
+        CHECK(r.person("hello").is_ok());
+        for (int i = 0; i < 3; ++i) (void)r.look(1000);
+        CHECK(r.snap().sign_in_held && r.wire->provider.requests == 2 && r.host.tokens.empty());
     }
     for (const std::string& answer : {fake::ok_response("{}", "401 Unauthorized"), fake::ok_response("not json"),
                                       fake::ok_response("{}")}) {
@@ -587,6 +647,116 @@ void a_look_that_fails_draws_nothing() {
         CHECK(r.look() == 0);
         CHECK((r.shown() == std::vector<std::string>{kCard}));
     }
+}
+
+// /usage alone never signs an account out: a login its renewal finds ended by the provider is the log's, and the last
+// reading shows. A driver's start that waits for the same renewal still asks for the sign-in.
+void a_look_signs_nobody_out() {
+    Rig r(true, record_of(1, kStart));
+    r.ask_usage();
+    CHECK(r.look() == 1 && (r.shown() == std::vector<std::string>{kCard}));
+    r.clock.now += 24 * kHour;
+    r.wire->provider.live.clear();
+    for (std::size_t i = 0; i < 2; ++i) {
+        r.ask_usage();
+        (void)r.look();
+        (void)r.look(1000);
+        CHECK(!r.snap().sign_in_held && !r.eng->drivers().account_signed_out("work"));
+        CHECK(r.shown().size() == i + 2 && r.shown().back() == kCard);
+        CHECK(r.wire->provider.requests == 1);  // asked of the provider once; the journal says it after that
+    }
+    CHECK(r.person("hello").is_ok());
+    for (int i = 0; i < 3; ++i) (void)r.look(1000);
+    CHECK(r.snap().sign_in_held && r.wire->provider.requests == 1);
+
+    Rig both(true, record_of(1, kStart));
+    both.clock.now += 24 * kHour;
+    both.wire->provider.live.clear();
+    CHECK(both.person("hello").is_ok());
+    both.ask_usage();
+    (void)both.look();
+    CHECK(both.snap().sign_in_held && both.wire->provider.requests == 1);
+}
+
+// A conversation moved to another account while its /usage waits is never answered with that account's old reading: it
+// waits on for that account's own lookup, and with none on its way draws nothing.
+void a_switch_during_a_lookup_draws_no_old_reading() {
+    std::string spare = record_of(7, kStart + 24 * kHour);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    const auto used = [](int weekly) { return "{\"seven_day\":{\"utilization\":" + std::to_string(weekly) + "}}"; };
+    const auto card = [](int weekly) { return "**Usage**\nWeekly " + std::to_string(weekly) + "% used"; };
+    for (const bool person : {true, false}) {   // whose move it is: the person's asks for the account's usage
+        Rig r(true, record_of(1, kStart + 24 * kHour), "Person@Example.test", spare);
+        r.clock.now += 24 * kHour;
+        r.move_to("spare");
+        r.usage_says(used(80));
+        r.ask_usage();
+        CHECK(r.look() == 1 && (r.shown() == std::vector<std::string>{card(80)}));     // spare's, soon an old one
+        r.clock.now += kHour;
+        r.move_to("work");
+        r.usage_says(used(19));
+        r.ask_usage();
+        (void)r.eng->tick_bus();
+        r.move_to("spare");
+        if (person) r.eng->account_chosen("7");
+        CHECK(r.eng->shared_async_jobs()->run_next_manual_work());     // work's lookup ends first
+        (void)r.eng->drain_async_completions();
+        CHECK(r.shown().size() == 1);
+        r.usage_says(used(83));
+        (void)r.jobs();
+        CHECK((r.shown() == (person ? std::vector<std::string>{card(80), card(83)} : std::vector<std::string>{card(80)})));
+        CHECK(r.looked.size() == (person ? 3u : 2u));
+    }
+}
+
+// The same, the account it was moved to answering first (the first one's login must be renewed): that account's card then,
+// and nothing when the first one's comes.
+void a_switch_during_a_lookup_answered_by_the_second_account() {
+    std::string spare = record_of(7, kStart + 24 * kHour);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    Rig r(true, record_of(1, kStart), "Person@Example.test", spare);
+    r.clock.now += 24 * kHour;
+    r.usage_says(R"({"seven_day":{"utilization":83}})");
+    r.ask_usage();
+    (void)r.eng->tick_bus();        // work's renewal is out
+    r.move_to("spare");
+    r.eng->account_chosen("7");     // spare's lookup is out
+    CHECK(r.eng->shared_async_jobs()->run_next_manual_work() && r.eng->shared_async_jobs()->run_next_manual_work());
+    (void)r.eng->drain_async_completions();
+    CHECK((r.shown() == std::vector<std::string>{"**Usage**\nWeekly 83% used"}));
+    (void)r.jobs();                 // work's own lookup
+    CHECK(r.looked.size() == 2 && r.shown().size() == 1 && r.wire->provider.requests == 1);
+}
+
+// Asked on work, whose renewal is out; then on spare, looked up a minute ago: spare's figures at once, and no card more
+// when work's lookup ends.
+void asked_again_on_another_account_draws_one_card() {
+    std::string spare = record_of(7, kStart + 24 * kHour);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    Rig r(true, record_of(1, kStart), "Person@Example.test", spare);
+    r.clock.now += 24 * kHour;
+    r.usage_says(R"({"seven_day":{"utilization":83}})");
+    r.move_to("spare");
+    r.eng->account_chosen("7");
+    (void)r.jobs();
+    r.move_to("work");
+    r.clock.now += 60000;
+    r.ask_usage();
+    (void)r.eng->tick_bus();        // work's renewal is out
+    r.move_to("spare");
+    r.eng->account_chosen("7");
+    CHECK(r.looked.size() == 1 && r.shown().empty());
+    r.ask_usage();
+    (void)r.eng->tick_bus();
+    CHECK(r.shown().size() == 1);
+    for (int i = 0; i < 3; ++i) {
+        (void)r.jobs();
+        (void)r.eng->tick_bus();
+    }
+    CHECK(r.looked.size() == 2 && r.shown().size() == 1);
 }
 
 // A token refused while a lookup is out is renewed at once, as ever; and a signed-out account is not looked up.
@@ -795,16 +965,130 @@ void the_usage_answer_is_read_as_v1_did() {
 // One lookup in five minutes, and one more once the account's reset time has come.
 void one_look_in_five_minutes_but_for_a_reset() {
     engine::ClaudeUsageAsks asks;
+    const engine::ClaudeUsageAsks::On on = [](const std::string&) { return std::string("a"); };
     const std::uint64_t t = 1'800'000'000'000ULL;
     CHECK(asks.ask("a", t));
     asks.sent("a", t);
     CHECK(!asks.ask("a", t + 1) && asks.ask("b", t + 1));
-    asks.waits("a", "7", t + 1);
-    CHECK((asks.over("a", (t + 60000) / 1000) == std::vector<std::string>{"7"}));
+    asks.waits("7", t + 1);
+    CHECK((asks.over("a", (t + 60000) / 1000, t + 2, on) == std::vector<std::string>{"7"}));
     CHECK(!asks.ask("a", t + 59999) && asks.ask("a", t + 60000));
     asks.sent("a", t + 60000);
-    CHECK(asks.over("a", std::nullopt).empty());
+    CHECK(asks.over("a", std::nullopt, t + 60001, on).empty());
     CHECK(!asks.ask("a", t + 60001) && !asks.ask("a", t + 359999) && asks.ask("a", t + 360000));
+}
+
+// A /usage gets one card, whatever accounts its conversation is moved to while it waits and whichever lookup ends first:
+// of the account it is on by then, and never an old reading while that account's lookup is on its way.
+void a_moved_conversation_gets_one_card() {
+    using Sessions = std::vector<std::string>;
+    const std::uint64_t t = 1'800'000'000'000ULL;
+    struct Asks : engine::ClaudeUsageAsks {
+        std::string at = "a";
+        std::uint64_t now = 0;
+        Sessions ends(const std::string& account) {
+            return over(account, std::nullopt, now, [this](const std::string&) { return at; });
+        }
+        Sessions waits_too_long() {
+            return waited_out(now, [this](const std::string&) { return at; });
+        }
+        // /usage in it, as the engine's usage_waits: false, it is answered at once.
+        bool usage() {
+            asks_anew("7");
+            if (ask(at, now)) sent(at, now);
+            if (on_its_way(at)) waits("7", now);
+            return waiting("7");
+        }
+        // The person's switch, and the lookup it asks for.
+        void goes_to(const std::string& account) {
+            at = account;
+            if (ask(account, now)) sent(account, now);
+        }
+    };
+    const auto asked = [&] {    // on a, its lookup out
+        Asks x;
+        x.now = t;
+        x.goes_to("a");
+        CHECK(x.usage());
+        return x;
+    };
+    const Sessions card{"7"}, none;
+    {   Asks x = asked();       // b ends first
+        x.goes_to("b");
+        CHECK(x.ends("b") == card && x.ends("a") == none);
+    }
+    {   Asks x = asked();       // a ends first
+        x.goes_to("b");
+        CHECK(x.ends("a") == none && x.ends("b") == card);
+    }
+    {   Asks x = asked();       // there and back, b first
+        x.goes_to("b");
+        x.goes_to("a");
+        CHECK(x.ends("b") == none && x.ends("a") == card);
+    }
+    {   Asks x = asked();       // there and back, a first, while it is on b
+        x.goes_to("b");
+        CHECK(x.ends("a") == none);
+        x.goes_to("a");
+        CHECK(x.ends("b") == card);
+    }
+    {   Asks x;                 // b was asked two minutes ago: its reading is the card, as its /usage would have it
+        x.now = t;
+        x.goes_to("b");
+        CHECK(x.ends("b") == none);
+        x.now += 2 * 60000;
+        x.goes_to("a");
+        CHECK(x.usage());
+        x.goes_to("b");
+        Asks y = x;
+        CHECK(!x.on_its_way("b") && x.ends("a") == card);
+        CHECK(!y.usage() && y.ends("a") == none);  // and asked again there: at once, and no second card
+    }
+    {   Asks x = asked();       // the server's own move, to one nobody asked about: what is known of it may be days old
+        x.at = "b";
+        CHECK(x.ends("a") == none && !x.waiting("7"));
+    }
+    {   Asks x = asked();       // asked again on b while it waits: one card
+        x.goes_to("b");
+        x.now += 5000;
+        CHECK(x.usage());
+        CHECK(x.ends("a") == none && x.ends("b") == card && x.waits_too_long() == none);
+    }
+    {   Asks x = asked();       // twenty seconds from the last time it asked, wherever it is by then, and nothing after
+        x.goes_to("b");
+        x.now = t + 18000;
+        CHECK(x.usage());
+        x.now = t + 37999;
+        CHECK(x.waits_too_long() == none);
+        x.now = t + 38000;
+        CHECK(x.waits_too_long() == card && x.ends("a") == none && x.ends("b") == none);
+    }
+    {   Asks x = asked();       // the same, b's lookup over and a's still out: b's fresh reading, at once
+        x.goes_to("b");
+        CHECK(x.ends("b") == card);
+        x.now = t + 20000;
+        CHECK(x.waits_too_long() == none);
+    }
+}
+
+// A renewal that only a look wanted, and that was put off, is not one of the five in a row that the sessions are told of.
+void a_looks_renewal_put_off_is_not_counted() {
+    engine::ClaudeRenewals book;
+    std::uint64_t now = 1'800'000'000'000ULL;
+    for (int i = 0; i < 6; ++i) {
+        book.look("a");
+        now += engine::ClaudeRenewals::kLookMs;
+        CHECK(book.due({}, now).size() == 1);
+        const auto end = book.ended("a", engine::RenewalOutcome::deferred, now);
+        CHECK(end.look_alone && !end.tell);
+    }
+    book.ended_token("a");
+    for (int i = 1; i <= engine::ClaudeRenewals::kDeferredTell; ++i) {
+        now += engine::ClaudeRenewals::kLookMs;
+        CHECK(book.due({}, now).size() == 1);
+        const auto end = book.ended("a", engine::RenewalOutcome::deferred, now);
+        CHECK(!end.look_alone && end.tell == (i == engine::ClaudeRenewals::kDeferredTell));
+    }
 }
 
 }  // namespace
@@ -812,10 +1096,17 @@ void one_look_in_five_minutes_but_for_a_reset() {
 int main() {
     the_usage_answer_is_read_as_v1_did();
     one_look_in_five_minutes_but_for_a_reset();
+    a_moved_conversation_gets_one_card();
+    a_looks_renewal_put_off_is_not_counted();
     usage_of_an_idle_account_is_renewed_and_shown();
+    an_old_reading_waits_for_the_lookup();
     a_switch_to_an_idle_account_renews_it();
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
+    a_look_signs_nobody_out();
+    a_switch_during_a_lookup_draws_no_old_reading();
+    a_switch_during_a_lookup_answered_by_the_second_account();
+    asked_again_on_another_account_draws_one_card();
     a_look_never_holds_back_a_refusal();
     a_renewal_nobody_waits_for_is_not_tried_again();
     a_closed_tab_is_told_nothing();

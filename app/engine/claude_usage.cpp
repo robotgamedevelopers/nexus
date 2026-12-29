@@ -233,28 +233,46 @@ bool ClaudeUsageAsks::on_its_way(const std::string& account) const {
     return it != accounts_.end() && it->second.at != At::rest;
 }
 
-void ClaudeUsageAsks::waits(const std::string& account, const std::string& session, std::uint64_t now_ms) {
-    accounts_[account].waiting.emplace_back(session, now_ms);
+void ClaudeUsageAsks::asks_anew(const std::string& session) { waiting_.erase(session); }
+
+void ClaudeUsageAsks::waits(const std::string& session, std::uint64_t now_ms) { waiting_[session] = now_ms; }
+
+bool ClaudeUsageAsks::waiting(const std::string& session) const { return waiting_.count(session) != 0; }
+
+bool ClaudeUsageAsks::asked_lately(const std::string& account, std::uint64_t now_ms) const {
+    const auto it = accounts_.find(account);
+    return it != accounts_.end() && it->second.last_ms && now_ms >= *it->second.last_ms &&
+           now_ms - *it->second.last_ms < kEveryMs;
 }
 
-std::vector<std::string> ClaudeUsageAsks::over(const std::string& account, std::optional<std::uint64_t> reset_s) {
+std::vector<std::string> ClaudeUsageAsks::over(const std::string& account, std::optional<std::uint64_t> reset_s,
+                                               std::uint64_t now_ms, const On& on) {
     Account& a = accounts_[account];
     a.at = At::rest;
     if (reset_s) a.reset_ms = *reset_s * 1000;
     std::vector<std::string> out;
-    for (auto& [session, asked_ms] : std::exchange(a.waiting, {})) out.push_back(std::move(session));
+    for (auto it = waiting_.begin(); it != waiting_.end();) {
+        const std::string now_on = on(it->first);
+        if (on_its_way(now_on)) {
+            ++it;
+            continue;
+        }
+        if (now_on == account || asked_lately(now_on, now_ms)) out.push_back(it->first);
+        it = waiting_.erase(it);
+    }
     return out;
 }
 
-std::vector<std::string> ClaudeUsageAsks::waited_out(std::uint64_t now_ms) {
+std::vector<std::string> ClaudeUsageAsks::waited_out(std::uint64_t now_ms, const On& on) {
     std::vector<std::string> out;
-    for (auto& [name, a] : accounts_) {
-        std::vector<std::pair<std::string, std::uint64_t>> keep;
-        for (auto& [session, asked_ms] : a.waiting) {
-            if (now_ms < asked_ms || now_ms - asked_ms >= kAnswerMs) out.push_back(std::move(session));
-            else keep.emplace_back(std::move(session), asked_ms);
+    for (auto it = waiting_.begin(); it != waiting_.end();) {
+        if (now_ms >= it->second && now_ms - it->second < kAnswerMs) {
+            ++it;
+            continue;
         }
-        a.waiting = std::move(keep);
+        const std::string now_on = on(it->first);
+        if (on_its_way(now_on) || asked_lately(now_on, now_ms)) out.push_back(it->first);
+        it = waiting_.erase(it);
     }
     return out;
 }

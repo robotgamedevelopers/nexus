@@ -737,7 +737,13 @@ public:
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
     // A lookup read what `account` has used (v1 Hub::usageLooked): percentages, -1 for a window it did not say.
-    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms);
+    // `beyond`: it runs on past its included usage. `models`: the windows of one model each.
+    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms,
+                           bool beyond = false, const std::vector<proto::Quota>& models = {});
+    // The session's program, for a look at its account alone (usage_look.cpp). Nothing of the session changes.
+    Status look_launch(const std::string& session_id, LookLaunch& out) const;
+    // Why no look may read the session's home (a start's own refusal: another account's login is in it); empty: it may.
+    std::string look_refusal(const std::string& session_id) const;
 
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);

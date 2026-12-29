@@ -289,7 +289,7 @@ public:
         char buf[16384];
         unsigned attempts = 0;
         for (;;) {
-            if (timeout_ms == 0 && attempts++ == kReadChunksPerTick) {
+            if (attempts++ == kReadChunksPerTick) {
                 read_slice_full_ = true;
                 break;
             }
