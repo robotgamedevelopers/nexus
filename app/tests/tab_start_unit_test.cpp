@@ -80,6 +80,11 @@ int main() {
             c.keep_out = {"/srv/elsewhere", entry};
             refuses(r, c, names + entry + rest, __LINE__);
         }
+        auto kept = roster();
+        kept.ais["ivy"].settings.cairns_dir = "/home/pat/cairns/ivy";
+        c.keep_out = {"/home/pat/cairns"};
+        refuses(kept, c, names + "/home/pat/cairns, which holds the AI's cairns directory, /home/pat/cairns/ivy. Change one of the two.", __LINE__);
+        refuses(r, c, "Session 7 with ivy runs on no account", __LINE__);  // it names no such directory
         c.keep_out = {"/home/pat/work/ivy/inner", "/home/pat/work/ivyx", "/home/pat/other"};
         refuses(r, c, "Session 7 with ivy runs on no account", __LINE__);
     }

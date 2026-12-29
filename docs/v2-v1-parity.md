@@ -215,7 +215,7 @@ v2 looks up a Claude, a Codex and an Antigravity account's usage by v1.0.82's ru
 ## `limit_keeps_out` in v2: a difference on purpose
 
 An entry of ais.json's `limit_keeps_out` that is, or holds, a directory of the AI's own (its project, its memory, its
-account's home, its temporary directory, or another directory it is given to write in) is a mistake in the configuration.
+account's home, its cairns, its temporary directory, or another directory it is given to write in) is a mistake in the configuration.
 
 | What | v1 | v2 |
 |---|---|---|
