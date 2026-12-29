@@ -112,6 +112,11 @@ struct Rig {
         CHECK(st::Store::open(mem, "muse-host", st::OpenOptions{}, store).is_ok());
         CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
         mgr->set_admin_authority([](const std::string&) { return true; });
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
+                                 std::vector<std::string>& argv, std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
         SessionConfig cfg;
         cfg.session_id = "s";
         cfg.ai_name = "ada";
@@ -119,9 +124,10 @@ struct Rig {
         cfg.binary = "/bin/driver";
         static int made = 0;
         const fs::path home = fs::current_path() / "muse-host-homes" / std::to_string(++made);
-        fs::create_directories(home);
+        const fs::path project = home / "work";
+        fs::create_directories(project);
         cfg.account_home = home.string();
-        cfg.project_dir = home.string();
+        cfg.project_dir = project.string();
         cfg.model = model;
         cfg.include_project_tools = tools;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
@@ -223,6 +229,10 @@ void the_start_and_the_first_turn_are_v1s() {
     CHECK(!r.written[1].get("id"));
     for (const char* method : {"session/start", "turn/start", "turn/steer", "turn/interrupt"}) CHECK(is_uuid7(r.last(method)));
     CHECK(r.last("session/start").get("params")->get_str("approvalMode") == "promptUnmatched");
+    const fs::path room = fs::path(r.snap().config.account_home) / "room";
+    CHECK(r.host.spawned_specs().size() == 1);
+    CHECK(fs::path(r.host.spawned_specs().front().cwd) == room);
+    CHECK(r.last("session/start").get("params")->get_str("workspaceRoot") == room.string());
     CHECK(r.last("view/subscribe").get("params")->get_str("after") == "v10:root:1");
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "hello");
     CHECK(r.last("turn/steer").get("params")->get_str("expectedTurnId") == "t1");

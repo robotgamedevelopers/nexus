@@ -97,6 +97,8 @@ Exit ==
 
 \* A later poll can start what waits. If recovery is due for a cut turn,
 \* it queues one wake ahead of ordinary work and starts the boot for it.
+\* AppOwedWork checks the consecutive failed-start limit. Here PollStart abstracts
+\* the wait and retry gate; CodexBootTrace checks the actual recovery schedule.
 PollIdle == UNCHANGED vars
 
 PollStart ==
@@ -192,7 +194,9 @@ PromptOnlyWhenReady == open => phase = "ready"
 \* A session held for its login has no driver and no turn: nothing more is written to it.          (KeepBooting)
 HeldHasNoDriver == held => phase = "none" /\ ~open
 \* Every prompt given waits or went in exactly one turn.                                            (DropQueue)
-NoPromptLost == given = taken + Len(SelectSeq(queue, LAMBDA p: p # 0))
+NoPromptLost ==
+    /\ given = taken + Len(SelectSeq(queue, LAMBDA p: p # 0))
+    /\ Len(SelectSeq(queue, LAMBDA p: p = 0)) <= 1
 \* The prompts go in the order they were given.                                                     (RequeueBack)
 OldestFirst == inOrder
 =============================================================================

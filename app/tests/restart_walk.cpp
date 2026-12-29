@@ -507,6 +507,7 @@ struct Walk {
     // What the login gate says of each tab's account when it is asked next; once said, it waits again.
     std::array<dr::DriverSessionManager::StartAnswer, kTabs> login{};
     std::string fault;
+    bool forgot_cut_recovery = false;
 
     ~Walk() {
         if (eng) eng->close();
@@ -808,6 +809,30 @@ struct Walk {
 
     std::string thread_id(int t) const { return std::string("th-") + kTabLabel[t]; }
 
+    // These are observations after the operation and its polls. The model derives them from its old state.
+    std::string scheduler_fields(int forget_cut = -1) {
+        const auto now = clock.now_ms();
+        std::string recovery = "[";
+        std::string dispatch = "[";
+        for (int u = 0; u < kTabs; ++u) {
+            auto rec = dr::DriverRecoveryWalkProbe::read(eng->drivers(), sid[u]).recovery;
+            if (u == forget_cut && rec.owed && rec.work) {
+                rec.settle();
+                forgot_cut_recovery = true;
+            }
+            const auto left = rec.at_ms > now && rec.owed ? rec.at_ms - now : 0;
+            const auto window = rec.forget_ms > now ? rec.forget_ms - now : 0;
+            recovery += std::string(u ? ", " : "") + kTabLabel[u] + " |-> [kind |-> " +
+                tla_str(!rec.owed ? "none" : rec.work ? "work" : "quiet") +
+                ", left |-> " + std::to_string(left) + ", runs |-> " + std::to_string(rec.run) +
+                ", window |-> " + std::to_string(window) + "]";
+            dispatch += std::string(u ? ", " : "") + kTabLabel[u] + " |-> [retryHeld |-> " +
+                walk::boolean(bus::BusRetryWalkProbe::held(eng->bus(), bus_sid[u], now)) +
+                ", refused |-> " + walk::boolean(eng->drivers().start_is_refused(sid[u])) + "]";
+        }
+        return "recovery |-> " + recovery + "], dispatch |-> " + dispatch + "]";
+    }
+
     // One step. Returns the record's fields that are of the step itself (the rest is the state after it).
     std::string apply(Op op, int t, const State& before) {
         const int a = kTabAi[t];
@@ -819,24 +844,7 @@ struct Walk {
         host.person_token.clear();
         host.person_tab = -1;
         host.person_written = false;
-        const auto poll_at = clock.now_ms() + 1 +
-            (op == Op::Timeout ? dr::DriverSessionManager::kCodexBootStepTimeoutMs : 0);
-        std::string recovery = "[";
-        std::string dispatch = "[";
-        for (int u = 0; u < kTabs; ++u) {
-            const auto rec = dr::DriverRecoveryWalkProbe::read(eng->drivers(), sid[u]).recovery;
-            const auto left = rec.at_ms > poll_at && rec.owed ? rec.at_ms - poll_at : 0;
-            const auto window = rec.forget_ms > poll_at ? rec.forget_ms - poll_at : 0;
-            recovery += std::string(u ? ", " : "") + kTabLabel[u] + " |-> [kind |-> " +
-                tla_str(!rec.owed ? "none" : rec.work ? "work" : "quiet") +
-                ", left |-> " + std::to_string(left) + ", runs |-> " + std::to_string(rec.run) +
-                ", window |-> " + std::to_string(window) + "]";
-            dispatch += std::string(u ? ", " : "") + kTabLabel[u] + " |-> [retryHeld |-> " +
-                walk::boolean(bus::BusRetryWalkProbe::held(eng->bus(), bus_sid[u], poll_at)) +
-                ", refused |-> " + walk::boolean(eng->drivers().start_is_refused(sid[u])) + "]";
-        }
-        recovery += "]";
-        dispatch += "]";
+        const auto began = clock.now_ms();
         clock.advance(1);
         std::string answer = "none";
         Proc* p = held(t);
@@ -1012,7 +1020,8 @@ struct Walk {
         step += "], again |-> [";
         for (int u = 0; u < kTabs; ++u)
             step += std::string(u ? ", " : "") + kTabLabel[u] + " |-> " + std::to_string(host.again[u]);
-        step += "], recovery |-> " + recovery + ", dispatch |-> " + dispatch;
+        step += "], elapsed |-> " + std::to_string(clock.now_ms() - began) + ", " +
+                scheduler_fields(fault == "forget-cut-recovery" && op == Op::Exit ? t : -1);
         return step;
     }
 };
@@ -1038,12 +1047,13 @@ int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
     if (!args.faulty.empty() && args.faulty != "earlymail" && args.faulty != "deadready" &&
-        args.faulty != "oldalive" && args.faulty != "nologin") {
+        args.faulty != "oldalive" && args.faulty != "nologin" && args.faulty != "forget-cut-recovery") {
         std::fprintf(stderr, "restart walk: unknown fault %s\n", args.faulty.c_str());
         return 2;
     }
     // A script instead of the seeded choice: "op:tab,op:tab,..." (for one finding's shortest sequence).
     std::vector<std::pair<Op, int>> script;
+    if (args.faulty == "forget-cut-recovery") script = {{Op::Prompt, 2}, {Op::Exit, 2}};
     for (int i = 4; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg.rfind("--script=", 0) != 0) continue;
@@ -1086,7 +1096,7 @@ int main(int argc, char** argv) {
     records.push_back(std::string("[op |-> \"init\", tab |-> \"a1\", answer |-> \"none\", pre |-> 0, took |-> FALSE, ") +
                       "wrote |-> FALSE, " +
                       "spawned |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], gave |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], " +
-                      "again |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], " + st.text() + "]");
+                      "again |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], elapsed |-> 0, " + w.scheduler_fields() + ", " + st.text() + "]");
     unsigned total = 0;
     for (const auto& c : kChoices) total += c.weight;
     const int steps = script.empty() ? args.steps : static_cast<int>(script.size());
@@ -1121,6 +1131,10 @@ int main(int argc, char** argv) {
         const std::string step = w.apply(op, t, st);
         st = w.observe();
         records.push_back("[" + step + ", " + st.text() + "]");
+    }
+    if (args.faulty == "forget-cut-recovery" && !w.forgot_cut_recovery) {
+        std::fprintf(stderr, "restart walk: the interrupted turn did not owe a recovery\n");
+        return 1;
     }
     const int codex_ai = codex_ai_of(args.seed);
     const std::string defs = "(* app/tests/restart_walk.cpp, seed " + std::to_string(args.seed) +

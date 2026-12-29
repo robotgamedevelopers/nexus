@@ -5,11 +5,12 @@
 // step's deadline pass, ends a turn, and lands the login. The person's prompts are steps too, a refused one
 // included. No real time: the clock is a number the walk keeps.
 //
-//   codex_boot_walk SEED STEPS OUT.tla [--faulty-signinlifts|--faulty-recoveryorder]
+//   codex_boot_walk SEED STEPS OUT.tla [--faulty-signinlifts|--faulty-recoveryorder|--faulty-forgetcut]
 //
 // --faulty-signinlifts: a signed-out answer is followed at once by the login landing, recorded as the signed-out
 // answer alone (the hold lifted by something other than the login). The model must refuse that trace.
 // Seed 0 takes the deterministic recovery path instead of the random walk.
+// --faulty-forgetcut erases only the observed debt immediately after an interrupted turn.
 // --faulty-recoveryorder records the recovery wake after the person prompt it should precede.
 #include "recovery_walk_probe.h"
 
@@ -142,7 +143,7 @@ const char* tbool(bool b) { return b ? "TRUE" : "FALSE"; }
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "Usage: %s SEED STEPS OUT.tla [--faulty-signinlifts|--faulty-recoveryorder]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s SEED STEPS OUT.tla [--faulty-signinlifts|--faulty-recoveryorder|--faulty-forgetcut]\n", argv[0]);
         return 2;
     }
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
@@ -151,7 +152,7 @@ int main(int argc, char** argv) {
     const std::string out_path = argv[3];
     std::string faulty;
     if (argc >= 5 && std::strncmp(argv[4], "--faulty-", 9) == 0) faulty = argv[4] + 9;
-    if (!faulty.empty() && faulty != "signinlifts" && faulty != "recoveryorder") {
+    if (!faulty.empty() && faulty != "signinlifts" && faulty != "recoveryorder" && faulty != "forgetcut") {
         std::fprintf(stderr, "codex_boot_walk: unknown fault %s\n", faulty.c_str());
         return 2;
     }
@@ -256,6 +257,11 @@ int main(int argc, char** argv) {
         after.recovery_run = before.recovery.run;
         after.work_owed = before.work_owed;
         after.polled = before.polled;
+        if (faulty == "forgetcut" && !fault_fired && trace.back().op == "exit" && after.recovery_work) {
+            after.recovery_owed = false;
+            after.recovery_work = false;
+            fault_fired = true;
+        }
         if (reverse_recovery_order && after.queue.size() > 1 && after.queue.front() == 0) {
             std::swap(after.queue[0], after.queue[1]);
             fault_fired = true;
@@ -275,21 +281,34 @@ int main(int argc, char** argv) {
         poll();
     };
 
+    const auto complete_turn = [&] {
+        const std::string t = "t" + std::to_string(++turns);
+        host.say(mgr->driver_pid(sid),
+                 R"({"method":"turn/started","params":{"threadId":"th-walk","turn":{"id":")" + t + "\"}}}");
+        host.say(mgr->driver_pid(sid), R"({"method":"turn/completed","params":{"threadId":"th-walk","turn":{"id":")" +
+                                           t + R"(","status":"completed"}}})");
+        poll();
+    };
+
     record("init");
     if (recovery_witness) {
         // A cut with a person prompt still queued. The next boot times out after
         // the recovery deadline, so its second poll must put the wake first.
         if (!submit()) return 1;
         finish_step("submit");
-        const auto initialize = host.last_id("initialize");
-        if (!initialize || !answer("initialize", result(*initialize, R"({"userAgent":"walk"})"))) return 1;
-        finish_step("init_ok");
-        const auto account = host.last_id("account/read");
-        if (!account || !answer("account/read", result(*account, kSignedIn[0]))) return 1;
-        finish_step("account_in");
-        const auto thread = host.last_id("thread/start");
-        if (!thread || !answer("thread", result(*thread, R"({"thread":{"id":"th-walk"}})"))) return 1;
-        finish_step("thread_ok");
+        const auto boot = [&](std::string_view method) {
+            const auto initialize = host.last_id("initialize");
+            if (!initialize || !answer("initialize", result(*initialize, R"({"userAgent":"walk"})"))) return false;
+            finish_step("init_ok");
+            const auto account = host.last_id("account/read");
+            if (!account || !answer("account/read", result(*account, kSignedIn[0]))) return false;
+            finish_step("account_in");
+            const auto thread = host.last_id(method);
+            if (!thread || !answer("thread", result(*thread, R"({"thread":{"id":"th-walk"}})"))) return false;
+            finish_step("thread_ok");
+            return true;
+        };
+        if (!boot("thread/start")) return 1;
         if (!submit()) return 1;
         finish_step("submit");
         host.exit_all(1);
@@ -308,6 +327,29 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "codex_boot_walk: recovery did not start with a wake before the waiting prompt\n");
             return 1;
         }
+
+        // Finish the wake to reset the failed-start count. Cut the waiting person's
+        // turn with an empty queue. Check the second wait and then the third,
+        // this time owed by a failed boot with the wake still at the front.
+        if (!boot("thread/resume")) return 1;
+        complete_turn();
+        finish_step("done");
+        host.exit_all(1);
+        poll();
+        finish_step("exit");
+        const auto wait_for_retry = [&](std::uint64_t delay) {
+            clock += delay - 1;
+            record_poll();
+            ++clock;
+            record_poll();
+            return trace.back().phase == "initialize" && trace.back().queue == std::vector<unsigned>{0};
+        };
+        if (!wait_for_retry(30'000)) return 1;
+        const auto id = host.last_id("initialize");
+        if (!id || !answer("initialize", error(*id, -32603, "no initialize"))) return 1;
+        finish_step("init_failed");
+        if (!wait_for_retry(120'000)) return 1;
+        record_poll();  // expose the final run count
     }
 
     for (std::uint64_t iter = 0; iter < min_steps * 50 && (steps < min_steps || (!faulty.empty() && !fault_fired));
@@ -365,12 +407,7 @@ int main(int argc, char** argv) {
             answer("thread", ok ? result(*id, R"({"thread":{"id":"th-walk"}})") : error(*id, -32603, "no thread"));
             op = ok ? "thread_ok" : "thread_failed";
         } else if (snap->open_turn != 0 && pick < 7) {
-            const std::string t = "t" + std::to_string(++turns);
-            host.say(mgr->driver_pid(sid),
-                     R"({"method":"turn/started","params":{"threadId":"th-walk","turn":{"id":")" + t + "\"}}}");
-            host.say(mgr->driver_pid(sid), R"({"method":"turn/completed","params":{"threadId":"th-walk","turn":{"id":")" +
-                                               t + R"(","status":"completed"}}})");
-            poll();
+            complete_turn();
             op = "done";
         } else if (snap->sign_in_held) {
             (void)mgr->clear_account_sign_in_hold("acct", clock);

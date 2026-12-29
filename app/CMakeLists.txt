@@ -2153,6 +2153,7 @@ if(NEXUS_UNIFIED_ENGINE)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 100 earlymail)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)
+            restart_trace_tlc(app_engine_tlc_restart_trace_faulty_forget_cut_recovery invariant 1 2 forget-cut-recovery)
         endif()
 
         # Mail of a turn that a server's end cut (tests/cut_mail_walk.cpp): the bus, the wake sink and the session manager

@@ -139,6 +139,9 @@ app_drivers_tlc(app_drivers_tlc_codex_boot_trace_recovery CodexBootTrace CodexBo
 app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_recoveryorder CodexBootTrace CodexBootTrace.cfg invariant
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1 FAULTY recoveryorder)
+app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_forgetcut CodexBootTrace CodexBootTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1 FAULTY forgetcut)
 
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
@@ -339,6 +342,9 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
 
 # A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
 app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_muse_host_dedup MuseHost MuseHostDedup.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_muse_host_duplicatewake MuseHost witnesses/WMuseHostDuplicateWake.cfg invariant
+                PROPERTY DedupQueueKept NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_muse_host_stuck_close MuseHost witnesses/WMuseHostStuckClose.cfg temporal
                 PROPERTY ClosingProgress NODEADLOCK)
 foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept DropDeferred:WaitingTurnKept)

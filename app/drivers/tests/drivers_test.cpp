@@ -1028,6 +1028,14 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
     CHECK(non_admin_env.at("CLAUDE_CODE_TMPDIR") == "/srv/acct/tmp");
     {
+        const auto admin_claude = build_process_env(Harness::Claude, "/srv/acct", {{"HOME", "/fixture/login"}}, true);
+        CHECK(admin_claude.at("HOME") == "/fixture/login");
+        CHECK(admin_claude.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+        for (const char* name : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"}) {
+            CHECK(admin_claude.count(name) == 0);
+        }
+    }
+    {
         const auto empty_home_claude =
             build_process_env(Harness::Claude, "", {{"CLAUDE_CODE_TMPDIR", "/tmp/planted"}}, false, std::nullopt, "/wall/tmp/ada");
         CHECK(empty_home_claude.at("CLAUDE_CODE_TMPDIR") == "/wall/tmp/ada");
@@ -4031,7 +4039,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
         CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
-        const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_closed = read_text_file(room_default / "room/tab-s-closed/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_closed.empty());
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
         SessionConfig cfg_open;
@@ -4045,7 +4054,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
         CHECK(mgr->start_driver("s-open").is_ok());
-        const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_open = read_text_file(room_enabled / "room/tab-s-open/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_open.empty());
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
         // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
         CHECK(worker_open.find("Committed README.") != std::string::npos);
@@ -4232,7 +4242,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
         CHECK(write_grok_room((mtmp.path / "grok_home").string(), true).is_ok());
-        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "nexus-bus-agent.md"));
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "room" / "nexus-bus-agent.md"));
         CHECK(std::filesystem::exists(mtmp.path / "grok_home" / ".grok" / "agents" / "nexus-worker.md"));
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }
@@ -8220,8 +8230,7 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
 }
 
 // Row 1.14: driver_base_env's rules, value by value. The engine's environment is a map read only through the lookup,
-// which records every name it is asked for: never one outside PATH, USER, LOGNAME, SHELL and TERM, and for the rpc
-// harnesses none at all.
+// which records every name it is asked for. Codex asks for PATH alone on POSIX.
 void test_driver_base_env_rules() {
     std::vector<std::string> asked;
     auto lookup_over = [&asked](std::map<std::string, std::string> engine) {
@@ -8251,8 +8260,8 @@ void test_driver_base_env_rules() {
         CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
         CHECK(asked.size() == 5);
     }
-    // Codex, Grok, Antigravity and Muse, admin or walled: v1's fixed PATH, nothing else, and the engine not asked.
-    for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+    // Grok, Antigravity and Muse keep v1's fixed PATH and ask the engine for nothing.
+    for (const Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
         for (const bool admin : {true, false}) {
             asked.clear();
             const auto env = driver_base_env(h, lookup_over(full), admin, reach);
@@ -8266,7 +8275,16 @@ void test_driver_base_env_rules() {
 #endif
         }
     }
-#if !defined(_WIN32)
+    // Codex asks for PATH alone, and keeps its system fallback when no approved entry is present.
+    asked.clear();
+    const auto codex = driver_base_env(Harness::Codex, lookup_over(full), false, reach);
+#if defined(_WIN32)
+    CHECK(asked.empty() && codex.empty());
+#else
+    CHECK(asked == std::vector<std::string>{"PATH"});
+    CHECK((codex == std::map<std::string, std::string>{{"PATH", "/usr/bin:/bin"}}));
+    CHECK(driver_base_env(Harness::Codex, lookup_over({{"PATH", "/outside/bin"}}), false, reach).at("PATH") ==
+          kRpcHarnessPath);
     // No lookup at all: the PATH fallback alone; no USER, LOGNAME, SHELL or TERM made up.
     {
         const auto env = driver_base_env(Harness::Claude, EngineEnvLookup{}, false, reach);
@@ -8360,8 +8378,12 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     const std::string proj = (td.path / "proj").string();
     fs::create_directories(proj);
     const std::string planted_token = "ghp_plantedDriverToken0123456789abcdef";
-    const std::string engine_path = "/opt/homebrew/bin:/Users/person/.cargo/bin:/usr/local/bin:" + proj +
-                                    "/node_modules/.bin:relative/bin:/usr/bin:/bin";
+    const std::string developer = "/Applications/Fixture.app/Contents/Developer";
+    const std::string sdk = (td.path / "sdk").string();
+    fs::create_directories(sdk);
+    const std::string standard_path = "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin";
+    const std::string engine_path = developer + "/usr/bin:" + sdk + "/bin:/Users/person/.cargo/bin:relative/bin:" +
+                                    standard_path;
     const std::map<std::string, std::string> engine = {
         {"PATH", engine_path},
         {"USER", "person"},
@@ -8376,6 +8398,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
+        {"XDG_CONFIG_HOME", "/fixture/config"},
+        {"XDG_DATA_HOME", "/fixture/data"},
+        {"XDG_CACHE_HOME", "/fixture/cache"},
+        {"XDG_STATE_HOME", "/fixture/state"},
+        {"CLAUDE_CONFIG_DIR", "/fixture/foreign-claude"},
         {"TMPDIR", "/var/folders/planted/T"},
     };
     std::vector<std::string> asked;
@@ -8393,10 +8420,9 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             if (it == engine.end()) return std::nullopt;
             return it->second;
         },
-        {"/usr", "/bin", "/sbin", "/opt/homebrew"});
+        {"/usr", "/bin", "/sbin", "/opt/homebrew"}, {developer});
 
-    // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
-    // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
+    // The fixture supplies HOME and XDG for admin Claude. The other launches derive both from the account home.
     const std::set<std::string> common = {
         "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
         "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
@@ -8428,6 +8454,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             cfg.binary = std::string("/opt/vendor/bin/") + c.name;
             cfg.account_home = account_home;
             cfg.project_dir = proj;
+            if (c.harness == Harness::Codex) cfg.read_dirs = {sdk};
             CHECK(mgr->create_or_update_session(cfg).is_ok());
             const std::size_t before = host.spawned_specs().size();
             asked.clear();
@@ -8461,21 +8488,35 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             CHECK(names == expected);
             const std::set<std::string> asked_set(asked.begin(), asked.end());
             if (c.harness == Harness::Claude) {
-                // The engine was asked for these five names, one time each, and no other.
-                CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
-                CHECK(asked.size() == 5);
+                std::set<std::string> allowed{"LOGNAME", "PATH", "SHELL", "TERM", "USER"};
+                if (admin) {
+                    allowed.insert({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"});
+                }
+                CHECK(asked_set == allowed && asked.size() == allowed.size());
                 // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
                 // system roots it was given and its own project directory).
-                CHECK(env.at("PATH") ==
-                      (admin ? engine_path
-                             : "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin"));
+                CHECK(env.at("PATH") == (admin ? engine_path : standard_path));
                 CHECK(env.at("USER") == "person");
                 CHECK(env.at("LOGNAME") == "person");
                 CHECK(env.at("SHELL") == "/bin/zsh");
                 CHECK(env.at("TERM") == "xterm-256color");
                 CHECK(env.at("CLAUDE_CODE_TMPDIR") == account_home + "/tmp");
+                CHECK(env.at("CLAUDE_CONFIG_DIR") == account_home + "/.claude");
+            } else if (c.harness == Harness::Codex) {
+                CHECK(asked == std::vector<std::string>{"PATH"});
+                const std::string expected_path =
+                    admin ? engine_path : developer + "/usr/bin:" + sdk + "/bin:" + standard_path;
+                CHECK(env.at("PATH") == expected_path);
+                const auto& argv = host.spawned_specs().back().argv;
+                const auto is_shell_env = [](const std::string& arg) {
+                    return arg.rfind("shell_environment_policy.set=", 0) == 0;
+                };
+                const auto setting = std::find_if(argv.begin(), argv.end(), is_shell_env);
+                CHECK(std::count_if(argv.begin(), argv.end(), is_shell_env) == 1);
+                CHECK(setting != argv.end() && setting->find("PATH=" + JsonValue(expected_path).dump()) !=
+                                                   std::string::npos);
             } else {
-                // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
+                // The other RPC harnesses keep the fixed PATH.
                 CHECK(asked.empty());
                 CHECK(env.at("PATH") == "/bin:/usr/bin");
             }
@@ -8490,8 +8531,12 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("GROK_MAX_MCP_OUTPUT_BYTES") == "131072");
                 CHECK(env.at("GROK_AGENT") == "nexus-conversation");
             }
-            // HOME and TMPDIR stay the account's, never the engine's.
-            CHECK(env.at("HOME") == account_home);
+            const bool uses_login_home = c.harness == Harness::Claude && admin;
+            CHECK(env.at("HOME") == (uses_login_home ? engine.at("HOME") : account_home));
+            CHECK(env.at("XDG_CONFIG_HOME") == (uses_login_home ? engine.at("XDG_CONFIG_HOME") : account_home + "/.config"));
+            CHECK(env.at("XDG_DATA_HOME") == (uses_login_home ? engine.at("XDG_DATA_HOME") : account_home + "/.local/share"));
+            CHECK(env.at("XDG_CACHE_HOME") == (uses_login_home ? engine.at("XDG_CACHE_HOME") : account_home + "/.cache"));
+            CHECK(env.at("XDG_STATE_HOME") == (uses_login_home ? engine.at("XDG_STATE_HOME") : account_home + "/.local/state"));
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
         }
     }
@@ -8940,6 +8985,47 @@ void test_fail_closed_without_a_wall() {
     CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
     CHECK(mgr->start_driver("admin-seat").is_ok());
     CHECK(host.spawned_specs().size() == 2);
+
+#if !defined(_WIN32)
+    // The vendor process for these harnesses needs a wall even for an admin seat.
+    TempDir vendor_fixture("admin-vendor-wall");
+    for (Harness harness : {Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+        const std::string vendor(harness_name(harness));
+        SessionConfig vendor_cfg = admin_cfg;
+        vendor_cfg.harness = harness;
+        vendor_cfg.session_id = "admin-" + vendor;
+        vendor_cfg.binary = "/test/bin/" + vendor;
+        vendor_cfg.account_home = (vendor_fixture.path / vendor / "seat").string();
+        vendor_cfg.project_dir = (vendor_fixture.path / "checkout").string();
+        vendor_cfg.include_project_tools = false;
+        fs::create_directories(vendor_cfg.account_home);
+        fs::create_directories(vendor_cfg.project_dir);
+        CHECK(mgr->create_or_update_session(vendor_cfg).is_ok());
+        CHECK(mgr->seat_is_admin(vendor_cfg.ai_name));
+        const auto spawns_before = host.spawned_specs().size();
+        const Status without_wall = mgr->start_driver(vendor_cfg.session_id);
+        CHECK(without_wall.code() == st::Status::Code::Refused);
+        CHECK(host.spawned_specs().size() == spawns_before);
+        CHECK(!mgr->session(vendor_cfg.session_id)->durable_live);
+
+        int vendor_wall_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig& session, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>& argv, std::vector<int>&) {
+            CHECK(session.session_id == vendor_cfg.session_id);
+            CHECK(options.harness == harness && options.walled_by_engine);
+            ++vendor_wall_calls;
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        CHECK(mgr->start_driver(vendor_cfg.session_id).is_ok());
+        mgr->set_wall_wrapper(nullptr);
+        CHECK(vendor_wall_calls == 1);
+        CHECK(host.spawned_specs().size() == spawns_before + 1);
+        const auto& argv = host.spawned_specs().back().argv;
+        CHECK(argv.size() >= 3 && argv[0] == "/test/wall-exec" && argv[1] == "--");
+        CHECK(std::find(argv.begin(), argv.end(), vendor_cfg.binary) != argv.end());
+    }
+#endif
 
     std::printf("  PASS test_fail_closed_without_a_wall\n");
 }
