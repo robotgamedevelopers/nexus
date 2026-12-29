@@ -73,6 +73,11 @@ struct Rig {
         });
         if (!store::Store::open(mem, "grok-rig", store::OpenOptions{}, store).is_ok()) return;
         if (!DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok()) return;
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                 std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
         mgr->set_admin_authority([](const std::string&) { return true; });
         SessionConfig cfg;
         cfg.session_id = "s";

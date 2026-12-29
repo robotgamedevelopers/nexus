@@ -1316,7 +1316,7 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
             sc.harness = harness;
             sc.account = "fixture-" + std::string(drivers::harness_name(harness));
             sc.binary = "/bin/sh";
-            sc.account_home = fs::absolute(fs::path(dir) / "accounts" / sid).string();
+            sc.account_home = fs::absolute(fs::path(dir) / "harness" / drivers::harness_name(harness) / "rowan").string();
             sc.project_dir = fs::absolute(fs::path(dir) / "projects" / "rowan").string();
             sc.include_project_tools = project_tools;
             fs::create_directories(sc.account_home);

@@ -49,6 +49,11 @@ struct Rig {
         });
         CHECK(st::Store::open(mem, "tool-link", st::OpenOptions{}, store).is_ok());
         CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                 std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
         mgr->set_admin_authority([](const std::string&) { return true; });
         SessionConfig cfg;
         cfg.session_id = "s";
