@@ -246,7 +246,7 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
                                 const std::vector<std::string>& inherited_env);
 
 // nexus_secrets exec (v1 tools/secrets/store_exec.go): the command, checked and planned, each name of `only` in secret_env under
-// its own name. The engine looks them up (engine.cpp broker_run): the server's seat of the vault, then the caller's own.
+// its own name. The engine looks them up (engine.cpp broker_run): the caller's own seat of the vault, then the server's.
 // The command runs off the loop; the look-ups are made on it. Kept of what it prints: the first 1 MiB of each of its two
 // streams (v1: of both together).
 BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
