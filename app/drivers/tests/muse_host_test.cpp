@@ -707,6 +707,34 @@ unsigned delivery_warnings(Rig& r, std::uint64_t turn) {
     return warnings;
 }
 
+void a_written_unanswered_prompt_warns_only_after_a_power_cut() {
+    constexpr auto prompt = "normally written before the server stops";
+    for (const bool power_cut : {true, false}) {
+        Rig r("model-a");
+        r.prompt(prompt);
+        r.polls();
+        const auto turn = r.snap().open_turn;
+        CHECK(turn != 0 && !r.snap().turn_answered && r.count("turn/start") == 1);
+
+        if (power_cut) {
+            r.mem.kill();
+        } else {
+            r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+                r.now += static_cast<std::uint64_t>(ms);
+                r.host.exit_all(0);  // Muse closes cleanly without answering the turn.
+            });
+            r.mgr->shutdown();
+        }
+        r.mgr.reset();
+        r.store.reset();
+        if (power_cut) r.mem.clean_reboot();
+        r.open(r.now);
+        CHECK(delivery_warnings(r, turn) == (power_cut ? 1u : 0u));
+        CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 1);
+        for (const auto& queued : r.snap().queue) CHECK(queued.text != prompt);
+    }
+}
+
 void a_cut_before_an_immediate_person_write_warns_once() {
     Rig r("model-a", false, true);
     r.prompt("one");
@@ -1174,6 +1202,7 @@ int main() {
     RUN(restart_keeps_the_prompt_waiting_for_the_model(false));
     RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
+    RUN(a_written_unanswered_prompt_warns_only_after_a_power_cut());
     RUN(a_cut_before_an_immediate_person_write_warns_once());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_retiring_host_gets_no_approval_reply());
