@@ -117,6 +117,7 @@ struct OpenOptions {
     SchemaManifest manifest;
     std::size_t max_history_entries = 10000;
     std::size_t max_history_bytes = 16u * 1024u * 1024u;
+    // Minimum journal size for automatic compaction. The last snapshot may raise it. Zero disables it.
     std::uint64_t auto_compact_bytes = 4u * 1024u * 1024u;
     bool create_if_missing = true;
     bool read_only = false;
@@ -247,6 +248,8 @@ private:
 
     Store(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<FileLock> lock);
 
+    bool auto_compact_due_unlocked() const;
+    Status compact_internal(bool automatic);
     Status apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                              std::vector<WatchEvent>* out_events);
     // The snapshot payload, written to and read from a Writer/Reader or their streamed forms (snapshot_stream.h);

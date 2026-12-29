@@ -106,7 +106,7 @@ public:
 
     Status open(std::uint16_t reader_major, bool read_only, Recovery& out);
     // Called after Store has validated and replayed all recovered records.
-    bool has_snapshot() const { return has_snapshot_; }
+    bool has_snapshot() const { return snapshot_bytes_ != 0; }
     // After a loss: numbers go on past `seq`, and the caller compacts at it before anything else is written.
     void restart_at(std::uint64_t seq);
     // The notice has reached the person, and that is stored: later opens say it no more.
@@ -127,6 +127,7 @@ public:
     std::uint64_t last_seq() const { return last_seq_; }
     std::uint64_t durable_seq() const { return durable_seq_; }
     std::uint64_t log_bytes() const { return log_bytes_; }
+    std::uint64_t snapshot_bytes() const { return snapshot_bytes_; }
     bool failed() const { return failed_; }
 
 private:
@@ -139,7 +140,6 @@ private:
     Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
     Status keep_aside(const std::vector<std::string>& names, std::uint64_t offset, ByteSpan bytes, const std::string& what);
     Status read_notes(Recovery& out);
-    bool has_snapshot_ = false;
     bool floor_bad_ = false;            // log.floor is there and cannot be read
     std::vector<std::string> notes_;    // the note files behind Recovery::notice
     bool needs_floor_ = false;
@@ -158,6 +158,7 @@ private:
     std::uint64_t last_seq_ = 0;
     std::uint64_t durable_seq_ = 0;
     std::uint64_t log_bytes_ = 0;
+    std::uint64_t snapshot_bytes_ = 0;
     std::uint64_t durable_bytes_ = 0;
     std::uint64_t max_payload_ = kMaxPayloadBytes;
     Bytes batch_scratch_;

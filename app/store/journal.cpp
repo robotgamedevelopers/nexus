@@ -348,7 +348,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     read_only_ = read_only;
     failed_ = false;
     notes_.clear();
-    has_snapshot_ = floor_bad_ = false;
+    snapshot_bytes_ = 0;
+    floor_bad_ = false;
     last_seq_ = durable_seq_ = log_bytes_ = durable_bytes_ = 0;
 
     std::vector<std::string> names;
@@ -453,7 +454,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         out.snapshot_payload_crc = sh.payload_crc;
         out.snapshot_wide = sh.sna3;
         out.snapshot_file = std::move(file);
-        has_snapshot_ = true;
+        snapshot_bytes_ = file_bytes;
     }
 
     // A durable snapshot replaces all history through its sequence, even if
@@ -817,7 +818,7 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
         return sd1;
     }
 
-    has_snapshot_ = true;
+    snapshot_bytes_ = header.size() + payload_bytes;
     // One that could not be read says nothing, and would be found damaged again.
     if (floor_bad_) {
         Status wf = fs_.write_new(floor_tmp_path_, encode_floor(seq, kBatchHeaderBytes));
