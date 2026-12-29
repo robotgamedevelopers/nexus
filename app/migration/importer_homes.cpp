@@ -503,7 +503,7 @@ bool sign_in_file(std::string_view name, bool setting) {
 
 std::string v2_start_dir(std::string_view provider, std::string_view ai, const std::string& to_root, const std::string& project_dir) {
     const auto harness = drivers::parse_harness(provider);
-    return harness ? drivers::driver_working_dir(*harness, to_root + "/" + v2_harness_home(provider, ai), project_dir) : project_dir;
+    return harness ? drivers::driver_working_dir(*harness, to_root + "/" + v2_harness_home(provider, ai), project_dir, {}, false) : project_dir;
 }
 
 std::string HomeFile::to(const std::string& to_root) const {
