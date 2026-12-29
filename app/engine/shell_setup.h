@@ -19,9 +19,10 @@ extern const char* const kShellSystemPath;
 // The absolute folders of `said` (what the login shell printed after its mark) and then the system's, each once.
 std::string shell_path_from(const std::string& said);
 
-// Runs `shell` for its PATH, started in /, with `home` as its HOME; empty when it gives none.
+// Runs `shell` for its PATH, started in /, with `home` as its HOME; empty when it gives none, or not in `timeout_ms`.
+// `login`: with -l, its startup files a login's, as a terminal's are.
 std::string login_shell_path(const std::string& shell, const std::string& home, const std::string& user,
-                             const std::atomic<bool>& cancel);
+                             const std::atomic<bool>& cancel, int timeout_ms = 10000, bool login = false);
 
 // macOS: `path` with the active developer directory's usr/bin just before /usr/bin. /usr/bin's python3, git and make
 // there are shims that start xcodebuild when they find no cache, which the wall denies its watchers.
