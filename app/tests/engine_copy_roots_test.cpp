@@ -149,6 +149,13 @@ void test_engine_copy_roots_wiring() {
         fs::create_directory_symlink(work + "/rowan", home + "/tmp");
         CHECK(!reads(home + "/tmp/theirs.txt", dir, emma) && !writes(home + "/tmp/planted.txt", dir, emma));
         fs::remove(home + "/tmp");
+        // A link there opens no other root of hers either.
+        broker::BrokerDirectory elsewhere = dir;
+        elsewhere.resolve_ai_project_dir = [&](const broker::CallerContext&) { return home; };
+        CHECK(!reads(home + "/auth.json", elsewhere, emma));
+        fs::create_directory_symlink(home, home + "/tmp");
+        CHECK(!reads(home + "/auth.json", elsewhere, emma) && !writes(home + "/new.txt", elsewhere, emma));
+        fs::remove(home + "/tmp");
         fs::rename(home + "/was", home + "/tmp");
         CHECK(reads(home + "/tmp/made.txt", dir, emma));
         using nexus::app::drivers::Harness;

@@ -2347,6 +2347,10 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
         CHECK(is_err && !exists(work + "/nova/none"));
         (void)fetch(".claude/x/y.json", "/tmp/r");
         CHECK(is_err && !exists(work + "/emma/.claude"));
+        for (const char* home : {"~/Downloads/x.log", "~/x.log", "~", "logs/~/x.log"}) {
+            (void)fetch(home, "/tmp/r");
+            CHECK(is_err && !exists(work + "/emma/~") && !exists(work + "/emma/logs/~"));
+        }
         CHECK(runner.runs == fetched);
         runner.runs = 1;
         (void)extract_text(call_tool_json(srv, emma, 2, "nexus_ssh",

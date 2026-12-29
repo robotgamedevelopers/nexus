@@ -592,7 +592,13 @@ SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext&
     if (dir.resolve_ai_kept_out) f.kept_out = dir.resolve_ai_kept_out(caller);
     // The caller's own places, by its name: the server's work dir for it, then its temporary directory.
     for (const SshCopyRoot& r : ssh_copy_roots_for(dir, caller)) {
-        if (r.no_link) f.exempt_harness_temps.push_back(r.path);
+        if (r.no_link) {
+#if !defined(_WIN32)
+            char real[PATH_MAX];
+            if (::realpath(r.path.c_str(), real) == nullptr || !ssh_copy_root_is_itself(r.path, real)) continue;
+#endif
+            f.exempt_harness_temps.push_back(r.path);
+        }
         if (r.own_name != caller.ai_name) continue;
         (f.exempt.empty() ? f.exempt : f.exempt_temp) = r.path;
     }
@@ -716,7 +722,7 @@ static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_t
         }
         std::string parent = (slash == 0) ? "/" : candidate.substr(0, slash);
         const std::string fname = candidate.substr(slash + 1);
-        if (fname.empty() || fname == "." || fname == ".." || fname == ".git") {
+        if (fname.empty() || fname == "." || fname == ".." || fname == "~" || fname == ".git") {
             why = "SEC REFUSED: invalid copy_from destination filename";
             return false;
         }
@@ -734,6 +740,11 @@ static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_t
                 return false;
             }
             const std::string name = parent.substr(up + 1);
+            if (name == "~") {  // no shell reads this path: a folder of that name is not what was meant
+                why = "SEC REFUSED: '~' names no folder in a copy_from destination: give the path from your work directory, "
+                      "or the whole path";
+                return false;
+            }
             if (!name.empty() && name != ".") missing = "/" + name + missing;
             parent = up == 0 ? "/" : parent.substr(0, up);
         }
