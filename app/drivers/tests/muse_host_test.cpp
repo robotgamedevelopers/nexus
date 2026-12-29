@@ -719,11 +719,20 @@ void a_written_unanswered_prompt_warns_only_after_a_power_cut() {
         if (power_cut) {
             r.mem.kill();
         } else {
+            unsigned reports = 0;
+            r.mgr->set_driver_log([&](std::string_view line) {
+                if (line.find("stopped before the driver answered") != std::string_view::npos) {
+                    ++reports;
+                    CHECK(line.find(prompt) == std::string_view::npos);
+                }
+            });
             r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
                 r.now += static_cast<std::uint64_t>(ms);
                 r.host.exit_all(0);  // Muse closes cleanly without answering the turn.
             });
             r.mgr->shutdown();
+            CHECK(reports == 1);
+            r.mgr->set_driver_log({});
         }
         r.mgr.reset();
         r.store.reset();

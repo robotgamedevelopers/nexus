@@ -1026,6 +1026,10 @@ void DriverSessionManager::store_driver_end(Runtime& rt) {
     if (Status ps = persist_shutdown_session(rt); !ps.is_ok()) {
         rt.snap.deferred_write_turn = write_intent;
         log_line("session " + rt.snap.config.session_id + ": its driver's end at the stop was not stored: " + ps.message());
+    } else if (write_intent != 0 && write_intent == rt.snap.open_turn && rt.uncertain_person_turn != write_intent &&
+               !rt.snap.turn_answered && !rt.snap.open_turn_is_peer && !rt.snap.open_turn_is_wake &&
+               rt.snap.stopped_open_turn != write_intent) {
+        log_line("session " + rt.snap.config.session_id + " stopped before the driver answered the written prompt");
     }
 }
 
