@@ -117,6 +117,8 @@ add_library(nexus_app_drivers_base STATIC
     agy_reply.cpp
     provider_refusal.h
     provider_refusal.cpp
+    reset_words.h
+    reset_words.cpp
     muse_spawns.h
     muse_spawns.cpp
     muse_boot.h

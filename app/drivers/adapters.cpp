@@ -4,6 +4,7 @@
 #include "agent_requests.h"
 #include "grok_batch.h"
 #include "login_words.h"
+#include "reset_words.h"
 #include "tool_line.h"
 
 #include <algorithm>
@@ -271,7 +272,11 @@ proto::Error codex_turn_failure(const JsonValue* failure, std::uint64_t turn) {
         else if (const auto* object = info->as_object(); object && !object->empty())
             code = object->begin()->first;
     }
-    if (code == "usageLimitExceeded") {
+    // By v1's rules (provider_refusal.h, backends.py turn_quota and turn_throttle at the turn's end): the older form names
+    // the limit in the words it opens with, and an overload or a throttle is waited out, not tried again.
+    const auto refused = failure ? provider_refusal(Harness::Codex, *failure, turn, 0).code : proto::ErrorCode::Harness;
+    if (refused == proto::ErrorCode::RateLimit) return rate_limit_error(Harness::Codex, turn);
+    if (code == "usageLimitExceeded" || refused == proto::ErrorCode::UsageLimit) {
         error.code = proto::ErrorCode::UsageLimit;
         error.cause = "Codex usage limit reached";
         return error;
@@ -3513,7 +3518,11 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     events_out.push_back(std::move(*login));
                     return Status::ok();
                 }
-                if (*code == "rate_limit") claude_limit_said_ = ClaudeRejected{active_turn, claude_limit_named(said), std::nullopt};
+                if (*code == "rate_limit") {
+                    claude_limit_said_ = ClaudeRejected{active_turn, claude_limit_named(said), std::nullopt};
+                    if (claude_limit_said_->code == proto::ErrorCode::UsageLimit)
+                        claude_limit_said_->resets_at = reset_from_words(said, now_ms, local_zone());
+                }
             }
             if (const JsonValue* msg = doc.get("message")) {
                 // What the conversation holds, by the AI's own last message (v1 driver.ts meterContextUsed): Claude's
@@ -3732,6 +3741,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             const bool window = rejected.has_value();
             const auto named = std::exchange(claude_limit_said_, std::nullopt);
             if (named && named->turn == active_turn && (!rejected || named->code == proto::ErrorCode::ModelLimit)) rejected = named;
+            // A window that gave no time of its own: the words' one, for the account's limit alone.
+            if (rejected && named && named->turn == active_turn && rejected->code == proto::ErrorCode::UsageLimit && !rejected->resets_at)
+                rejected->resets_at = named->resets_at;
             if (rejected && is_err) {
                 proto::Error err;
                 err.turn = active_turn;
@@ -3943,10 +3955,13 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 return Status::ok();
             }
         }
-        // By v1's rules for each harness (provider_refusal.h). Codex's and Muse's that these know nothing of are still read
-        // by their words.
+        // By v1's rules for each harness (provider_refusal.h). One of Codex's or Muse's with no field of its own for a limit
+        // is still read by its words.
+        const JsonValue* limits = error_obj->get("data");
+        if (limits == nullptr || !limits->is_object()) limits = error_obj;
+        const bool typed = limits->get("codexErrorInfo") != nullptr || limits->get("quota") != nullptr;
         proto::Error err = provider_refusal(harness_, *error_obj, 0, now_ms);
-        if (err.code == proto::ErrorCode::Harness && harness_ != Harness::Grok && harness_ != Harness::Antigravity) {
+        if (err.code == proto::ErrorCode::Harness && !typed && harness_ != Harness::Grok && harness_ != Harness::Antigravity) {
             if (cause.find("quota") != std::string::npos || cause.find("credits") != std::string::npos) err.code = proto::ErrorCode::UsageLimit;
             else if (cause.find("rate limit") != std::string::npos) err.code = proto::ErrorCode::RateLimit;
         }
@@ -3961,7 +3976,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             steer_calls_.erase(steer_call);
         }
         if (active_turn > 0 && !other_call) err.turn = active_turn;
-        if (error_obj->get_i64("code") == -32029) err.code = proto::ErrorCode::UsageLimit;
+        if (harness_ == Harness::Mock && error_obj->get_i64("code") == -32029) err.code = proto::ErrorCode::UsageLimit;
         if (const JsonValue* data = error_obj->get("data"); data && !err.resets_at) {
             err.resets_at = data->get_u64("resetsAt");
         }

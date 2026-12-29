@@ -785,6 +785,19 @@ void codex_limit_reset_from_snapshot() {
     const proto::Error* bare = error_of(alone);
     V1(bare != nullptr && bare->code == proto::ErrorCode::UsageLimit);
     V1(!bare->resets_at.has_value());
+    // The older form, with no typed code, says it in the words it opens with; words elsewhere are no limit (backends.py
+    // turn_quota). An overload or a throttle is one to wait for (turn_throttle).
+    const auto fails = [&](const std::string& error) {
+        const auto events = codex_events({R"({"method":"turn/completed","params":{"threadId":"provider-session","turn":{"id":"t","status":"failed","error":)" +
+                                          error + "}}}"}, 1);
+        const proto::Error* e = error_of(events);
+        return e != nullptr ? e->code : proto::ErrorCode::NoCredential;
+    };
+    V1(fails(R"({"message":"You've hit your usage limit. Upgrade to Pro"})") == proto::ErrorCode::UsageLimit);
+    V1(fails(R"({"message":"the tool said: you've hit your usage limit"})") == proto::ErrorCode::Harness);
+    V1(fails(R"({"message":"You've hit your usage limit.","codexErrorInfo":"badRequest"})") == proto::ErrorCode::Harness);
+    V1(fails(R"({"message":"busy","codexErrorInfo":"serverOverloaded"})") == proto::ErrorCode::RateLimit);
+    V1(fails(R"({"message":"busy","codexErrorInfo":{"responseTooManyFailedAttempts":{"httpStatusCode":429}}})") == proto::ErrorCode::RateLimit);
     // The usage the turn read first: the used-up window's reset time, not the other window's.
     const auto read = codex_events({limits, failed}, 1);
     const proto::Error* timed = error_of(read);
