@@ -271,6 +271,7 @@ void gate() {
           "the message of the cut turn and two waiting prompts (" + std::to_string(rep.shown_prompts) + ")");
     check(rep.person_prompts == 2, "alder's and birch's queued prompts (" + std::to_string(rep.person_prompts) + ")");
     check(rep.held_messages == 1, "the held message put into the bus");
+    for (const std::string& n : rep.notices) std::printf("the release says: %s\n", n.c_str());
     check(rep.notices.size() == 2 && rep.notices[0].find("NO DEFINITION: alder, birch") == 0 &&
               rep.notices[1].find("goal") != std::string::npos && rep.notices[1].find(kGoalClearText) != std::string::npos,
           "that this v1 names no profile is said first; the goal clear is dropped with a notice");
