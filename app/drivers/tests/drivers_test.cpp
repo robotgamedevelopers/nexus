@@ -4537,6 +4537,38 @@ void test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium
     std::printf("  PASS test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium\n");
 }
 
+void test_muse_typed_child_shows_its_own_model_and_effort() {
+    // v1 test_agents_shows_a_typed_childs_model_and_effort (drivers/rpc/test_child_model_effort.py): a typed child
+    // whose item names no model or effort shows the staged room definition's, not the parent's. The plain type
+    // names the model's default (medium where offered, over the catalog's), as write_muse_room stages it.
+    JsonValue muse_cat_doc;
+    CHECK(parse_json(
+        R"({"models":[{"modelId":"muse-wonder-1.0","isDefault":true,"defaultReasoningEffort":"max","variants":["minimal","low","medium","high","xhigh","max"]},{"modelId":"muse-ember-1.1","variants":["minimal","low","medium","high","xhigh","max"]},{"modelId":"muse-spark-1.2","defaultReasoningEffort":"xhigh","variants":["minimal","low","medium","high","xhigh"]}]})",
+        muse_cat_doc).is_ok());
+    HarnessCatalog mcat;
+    CHECK(parse_muse_catalog(muse_cat_doc, 1000, mcat).is_ok());
+    HarnessAdapter muse(Harness::Muse);
+    muse.apply_catalog_for_agents(mcat);
+    // A parent unlike every role, so a child that fell back to the parent shows it.
+    muse.set_parent_model_effort("muse-parent-x", "low");
+    std::vector<proto::DriverMessage> evs;
+    CHECK(muse.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"s","item":{"kind":"subagent","itemId":"i1","agentPath":"main/muse-ember-1-1-high/1","status":"inProgress","controlStatus":"running"}}})",
+        1, evs).is_ok());
+    CHECK(muse.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"s","item":{"kind":"subagent","itemId":"i2","role":"muse-spark-1-2","agentPath":"main/muse-spark-1-2/2","status":"inProgress","controlStatus":"accepted"}}})",
+        1, evs).is_ok());
+    CHECK(muse.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"s","item":{"kind":"subagent","itemId":"i3","agentPath":"main/general-purpose/3","status":"inProgress","controlStatus":"accepted"}}})",
+        1, evs).is_ok());
+    CHECK((muse.active_child_runs() == std::vector<std::pair<std::string, std::string>>{
+                                               {"muse-ember-1.1", "high"},
+                                               {"muse-spark-1.2", "medium"},
+                                               {"muse-spark-1.3", "medium"},
+                                           }));
+    std::printf("  PASS test_muse_typed_child_shows_its_own_model_and_effort\n");
+}
+
 void test_empty_user_submit_never_opens_or_queues_a_turn() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -10724,6 +10756,7 @@ int main(int argc, char** argv) {
         test_empty_user_queue_entry_is_removed_on_recovery();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium();
+        test_muse_typed_child_shows_its_own_model_and_effort();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
         test_terminal_notice_order_and_no_prompt_replay();

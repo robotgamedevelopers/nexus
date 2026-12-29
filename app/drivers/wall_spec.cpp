@@ -1424,6 +1424,26 @@ std::string render_muse_subagent_md(std::string_view name, std::string_view mode
 }
 } // namespace
 
+std::map<std::string, std::pair<std::string, std::string>> muse_typed_role_models(
+    const std::vector<MuseChildModel>& models) {
+    // v1 worker_types.worker_types: the -effort variants first, then the plain type; each goes to the first
+    // claimant, and the three roles keep their names.
+    std::map<std::string, std::pair<std::string, std::string>> out;
+    std::set<std::string> taken{"general-purpose", "spark", "wonder"};
+    for (const auto& m : models) {
+        if (!valid_muse_model_id(m.id)) continue;
+        const std::string base = muse_model_slug(m.id);
+        const MuseChildModel staged{m.id, m.efforts, m.default_effort};
+        for (const auto& e : muse_child_efforts(staged)) {
+            const std::string name = base + "-" + e;
+            if (valid_muse_type_name(name) && taken.insert(name).second) out.emplace(name, std::make_pair(m.id, e));
+        }
+        const std::string plain = muse_child_default(staged);
+        if (valid_muse_type_name(base) && taken.insert(base).second) out.emplace(base, std::make_pair(m.id, plain));
+    }
+    return out;
+}
+
 std::string muse_subagent_instructions() {
     return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
            " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. " +

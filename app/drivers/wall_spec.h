@@ -251,6 +251,12 @@ struct MuseChildModel {
 // what is there is kept, as v1 does.
 Status write_muse_room(std::string_view account_home, bool include_project_tools,
                        const std::optional<std::vector<MuseChildModel>>& child_models = std::nullopt);
+// The room's staged per-model/per-effort agent types (v1 worker_types, as write_muse_room stages them): {type name:
+// (model, effort)}, the -effort variants first, then the plain type at its default; a name one of the three roles
+// takes goes to the roles, and an unsafe name is never staged. Resolves a typed child's run when Muse reports no
+// model or effort for it.
+std::map<std::string, std::pair<std::string, std::string>> muse_typed_role_models(
+    const std::vector<MuseChildModel>& models);
 Status write_grok_room(std::string_view account_home, bool include_project_tools);
 // v1.0.43 (re-f1cfac82): Acquires .session.lock (LOCK_EX | LOCK_NB) and appends + fsyncs
 // subagent.control.status_updated ("closed") for unfinished children before Muse session/resume.

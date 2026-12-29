@@ -1,6 +1,7 @@
 #include "adapters.h"
 #include "provider_refusal.h"
 #include "muse_boot.h"
+#include "wall_spec.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
 #include "login_words.h"
@@ -1714,6 +1715,11 @@ void HarnessAdapter::apply_catalog_for_agents(const HarnessCatalog& cat) {
                 default_efforts_[m.id] = m.default_effort;
             }
         }
+        // The room's staged per-model/per-effort agent types (v1 worker_types): the catalog read replaces them, as
+        // write_muse_room removes a definition no longer offered once the catalog is read.
+        std::vector<MuseChildModel> staged;
+        for (const auto& m : cat.models) staged.push_back(MuseChildModel{m.id, m.efforts, m.default_effort});
+        muse_role_models_ = muse_typed_role_models(staged);
     }
 }
 
@@ -1935,8 +1941,11 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_muse_run(
                 if (slash == std::string_view::npos) break;
                 pos = slash + 1;
             }
-            if (parts.size() >= 2 && muse_role_defaults(parts[parts.size() - 2]).has_value()) {
-                role = std::string(parts[parts.size() - 2]);
+            if (parts.size() >= 2) {
+                // A fixed role or a staged per-model/per-effort type (v1 role_models: the roles, then
+                // worker_types); anything else leaves the role empty, for the parent's model and effort.
+                const std::string cand(parts[parts.size() - 2]);
+                if (muse_role_defaults(cand).has_value() || muse_role_models_.count(cand) != 0) role = cand;
             }
         }
     }
@@ -1945,6 +1954,9 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_muse_run(
     if (auto rd = muse_role_defaults(role)) {
         role_model = std::string(rd->first);
         role_effort = std::string(rd->second);
+    } else if (auto staged = muse_role_models_.find(role); staged != muse_role_models_.end()) {
+        role_model = staged->second.first;
+        role_effort = staged->second.second;
     } else {
         role_model = effective_parent_model();
         role_effort = effective_parent_effort();

@@ -574,6 +574,9 @@ private:
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;
     std::map<std::string, std::string> default_efforts_;
+    // The room's staged per-model/per-effort agent types (v1 worker_types, wall_spec.h muse_typed_role_models): a
+    // typed child's (model, effort) when Muse reports neither, instead of the parent's.
+    std::map<std::string, std::pair<std::string, std::string>> muse_role_models_;
     std::string account_home_;
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
