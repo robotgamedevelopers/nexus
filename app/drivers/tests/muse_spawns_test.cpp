@@ -42,8 +42,9 @@ std::string js(const std::string& s) {
     return out + "\"";
 }
 
-std::string notify(const std::string& method, const std::string& item) {
-    return R"({"jsonrpc":"2.0","method":")" + method + R"(","params":{"sessionId":"s","item":)" + item + "}}";
+std::string notify(const std::string& method, const std::string& item, const std::string& session = "s") {
+    return R"({"jsonrpc":"2.0","method":")" + method + R"(","params":{"sessionId":")" + session +
+           R"(","item":)" + item + "}}";
 }
 
 // A Muse session as the adapter reads it: the lines fed, the count and labels last written.
@@ -114,12 +115,11 @@ struct Session {
                   const std::string& session = "s") {
         const std::string args =
             R"({"command_id":"status-)" + name + R"(","subagent_id":)" + js("subagent-" + name) + "}";
-        feed(std::string(R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":")") + session +
-             R"(","item":)" +
-             R"({"itemId":)" + js("call-status-" + name) +
-                 R"(,"kind":"toolCall","tool":"subagent_status",)" R"("callId":)" +
-                 js("call_status_" + name) + R"(,"status":"failed","args":)" + js(args) +
-                 R"(,"failureReason":)" + js(reason) + "}}" + "}"));
+        const std::string item = R"({"itemId":)" + js("call-status-" + name) +
+                                 R"(,"kind":"toolCall","tool":"subagent_status","callId":)" +
+                                 js("call_status_" + name) + R"(,"status":"failed","args":)" + js(args) +
+                                 R"(,"failureReason":)" + js(reason) + "}";
+        feed(notify("item/completed", item, session));
     }
 
     // The spawn's call, its item admitted, and the call's failure: the item is never updated again.
