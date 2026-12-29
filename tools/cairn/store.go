@@ -62,17 +62,9 @@ func validID(s string) bool {
 type refusal struct {
 	msg, remedy string
 	code        int
-	kind        error // errNoSuchEntry for an ID that names no entry; nil otherwise
 }
 
 func (e *refusal) Error() string { return e.msg }
-
-func (e *refusal) Unwrap() error { return e.kind }
-
-func noSuchEntry(store, session, id string) error {
-	return &refusal{msg: fmt.Sprintf("no such entry %q in session %q", id, session), remedy: indexCmd(store, session),
-		code: 2, kind: errNoSuchEntry}
-}
 
 func refuse(remedy, format string, a ...any) error {
 	return &refusal{msg: fmt.Sprintf(format, a...), remedy: remedy, code: 2}
@@ -145,7 +137,6 @@ func entryRelPath(s, id string) string { return path.Join("entries", s, id+".jso
 var (
 	errSymlink       = errors.New("symlinks are not permitted inside cairn store")
 	errNoSuchSession = errors.New("no such session")
-	errNoSuchEntry   = errors.New("no such entry")
 )
 
 type rootStore struct {
@@ -879,7 +870,7 @@ func readEntryIn(h *rootStore, session, id string) (entryFile, time.Time, error)
 	name := entryPath(h.path, session, id)
 	raw, err := h.readFile(rel)
 	if os.IsNotExist(err) {
-		return ef, time.Time{}, noSuchEntry(h.path, session, id)
+		return ef, time.Time{}, refuse(indexCmd(h.path, session), "no such entry %q in session %q", id, session)
 	}
 	if err != nil {
 		if errors.Is(err, errSymlink) {
@@ -929,7 +920,7 @@ func receiptIn(h *rootStore, session, id string) (row, string, error) {
 			return r, bodies[i], nil
 		}
 	}
-	return row{}, "", noSuchEntry(h.path, session, id)
+	return row{}, "", refuse(indexCmd(h.path, session), "no such entry %q in session %q", id, session)
 }
 
 func receipt(store, session, id string) (row, string, error) {
