@@ -300,6 +300,53 @@ void a_hung_stop_ends_the_driver() {
     CHECK(poll(u, 60'000) && u.snap().open_turn != 0 && u.refusing.tries == 1);
 }
 
+// A stop covers the background work even if the turn ends before the interrupt or during its grace.
+void stopped_children_share_the_original_deadline() {
+    for (bool already_idle : {false, true}) {
+        ServerRig r(Harness::Mock);
+        prompt(r, "work", 10'000);
+        CHECK(r.say(children(1), 10'100));
+        if (already_idle) CHECK(r.say(done(r), 10'200));
+        CHECK(poll(r, 10'500) && r.mgr->blank_slate("s").is_ok());
+        if (!already_idle) CHECK(r.say(done(r, proto::Outcome::Stopped), 15'500));
+        CHECK(r.snap().open_turn == 0 && r.snap().stopped_children);
+        CHECK(r.mgr->blank_slate("s").is_ok());  // another stop cannot buy more time
+        CHECK(r.mgr->end_stop_by_person("s", 16'000).is_ok());
+        CHECK(poll(r, 20'499) && r.snap().driver_alive && r.snap().child_count == 1);
+        CHECK(poll(r, 20'500) && !r.snap().driver_alive && r.snap().child_count == 0);
+        CHECK(notice(r, "did not stop its background work within 10 seconds"));
+        CHECK(poll(r, 30'000) && r.host.running() == 0 && r.count(kGoOn) == 0);
+    }
+}
+
+void a_child_deadline_cannot_end_fresh_work() {
+    for (bool fresh : {false, true}) {
+        ServerRig r(Harness::Mock);
+        prompt(r, "work", 10'000);
+        CHECK(r.say(children(1), 10'100) && r.say(done(r), 10'200));
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        if (fresh) {
+            prompt(r, "next", 11'000);
+            CHECK(r.snap().open_turn != 0 && r.count("next") == 1);
+        } else {
+            CHECK(r.say(children(0), 11'000));
+        }
+        CHECK(poll(r, 21'000) && r.snap().driver_alive && r.refusing.tries == 1);
+        if (fresh) CHECK(r.say(done(r), 21'100));
+        CHECK(poll(r, 30'000) && r.snap().driver_alive && r.count(kGoOn) == 0);
+    }
+}
+
+void a_stop_before_the_first_clock_sample_gets_the_full_grace() {
+    ServerRig r(Harness::Mock);
+    CHECK(r.start_server(0));
+    prompt(r, "work", 0);
+    CHECK(r.mgr->blank_slate("s").is_ok() && poll(r, 0));
+    CHECK(poll(r, 50'000) && r.snap().driver_alive);
+    CHECK(poll(r, 0) && poll(r, 59'999) && r.snap().driver_alive);
+    CHECK(poll(r, 60'000) && !r.snap().driver_alive && r.count(kGoOn) == 0);
+}
+
 // The harnesses that open a session first: a boot that fails is tried again after 5 s and 30 s, the prompt kept; three
 // in a row stop it.
 void a_boot_that_fails_is_tried_again() {
@@ -471,6 +518,9 @@ int main() {
     a_restart_in_the_wait_tells_it();
     an_idle_ai_is_not_down_after_a_restart();
     a_hung_stop_ends_the_driver();
+    stopped_children_share_the_original_deadline();
+    a_child_deadline_cannot_end_fresh_work();
+    a_stop_before_the_first_clock_sample_gets_the_full_grace();
     a_boot_that_fails_is_tried_again();
     a_prompt_after_the_hold_is_tried_again();
     a_stop_ended_elsewhere_lets_mail_go();
