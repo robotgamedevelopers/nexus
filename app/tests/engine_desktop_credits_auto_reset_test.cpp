@@ -162,18 +162,15 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
         desktop.verify_render_clean();
 
         clock.advance(1);
-        // Its driver starts with the account's renewed login, which is looked at first.
-        require(desktop.pump_until([&] {
-                    (void)server.tick_bus();
-                    return wake_sends != 0u;
-                }) && wake_sends == 1u, ("engine dispatched one wake at the reset deadline: " + [&] {
-                    const auto* d = server.drivers().session(alpha_sid);
-                    return "down " + std::to_string(d->driver_down) + " out " + std::to_string(d->credits.out()) + " queue " + std::to_string(d->queue.size()) +
-                           " turn " + std::to_string(d->open_turn) + " held " + std::to_string(d->sign_in_held) + " pending " + std::to_string(d->wake_pending) +
-                           " alive " + std::to_string(d->driver_alive) + " err " + d->last_error_message + " spawns " + std::to_string(host.spawned_specs().size()) +
-                           " reset " + std::to_string(d->credits.reset_at()) + " woke " + std::to_string(d->credits.last_woke_reset_at()) + " until " + std::to_string(d->credits.wait_until()) + " now " + std::to_string(clock.now_ms()) +
-                           " direct " + [&] { bool w = false; const auto s = server.drivers().check_session_credit_reset(alpha_sid, clock.now_ms(), w); return std::to_string(w) + s.message(); }();
-                }()).c_str());
+        const bool woken = desktop.pump_until([&] {
+            (void)server.tick_bus();
+            return wake_sends != 0u;
+        });
+        {
+            const auto* d = server.drivers().session(alpha_sid);
+            const std::string why = "down " + std::to_string(d->driver_down) + " queue " + std::to_string(d->queue.size()) + " turn " + std::to_string(d->open_turn) + " alive " + std::to_string(d->driver_alive) + " spawns " + std::to_string(host.spawned_specs().size()) + " err " + d->last_error_message + " woke " + std::to_string(d->credits.last_woke_reset_at()) + (d->transcript.empty() ? "" : " said " + d->transcript.back().text);
+            require(woken && wake_sends == 1u, ("engine dispatched one wake at the reset deadline: " + why).c_str());
+        }
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* v = desktop.transcript(alpha_id);

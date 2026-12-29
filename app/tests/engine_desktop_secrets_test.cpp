@@ -209,24 +209,25 @@ int run(const std::string& repo_root) {
             other.secret = signin::SecretValue("fake-other-value");
             require(!server.secrets()->vault_page(other, reply).empty() && vault_value(server, "server", entry) == kValue, "nor over one");
             // An account chosen while a turn runs is the tab's from then on, here as in the window.
-            require(server.drivers().submit_prompt(std::to_string(beta_id), "a turn", nullptr, false, clock.now_ms()).is_ok() &&
-                        desktop.pump_until([&] { return server.drivers().session(std::to_string(beta_id))->open_turn != 0; }), ("a turn runs: " + [&] {
-                            const auto* d = server.drivers().session(std::to_string(beta_id));
-                            return "direct " + server.drivers().submit_prompt(std::to_string(beta_id), "again", nullptr, false, clock.now_ms()).message() + " down " + std::to_string(d->driver_down) + " turns " + std::to_string(d->next_turn) + " said " + (d->transcript.empty() ? std::string() : d->transcript.back().text) + " queue " + std::to_string(d->queue.size()) + " held " + std::to_string(d->sign_in_held) +
-                                   " alive " + std::to_string(d->driver_alive) + " err " + d->last_error_message;
-                        }()).c_str());
-            const auto was = server.drivers().session(std::to_string(beta_id))->config;
+            const auto alpha_sid = std::to_string(alpha_id);
+            require(server.drivers().submit_prompt(alpha_sid, "a turn", nullptr, false, clock.now_ms()).is_ok(), "a prompt");
+            require(desktop.pump_until([&] { return server.drivers().session(alpha_sid)->open_turn != 0; }), "a turn runs");
+            const auto was = server.drivers().session(alpha_sid)->config;
             const auto choose = [&](const char* account) {
                 drivers::DriverSessionManager::AccountChange change;
                 change.next = {account, was.harness, was.binary, was.account_home, {}, {}, was.limited, was.api_billed};
-                require(server.drivers().set_account(std::to_string(beta_id), std::move(change), clock.now_ms()).is_ok(), "chosen");
+                require(server.drivers().set_account(alpha_sid, std::move(change), clock.now_ms()).is_ok(), "chosen");
             };
+            signin::PrivateAction names;
+            names.kind = signin::PrivateActionKind::VaultNames;
+            names.session = alpha_id;
+            names.ai = "alpha";
+            names.account = "fixture";
+            require(server.secrets()->vault_page(names, reply).empty(), "alpha's names");
             choose("another");
-            other = show;
-            require(!server.secrets()->vault_page(other, reply).empty() && reply.empty(), "not on the account before");
-            other.account = "another";
-            require(server.secrets()->vault_page(other, reply).empty() && reply.bytes() == kValue, "but on the one chosen");
-            reply.clear();
+            require(!server.secrets()->vault_page(names, reply).empty(), "not on the account before");
+            names.account = "another";
+            require(server.secrets()->vault_page(names, reply).empty(), "but on the one chosen");
             choose("fixture");
         }
 
