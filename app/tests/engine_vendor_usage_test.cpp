@@ -210,7 +210,8 @@ void codex_says(Rig& r, int weekly, int five_hours, const std::string& account =
     };
 }
 
-// /usage in an idle conversation: Codex's program, started for it alone and ended, and one card. An old reading waits.
+// /usage in an idle conversation: Codex's program, started for it alone and ended, and one card, which
+// shows what is known at once and is written again.
 void codex_is_looked_up() {
     Rig r(drv::Harness::Codex);
     codex_says(r, 0, 0);
@@ -228,10 +229,21 @@ void codex_is_looked_up() {
     r.ask();
     r.ask("8");
     (void)r.eng->tick_bus();
-    CHECK(r.shown().size() == 2 && r.shown("8").empty());
+    CHECK((r.shown() == Shown{card(0), card(0), card(0)}) && (r.shown("8") == Shown{card(0)}));
     CHECK(r.look() == 1);
     CHECK((r.shown() == Shown{card(0), card(0), card(42)}) && (r.shown("8") == Shown{card(42)}));
     CHECK(r.started() == 2);
+
+    // Its conversation goes on with another harness meanwhile: the card keeps the lines of the one it was asked of.
+    codex_says(r, 19, 55);
+    r.clock.now += 3 * kHour;
+    r.ask("8");
+    (void)r.eng->tick_bus();
+    auto moved = r.eng->drivers().session("8")->config;
+    moved.harness = drv::Harness::Claude;
+    moved.account = "spare";
+    CHECK(r.eng->drivers().create_or_update_session(moved).is_ok());
+    CHECK(r.look() == 1 && (r.shown("8") == Shown{card(42), card(55)}));
 }
 
 void codex_that_fails_draws_nothing_new() {
@@ -353,7 +365,7 @@ void a_model_that_is_gone_leaves_the_card() {
     CHECK(r.look(kHour) == 1 && r.shown().back() == card(30));
 }
 
-// However slow Google and the program are, the whole look ends inside the time a /usage waits for it.
+// However slow Google and the program are, the whole look ends while the person still looks at the card.
 void a_slow_look_ends_in_time() {
     Rig home(drv::Harness::Antigravity);
     Host host;
