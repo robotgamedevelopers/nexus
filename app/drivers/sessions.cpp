@@ -785,7 +785,7 @@ struct DriverContinuation {
     std::uint64_t next_steer_id;
     std::uint64_t discard_steers_for_turn;
     Recovery recovery;
-    std::uint64_t stop_deadline_turn;
+    std::uint64_t stop_deadline_next_turn;
     std::uint64_t stop_deadline_ms;
     std::string unsent_prompt;
     std::string unsent_peer_text;
@@ -831,7 +831,7 @@ struct DriverContinuation {
         : global_id(rt.snap.global_id), open_turn(rt.snap.open_turn), next_turn(rt.snap.next_turn),
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn), recovery(rt.recovery),
-          stop_deadline_turn(rt.stop_deadline_turn), stop_deadline_ms(rt.stop_deadline_ms),
+          stop_deadline_next_turn(rt.stop_deadline_next_turn), stop_deadline_ms(rt.stop_deadline_ms),
           unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text),
           tool_note(rt.tool_note), finished_since_start(rt.finished_since_start),
           unsent_peer_give(rt.unsent_peer_give), unsent_peer_replay_order(rt.unsent_peer_replay_order),
@@ -886,7 +886,7 @@ struct DriverContinuation {
         rt.take = std::move(take);
         rt.settings = std::move(settings);
         rt.recovery = recovery;
-        rt.stop_deadline_turn = stop_deadline_turn;
+        rt.stop_deadline_next_turn = stop_deadline_next_turn;
         rt.stop_deadline_ms = stop_deadline_ms;
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
@@ -5029,8 +5029,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.child_count = ca->count;
         // Done and the last child report are independent. A sibling prompt can
         // lift the session stop before either one arrives.
-        if (ca->count == 0) rt.snap.stopped_children = false;
-        else if (prev_count == 0)
+        if (ca->count == 0) {
+            rt.snap.stopped_children = false;
+            if (rt.snap.open_turn == 0) rt.stop_deadline_next_turn = 0;
+        } else if (prev_count == 0)
             rt.snap.stopped_children = rt.snap.stopped_by_person ||
                                        (rt.snap.open_turn != 0 && rt.snap.stopped_open_turn == rt.snap.open_turn);
         // A later turn can start fresh work before the cancelled children report zero.
@@ -5218,6 +5220,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (retry_prompt) rt.snap.queue.push_front(*retry_prompt);
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
+        if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         settle_ended_turn(rt);
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
@@ -5346,6 +5349,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                                std::move(unwritten));
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
+        if (!rt.snap.stopped_children) rt.stop_deadline_next_turn = 0;
         settle_ended_turn(rt);
         // Failed with no Error before it (Claude's is_error result): owed a recovery as an Error is.
         const bool recovers = dn->outcome == proto::Outcome::Error && mark_go_on(rt, went_on);
@@ -5862,6 +5866,7 @@ const HookCallLedger* DriverSessionManager::hook_call_ledger(const std::string& 
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    rt.stop_deadline_next_turn = 0;
     release_runtime_seat_mcp(rt);
     rt.hook_calls.end_launch();
     rt.closing_since_ms.reset();

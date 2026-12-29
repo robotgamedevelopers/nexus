@@ -868,8 +868,9 @@ private:
         bool polled_since_open = false;
         std::optional<std::uint64_t> start_owed_since_ms;
         Recovery recovery;
-        // The open turn told to stop, and when its driver is ended if it has not ended the turn.
-        std::uint64_t stop_deadline_turn = 0;
+        // A stopped turn and its children share one deadline. Opening another turn advances
+        // next_turn and invalidates it. Zero means unarmed, or for the clock, awaiting its first sample.
+        std::uint64_t stop_deadline_next_turn = 0;
         std::uint64_t stop_deadline_ms = 0;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -1304,7 +1305,7 @@ private:
     void start_what_waits(Runtime& rt) const;
     // The drain; a start that fails leaves the session down, and what waits owed.
     Status drain_or_down(Runtime& rt, std::uint64_t now_ms);
-    // The open turn was told to stop: its driver has kStopTurnMs to end it, else end_hung_stop ends the driver.
+    // Give the driver kStopTurnMs to finish the stopped turn and its cancelled children.
     void arm_stop_deadline(Runtime& rt) const;
     bool end_hung_stop(Runtime& rt, std::uint64_t now_ms, Status& status);
     // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.
