@@ -66,6 +66,8 @@ static int driver(const S &seat) {
     log << "SPAWN " << getpid() << std::endl;
     for (;;) {
 #ifdef UPDATE_VERSION
+        if (fs::remove(flag(seat, "delegate")))
+            emit(seat == "claude" ? day_child(seat, false) : mock.delegate());
         const auto usage = flag(seat, "usage-" + std::to_string(getpid()));
         if (fs::exists(usage)) {
             const auto reset = std::stoull(contents(usage));
@@ -186,6 +188,7 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     const auto scenario = update_case.substr(0, update_case.find('-'));
     clock.set(base + 7200000ULL * phase_no);
     cfg.build_id = UPDATE_VERSION;
+    cfg.open_url = [](const std::string &) { return true; };
     cfg.window_painter = window_prax::make_prax_painter();
     std::cerr << "LAUNCH " << cfg.build_id << " " << update_case << " seed=" << seed << std::endl;
     std::atomic<unsigned> started{0}, cancelled{0};

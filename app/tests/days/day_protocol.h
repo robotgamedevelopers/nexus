@@ -34,6 +34,31 @@ struct DayMock {
     }
 
 #ifdef UPDATE_VERSION
+    // Native start events from child_agents_test and own_turn_test. No completion
+    // is sent. The process that owned this work is gone on the next launch.
+    std::vector<std::string> delegate() const {
+        using O = nexus::app::drivers::JsonValue::Object;
+        if (seat == "codex")
+            return {codex_event("item/completed", {{"threadId",codex_thread_id()}, {"turnId",codex_turn_id_},
+                       {"item",O{{"type","subAgentActivity"},{"kind","started"},
+                                 {"agentThreadId","helper"},{"agentPath","/root/helper"}}}})};
+        if (seat == "muse")
+            return {muse_event("item/started", {{"item",O{{"itemId","helper"},{"kind","subagent"},
+                          {"status","inProgress"},{"controlStatus","running"},
+                          {"agentPath","main/helper/1"},{"turnId",muse_turn}}}})};
+        if (seat == "grok")
+            return {codex_event("_x.ai/session_notification", {{"sessionId",grok_session_id},
+                       {"update",O{{"sessionUpdate","subagent_spawned"},{"subagent_id","helper"},
+                                   {"description","Check notes"},{"model","grok-4.7"}}}})};
+        auto update = [&](O u) {
+            return codex_event("session/update", {{"sessionId",antigravity_session},{"update",u}});
+        };
+        return {update({{"sessionUpdate","tool_call"},{"toolCallId","c1"},{"name","invoke_subagent"},
+                        {"rawInput",O{{"Role","Reviewer"},{"TypeName","nexus-worker"}}},{"status","in_progress"}}),
+                update({{"sessionUpdate","tool_call_update"},{"toolCallId","c1"},{"status","completed"},
+                        {"rawOutput",R"({"conversationId":"helper"})"}})};
+    }
+
     std::vector<std::string> exhaust(std::uint64_t reset) {
         using J = nexus::app::drivers::JsonValue;
         using O = J::Object;
