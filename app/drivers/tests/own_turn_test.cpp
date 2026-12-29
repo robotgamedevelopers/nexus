@@ -255,20 +255,107 @@ void an_unwritten_steer_outlives_antigravitys_error() {
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
 }
 
-// Antigravity refuses a steer it was given: another AI's message, not the person's words.
-void a_steer_antigravity_refuses_goes_back() {
+// The previous turn's notification cannot name a pending steer for the new turn.
+void codex_waits_for_the_steered_turn() {
+    Rig r(Harness::Codex);
+    r.person("previous");
+    r.takes("t1");
+    r.ends("t1");
+    const auto turn = r.person("work");
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+    r.poll();
+    CHECK(r.count("turn/steer") == 0 && r.snap().pending_steers.size() == 1);
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{42});
+    r.begins("t1");
+    CHECK(r.snap().open_turn == turn && r.count("turn/steer") == 0);
+    r.begins("fresh-goal");  // a new goal can race the prompt, too
+    CHECK(r.snap().open_turn == turn && r.count("turn/steer") == 0);
+    r.answer("turn/start", R"({"turn":{"id":"t2"}})");
+    CHECK(r.count("turn/steer") == 1 && r.snap().pending_steers.empty());
+    CHECK(r.last("turn/steer").get("params")->get_str("expectedTurnId") == "t2");
+    CHECK(r.snap().turn_gives == std::vector<std::uint64_t>{42} && r.snap().unwritten_turn_gives.empty());
+    r.begins("t2");
+    r.answer("turn/steer", "{}");
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count("MAIL-FROM-BO") == 1);
+}
+
+// Antigravity can answer the original prompt and the steer in either order.
+void a_steer_antigravity_refuses_goes_back(bool end_first, const char* cause = "no") {
     Rig r(Harness::Antigravity);
     const std::uint64_t first = r.person("work");
+    const std::string parent = r.last("session/prompt").get("id")->dump();
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+    r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+    r.poll();
+    CHECK(r.count("MAIL-FROM-BO") == 1);
+    const std::string steer = r.last("session/prompt").get("id")->dump();
+    const std::string done = R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":"end_turn"}})";
+    const std::string refused = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":")" + cause + R"("}})";
+    r.out(end_first ? done : refused);
+    CHECK(r.snap().open_turn == first && r.count("MAIL-FROM-BO") == 1);
+    r.out(end_first ? refused : done);
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+    CHECK(r.snap().opening_give == 42 && r.snap().queue.empty() && r.snap().pending_steers.empty());
+    r.out(refused);  // a duplicate answer cannot refuse the new turn
+    CHECK(r.snap().open_turn == first + 1 && r.snap().refused_steers.empty());
+    r.ends("retry");
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("MAIL-FROM-BO") == 2);
+}
+
+// The old answer neither delivers anything to the fresh turn nor opens its gate for another steer.
+void antigravity_ignores_an_old_steer_success() {
+    Rig r(Harness::Antigravity);
+    r.person("work");
+    const std::string parent = r.last("session/prompt").get("id")->dump();
     r.peer_steer("MAIL-FROM-BO");
     r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
     r.now += HarnessAdapter::kAntigravityIdleSettleMs;
     r.poll();
     CHECK(r.count("MAIL-FROM-BO") == 1);
     const std::string steer = r.last("session/prompt").get("id")->dump();
-    r.out(R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":"no"}})");
-    CHECK(r.snap().open_turn == first);
-    r.out(R"({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})");
-    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+    const auto done = [](const std::string& id) {
+        return R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"stopReason":"end_turn"}})";
+    };
+    r.out(done(parent));
+    r.out(done(steer));
+    CHECK(r.snap().open_turn == 0);
+    const auto fresh = r.person("fresh");
+    r.out(done(steer));
+    CHECK(r.snap().open_turn == fresh && r.snap().delivered_steers.empty());
+    r.peer_steer("SECOND-MAIL");
+    CHECK(r.count("SECOND-MAIL") == 0 && r.snap().pending_steers.size() == 1);
+}
+
+// A duplicate numeric answer from the last prompt must not erase an unanswered peer steer.
+void antigravity_ignores_an_old_prompt_end() {
+    Rig r(Harness::Antigravity);
+    r.person("previous");
+    const auto done = [](const std::string& id) {
+        return R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"stopReason":"end_turn"}})";
+    };
+    const auto old = r.last("session/prompt").get_u64("id");
+    CHECK(old.has_value());
+    r.out(done(std::to_string(*old)));
+    CHECK(r.snap().open_turn == 0);
+    const auto fresh = r.person("work");
+    const auto parent = r.last("session/prompt").get_u64("id");
+    CHECK(parent && *parent > *old);
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+    r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+    r.poll();
+    CHECK(r.count("MAIL-FROM-BO") == 1 && r.snap().in_flight_steers.size() == 1);
+    r.out(done(std::to_string(*old)));
+    CHECK(r.snap().open_turn == fresh && r.snap().in_flight_steers.size() == 1);
+    r.out(done(std::to_string(*parent)));
+    CHECK(r.snap().open_turn == fresh);
+    r.refuse("session/prompt", R"({"code":-32000,"message":"no"})");
+    CHECK(r.snap().open_turn == fresh + 1 && r.snap().open_turn_is_peer && r.snap().opening_give == 42);
+    CHECK(r.count("MAIL-FROM-BO") == 2 && r.snap().queue.empty());
+    r.ends("retry");
+    CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 2);
 }
 
 // v1 supervisor.cpp:1684-1728: what Claude never took in goes back as whose words it is.
@@ -661,19 +748,113 @@ void codex_wait_on_a_new_turn_only_observes_a_stopped_agent() {
     CHECK(r.snap().open_turn_is_wake && r.count("FRESH-RESULT") == 1 && r.count("STOPPED-RESULT") == 0);
 }
 
-void muse_interrupts_a_stopped_result() {
+void muse_interrupts_a_stopped_result(bool reported_late) {
     Rig r(Harness::Muse);
     r.person("spawn");
     r.takes("t1");
-    r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})");
-    stop_then_lift(r);
+    constexpr auto child_started = R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})";
+    if (reported_late) {
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        r.ends("t1", "cancelled");
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+        r.out(child_started);
+        CHECK(r.snap().child_count == 1 && r.snap().stopped_children);
+        CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    } else {
+        r.out(child_started);
+        stop_then_lift(r);
+    }
     r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":"FOUND-IT"},"turnId":"t1"}}})");
     CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    const auto interrupts = r.count("turn/interrupt");
     r.begins("own");
+    CHECK(r.count("turn/interrupt") == interrupts + 1);
     CHECK(r.snap().open_turn == 0 && r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
     r.ends("own", "cancelled");
     r.person("next");
     CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake);
+}
+
+void muse_distinguishes_overlapping_child_results(bool cancelled_first, bool reported_late) {
+    Rig r(Harness::Muse);
+    const auto start_child = [&](const std::string& child, const std::string& turn) {
+        r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":")" + child +
+              R"(","kind":"subagent","status":"inProgress","controlStatus":"running","turnId":")" + turn + R"("}}})");
+    };
+    const auto finish_child = [&](const std::string& child, const std::string& turn, const std::string& text) {
+        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":")" + child +
+              R"(","kind":"subagent","status":"inProgress","controlStatus":"resultReady","turnId":")" + turn +
+              R"(","result":{"summary":")" + text + R"("}}}})");
+    };
+    r.person("start the old child");
+    r.takes("t1");
+    if (reported_late) {
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        r.ends("t1", "cancelled");
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+        start_child("c1", "t1");
+        CHECK(r.snap().child_count == 1 && r.snap().stopped_children);
+        CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    } else {
+        start_child("c1", "t1");
+        stop_then_lift(r);
+    }
+
+    const auto turn = r.person("start the fresh child");
+    r.takes("t2");
+    start_child("c2", "t2");
+    CHECK(turn != 0 && r.snap().open_turn == turn);
+    CHECK(r.snap().child_count == 2 && !r.snap().stopped_children);
+
+    if (cancelled_first) finish_child("c1", "t1", "CANCELLED-RESULT");
+    else finish_child("c2", "t2", "FRESH-RESULT");
+    CHECK(r.snap().open_turn == turn && r.snap().child_count == 1);
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0);
+
+    if (cancelled_first) finish_child("c2", "t2", "FRESH-RESULT");
+    else finish_child("c1", "t1", "CANCELLED-RESULT");
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    const auto interrupts = r.count("turn/interrupt");
+    r.begins("own-result");
+    CHECK(r.snap().open_turn_is_wake && r.snap().open_turn != 0);
+    CHECK(r.count("turn/interrupt") == interrupts);
+    for (const auto& item : r.snap().transcript) {
+        CHECK(item.text.find("CANCELLED-RESULT") == std::string::npos);
+    }
+    r.says("own-result", "FRESH-ANSWER");
+    r.ends("own-result");
+    CHECK(r.ai_text() == "FRESH-ANSWER|");
+}
+
+void muse_repeated_result_cannot_admit_a_cancelled_wake() {
+    Rig r(Harness::Muse);
+    const std::string result = R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","controlStatus":"resultReady","turnId":"t1","result":{"summary":"ALREADY-HEARD"}}}})";
+    r.person("start the first child");
+    r.takes("t1");
+    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","controlStatus":"running","turnId":"t1"}}})");
+    r.ends("t1");
+    r.out(result);
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+    r.begins("first-result");
+    CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    r.says("first-result", "FIRST-ANSWER");
+    r.ends("first-result");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "FIRST-ANSWER|");
+
+    r.person("start the child to stop");
+    r.takes("t2");
+    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c2","kind":"subagent","controlStatus":"running","turnId":"t2"}}})");
+    r.ends("t2");
+    CHECK(r.snap().child_count == 1 && r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c2","kind":"subagent","controlStatus":"resultReady","turnId":"t2","result":{"summary":"CANCELLED-RESULT"}}}})");
+    r.out(result);  // Muse repeats the first child's result after its native turn was already adopted.
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+    const auto interrupts = r.count("turn/interrupt");
+    r.begins("cancelled-result");
+    CHECK(r.snap().open_turn == 0 && r.count("turn/interrupt") == interrupts + 1);
+    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "cancelled-result");
 }
 
 // Stopped by the person: a turn the harness begins itself is interrupted and shows nothing (v1 driver.ts stopOwn).
@@ -718,13 +899,23 @@ int main(int argc, char** argv) {
     }
     RUN(a_failed_turn_gives_the_steer_back());
     RUN(an_unwritten_steer_outlives_antigravitys_error());
-    RUN(a_steer_antigravity_refuses_goes_back());
+    RUN(codex_waits_for_the_steered_turn());
+    RUN(a_steer_antigravity_refuses_goes_back(false));
+    RUN(a_steer_antigravity_refuses_goes_back(true));
+    RUN(a_steer_antigravity_refuses_goes_back(true, "The driver failed the turn: late"));
+    RUN(antigravity_ignores_an_old_steer_success());
+    RUN(antigravity_ignores_an_old_prompt_end());
     RUN(a_message_claude_never_took_stays_another_ais());
     RUN(a_stops_answer_is_no_event_of_the_turn());
     RUN(codex_drops_a_stopped_result());
     RUN(codex_status_from_the_stopped_turn_cannot_restart_an_agent());
     RUN(codex_wait_on_a_new_turn_only_observes_a_stopped_agent());
-    RUN(muse_interrupts_a_stopped_result());
+    RUN(muse_repeated_result_cannot_admit_a_cancelled_wake());
+    for (const bool reported_late : {false, true}) {
+        RUN(muse_interrupts_a_stopped_result(reported_late));
+        RUN(muse_distinguishes_overlapping_child_results(true, reported_late));
+        RUN(muse_distinguishes_overlapping_child_results(false, reported_late));
+    }
     RUN(codex_results_open_a_wake());
     RUN(codex_results_go_ahead_of_a_prompt());
     RUN(results_the_ai_waited_for_open_nothing());
