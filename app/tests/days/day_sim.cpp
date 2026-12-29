@@ -946,6 +946,9 @@ int main(int argc, char **argv) {
         require(argc == 5 || argc == 4, "args");
         binary = fs::absolute(argv[0]).string();
         state = argv[2];
+#ifdef TOOL_DAY
+        control_words = fs::exists(state / "control");
+#endif
         if (S(argv[1]) == "--mock")
             return driver(argv[3]);
         require(argc == 5, "server args");

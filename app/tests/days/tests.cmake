@@ -40,15 +40,31 @@ foreach(trial IN ITEMS 101 102 103 104 105 106 107 108 109 110 111 112 113 114 1
     set_tests_properties(app_engine_day_limit_${trial} PROPERTIES LABELS "functional;e2e" TIMEOUT 180)
 endforeach()
 
-# Protocol comparison against the recorded v1.0.80 tool surface. Until v2 has all of it, the ordinary words alone are judged:
-# they go through every reply, tool, message and note as they are.
+# Protocol comparison against the recorded v1.0.80 tool surface.
 add_executable(app_tool_day tests/days/day_sim.cpp)
 target_link_libraries(app_tool_day PRIVATE nexus_app_engine nexus_app_window_prax)
 target_compile_options(app_tool_day PRIVATE ${app_warnings})
 target_compile_definitions(app_tool_day PRIVATE TOOL_DAY=1 DAY_ACCOUNT_HOMES=1)
-foreach(seed RANGE 1 5)
-    add_test(NAME app_tool_day_${seed} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
-             "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/tool_day.py" "$<TARGET_FILE:app_tool_day>"
-             "${CMAKE_CURRENT_SOURCE_DIR}/.." ${seed} /prose)
-    set_tests_properties(app_tool_day_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 120)
+foreach(mode IN ITEMS control basic)
+    foreach(seed RANGE 1 5)
+        add_test(NAME app_tool_day_${mode}_${seed} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/tool_day.py" "$<TARGET_FILE:app_tool_day>"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/.." ${seed} ${mode})
+        set_tests_properties(app_tool_day_${mode}_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 120)
+    endforeach()
 endforeach()
+# Opt-in rehearsal. Both engine launches and the CLI run under a temporary HOME.
+add_executable(app_morning EXCLUDE_FROM_ALL tests/days/morning2624/day_sim.cpp)
+target_link_libraries(app_morning PRIVATE nexus_app_engine nexus_app_window_prax)
+target_compile_options(app_morning PRIVATE ${app_warnings})
+target_compile_definitions(app_morning PRIVATE MORNING=1 DAY_ACCOUNT_HOMES=1)
+add_dependencies(app_morning nexus-engine)
+if(TRUE)
+    foreach(seed RANGE 1 5)
+        add_test(NAME app_morning_${seed} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/morning2624/morning.py" "$<TARGET_FILE:app_morning>"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus-engine>" ${seed})
+        set_tests_properties(app_morning_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 180)
+    endforeach()
+endif()
+target_include_directories(app_morning PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/days")
