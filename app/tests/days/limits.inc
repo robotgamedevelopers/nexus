@@ -6,7 +6,7 @@ const S word = (seed == 101 ? "FIRST_LIMIT" : "WORK_LIMIT") + suffix;
 const S other = "SECOND_TAB" + suffix;
 const S retry = "Continue the unfinished request below";
 auto current = [&] { return snap(who); };
-const bool fable = seed == 108 || seed == 109;
+const bool fable = seed == 108 || seed == 109 || seed == 115;
 const bool single = seed == 103 || seed == 104 || seed == 111;
 const bool stop = seed == 104;
 const bool two = seed == 105;
@@ -123,8 +123,14 @@ if (!after && seed != 101) {
         write_fixture(path.string() + ".tmp", packet);
         fs::rename(path.string() + ".tmp", path);
     };
-    if (seed == 113 || seed == 114) {
-        send(who, seed == 113 ? "/account claude-fixture" : "/model sonnet high");
+    if (seed >= 113 && seed <= 116) {
+        send(who, seed == 113 ? "/account claude-fixture" :
+                  seed == 116 ? "/account altclaude" : "/model sonnet high");
+        check(who, "command_during_reply", [&] {
+            return current()->open_turn &&
+                   (seed == 113 || seed == 116 ? current()->account_pinned :
+                    current()->config.model.find("sonnet") != S::npos);
+        });
         trace("during_reply");
     }
     fs::remove(flag(who, "hold"));
@@ -183,13 +189,13 @@ if (single) {
 } else {
     check(who, "moved", [&] { return current()->config.account == (fable ? "claude-fixture" : "altclaude") &&
                                         idle(who) && writes(who, word) == 2 && copies(view(who), word) == 1; });
-    if (seed == 106) check(who, "named_backup", [&] { return current()->account_pinned; });
+    if (seed == 106 || seed == 116) check(who, "named_backup", [&] { return current()->account_pinned; });
     if (two) {
         const auto *s = server.drivers().session(second);
         check(who, "both_retried", [&] { return s && s->config.account == "altclaude" && !s->open_turn &&
                                                   writes(who, other) == 2 && writes(who, retry) == 2; });
     }
-    if (seed == 107 || seed == 109 || seed == 114)
+    if (seed == 107 || seed == 109 || seed == 114 || seed == 115)
         check(who, "typed_model", [&] { return current()->config.model.find("sonnet") != S::npos; });
     if (seed == 108) check(who, "fallback", [&] { return current()->config.model == "opus"; });
 }
