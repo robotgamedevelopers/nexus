@@ -153,10 +153,9 @@ Damaged == Later \/ Apart \/ (Bug # "nofloor" /\ (floor = -1 \/ Named > Kept))
 \* Of the batches past the break the whole ones count, and the broken one itself, whose header is read: a torn one further on
 \* was never acknowledged, or the floor names it.
 Highest == Max({Named, Cur} \cup {log[i].seq : i \in {j \in 1..Len(log) : log[j].ok \/ j = P + 1}})
-\* A change in the log that the snapshot has too: nothing was saved after that snapshot, for its log was never emptied.
-Before == /\ Highest <= snap.seq
-          /\ \E i \in 1..Len(log) : (log[i].ok \/ i = P + 1) /\ log[i].seq <= snap.seq
-Unsure == floor = -1 /\ ~Before
+\* Even a whole covered prefix can be missing a later batch. A cut during
+\* repair may therefore leave two notices for the same unreadable floor.
+Unsure == floor = -1
 \* What a note names. One that says that changes saved last may be missing names all past what is left.
 Lost == {n \in acked : n > Cur /\ (Unsure \/ n <= Highest)}
 CutOff == IF Apart THEN Seqs(log) ELSE {log[i].seq : i \in (P + 1)..Len(log)}

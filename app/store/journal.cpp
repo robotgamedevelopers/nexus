@@ -599,11 +599,9 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         const ByteSpan cut_off(log.data() + keep, log.size() - keep);
         // The floor counts the bytes otherwise, though its change is there: a log put back by hand, say, and what was saved
         // after it was copied is gone.
-        // A change in the log that the snapshot has too: the log was never emptied after that snapshot, and so nothing was saved
-        // after it. Then a floor that cannot be read leaves nothing open.
-        const auto older = [&](std::uint64_t seq) { return seq != 0 && seq <= out.snapshot_seq; };
-        const bool before_snapshot = highest <= out.snapshot_seq && (older(first_kept) || older(later_max) || older(break_seq));
-        const bool unsure = (floor_unreadable && !before_snapshot) || no_floor || (highest == goes_on && !verified_floor);
+        // Without a readable floor even a whole log covered by the snapshot
+        // can be missing later commits. Scanned frames can also be saved values.
+        const bool unsure = floor_unreadable || no_floor || (highest == goes_on && !verified_floor);
         if (highest > goes_on || unsure) {
             const std::uint64_t number = highest + (unsure ? kUnsureGap : 1);
             const std::string after = goes_on == 0 ? ", and the store begins empty, at seq " + std::to_string(number)
@@ -754,16 +752,8 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     if (!size.is_ok()) return size;
     Status ready = fs_.ready_to_commit();
     if (!ready.is_ok()) return ready;
-    Status room = log_->check_disk_headroom(kBatchHeaderBytes + payload.size(), kFloorBytes);
-    if (!room.is_ok()) {
-        // Some store callers stage changes in memory before asking us to commit.
-        // Stop serving so they cannot act on a change that never reached the journal.
-        failed_ = true;
-        const auto why = room.message() + " You must reopen the store before accepting more writes.";
-        std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
-        return Status::failed(why);
-    }
-
+    // Free-space estimates can omit usable blocks. Let the append and floor
+    // publication decide, just as for a mandatory recovery snapshot.
     encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
     if (fault_ == Fault::SplitWrite) {
         // Test-only fault: write half and sync only if undamaged (models broken non-atomic multi-write).
@@ -862,7 +852,8 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     Status rn = fs_.rename(path("snapshot.tmp"), path("snapshot"));
     if (!rn.is_ok()) {
         (void)fs_.remove(path("snapshot.tmp"));
-        return rn;
+        // The rename may have taken effect despite the reported error.
+        return end_saving(rn);
     }
     // The snapshot has its name, and from here on nothing may be saved behind what it has: whatever fails ends the saving, and
     // the next open finds which snapshot the disk has, and what to do with the log.
