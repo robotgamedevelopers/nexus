@@ -498,7 +498,77 @@ void test_the_record_names_what_the_person_sent() {
     CHECK(x.count("thread/goal/set") == 1 && x.mgr->person_gave("1", "x"));
 }
 
+// Claude's driver goes while it carries out the clear of a goal the person stopped: the clear is given again before nexus
+// tells the AI to go on, whichever server does, or it would go on with that goal.
+void test_a_go_on_waits_for_the_clear() {
+    for (const bool server_too : {false, true}) {
+        Rig r(Harness::Claude);
+        r.goal("win");
+        r.claude_says("Goal set: win");
+        r.say(kResult);
+        CHECK(r.mgr->blank_slate("1").is_ok());
+        r.send("next");
+        CHECK(r.count(kGoalClear) == 1 && r.snap().open_turn != 0);
+        r.host.exit_all(1);
+        r.poll();
+        CHECK(r.snap().open_turn == 0 && r.snap().goal_clear_owed);
+        if (server_too) {
+            r.mgr->shutdown();
+            CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+            r.mgr->set_admin_authority([](const std::string&) { return true; });
+        }
+        for (int i = 0; i < 10 && r.snap().open_turn == 0; ++i) {
+            r.now += 5000;
+            r.poll();
+        }
+        CHECK(r.count(kGoalClear) == 2 && r.count("The session was interrupted") == 0);
+        r.claude_says("Goal cleared: win");
+        r.say(kResult);
+        CHECK(r.count(kGoalClear) == 2 && r.count("The session was interrupted") == 1);
+        r.say(kResult);
+        CHECK(r.count("next\"") == 1 && r.count("The session was interrupted") == 1);
+    }
+}
+
+// The same when it was the login that ended the turn, and has landed again.
+void test_a_login_that_lands_clears_first() {
+    Rig r(Harness::Claude);
+    r.goal("win");
+    r.claude_says("Goal set: win");
+    r.say(kResult);
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    r.send("next");
+    r.say(R"({"type":"assistant","error":"authentication_failed","message":{"id":"m","content":[{"type":"text","text":"Not logged in"}]}})");
+    r.say(R"({"type":"result","subtype":"success","is_error":true,"result":"Not logged in"})");
+    CHECK(r.snap().sign_in_held && r.snap().open_turn == 0 && r.snap().goal_clear_owed);
+    r.now += 10'000;
+    CHECK(r.mgr->resume_after_sign_in("1", r.now).is_ok());
+    CHECK(r.count("next\"") == 0);
+    CHECK(r.count(kGoalClear) == 2 && r.count("The session was interrupted") == 0);
+
+    // Of another AI's message, which waited for no clear, with nothing behind it.
+    Rig m(Harness::Claude);
+    m.goal("win");
+    m.claude_says("Goal set: win");
+    m.say(kResult);
+    CHECK(m.mgr->blank_slate("1").is_ok());
+    CHECK(m.mgr->submit_prompt("1", "mail", nullptr, true, ++m.now).is_ok());
+    CHECK(m.mgr->end_stop_by_person("1", ++m.now).is_ok());
+    CHECK(m.count("mail\"") == 1 && m.count(kGoalClear) == 0);
+    m.say(R"({"type":"assistant","error":"authentication_failed","message":{"id":"m","content":[{"type":"text","text":"Not logged in"}]}})");
+    m.say(R"({"type":"result","subtype":"success","is_error":true,"result":"Not logged in"})");
+    CHECK(m.snap().sign_in_held && m.snap().open_turn == 0 && m.snap().queue.empty());
+    m.now += 10'000;
+    CHECK(m.mgr->resume_after_sign_in("1", m.now).is_ok());
+    CHECK(m.count(kGoalClear) == 1 && m.count("The session was interrupted") == 0);
+    m.claude_says("Goal cleared: win");
+    m.say(kResult);
+    CHECK(m.count("The session was interrupted") == 1);
+}
+
 int main() {
+    test_a_go_on_waits_for_the_clear();
+    test_a_login_that_lands_clears_first();
     test_the_record_names_what_the_person_sent();
     test_codex_has_it_before_the_store_forgets();
     test_a_clear_is_no_prompt();

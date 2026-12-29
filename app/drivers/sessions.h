@@ -1003,6 +1003,7 @@ private:
     bool login_proved_by(const Runtime& rt, const proto::Done& done) const;
     void end_refused_driver(Runtime& rt);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
+    Status open_go_on(Runtime& rt, std::uint64_t now_ms);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.
     Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);

@@ -2806,10 +2806,13 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.queue.push_front(std::move(mine));
             persons = true;
         }
+        // First: a driver that was given the clear and then refused for its login has not carried it out.
+        end_refused_driver(rt);
         // The goal the person's stop ended is cleared in the harness right before their next prompt, as its own command,
         // once to a driver before each prompt: until the harness has carried it out it is owed before the one after too.
-        // Another AI's message does not wait for it.
-        if (rt.snap.goal_clear_owed && !rt.goal_clear_tried && persons &&
+        // Another AI's message does not wait for it; nexus's own "go on" does, or the AI would go on with that goal.
+        const bool goes_on = rt.snap.queue.front().is_wake && rt.snap.queue.front().text == kInterruptedPrompt;
+        if (rt.snap.goal_clear_owed && !rt.goal_clear_tried && (persons || goes_on) &&
             !(rt.snap.queue.front().command && rt.snap.queue.front().text == kGoalClear)) {
             SessionSnapshot::QueuedPrompt clear{std::string(kGoalClear), false, false, true};
             clear.command = true;
@@ -2818,7 +2821,6 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // The driver starts before the prompt leaves the queue: a start stores the session, and what it stores must
         // still have the prompt, so that neither a refused start nor a server that dies here can lose it. The prompt also
         // stays at the front while a start waits for what it needs (start_gate.cpp).
-        end_refused_driver(rt);
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
         if (boots_before_prompt(rt.snap.config.harness) || !rt.snap.driver_alive || rt.proc == nullptr ||
             launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt)) {
@@ -3898,7 +3900,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
         }
         if (rt.go_on_owed && now_ms >= rt.go_on_due_ms) {
-            return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+            return open_go_on(rt, now_ms);
         }
     }
     return Status::ok();

@@ -7,8 +7,8 @@
 //     Codex then starts by itself are its adapter's to take up.
 //   - Any other harness is given the text as the person's prompt, and again on a clock while the goal stands: at most once
 //     each time it is due, never while it waits already, while the person has stopped the AI, or while the driver is down.
-//   - The person's stop ends the goal. One the harness holds is cleared there right before the person's next prompt
-//     (drain_queue_internal), and is owed until the harness has carried the clear out.
+//   - The person's stop ends the goal. One the harness holds is cleared there right before the person's next prompt, or
+//     nexus's own "go on" (drain_queue_internal), and is owed until the harness has carried the clear out.
 #include "sessions.h"
 
 #include <algorithm>
