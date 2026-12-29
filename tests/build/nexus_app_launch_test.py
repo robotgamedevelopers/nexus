@@ -16,15 +16,16 @@ BARE = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def servers(state):
-    """The application servers that run on `state`: pid to command and environment (ps shows a person his own)."""
-    out = subprocess.run(["/bin/ps", "-axEww", "-o", "pid=,command="], capture_output=True, text=True,
+    """The application servers that run on `state`: pid to command and environment (ps shows a person his own). A program that
+    one of them is starting has its command until it is that program: that is no server, and has a server for its parent."""
+    out = subprocess.run(["/bin/ps", "-axEww", "-o", "pid=,ppid=,command="], capture_output=True, text=True,
                          errors="replace", check=True).stdout
     found = {}
     for line in out.splitlines():
-        pid, _, rest = line.strip().partition(" ")
+        pid, parent, rest = (line.split(None, 2) + ["", ""])[:3]
         if "--app-server" in rest and f"--state-dir {state} " in rest + " ":
-            found[int(pid)] = rest
-    return found
+            found[int(pid)] = (int(parent), rest)
+    return {pid: rest for pid, (parent, rest) in found.items() if parent not in found}
 
 
 def wait_for(what, seconds, ready):
