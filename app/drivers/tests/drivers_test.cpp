@@ -4538,7 +4538,6 @@ void test_muse_room_stages_per_model_and_effort_definitions_with_plain_at_medium
     for (const auto& entry : fs::directory_iterator(agents)) {
         if (entry.path().extension() == ".md") ++md;
     }
-    if (md != 45u) std::fprintf(stderr, "room md count=%zu typed=%zu\n", md, typed);
     CHECK(md == 51u);
     // With the catalog read, a definition of a model or effort no longer offered is removed, as v1 does.
     write_text_file(agents / "muse-retired-9-9.md", "stale");
@@ -4647,10 +4646,6 @@ void test_muse_startup_text_names_the_staged_typed_models() {
     cfg.account_home = tmp.path.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
-    std::fprintf(stderr, "DIAG catalogs=%zu\n", mgr->catalogs().size());
-    for (const auto& [k, v] : mgr->catalogs())
-        std::fprintf(stderr, "DIAG catalog %.*s/%s models=%zu\n", (int)harness_name(k.first).size(),
-                     harness_name(k.first).data(), k.second.c_str(), v.models.size());
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     open_vendor_session(*mgr, host, cfg.session_id, "muse-session", 1000);
 
@@ -4664,10 +4659,6 @@ void test_muse_startup_text_names_the_staged_typed_models() {
             line.find("muse-ember-1-1") != std::string::npos) {
             named = true;
         }
-    }
-    if (!named) {
-        for (const auto& line : written)
-            std::fprintf(stderr, "WROTE: %.200s\n", line.c_str());
     }
     CHECK(named);
     std::printf("  PASS test_muse_startup_text_names_the_staged_typed_models\n");
