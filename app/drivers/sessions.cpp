@@ -2918,6 +2918,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::uint64_t prev_next_turn = rt.snap.next_turn;
     const std::uint64_t prev_open_turn = rt.snap.open_turn;
     const auto prev_opening_give = rt.snap.opening_give;
+    const auto prev_deferred_write_turn = rt.snap.deferred_write_turn;
     const bool prev_open_turn_is_peer = rt.snap.open_turn_is_peer;
     const bool prev_open_turn_is_wake = rt.snap.open_turn_is_wake;
     const bool prev_turn_errored = rt.snap.turn_errored;
@@ -2955,6 +2956,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.next_turn = prev_next_turn;
         rt.snap.open_turn = prev_open_turn;
         rt.snap.opening_give = prev_opening_give;
+        rt.snap.deferred_write_turn = prev_deferred_write_turn;
         rt.snap.deferred_person_prompt.reset();
         rt.snap.deferred_bus_prompt.reset();
         rt.snap.open_turn_is_peer = prev_open_turn_is_peer;
@@ -3042,7 +3044,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         restore_in_memory();
         return Status::refused(std::string(kSplitBeforeQueue));
     }
-    rt.snap.deferred_write_turn = 0;
+    const bool person_prompt = !is_peer && !is_wake && attempt == 0 &&
+                               !prompt.empty() && !(queued && queued->bus_shown);
+    // The open commit is also the immediate write intent. A cold open cannot
+    // distinguish a cut before the write from one after the driver took it.
+    rt.snap.deferred_write_turn = person_prompt && !adopt && !prompt_waits && !model_waits ? turn : 0;
     // Imported mail and standalone delivery notices have no bus attempt to replay.
     // Their display has already been recorded above. Keep only the pending write.
     const bool queue_owned_peer = is_peer && !is_wake && !timer_only && attempt == 0 && !prompt.empty();
@@ -3054,8 +3060,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             restore_in_memory();
             return Status::refused(std::string(kPromptLineTooLarge));
         }
-    } else if ((prompt_waits || model_waits) && !is_peer && !is_wake && attempt == 0 &&
-        !prompt.empty() && !(queued && queued->bus_shown)) {
+    } else if ((prompt_waits || model_waits) && person_prompt) {
         rt.snap.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
         rt.snap.deferred_person_prompt->restored_opener = true;
         rt.snap.deferred_person_prompt->resumes_stopped_session = queued && queued->resumes_stopped_session;
