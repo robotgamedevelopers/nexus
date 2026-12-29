@@ -954,6 +954,7 @@ Status SessionCursorEngine::blank_slate(const std::string& ai) {
     for (auto& [sid, sess] : sessions_) {
         if (sess.ai == ai && ledger_.open_sessions.count(sid) > 0) {
             sess.stopped = true;
+            sess.waiting = false;
             dirty.push_back(sid);
         }
     }

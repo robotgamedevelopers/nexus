@@ -4,6 +4,7 @@
 // by hand, no network.
 #include "desktop_test_harness.h"
 #include "app/engine/seat_endpoints.h"
+#include "app/sync/session_action.h"
 
 #include <iostream>
 #include <memory>
@@ -68,6 +69,17 @@ public:
         desktop_->pump();
         return said;
     }
+
+    void close_last() {
+        const auto was = ada_;
+        require(desktop_->window().send_session_action(sync::kCmdSessionClose, was).is_ok(),
+                "close ada's last conversation");
+        require(desktop_->pump_until([&] { return desktop_->tab("ada").session_id != was; }),
+                "a fresh conversation stands in its place");
+        ada_ = desktop_->tab("ada").session_id;
+    }
+
+    bool cursor_stopped() const { return server_->cursor_engine().stopped("ada"); }
 
     void shows(sync::CursorLook want, const char* when) {
         desktop_->pump();
@@ -147,6 +159,13 @@ void run(const char* repo_root) {
     room.turn("once more");
     require(has(room.call("nexus_own", R"({"action":"declare","what":"a fourth bench"})"), "Declared own-4"), "own-4");
     room.shows(Look::Pulse, "declared in the new conversation");
+
+    // Closing the AI's last conversation is its blank slate too: what was declared is released, the cursor knows the AI is
+    // stopped, and the fresh conversation shows grey.
+    room.close_last();
+    room.shows(Look::Grey, "the last conversation was closed");
+    require(room.cursor_stopped(), "closing the last conversation stops the cursor too");
+    require(!has(room.call("nexus_own", R"({"action":"list"})"), "own-4"), "closing the last conversation released own-4");
 }
 
 }  // namespace
