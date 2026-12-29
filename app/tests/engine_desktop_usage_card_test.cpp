@@ -33,7 +33,7 @@ struct Fixture {
 
     explicit Fixture(const char* repo_root) {
         write_roster_fixtures(state.path,
-            R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"]}]})");
+            R"({"version":2,"ais":[{"name":"beta","accounts":["fixture"]},{"name":"alpha","accounts":["fixture"],"admin":true}]})");
         config.state_dir = state.path.string();
         config.game_dir = repo_root;
         config.day1_bridge_nova_clis = false;
@@ -47,6 +47,13 @@ struct Fixture {
         config.window_painter = window_prax::make_prax_painter();
         start();
     }
+    // A window that was never open: it starts on the first tab, beta's.
+    engine::EngineConfig window() {
+        auto own = config;
+        own.roster_selection_path = (state.path / ("selection-" + std::to_string(++windows))).string();
+        return own;
+    }
+    int windows = 0;
     void start() {
         server.reset();
         server = std::make_unique<engine::UnifiedServerEngine>(config);
@@ -83,7 +90,7 @@ struct Window {
     std::vector<std::uint8_t> rgba;
 
     explicit Window(Fixture& f, const char* first = "alpha")
-        : on(f), desktop(*f.server, f.config), alpha(desktop.tab("alpha")) {
+        : on(f), desktop(*f.server, f.window()), alpha(desktop.tab("alpha")) {
         desktop.select(desktop.tab(first));     // the one shown asks for its older entries
         on.sid = std::to_string(alpha.session_id);
     }
