@@ -253,8 +253,10 @@ def main(engine, accept, source, scratch):
             stops(switch("back", room=0), "the disk is full", "NO NEXUS RUNS NOW")
             right(switch("back"), "BACK on v1")
             back_on_v1()
-            # With the programs kept already, for a copy of theirs would be stopped first, with v1 up.
-            stops(switch("go", "--bin", root / "work/bin", room=60000), "v1's server: stop", "NO NEXUS RUNS NOW")
+            for program in (root / "work/bin").iterdir():   # there is nothing to copy of them, which would stop it with v1 up
+                (root / "bin" / program.name).unlink()
+                (root / "bin" / program.name).symlink_to(program)
+            stops(switch("go", room=60000), "v1's server: stop", "NO NEXUS RUNS NOW")
             right(switch("back"), "BACK on v1")
             back_on_v1()
             print("ok   back on a full disk, and back after a go that a full disk stopped with v1 ended", flush=True)
