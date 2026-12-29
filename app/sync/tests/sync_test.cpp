@@ -2844,6 +2844,38 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
     srv->stop();
 }
 
+void test_failed_refusal_dedup_sends_no_ack() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "failed-refusal", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync server(*store, channels.server_side());
+    server.set_command_handler([&](const auto&, store_ns::Transaction& tx, auto&) {
+        CHECK(tx.put("cmds", "would-be-written", bytes_of("effect")).is_ok());
+        // The handler refuses before committing. Only the fallback write can hit the fault.
+        fs.fail_next_write();
+        return store_ns::Status::refused("fixture refused the command");
+    });
+    CHECK(server.start().is_ok());
+    sync_ns::WindowOptions options;
+    options.client_id = "failed-refusal-window";
+    options.client_epoch = 21;
+    sync_ns::WindowSync window(channels.window_side(), options);
+    pump(server, window);
+
+    const auto seq_before = store->seq();
+    CHECK(window.send_command("op", bytes_of("try"), nullptr).is_ok());
+    const auto result = server.tick();
+    CHECK(store->failed() && !store->outcome_uncertain());
+    CHECK(store->seq() == seq_before && !store->get("cmds", "would-be-written"));
+    CHECK(server.client_last_cmd_seq(options.client_id) == 0);
+    std::uint8_t frame[4096];
+    std::size_t got = 0;
+    CHECK(channels.window_side().receive(sync_ns::kChannelCmd, frame, sizeof(frame), got).is_ok());
+    CHECK(got == 0 && window.pending_command_count() == 1);
+    CHECK(result.code == sync_ns::Code::Failed);
+}
+
 // Finding 4 (PR #1303 review): durable dedup records are bounded. A new epoch of a client_id
 // supersedes its older epochs, so window launches with one client_id keep one record.
 void test_dedup_records_superseded_by_new_epoch() {
@@ -4068,6 +4100,7 @@ int main(int argc, char** argv) {
         test_h1_command_lost_in_outage_runs_once_after_restart();
         test_h1_epochless_session_then_hello_runs_pending_command();
         test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
+        test_failed_refusal_dedup_sends_no_ack();
         test_dedup_records_superseded_by_new_epoch();
         test_dedup_records_have_no_count();
         test_lost_answers_over_the_ack_bound_are_recovered();
