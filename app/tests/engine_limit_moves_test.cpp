@@ -2,6 +2,7 @@
 // account or model the server takes, by ais.json, accounts.json, the logins that are here and what is known to be out,
 // and what the conversation says of it. Made-up names and tokens, a stand-in process host, everything under the test's
 // own directory.
+#include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"
 #include "app/outbound/tests/check.h"
 #include "claude_token_fixture.h"
@@ -245,6 +246,42 @@ void out_of_fable() {
     }
 }
 
+// Mail that a restart gave back stands behind a request that a limit, with no reset said, cut on a named account: another AI's
+// new message is let in behind both, and all three go, in order.
+void new_mail_behind_a_replay_goes_on() {
+    Server s("replay");
+    CHECK(s.eng->drivers().pin_account(s.tab, true).is_ok());
+    s.send("words-one");
+    s.tick();
+    CHECK(s.snap().open_turn != 0);
+    engine::EngineBusWakeSink sink(s.eng->drivers(), s.clock);
+    bus::WakeDeliveryRequest mail;
+    mail.session_id = std::stoull(s.tab);
+    mail.recipient_ai = s.snap().config.ai_name;
+    mail.peer_mail = mail.new_mail = true;
+    mail.message_ids = {"m1"};
+    mail.prompt = "cut-mail";
+    mail.expected_attempt = 1;
+    mail.replay_order = 1;
+    using Outcome = bus::WakeDeliveryOutcome::Kind;
+    CHECK(sink.deliver(mail).kind == Outcome::AcceptedInTurn && s.snap().queue.size() == 1);
+    s.limit();
+    CHECK(s.snap().limit.waits == Waits::Left && s.snap().queue.size() == 2 && s.snap().queue.front().unfinished);
+    const auto before = s.host->sent("words-one");
+    mail.message_ids = {"m2"};
+    mail.prompt = "new-mail";
+    mail.expected_attempt = 2;
+    mail.replay_order = 0;
+    const auto given = sink.deliver(mail);
+    CHECK_MSG(given.kind == Outcome::AcceptedInTurn, given.detail);
+    s.tick();
+    CHECK(s.snap().open_turn != 0 && s.host->sent("words-one") > before && s.host->sent("cut-mail") == 0);
+    s.answer();
+    CHECK(s.host->sent("cut-mail") == 1 && s.host->sent("new-mail") == 0);
+    s.answer();
+    CHECK(s.host->sent("new-mail") == 1 && s.snap().queue.empty());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -256,5 +293,6 @@ int main(int argc, char** argv) {
     pinned();
     pinned_before_the_choice();
     out_of_fable();
+    new_mail_behind_a_replay_goes_on();
     return check::finish("engine_limit_moves_test");
 }
