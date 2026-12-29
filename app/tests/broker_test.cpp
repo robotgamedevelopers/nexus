@@ -1621,6 +1621,15 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
                        "{\"action\":\"dry-run\",\"cache\":\"" + gocache_dir + "\",\"ageMinutes\":60}"),
         is_err);
     CHECK(!is_err && gc_out.find("Exit 0\nBIN=nova-go-cache-clean AI=emma LEAK= ARGS=\n") != std::string::npos);
+    // v1's least is one second; 0 is no word for "for ever" (it is one look, and only for nexus_ssh run and wait).
+    for (const auto& [tool, args] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_fleet", R"({"action":"plays","timeoutSeconds":0})"},
+             {"nexus_sandbox", R"({"action":"probe","timeoutSeconds":0})"},
+             {"nexus_go_cache_clean", "{\"action\":\"dry-run\",\"timeoutSeconds\":0,\"cache\":\"" + gocache_dir + "\"}"}}) {
+        const std::string zero = extract_text(call_tool_json(srv, emma, id++, tool, args), is_err);
+        CHECK(is_err && zero.find("timeoutSeconds is a whole number of seconds, 1 or more") != std::string::npos);
+        CHECK(zero.find("BIN=") == std::string::npos);
+    }
     ::unlink((gocache_dir + "/README").c_str());
     ::rmdir(gocache_dir.c_str());
 

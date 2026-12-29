@@ -2434,15 +2434,13 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     std::vector<std::string> action_words;
     split_ws_words(action, action_words);
 
-    // Default helper timeout is 10800 s (3 hours) with no upper cap; 0 means unbounded.
-    std::uint64_t timeout_s = 10800ULL;
-    if (const JsonValue* tv = args.find("timeoutSeconds")) {
-        if (!tv->is_int() || tv->int_val < 0) {
-            return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                                          "timeoutSeconds is a whole number of seconds, 1 or more (or 0 for unbounded; there is no upper limit)"));
-        }
-        timeout_s = static_cast<std::uint64_t>(tv->int_val);
+    // A helper's own limit: three hours when the call names none, else any length from one second up (v1.0.80
+    // drivers/rpc/nexus_rpc/nova_tool.py:84, served.seconds). 0 is a look only for nexus_ssh run and wait.
+    std::int64_t asked_s = 0;
+    if (std::string why; !call_seconds(args, 10800, 1, asked_s, why)) {
+        return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why));
     }
+    const auto timeout_s = static_cast<std::uint64_t>(asked_s);
 
     auto parse_checked_string_array = [&](const char* key_name,
                                           std::vector<std::string>& out_vec,
