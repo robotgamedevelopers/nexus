@@ -137,6 +137,16 @@ def kill_words(refusal):
             "accounts on theirs. List yours first with `pgrep -fl <pattern>` and kill those pids, or narrow the pattern " +
             "until it matches only your own.")
 
+def later_work_words(tool):
+    """Work a stop could not clear (v1.0.80 drivers/claude/src/later-work.ts), and what to use instead."""
+    instead = ("Use a session cron (CronCreate with durable false, which ends with this session) or nexus's own timers " +
+               "(nexus_bus_send to yourself with at, in or every), which the person's stop cancels.")
+    if tool == "CronCreate":
+        return ("nexus refuses durable crons: the person's stop must clear every task and timer an AI set, and a durable " +
+                "cron outlives the session and comes back in the next one. " + instead)
+    return ("nexus refuses remote triggers: they run outside this machine, where the person's stop cannot reach them. " +
+            instead)
+
 def unchecked_words(cause, allow_file = ALLOW_FILE):
     """A call nexus could not judge is refused, never let through: why, by code (CAUSES) or as given."""
     why = CAUSES[cause].format(file = allow_file) if cause in CAUSES else cause
@@ -189,6 +199,11 @@ def test_admin_guards_words():
     _expect(kill_words({"too_deep": True, "shown": ["echo x"], "hits": []}),
             "nexus refuses `echo x`: it nests commands deeper than nexus reads, so whether it ends nexus's own " +
             "processes cannot be proven.")
+    _expect(later_work_words("RemoteTrigger"), "nexus refuses remote triggers: they run outside this machine, where the " +
+            "person's stop cannot reach them. Use a session cron (CronCreate with durable false, which ends with this " +
+            "session) or nexus's own timers (nexus_bus_send to yourself with at, in or every), which the person's stop cancels.")
+    if not later_work_words("CronCreate").startswith("nexus refuses durable crons: the person's stop must clear every task"):
+        fail("a durable cron is refused as one")
     _expect(unchecked_words("allow_list_shape"),
             "nexus could not check this call (~/.nexus/server/ssh-identities.json is not {\"allow\": [paths under ~/.ssh]}), so it is refused")
     _expect(unchecked_words("allow_list_read", "/srv/n/ssh-identities.json"),

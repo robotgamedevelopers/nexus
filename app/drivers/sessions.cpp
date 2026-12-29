@@ -6324,17 +6324,20 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     if (c.net_tcp.has_value()) add_list(*c.net_tcp);
     // Whether the launch registers the shell guards' hook: a held driver started without it is stopped on adoption,
     // never adopted as if it asked nexus before each tool call.
-    add(guarded_launch(c, admin) ? "guarded" : "unguarded");
+    const GuardHooks hooks = guarded_launch(c, admin);
+    add(hooks == GuardHooks::All ? "guarded" : hooks == GuardHooks::LaterWork ? "later-work" : "unguarded");
     // A running driver keeps its launch profile. Bump this version when a wall change requires a fresh process.
     if (requires_engine_wall(c.harness, admin)) add("wall-v2");
     return k;
 }
 
-bool DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
-    // The admin's Claude alone, which no wall holds. A walled seat's wall keeps it from ~/.ssh and from signalling any
+GuardHooks DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
+    if (c.harness != Harness::Claude || !guard_judge_) return GuardHooks::None;
+    // All of them for the admin's Claude alone, which no wall holds. A walled seat's wall keeps it from ~/.ssh and from signalling any
     // process but its own (Seatbelt; Landlock from ABI 6, without which no seat starts); v1 judged its kills too, in that seat's own driver, but here the judgement runs in the
     // server every AI shares, and its input would be the seat's to craft.
-    return admin && c.harness == Harness::Claude && static_cast<bool>(guard_judge_);
+    // It is asked of the two tools whose work would outlive the person's stop, which no wall keeps, and which are known by name.
+    return admin ? GuardHooks::All : GuardHooks::LaterWork;
 }
 
 void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
@@ -6414,7 +6417,7 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
     if (!rt.adapter) return;
     // The version gate: a guarded Claude whose init says it cannot hold the hook closed (onFailure) is stopped before
     // it runs a tool. Its first tool call comes after its init, and waits on nexus's answer, refused below.
-    if (rt.adapter->guard_hooks() && !rt.guard_version_refused) {
+    if (rt.adapter->guard_hooks() == GuardHooks::All && !rt.guard_version_refused) {
         if (const auto& v = rt.adapter->claude_init_version(); v && !claude_holds_guard_hooks(*v)) {
             rt.guard_version_refused = true;
             rt.snap.last_turn_errored = true;
@@ -6430,7 +6433,11 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
     for (auto& call : rt.adapter->take_hook_calls()) {
         // A launch nexus registered no hook with has none to ask about, and an id longer than any Claude gives is none
         // of its: refused on the spot, never judged, and nothing of the line is kept or logged.
-        if (!rt.adapter->guard_hooks() || call.request_id.size() > kMaxHookRequestIdBytes) {
+        // So is one a walled seat makes up, of a tool its hook does not name.
+        const GuardHooks hooks = rt.adapter->guard_hooks();
+        const bool asks = hooks == GuardHooks::All ||
+                          (hooks == GuardHooks::LaterWork && (call.foreign || std::find(std::begin(kLaterWorkTools), std::end(kLaterWorkTools), call.tool_name) != std::end(kLaterWorkTools)));
+        if (!asks || call.request_id.size() > kMaxHookRequestIdBytes) {
             if (rt.proc && call.request_id.size() <= kMaxHookRequestIdBytes) {
                 (void)rt.proc->write_line(claude_hook_answer_line(call.request_id, std::string("unjudged")));
             }
@@ -6453,6 +6460,7 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
         g.launch = rt.hook_calls.launch();
         g.harness_pid = rt.proc ? rt.proc->pid() : 0;
         g.fallback_cwd = rt.snap.config.project_dir;
+        g.later_work_only = hooks == GuardHooks::LaterWork;
         g.call = std::move(call);
         if (guard_judge_) {
             guard_judge_(std::move(g));

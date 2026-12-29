@@ -2427,7 +2427,7 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object req;
             req["subtype"] = "initialize";
             if (!startup_context.empty()) req["appendSystemPrompt"] = std::string(startup_context);
-            if (guard_hooks_) req["hooks"] = claude_guard_hooks();
+            if (guard_hooks_ != GuardHooks::None) req["hooks"] = claude_guard_hooks(guard_hooks_);
             JsonValue::Object root;
             root["type"] = "control_request";
             root["request_id"] = "init-" + std::to_string(req_id);
