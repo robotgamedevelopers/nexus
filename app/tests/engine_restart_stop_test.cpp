@@ -10,6 +10,7 @@
 #include "app/drivers/json.h"
 #include "app/drivers/session_record.h"
 #include "app/drivers/tests/muse_answers.h"
+#include "../../core/tests/cases.h"
 
 #include <algorithm>
 #include <charconv>
@@ -2250,42 +2251,45 @@ void test_an_admin_starts_a_friend() {
 }
 }  // namespace
 
-int main() {
-    test_an_admin_restarts_a_friend();
-    test_an_admins_restart_keeps_the_persons_stop();
-    test_an_admin_starts_a_friend();
-    test_resolved_notice_cut_survives_cold_reopen();
-    test_compaction_checkpoint_refusal_then_cold_reopen();
-    test_sealed_projection_survives_cold_reopen();
-    test_own_wake_during_a_boot_goes_with_the_stop();
-    test_partial_start_keeps_the_bus_stopped();
-    test_restart_delivers_held_mail_once();
-    test_stop_all_stops_every_tab();
-    test_a_cut_turns_mail_is_given_again();
-    test_cut_mail_precedes_the_person_prompt_queued_behind_it();
-    test_cut_mail_waits_in_the_queue_during_a_credit_hold(false);
-    test_cut_mail_waits_in_the_queue_during_a_credit_hold(true);
-    test_cut_mail_distinguishes_a_held_steer();
-    test_muse_model_failure_keeps_accepted_mail();
-    test_unknown_notice_survives_a_cut_before_its_first_write();
-    test_muse_deferred_peer_write_recovers_only_when_unwritten();
-    test_idle_muse_exit_before_model_answer_keeps_the_peer_opener();
-    test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts();
-    test_a_cut_turns_wake_is_not_given_again(false);
-    test_a_cut_turns_wake_is_not_given_again(true);
-    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::PersonStop);
-    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::DriverExit);
-    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::ServerPowerCuts);
-    test_unwritten_external_wake_survives(MuseWakeInterruption::StopWhileWaiting);
-    test_unwritten_external_wake_survives(MuseWakeInterruption::ExitBeforeStop);
-    test_unwritten_external_wake_survives(MuseWakeInterruption::ServerPowerCut);
-    test_unwritten_external_wake_survives(MuseWakeInterruption::MixedImmediate);
-    test_unwritten_external_wake_survives(MuseWakeInterruption::MixedParked);
-    test_reopening_after_stop_does_not_resume_the_cancelled_turn();
-    test_a_stopped_ais_cut_mail_waits();
-    test_what_was_caught_and_the_cut_mail();
-    test_resume_prompt_precedes_cut_mail_while_antigravity_loads();
-    test_codex_boot_queue_is_accepted_once();
+int main(int argc, char** argv) {
+    const int asked = cases::run(argc, argv, {
+        {"an_admin_restarts_a_friend", test_an_admin_restarts_a_friend},
+        {"an_admins_restart_keeps_the_persons_stop", test_an_admins_restart_keeps_the_persons_stop},
+        {"an_admin_starts_a_friend", test_an_admin_starts_a_friend},
+        {"resolved_notice_cut_survives_cold_reopen", test_resolved_notice_cut_survives_cold_reopen},
+        {"compaction_checkpoint_refusal_then_cold_reopen", test_compaction_checkpoint_refusal_then_cold_reopen},
+        {"sealed_projection_survives_cold_reopen", test_sealed_projection_survives_cold_reopen},
+        {"own_wake_during_a_boot_goes_with_the_stop", test_own_wake_during_a_boot_goes_with_the_stop},
+        {"partial_start_keeps_the_bus_stopped", test_partial_start_keeps_the_bus_stopped},
+        {"restart_delivers_held_mail_once", test_restart_delivers_held_mail_once},
+        {"stop_all_stops_every_tab", test_stop_all_stops_every_tab},
+        {"a_cut_turns_mail_is_given_again", test_a_cut_turns_mail_is_given_again},
+        {"cut_mail_precedes_the_person_prompt_queued_behind_it", test_cut_mail_precedes_the_person_prompt_queued_behind_it},
+        {"cut_mail_waits_in_the_queue_during_a_credit_hold_kept", [] { test_cut_mail_waits_in_the_queue_during_a_credit_hold(false); }},
+        {"cut_mail_waits_in_the_queue_during_a_credit_hold_then_cleared", [] { test_cut_mail_waits_in_the_queue_during_a_credit_hold(true); }},
+        {"cut_mail_distinguishes_a_held_steer", test_cut_mail_distinguishes_a_held_steer},
+        {"muse_model_failure_keeps_accepted_mail", test_muse_model_failure_keeps_accepted_mail},
+        {"unknown_notice_survives_a_cut_before_its_first_write", test_unknown_notice_survives_a_cut_before_its_first_write},
+        {"muse_deferred_peer_write_recovers_only_when_unwritten", test_muse_deferred_peer_write_recovers_only_when_unwritten},
+        {"idle_muse_exit_before_model_answer_keeps_the_peer_opener", test_idle_muse_exit_before_model_answer_keeps_the_peer_opener},
+        {"mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts", test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts},
+        {"a_cut_turns_wake_is_not_given_again_alone", [] { test_a_cut_turns_wake_is_not_given_again(false); }},
+        {"a_cut_turns_wake_is_not_given_again_behind_a_person_prompt", [] { test_a_cut_turns_wake_is_not_given_again(true); }},
+        {"muse_timer_waiting_for_model_person_stop", [] { test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::PersonStop); }},
+        {"muse_timer_waiting_for_model_driver_exit", [] { test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::DriverExit); }},
+        {"muse_timer_waiting_for_model_server_power_cuts", [] { test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::ServerPowerCuts); }},
+        {"unwritten_external_wake_survives_stop_while_waiting", [] { test_unwritten_external_wake_survives(MuseWakeInterruption::StopWhileWaiting); }},
+        {"unwritten_external_wake_survives_exit_before_stop", [] { test_unwritten_external_wake_survives(MuseWakeInterruption::ExitBeforeStop); }},
+        {"unwritten_external_wake_survives_server_power_cut", [] { test_unwritten_external_wake_survives(MuseWakeInterruption::ServerPowerCut); }},
+        {"unwritten_external_wake_survives_mixed_immediate", [] { test_unwritten_external_wake_survives(MuseWakeInterruption::MixedImmediate); }},
+        {"unwritten_external_wake_survives_mixed_parked", [] { test_unwritten_external_wake_survives(MuseWakeInterruption::MixedParked); }},
+        {"reopening_after_stop_does_not_resume_the_cancelled_turn", test_reopening_after_stop_does_not_resume_the_cancelled_turn},
+        {"a_stopped_ais_cut_mail_waits", test_a_stopped_ais_cut_mail_waits},
+        {"what_was_caught_and_the_cut_mail", test_what_was_caught_and_the_cut_mail},
+        {"resume_prompt_precedes_cut_mail_while_antigravity_loads", test_resume_prompt_precedes_cut_mail_while_antigravity_loads},
+        {"codex_boot_queue_is_accepted_once", test_codex_boot_queue_is_accepted_once},
+    });
+    if (asked != 0) return asked;
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_restart_stop: %d checks, %d failed\n", g_checks, g_failed);
         return 1;
