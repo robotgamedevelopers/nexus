@@ -52,7 +52,8 @@
 (* leaves it waiting for the next), "neverdue" (a recovery whose time has  *)
 (* come does not run), "losesqueue" (a dead driver takes what waits),      *)
 (* "refusalcounts" (a refused start is a failed one), "failurewaits" (a    *)
-(* failed start waits as a refused one does).                              *)
+(* failed start waits as a refused one does), "resumescancelled" (a new    *)
+(* prompt revives the cancelled turn on restart).                          *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -60,7 +61,7 @@ CONSTANTS MaxQueue, MaxFails, Backoff, Window, StopWait, Passes, Fault
 
 ASSUME Fault \in {"none", "neverstarts", "startsstopped", "toldtwice", "forgetschildren", "startsforever",
                   "norecovery", "atonce", "recoversforever", "forgetsgoon", "idledown", "hungstop", "strands",
-                  "neverdue", "losesqueue", "refusalcounts", "failurewaits"}
+                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "resumescancelled"}
 
 EndWait == 1
 MaxRuns == Len(Backoff)
@@ -279,10 +280,12 @@ Stop ==
                    !.stopping = s.turn # "none",
                    !.stopLeft = IF s.turn = "none" THEN 0 ELSE IF s.stopping THEN s.stopLeft ELSE StopWait]
 
+\* A new prompt can lift the session stop before the old turn ends. Its cancellation
+\* still covers the turn and its children (sessions.cpp stopped_open_turn).
 Restart ==
-    LET cut == s.turn # "none" \/ s.kids \/ (s.rec /\ s.work)
-        marked == \/ s.turn # "none"
-                  \/ s.kids /\ Fault # "forgetschildren"
+    LET cut == (~s.stopping /\ (s.turn # "none" \/ s.kids)) \/ (s.rec /\ s.work)
+        marked == \/ (~s.stopping \/ Fault = "resumescancelled") /\
+                     (s.turn # "none" \/ (s.kids /\ Fault # "forgetschildren"))
                   \/ s.rec /\ s.work /\ Fault # "forgetsgoon"
         again == Fault = "toldtwice" /\ Told(s.queue)
         q == IF ~s.stopped /\ ((marked /\ ~Told(s.queue)) \/ again) THEN <<"w">> \o s.queue ELSE s.queue
@@ -308,6 +311,9 @@ TypeOK ==
 \* What was left owed starts at the first poll that can start it, with nobody prompting.
 OwedStarts == ~s.missed
 StoppedOpensNothing == ~s.broke
+\* A cancelled turn cannot add a continuation, even after the session stop ends.
+CancelledStaysCancelled ==
+    [][(s.stopping /\ ~s.work /\ ~Told(s.queue)) => ~Told(s'.queue)]_vars
 \* What waits with no driver is owed a start: no prompt is accepted and then left to the next one.
 WaitingIsOwed == s.queue # <<>> /\ ~s.alive /\ ~s.stopped /\ ~s.held => s.owed \/ s.refused
 \* The rule of the two. A start is called refused only where something was missing: a failed one is owed its next try
