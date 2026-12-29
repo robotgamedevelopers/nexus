@@ -53,7 +53,8 @@
 (* come does not run), "losesqueue" (a dead driver takes what waits),      *)
 (* "refusalcounts" (a refused start is a failed one), "failurewaits" (a    *)
 (* failed start waits as a refused one does), "resumescancelled" (a new    *)
-(* prompt revives the cancelled turn on restart).                          *)
+(* prompt revives the cancelled turn on restart), "childafterdone" (the   *)
+(* server resumes a cancelled child after its turn has ended).             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -61,7 +62,7 @@ CONSTANTS MaxQueue, MaxFails, Backoff, Window, StopWait, Passes, Fault
 
 ASSUME Fault \in {"none", "neverstarts", "startsstopped", "toldtwice", "forgetschildren", "startsforever",
                   "norecovery", "atonce", "recoversforever", "forgetsgoon", "idledown", "hungstop", "strands",
-                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "resumescancelled"}
+                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "resumescancelled", "childafterdone"}
 
 EndWait == 1
 MaxRuns == Len(Backoff)
@@ -288,6 +289,7 @@ Restart ==
     LET cut == (~s.stopping /\ s.turn # "none") \/ (s.kids /\ ~s.stoppedKids) \/ (s.rec /\ s.work)
         marked == \/ (~s.stopping \/ Fault = "resumescancelled") /\ s.turn # "none"
                   \/ (~s.stoppedKids \/ Fault = "resumescancelled") /\ s.kids /\ Fault # "forgetschildren"
+                  \/ Fault = "childafterdone" /\ s.done /\ s.turn = "none" /\ s.stoppedKids
                   \/ s.rec /\ s.work /\ Fault # "forgetsgoon"
         again == Fault = "toldtwice" /\ Told(s.queue)
         q == IF ~s.stopped /\ ((marked /\ ~Told(s.queue)) \/ again) THEN <<"w">> \o s.queue ELSE s.queue
@@ -300,6 +302,18 @@ Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ 
         \/ \E n \in Passes \cup {0}, starts \in BOOLEAN : Poll(n, starts)
 
 Spec == Init /\ [][Next]_vars
+
+\* Isolate the post-Done path of a_cancelled_child_outlives_its_turn.
+\* The sibling lifts the stop only after Done, with the child still reported.
+ChildAfterDoneNext ==
+    /\ s.queue = <<>>
+    /\ IF ~s.alive THEN Person
+       ELSE IF ~s.kids THEN Kids
+       ELSE IF s.stopping THEN EndTurn
+       ELSE IF s.turn # "none" THEN Stop
+       ELSE IF s.stopped THEN StopOver
+       ELSE Restart
+ChildAfterDoneSpec == Init /\ [][ChildAfterDoneNext]_vars
 
 TypeOK ==
     /\ s.turn \in Kinds \cup {"none"}
