@@ -823,13 +823,10 @@ void run_functional_suite() {
                     lo.wall.cwd = fs::canonical(home / "room").string();
                 }
                 std::vector<std::string> argv = {"/bin/sh", "-c",
-                    "f=$1; shift; cat \"$1/$f\" || echo NO-LOGIN; echo x > \"$1/tmp/mine\" && echo WROTE; shift; "
+                    "f=$1; shift; cat \"$1/$f\" || echo NO-LOGIN; echo x > \"$1/$f.mine\" && echo WROTE; shift; "
                     "for h in \"$@\"; do (cat \"$h/$f\") 2>/dev/null && echo \"READ $h\"; "
-                    "(echo x > \"$h/tmp/theirs\") 2>/dev/null && echo \"WROTE $h\"; done; exit 0", "_", login_file.string(), home.string()};
-                for (const fs::path& k : kept) {
-                    fs::create_directories(k / "tmp", ec);
-                    argv.push_back(k.string());
-                }
+                    "(echo x > \"$h/$f.theirs\") 2>/dev/null && echo \"WROTE $h\"; done; exit 0", "_", login_file.string(), home.string()};
+                for (const fs::path& k : kept) argv.push_back(k.string());
                 std::vector<int> fds;
                 const auto st = wall.wrap_driver(dc, lo, argv, fds);
                 if (!st.is_ok()) return "refused: " + st.message();
