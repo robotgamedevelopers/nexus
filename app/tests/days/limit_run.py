@@ -19,7 +19,7 @@ def test(seed):
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             lines = result.stdout.splitlines()
             for line in lines:
-                if line.startswith(('REPORT ', 'END ', 'FAIL ', 'EXCEPTION')) or (
+                if line.startswith(('REPORT ', 'RESUMED ', 'END ', 'FAIL ', 'EXCEPTION')) or (
                         seed == 200 and line.startswith('MOVE ')):
                     print(line, flush=True)
             if result.returncode not in (0, -signal.SIGKILL):
