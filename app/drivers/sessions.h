@@ -248,6 +248,8 @@ struct SessionSnapshot {
     // turn carries.
     std::string note_owed;
     std::uint64_t note_carried = 0;
+    // The turn whose own line had them, and the summary below; 0: none. They are owed until the driver speaks of it.
+    std::uint64_t told_turn = 0;
     // What a harness that has none of this conversation is told before its first prompt, until a turn has carried it.
     bool summary_owed = false;
     std::string summary_text;
@@ -558,6 +560,10 @@ public:
                              std::optional<std::vector<std::string>> bus_shown = std::nullopt);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+    // What the person sends next to this session is the outbox's `request`; empty ends it. person_gave: the session's stored
+    // record holds that one, so it is never handed over again (bus_given.h).
+    void person_gives(const std::string& session_id, const std::string& request);
+    [[nodiscard]] bool person_gave(const std::string& session_id, const std::string& request) const;
     BusGiven bus_given(std::uint64_t bus_session) const;
     // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
     // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
@@ -954,8 +960,13 @@ private:
     // that then never reaches the driver is taken back with its evidence (take_back_given): the session as it should
     // now read, and no attempt, in one transaction. A give an earlier commit of the call stored (the queue the
     // prompt joined) is not in it, and its evidence stays.
-    std::optional<BusGive> unspent_give(const std::string& session_id) const;
-    Status take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give);
+    struct Unspent {
+        std::optional<BusGive> bus;
+        std::string person;
+        bool empty() const { return !bus && person.empty(); }
+    };
+    Unspent unspent_give(const std::string& session_id) const;
+    Status take_back_given(const SessionSnapshot& snap, const Unspent& give);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
@@ -1275,6 +1286,8 @@ private:
     std::map<std::string, Runtime> sessions_;
     std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn
     std::string bus_give_session_;
+    std::string person_give_;  // set only while the engine hands over what the person sent (person_gives)
+    std::string person_give_session_;
     // account_signed_out, and when each account was last refused (login_seq_), signed in again or not; never stored. A
     // driver started after its account's last refusal that answers a turn signs it in (sign_in.cpp login_proved_by).
     std::set<std::string> signed_out_;

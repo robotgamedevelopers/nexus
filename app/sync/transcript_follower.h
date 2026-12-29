@@ -34,6 +34,8 @@ public:
     void forget() { *this = TranscriptFollower{decoded_}; }
     // How many sealed entries were decoded, for a check.
     std::uint64_t decoded() const noexcept { return decoded_; }
+    // And how many held ones were compared with what the window has now.
+    std::uint64_t compared() const noexcept { return compared_; }
 
     TranscriptFollower() = default;
 
@@ -47,7 +49,8 @@ private:
     std::uint64_t version_ = 0, first_ = 0, snapshots_ = 0;
     std::optional<TranscriptHead> head_;                                // none for a transcript kept whole in one record
     std::vector<std::pair<std::uint64_t, std::uint64_t>> sealed_;       // each sealed entry's number and its record's version
-    std::uint64_t decoded_ = 0;
+    std::uint64_t changes_ = 0;     // WindowSync::lowest_entry_changed's count at the last look
+    std::uint64_t decoded_ = 0, compared_ = 0;
 };
 
 }  // namespace nexus::app::sync

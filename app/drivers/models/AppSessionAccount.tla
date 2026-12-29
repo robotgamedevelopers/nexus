@@ -109,20 +109,24 @@ Limit ==
     /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.out = acct, !.down = TRUE, !.book = @ \cup {acct}]))
     /\ UNCHANGED <<want, cuts>>
 
+\* Work of a child agent in a turn is an answer: its account is not out (mark_turn_answered).
+Answered(x) == [x EXCEPT !.out = 0, !.book = @ \ {x.acct}]
+
 AgentStarts ==
     /\ turn /\ kids < MaxKids
-    /\ Set([Now EXCEPT !.kids = @ + 1])
+    /\ Set(Answered([Now EXCEPT !.kids = @ + 1]))
     /\ UNCHANGED <<want, hit, cuts>>
 
 AgentEnds ==
     /\ kids > 0
-    /\ Set(IF turn THEN [Now EXCEPT !.kids = @ - 1] ELSE Settle([Now EXCEPT !.kids = @ - 1]))
+    /\ Set(IF turn THEN IF kids > 1 THEN Answered([Now EXCEPT !.kids = @ - 1]) ELSE [Now EXCEPT !.kids = @ - 1] ELSE Settle([Now EXCEPT !.kids = @ - 1]))
     /\ UNCHANGED <<want, hit, cuts>>
 
-\* The server goes and comes back: its driver, the turn and the child agents are gone, what is stored stays.
+\* The server goes and comes back: its driver, the turn and the child agents are gone, what is stored stays. A turn it cut is
+\* gone on with, by nexus's own "go on", on the account chosen by then; on one known to be out that waits.
 Restart ==
     /\ q = 0 /\ out = 0
-    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct,
+    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct, !.q = IF turn THEN 1 ELSE 0, !.own = turn,
                               !.next = IF Fault = "forget" THEN 0 ELSE @]))
     /\ UNCHANGED <<want, hit, cuts>>
 

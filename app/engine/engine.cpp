@@ -4080,9 +4080,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
-        });
+        }, nullptr, [this, now_ms](const auto& row) { return prompt_fate(row, now_ms); });
         if (!recovered.is_ok()) return recovered;
         recover_prompts_ = false;
+        prompts_from_before_ = false;
     }
     // The claim commits before any driver I/O. A failed completion must be
     // reconciled as uncertain before any later command can run.
@@ -4129,6 +4130,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                                         cursor_->blank_slate(seat_name).is_ok();
             if (!cursor_cleared)
                 std::fprintf(stderr, "nexus engine: could not clear the cursor of %s\n", seat_name.c_str());
+            if (!is_action) drivers_->person_gives(row.session_id, row.request_id);
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : is_action && !is_stop
@@ -4144,6 +4146,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 : route && answers_command(route->op)
                 ? answer_command(row.session_id, route->op, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+            drivers_->person_gives({}, {});
             if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
@@ -4177,6 +4180,20 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     });
     if (!drained.is_ok()) recover_prompts_ = true;
     return drained;
+}
+
+// A prompt the outbox was handing over: in the session's record, it is taken, and what follows a prompt is done now. Not
+// there, when the server before this one died with it, it goes now. One this server tried itself and could not record stays
+// uncertain: it could fail so for ever.
+sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord& row, std::uint64_t now_ms) {
+    if (!drivers_->person_gave(row.session_id, row.request_id)) {
+        return prompts_from_before_ ? sync::PromptFate::Again : sync::PromptFate::Uncertain;
+    }
+    const auto route = route_slash_command(starlark_.get(), row.prompt);
+    const bool starts = route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
+                                                            !route->args[0].empty() && route->args[0] != "clear"));
+    if (starts && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
+    return sync::PromptFate::Taken;
 }
 
 // What the person gave a session of the AI ends its stop, and its wait for them after a restart. False when any of it failed

@@ -360,6 +360,14 @@ void run(const std::string& repo_root) {
         typed_into(a, where + ", and it is gone");
     };
 
+    // Core holds the keyboard for a secret while the window says so: from the card's coming to its going.
+    front(alpha);
+    require(!window.secret_input(), "no secret is typed");
+    ask.open();
+    require(settle([&] { return holder() == KeyHolder::Secret; }, 200) && window.secret_input(), "the secret's card says so");
+    tap(kEscape);
+    require(settle([&] { return holder() != KeyHolder::Secret; }, 200) && !window.secret_input(), "and not once it is answered");
+
     front(alpha);
     for (const Part* a : {&page, &prompt, &find}) {
         for (const std::uint32_t ends : {kEnter, kEscape}) {

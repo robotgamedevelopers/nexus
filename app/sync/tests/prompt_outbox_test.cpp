@@ -232,6 +232,34 @@ void test_crash_before_and_after_external_call() {
 
     // Outbox is now completely drained (only __meta/seq remains, 0 p/ entries).
     CHECK(st->list(kKindPromptOutbox, "p/").empty());
+
+    // With the driver's word for it: one it has is done, one it never had goes again, in its place; nothing is in doubt.
+    std::string first, second;
+    CHECK(st->transact([&](store_ns::Transaction& tx) -> store_ns::Status {
+                 SyncCommand cmd;
+                 cmd.client_id = "fate";
+                 cmd.client_epoch = 1;
+                 cmd.name = kCmdSessionSubmitPrompt;
+                 cmd.cmd_seq = 1;
+                 if (auto s = enqueue_prompt_in_tx(tx, cmd, {"1", "f1"}, first); !s.is_ok()) return s;
+                 cmd.cmd_seq = 2;
+                 return enqueue_prompt_in_tx(tx, cmd, {"1", "f2"}, second);
+             }).is_ok());
+    for (const PromptFate fate : {PromptFate::Again, PromptFate::Taken}) {
+        std::optional<PromptOutboxRecord> claimed;
+        CHECK(claim_next_queued_prompt(*st, claimed).is_ok() && claimed && claimed->request_id == first);
+        CHECK(recover_prompt_outbox(*st, [](const PromptOutboxRecord&) { return store_ns::Status::failed("in doubt"); }, nullptr,
+                                    [&](const PromptOutboxRecord& rec) {
+                                        CHECK(rec.request_id == first);
+                                        return fate;
+                                    }).is_ok());
+    }
+    std::vector<std::string> went;
+    CHECK(drain_prompt_outbox(*st, [&](const PromptOutboxRecord& rec) -> PromptDispatchOutcome {
+              went.push_back(rec.prompt);
+              return PromptDispatchOutcome{true, 1u, "", ""};
+          }).is_ok());
+    CHECK((went == std::vector<std::string>{"f2"}));
 }
 
 void test_link_drop_dedup_and_validation_and_v1_transcript() {

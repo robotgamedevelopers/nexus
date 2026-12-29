@@ -163,6 +163,10 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
     if (s.summary_owed) o["summary_owed"] = true;
     if (!s.summary_text.empty()) o["summary_text"] = s.summary_text;
     if (!s.note_owed.empty()) o["note_owed"] = s.note_owed;
+    if (s.told_turn != 0) {
+        o["told_turn"] = JsonValue(s.told_turn);
+        o["note_carried"] = JsonValue(s.note_carried);
+    }
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
         o["last_error_code"] = s.last_error_code;
@@ -337,6 +341,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.summary_text = doc.get_str("summary_text").value_or(doc.get_str("summary_owed").value_or(""));
     out.summary_owed = doc.get_bool("summary_owed").value_or(!out.summary_text.empty());
     out.note_owed = doc.get_str("note_owed").value_or("");
+    out.told_turn = doc.get_u64("told_turn").value_or(0);
+    out.note_carried = std::min<std::uint64_t>(doc.get_u64("note_carried").value_or(0), out.note_owed.size());
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
     out.child_count = static_cast<std::uint32_t>(
@@ -1156,21 +1162,47 @@ Status DriverSessionManager::in_one_commit(const std::function<Status()>& work) 
 }
 
 Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
-    if (!bus_give_ || bus_give_session_ != snap.config.session_id) return persist_session(snap);
-    const BusGive give = *bus_give_;
-    Status st = records_.commit(snap, [&](store::Transaction& tx) { return put_bus_given(tx, give, as); });
-    if (st.is_ok()) bus_give_.reset();
+    const Unspent give = unspent_give(snap.config.session_id);
+    if (give.empty()) return persist_session(snap);
+    Status st = records_.commit(snap, [&](store::Transaction& tx) -> Status {
+        if (give.bus) {
+            if (Status bs = put_bus_given(tx, *give.bus, as); !bs.is_ok()) return bs;
+        }
+        return give.person.empty() ? Status::ok() : put_person_given(tx, snap.config.session_id, give.person);
+    });
+    if (st.is_ok()) {
+        if (give.bus) bus_give_.reset();
+        if (!give.person.empty()) person_give_.clear();
+    }
     return st;
 }
 
-std::optional<BusGive> DriverSessionManager::unspent_give(const std::string& session_id) const {
-    if (bus_give_session_ != session_id) return std::nullopt;
-    return bus_give_;
+DriverSessionManager::Unspent DriverSessionManager::unspent_give(const std::string& session_id) const {
+    Unspent give;
+    if (bus_give_session_ == session_id) give.bus = bus_give_;
+    if (person_give_session_ == session_id) give.person = person_give_;
+    return give;
 }
 
-Status DriverSessionManager::take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give) {
-    if (!give) return persist_session(snap);
-    return records_.commit(snap, [&](store::Transaction& tx) { return erase_bus_given(tx, *give); });
+Status DriverSessionManager::take_back_given(const SessionSnapshot& snap, const Unspent& give) {
+    if (give.empty()) return persist_session(snap);
+    Status st = records_.commit(snap, [&](store::Transaction& tx) -> Status {
+        if (give.bus) {
+            if (Status bs = erase_bus_given(tx, *give.bus); !bs.is_ok()) return bs;
+        }
+        return give.person.empty() ? Status::ok() : erase_person_given(tx, snap.config.session_id);
+    });
+    if (st.is_ok() && person_give_session_ == snap.config.session_id) person_give_ = give.person;
+    return st;
+}
+
+void DriverSessionManager::person_gives(const std::string& session_id, const std::string& request) {
+    person_give_session_ = session_id;
+    person_give_ = request;
+}
+
+bool DriverSessionManager::person_gave(const std::string& session_id, const std::string& request) const {
+    return !request.empty() && person_given(store_, session_id) == request;
 }
 
 namespace {
@@ -2565,6 +2597,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.return_carried = prev_return_carried;
         rt.snap.return_sent_count = prev_return_sent_count;
         rt.snap.ended.turn = prev_ended_turn;
+        rt.snap.note_carried = 0;
+        rt.snap.told_turn = 0;
         rt.snap.next_turn = prev_next_turn;
         rt.snap.open_turn = prev_open_turn;
         rt.snap.open_turn_is_peer = prev_open_turn_is_peer;
@@ -2597,7 +2631,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (with_ended_work) rt.snap.ended.turn = turn;  // kept until the driver speaks of this turn
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = instructions_wait;
-    rt.snap.note_carried = command ? 0 : rt.snap.note_owed.size();
+    // Neither a command's line has them nor the harness's own turn, which is written nothing.
+    const bool tells = !command && !adopt && (rt.snap.summary_owed || !rt.snap.note_owed.empty());
+    rt.snap.note_carried = tells ? rt.snap.note_owed.size() : 0;
+    rt.snap.told_turn = tells ? turn : 0;
     rt.settings.command_turn = command ? turn : 0;
     if (command) note_goal_command(rt, turn, prompt);
     if (command && prompt == kGoalClear) rt.goal_clear_tried = true;
@@ -2657,7 +2694,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // told (the bus sends it again later, once). If the write then fails the session is stored again as it was before,
     // so a turn that never reached the driver is not left open in the store (zero phantom open turn on
     // restart, unless that second commit fails too: then recovery's open-turn path owes the RETURNED for it).
-    const std::optional<BusGive> give = unspent_give(rt.snap.config.session_id);
+    const Unspent give = unspent_give(rt.snap.config.session_id);
     Status ps = persist_session_given(rt.snap, BusGivenAs::Sending);
     if (!ps.is_ok()) {
         restore_in_memory();
@@ -2862,7 +2899,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     const std::size_t entries = rt.snap.transcript.size();
     if (rt.start_failed) retry_failed_start(rt);
     else say_start_refused(rt, why);
-    Status ps = persist_session(rt.snap);
+    Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
     if (!ps.is_ok()) {
         if (first) rt.snap.queue.pop_front();
         else rt.snap.queue.pop_back();
@@ -2939,7 +2976,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             mine.command = rt.sending.command;
             rt.snap.queue.push_front(std::move(mine));
             if (turn_out) *turn_out = 0;
-            Status ps = persist_session(rt.snap);
+            Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
             if (!ps.is_ok()) {
                 rt.snap.queue.pop_front();
                 rt.snap.stopped_by_person = was_stopped;
@@ -3285,7 +3322,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.mcp_preempt_count = prev_mcp_preempt_count;
         rt.snap.last_mcp_yield_notice = prev_last_mcp_yield_notice;
     };
-    const std::optional<BusGive> give = unspent_give(session_id);
+    const Unspent give = unspent_give(session_id);
     if (Status cs = persist_session_given(rt.snap, BusGivenAs::Sending); !cs.is_ok()) {
         unstage();
         return cs;
@@ -3297,7 +3334,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
             if (!bs.is_ok()) {
                 // Nothing reached the driver: the yield it stored is taken back, in memory and in the store.
                 unstage();
-                if (Status rs = persist_session(rt.snap); !rs.is_ok()) {
+                if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
                     return Status::failed(bs.message() + "; the yield it stored could not be taken back: " +
                                           rs.message());
                 }
@@ -3329,8 +3366,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (!ds.is_ok()) {
         // The caller is told this steer failed, so it must not stay pending for a later push to deliver.
         const bool never_sent = drop_this_steer();
-        if (give && never_sent) {
-            // The bus gives it again, so the store must not go on saying the driver has it (bus_given.h).
+        if (!give.empty() && never_sent) {
+            // It is given again, so the store must not go on saying the driver has it (bus_given.h).
             if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
                 return Status::failed(ds.message() + "; the steer it stored could not be taken back: " + rs.message());
             }
@@ -3977,18 +4014,36 @@ void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
 Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg,
                                                             std::uint64_t now_ms) {
     ++rt.snap.revision;
-    if (rt.snap.ended.turn != 0) {
+    if (rt.snap.ended.turn != 0 || rt.snap.told_turn != 0) {
         // The driver speaks of the turn that carried the notice of ended work: the AI has it. It leaves the store now.
+        // So do a summary and nexus's own note, unless all that is said of the turn is that it failed: then the AI may
+        // have had nothing, and they go again.
         std::uint64_t said = 0;
         if (const auto* m = std::get_if<proto::Text>(&msg)) said = m->turn;
         else if (const auto* m = std::get_if<proto::Tool>(&msg)) said = m->turn;
         else if (const auto* m = std::get_if<proto::Done>(&msg)) said = m->turn;
         else if (const auto* m = std::get_if<proto::Settled>(&msg)) said = m->turn;
-        if (said == rt.snap.ended.turn) {
+        const auto* done = std::get_if<proto::Done>(&msg);
+        const bool told = said != 0 && said == rt.snap.told_turn && !(done && done->outcome == proto::Outcome::Error);
+        if (said != 0 && (said == rt.snap.ended.turn || told)) {
             const EndedWorkNotice before = rt.snap.ended;
-            rt.snap.ended.confirm(rt.snap.next_turn);
+            const std::string note = rt.snap.note_owed, summary = rt.snap.summary_text;
+            const bool owed = rt.snap.summary_owed;
+            const auto carried = rt.snap.note_carried, told_turn = rt.snap.told_turn;
+            if (said == rt.snap.ended.turn) rt.snap.ended.confirm(rt.snap.next_turn);
+            if (told) {
+                rt.snap.note_owed.erase(0, rt.snap.note_carried);   // one said later is owed still
+                rt.snap.summary_owed = false;
+                rt.snap.summary_text.clear();
+                rt.snap.note_carried = rt.snap.told_turn = 0;
+            }
             if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
                 rt.snap.ended = before;
+                rt.snap.note_owed = note;
+                rt.snap.summary_text = summary;
+                rt.snap.summary_owed = owed;
+                rt.snap.note_carried = carried;
+                rt.snap.told_turn = told_turn;
                 return ps;
             }
         }
@@ -4355,9 +4410,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
-        if (dn->outcome != proto::Outcome::Error) rt.snap.note_owed.erase(0, rt.snap.note_carried);     // said later, owed still
-        rt.snap.note_carried = 0;
-        if (dn->outcome != proto::Outcome::Error && rt.settings.command_turn != dn->turn) rt.snap.summary_owed = false, rt.snap.summary_text.clear();     // the harness has it
+        rt.snap.note_carried = rt.snap.told_turn = 0;
         if (dn->outcome == proto::Outcome::Ok && !turn_errored) {
             (void)mark_turn_answered(rt, now_ms, true, /*release_account=*/false);  // releases nothing: cannot fail
             answered = true;

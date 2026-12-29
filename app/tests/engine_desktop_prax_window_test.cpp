@@ -689,6 +689,7 @@ void test_live_edits(const char* repo_root) {
                 entry.turn_id = 1;
                 entry.sealed = true;
                 entry.text = "line " + std::to_string(i) + std::string(400, 'x');
+                if (i % 100 == 0) entry.kind = sync::SyncedTranscriptKind::Person;
                 in.transcript_entries.push_back(std::move(entry));
             }
             in.session_id = 4244;
@@ -705,10 +706,24 @@ void test_live_edits(const char* repo_root) {
             reader.set_source(&latest, desktop.shell());
             require(reader.transcript(4244).has_value(), "its newest are there");
             latest.want_history(4244);
+            // The shell's own copy, in a window of its own, looks as often.
+            window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
+            window::TabState its;
+            its.tab_id = 2;
+            its.session_id = 4244;
+            its.title = "alpha";
+            require(shell.open_tab(its).is_ok(), "its tab");
+            const auto hear = [&] { shell.sync_from_engine(latest, sync::LinkPhase::Connected, 0, 0.0, {}); };
+            hear();
+            bool up_reaches_older = false;
             const auto before = reader.entries_decoded(4244);
             std::size_t at_first = reader.transcript(4244)->entries->size(), pages = 0;
             for (int i = 0; i < 400 && reader.transcript(4244)->entries->size() < 3000; ++i) {
                 pump_later(1);
+                hear();
+                // Up in the prompt reaches what has come, before all of it has.
+                if (latest.history_first(4244) > 1 && latest.history_first(4244) < 2000)
+                    up_reaches_older = up_reaches_older || shell.prompt_history(4244).size() > 9;
                 if (const auto now = reader.transcript(4244)->entries->size(); now != at_first) {
                     at_first = now;
                     ++pages;
@@ -716,6 +731,12 @@ void test_live_edits(const char* repo_root) {
             }
             require(reader.transcript(4244)->entries->size() == 3000 && pages > 5, "it came in pages");
             require(reader.entries_decoded(4244) - before < 3000, "and each entry was decoded once");
+            hear();
+            const auto& own = shell.transcript_for_session(4244).committed_entries();
+            require(own.size() == 3000 && own.front().text == "line 0" && own[1500].text.rfind("line 1500", 0) == 0, "the shell has it all, in order");
+            require(shell.prompt_history(4244).size() == 29 && up_reaches_older, "and the person's own prompts, as they came");
+            // Each page once, and all of it once more when the last is there.
+            require(shell.entries_decoded(4244) >= 3000 && shell.entries_decoded(4244) <= 6000, "with no whole read at each page");
             in.transcript_entries.push_back(in.transcript_entries.back());
             in.transcript_entries.back().text = "one more";
             require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one more is said");
@@ -725,6 +746,17 @@ void test_live_edits(const char* repo_root) {
             require(after && after->entries->size() == 3001 && after->entries->back().text == "one more" &&
                         after->entries->front().text.rfind("line 0", 0) == 0, "it is there");
             require(reader.entries_decoded(4244) - said_before == 1, "and it alone was decoded");
+            require(reader.entries_compared(4244) == 0, "and none of the others looked at");
+            const auto shell_before = shell.entries_decoded(4244);
+            hear();
+            require(own.size() == 3001 && own.back().text == "one more" && shell.entries_decoded(4244) - shell_before == 1, "nor by the shell");
+            // One changed in the middle is seen, and what stands around it stands.
+            in.transcript_entries[1200].text = "said otherwise";
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one is changed");
+            pump_later(4);
+            hear();
+            require((*reader.transcript(4244)->entries)[1200].text == "said otherwise" && own[1200].text == "said otherwise" &&
+                        own.size() == 3001 && own[1199].text.rfind("line 1199", 0) == 0, "both have it as it is now");
         }
         require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
                 "and a record's version");

@@ -576,6 +576,7 @@ private:
     sync::ServerSync::UploadDecision receive_window_upload(std::uint64_t window, sync::ServerSync::Upload upload);
     bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
     bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
+    sync::PromptFate prompt_fate(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
@@ -622,6 +623,7 @@ private:
                                        const std::string& ai, const std::string& failure);
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
+    bool prompts_from_before_ = true;  // until the first recovery: what is being handed over is another server's
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
     // (script_commit.h).

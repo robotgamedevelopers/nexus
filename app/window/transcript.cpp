@@ -1879,7 +1879,8 @@ void SessionTranscript::adopt_synced_content(SessionTranscript&& next, std::size
     const std::size_t added = next_size > entries_.size()
                                   ? next_size - entries_.size()
                                   : 0;
-    if (!following_latest_) {
+    const bool came_back = std::exchange(left_out_, false);     // the conversation, not something new in it
+    if (!following_latest_ && !came_back) {
         const bool stream_sealed = added > 0 && !streaming_text_.empty() &&
                                    next_entry(entries_.size()).entry_id == streaming_entry_id_ &&
                                    next_entry(entries_.size()).kind == TranscriptEntryKind::Ai &&
@@ -2094,6 +2095,7 @@ void SessionTranscript::restore_handover(const TranscriptHandoverState& st) {
     following_latest_ = st.following_latest;
     unread_tail_ = st.unread_tail && !following_latest_;
     entries_ = st.entries;
+    left_out_ = entries_.empty();
 }
 
 std::vector<TranscriptBlock> SessionTranscript::rendered_blocks() const {

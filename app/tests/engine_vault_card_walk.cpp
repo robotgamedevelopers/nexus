@@ -58,6 +58,7 @@ int walk(const std::string& root, std::uint64_t seed, int steps, const char* pat
     require(server.open().ok(), "a server");
     test::Desktop desktop(server, config);
     const auto alpha = desktop.tab("alpha");
+    desktop.open_board();       // the tab that is none of the AI's
     desktop.select(alpha);
     auto& window = desktop.window();
     auto& shell = desktop.shell();

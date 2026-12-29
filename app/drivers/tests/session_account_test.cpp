@@ -398,6 +398,35 @@ void test_another_account_starts_afresh() {
     CHECK(r.lines.back().find("fresh harness session") == std::string::npos);
 }
 
+// The summary is owed until the AI speaks in the turn that carried it, and not after: one that fails then does not bring it
+// again. One that fails with nothing said does.
+void test_a_summary_is_given_once() {
+    for (const bool speaks : {true, false}) {
+        Rig r;
+        r.send("one");
+        r.say(R"({"type":"system","subtype":"init","session_id":"v-1"})");
+        r.say(kResult);
+        r.choose("home");
+        CHECK(r.snap().summary_owed && r.lines.back().find("fresh harness session") != std::string::npos);
+        if (speaks) r.say(R"({"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"I know"}]}})");
+        CHECK(r.snap().summary_owed != speaks);
+        r.say(kFailed);
+        CHECK(r.snap().open_turn == 0 && r.snap().summary_owed != speaks);
+    }
+}
+
+// A start refused for the old account is not the new one's: what waits is tried again.
+void test_a_refused_start_was_the_old_accounts() {
+    Rig r;
+    r.mgr->set_start_refusal([](const SessionConfig& c) { return c.account == "work" ? std::string("not logged in") : std::string(); });
+    (void)r.mgr->submit_prompt("1", "one", nullptr, false, ++r.now);
+    CHECK(r.mgr->start_is_refused("1"));
+    (void)r.mgr->blank_slate("1");      // nothing of it waits: the choice alone is what lifts it
+    (void)r.mgr->set_start_refusal(nullptr);
+    CHECK(r.mgr->set_account("1", {{"home", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}}, "", "", {}, false}, ++r.now).is_ok());
+    CHECK(!r.mgr->start_is_refused("1"));
+}
+
 // Another AI's message that is shown already, in a session the person never typed in, is that AI's all the same: it goes to
 // the session that stays.
 void test_a_shown_message_is_handed_on() {
@@ -461,6 +490,8 @@ int main() {
     test_the_limit_goes_with_the_account();
     test_a_summary_owed_is_true_or_false();
     test_a_shown_message_is_handed_on();
+    test_a_summary_is_given_once();
+    test_a_refused_start_was_the_old_accounts();
     test_another_account_starts_afresh();
     test_a_restart_takes_the_choice();
     test_a_restarted_ai_is_not_told_to_go_on();

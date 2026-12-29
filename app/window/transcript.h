@@ -577,6 +577,7 @@ private:
     mutable float scroll_y_ = 0.0f;
     bool following_latest_ = true;
     bool unread_tail_ = false;
+    bool left_out_ = false;     // the window before handed over its place alone: the entries come from the server
     std::vector<TranscriptEntry> entries_;
 };
 

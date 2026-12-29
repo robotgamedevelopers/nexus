@@ -262,6 +262,27 @@ void a_model_and_an_effort_chosen_since_reach_muse() {
     CHECK(r.count("session/setModel") == 1);
 }
 
+// Stopped while it waits for the model's answer, the prompt never went, and the summary it carried is owed still.
+void a_turn_not_begun_settles_no_summary() {
+    Rig r("model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    DriverSessionManager::Compacted done{};
+    CHECK(r.mgr->compact_session("s", r.now += 10, done).is_ok() && done == DriverSessionManager::Compacted::Done);
+    CHECK(r.mgr->start_driver("s").is_ok());
+    r.polls();
+    CHECK(r.snap().summary_owed);
+    r.choose("model-b");
+    r.answers = false;
+    r.prompt("two");
+    CHECK(r.written.back().get_str("method") == "session/setModel" && r.snap().open_turn != 0);
+    CHECK(r.mgr->stop_open_turn("s").is_ok());
+    r.say(muse_answers::result(r.written.back().get("id")->dump(), "{}"));
+    CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 1 && r.snap().summary_owed);
+}
+
 // Muse refuses the model: the turn fails with its words, and the next prompt asks again.
 void a_refused_model_fails_the_turn() {
     Rig r("model-a");
@@ -474,6 +495,7 @@ int main() {
     RUN(nothing_is_asked_ahead());
     RUN(a_resumed_conversation_is_settled());
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
+    RUN(a_turn_not_begun_settles_no_summary());
     RUN(a_refused_model_fails_the_turn());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
     RUN(a_model_never_answered_fails_the_turn());
