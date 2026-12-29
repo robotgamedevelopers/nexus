@@ -262,7 +262,7 @@ void hurt(const std::string& self, const std::string& root) {
         // A notification goes to the program that posts it, which here is a stand-in: nothing is posted anywhere.
         namespace nc = ae::notice_channel;
         std::vector<nc::Notice> asked;
-        nexus.pair().notice = [&](const nc::Notice& n) { asked.push_back(n); };
+        nexus.pair().notice = [&](const nc::Notice& n) { if (!n.withdraw) asked.push_back(n); };
         ci::Message m;
         m.kind = ci::MessageKind::channel;
         m.channel = nc::encode({7, false, "Ada finished", "All done.", true, false});
@@ -273,6 +273,7 @@ void hurt(const std::string& self, const std::string& root) {
         nexus.pair().notice_clicked(7);     // a session it does not have: nothing to show, and nothing lost
         for (int i = 0; i < 20; ++i) nexus.turn();
         must(nexus.pid(Child::window) == window, "a click leaves the window well");
+        nexus.pair().notice = {};
     }
     const auto server = nexus.pid(Child::server);
     const auto words = [&] {
