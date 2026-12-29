@@ -767,6 +767,8 @@ private:
     [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
     // engine_status.cpp: what the running server tells its own tools of itself.
     void fill_caller_from_server(broker::CallerContext& caller) const;
+    // What session `id`'s driver holds of the bus's deliveries and its harness has not taken in (v1 Supervisor::held).
+    std::vector<bus::HeldByDriver> held_by_driver(std::uint64_t id) const;
     void configure_house(broker::BrokerConfig& config) const;
     std::size_t pass_house(std::uint64_t now_ms);
     void tell_house_turn_ended(const drivers::SessionSnapshot& snap);

@@ -45,7 +45,46 @@ inline std::string v1_time_of(std::uint64_t ms) {
     return "at " + bus::utc_time(ms);
 }
 
-inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage& m) {
+using HeldByDriver = bus::HeldByDriver;
+using HeldByDriverFn = std::function<std::vector<HeldByDriver>(std::uint64_t session)>;
+
+inline const HeldByDriver* held_delivery(const std::vector<HeldByDriver>& held, const bus::BusMessage& m) {
+    if (m.stage != bus::MessageStage::Delivered || m.attempt == 0) return nullptr;
+    for (const HeldByDriver& h : held) {
+        if (h.attempt == m.attempt) return &h;
+    }
+    return nullptr;
+}
+
+// v1 Hub::busDelivery's (src/sync/hub.cpp, v1.0.80): how long, in whole minutes.
+inline std::string v1_held_minutes(std::uint64_t since, std::uint64_t now) {
+    if (since == 0) return "for a time not known";
+    const std::uint64_t m = now > since ? (now - since) / 60'000 : 0;
+    return m == 0 ? std::string("for under a minute") : "for " + std::to_string(m) + " min";
+}
+
+// How many messages the running turn holds, and since when the oldest (0: not known).
+struct HeldInTurn {
+    std::size_t count = 0;
+    std::uint64_t oldest = 0;
+};
+inline HeldInTurn held_in_turn(const bus::BusState& st, const std::vector<HeldByDriver>& held) {
+    HeldInTurn out;
+    for (const HeldByDriver& h : held) {
+        if (h.queued) continue;
+        std::size_t of_it = 0;
+        for (const auto& m : st.messages) {
+            if (h.attempt == 0 || m.attempt != h.attempt || m.stage != bus::MessageStage::Delivered) continue;
+            ++of_it;
+            if (m.delivered_at_ms != 0 && (out.oldest == 0 || m.delivered_at_ms < out.oldest)) out.oldest = m.delivered_at_ms;
+        }
+        out.count += std::max<std::size_t>(1, of_it);
+    }
+    return out;
+}
+
+inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage& m,
+                                 const std::vector<HeldByDriver>& held = {}, std::uint64_t now = 0) {
     const bool person_stopped = st.stopped.count(bus::ascii_lower(m.to_ai)) != 0;
     std::string stopped_suffix;
     if (person_stopped) {
@@ -62,10 +101,26 @@ inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage&
             const std::uint64_t when = m.stage == bus::MessageStage::Queued
                                            ? m.sent_at_ms
                                            : (m.given_at_ms != 0 ? m.given_at_ms : m.sent_at_ms);
-            return "QUEUED " + v1_time_of(when) + ": given to " + m.to_ai +
-                   "'s driver, for its next turn." + stopped_suffix;
+            std::string line = "QUEUED " + v1_time_of(when) + ": given to " + m.to_ai + "'s driver, for its next turn.";
+            if (const HeldInTurn turn = held_in_turn(st, held); turn.count != 0) {
+                line += " " + m.to_ai + "'s running turn holds " + std::to_string(turn.count) +
+                        " message(s) its harness has not taken in (the oldest held " + v1_held_minutes(turn.oldest, now) +
+                        "), so this one waits for that turn to end, however long its work runs.";
+            }
+            return line + stopped_suffix;
         }
         case bus::MessageStage::Delivered:
+            if (const HeldByDriver* h = held_delivery(held, m)) {
+                if (h->queued) {
+                    return "QUEUED " + v1_time_of(m.delivered_at_ms) + ": given to " + m.to_ai +
+                           "'s driver, for its next turn." + stopped_suffix;
+                }
+                return "WRITTEN " + v1_time_of(m.delivered_at_ms) + " into " + m.to_ai + "'s running turn, but " + m.to_ai +
+                       "'s harness has not taken it in (held by its driver " + v1_held_minutes(m.delivered_at_ms, now) + ", " +
+                       std::to_string(held_in_turn(st, held).count) + " message(s) so held), so " + m.to_ai +
+                       " has not read it. It goes in when the harness takes input again, or first in " + m.to_ai +
+                       "'s next turn. There is no need to send it again.";
+            }
             return "DELIVERED " + v1_time_of(m.delivered_at_ms) + ": " + m.to_ai +
                    " was given it in a turn.";
         case bus::MessageStage::WakeFailed: {
@@ -115,8 +170,8 @@ public:
     // A tab's model and effort as its driver runs them, for who <name>; nullopt when no driver holds the tab.
     using TabSettingsFn = std::function<std::optional<std::pair<std::string, std::string>>(std::uint64_t)>;
 
-    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, TabSettingsFn tab_settings = {})
-        : bus_(bus), clock_(clock), tab_settings_(std::move(tab_settings)) {}
+    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, TabSettingsFn tab_settings = {}, HeldByDriverFn held = {})
+        : bus_(bus), clock_(clock), tab_settings_(std::move(tab_settings)), held_(std::move(held)) {}
 
     DutyAnswer duty(const DutyAsk& ask) override {
         std::lock_guard<std::mutex> lock(mu_);
@@ -182,7 +237,7 @@ public:
         if (sent_msg == nullptr) {
             return {true, receipt.message_id + "\n" + receipt.status_line};
         }
-        return {true, receipt.message_id + "\n" + v1_stage_line(sent_state, *sent_msg)};
+        return {true, receipt.message_id + "\n" + v1_stage_line(sent_state, *sent_msg, held_by(sent_msg->to_session), clock_.now_ms())};
     }
 
     DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) override;
@@ -198,6 +253,10 @@ public:
     }
 
 private:
+    std::vector<HeldByDriver> held_by(std::uint64_t session) const {
+        return held_ && session != 0 ? held_(session) : std::vector<HeldByDriver>{};
+    }
+
     static bool undelivered(bus::MessageStage s) {
         switch (s) {
             case bus::MessageStage::Queued:
@@ -304,6 +363,7 @@ private:
     bus::BusEngine& bus_;
     const bus::Clock& clock_;
     TabSettingsFn tab_settings_;
+    HeldByDriverFn held_;
 };
 
 #include "app/broker/bus_query_impl.inl"

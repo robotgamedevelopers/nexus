@@ -3419,7 +3419,8 @@ Status UnifiedServerEngine::open_components(
         if (snap == nullptr) return std::nullopt;
         return std::make_pair(snap->config.model, snap->config.effort);
     };
-    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
+    auto duty = std::make_unique<broker::BusDutyHost>(
+        *bus_, *bus_clock_, tab_settings, [this](std::uint64_t id) { return held_by_driver(id); });
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);

@@ -3,6 +3,7 @@
 // (v1.0.80: drivers/claude/src/health.ts healthText, src/server/server.cpp formatVersionReply). A fact this server
 // does not have is left out or said to be unknown; none is made up.
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"
 #include "app/engine/house_pass.h"
 
@@ -67,6 +68,11 @@ std::uint64_t asked_every_days(const std::string& path) {
 
 }  // namespace
 
+std::vector<bus::HeldByDriver> UnifiedServerEngine::held_by_driver(std::uint64_t id) const {
+    const auto* snap = drivers_ ? drivers_->session(std::to_string(id)) : nullptr;
+    return snap != nullptr ? held_mail(*snap) : std::vector<bus::HeldByDriver>{};
+}
+
 void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller) const {
     broker::HealthSnapshot& health = caller.health;
     // The session the call came from, as its connection names it, and only when it is this AI's.
@@ -89,7 +95,8 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
     if (bus_ && bus_clock_) {
         broker::PeerBusQuery query;
         query.action = "pending";
-        const broker::DutyAnswer said = broker::BusDutyHost(*bus_, *bus_clock_).peer_query(caller, query);
+        const broker::DutyAnswer said = broker::BusDutyHost(*bus_, *bus_clock_, {}, [this](std::uint64_t id) { return held_by_driver(id); })
+                                            .peer_query(caller, query);
         health.bus_kind = broker::HealthSnapshot::BusKind::query;
         health.bus_error = !said.ok;
         health.bus_text = said.text;
