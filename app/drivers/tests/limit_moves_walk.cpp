@@ -69,6 +69,7 @@ public:
         out << ">>\n====\n";
         out.close();
         if (!out) fail("cannot write " + path);
+        std::printf("records %zu\n", trace_.size());
     }
 
 private:
