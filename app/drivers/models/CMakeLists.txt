@@ -293,7 +293,7 @@ app_drivers_tlc(app_drivers_tlc_owed_work AppOwedWork AppOwedWork.cfg pass NODEA
 foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:ToldOnce ForgetsChildren:CutIsTold
           StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
           ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds Strands:WaitingIsOwed
-          NeverDue:RecoversInTime LosesQueue:NothingLost
+          NeverDue:RecoversInTime LosesQueue:NothingLost ResumesCancelled:CancelledStaysCancelled
           RefusalCounts:RefusedCountsNothing FailureWaits:FailedIsTried)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
@@ -382,7 +382,7 @@ app_drivers_tlc(app_drivers_tlc_muse_host_duplicatewake MuseHost witnesses/WMuse
                 PROPERTY DedupQueueKept NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_muse_host_stuck_close MuseHost witnesses/WMuseHostStuckClose.cfg temporal
                 PROPERTY ClosingProgress NODEADLOCK)
-foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept DropDeferred:WaitingTurnKept)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -394,6 +394,12 @@ foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
                     WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
 endforeach()
+# The live silent host holds its pending recovery until the exact quiet-close deadline.
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_close_deadline MuseHostTrace MuseHostTrace.cfg pass
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 0 STEPS 1)
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_earlyclose MuseHostTrace MuseHostTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 0 STEPS 1 FAULTY earlyclose)
 # Seed 1 crosses an exit during model selection with prompts queued. The old trace model missed the host that starts.
 app_drivers_tlc(app_drivers_tlc_muse_host_trace_no_exit_polls MuseHostTrace
                 witnesses/WMuseHostNoExitPolls.cfg invariant PROPERTY TraceMatches
@@ -468,6 +474,8 @@ app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQ
 app_drivers_tlc(app_drivers_tlc_take_queue_single AppTakeQueue witnesses/WAppTakeQueueSingle.cfg invariant PROPERTY JoinTakesAll)
 app_drivers_tlc(app_drivers_tlc_take_queue_stop_agents AppTakeQueue witnesses/WAppTakeQueueStopAgents.cfg invariant PROPERTY KeepsAgents)
 app_drivers_tlc(app_drivers_tlc_take_queue_lose AppTakeQueue witnesses/WAppTakeQueueLose.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_lose_opener AppTakeQueue witnesses/WAppTakeQueueLoseOpener.cfg
+                invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_unsent AppTakeQueue witnesses/WAppTakeQueueUnsent.cfg invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_keep_join AppTakeQueue witnesses/WAppTakeQueueKeepJoin.cfg invariant PROPERTY JoinOnlyIfAsked)
 foreach(seed 1 2 3 4)

@@ -1743,6 +1743,8 @@ Status UnifiedServerEngine::open(
     return status;
 }
 
+static std::uint64_t numeric_session_id(std::string_view sid);
+
 Status UnifiedServerEngine::open_components(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
 #if !defined(_WIN32)
@@ -2056,12 +2058,44 @@ Status UnifiedServerEngine::open_components(
         [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
             if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
         }));
+    // A turn record can outlive its mail or hold only a timer and an older UNKNOWN notice. Check the bus's
+    // durable mail before the manager decides whether this exact opening can be replayed during startup.
+    std::optional<std::set<std::uint64_t>> replayable_openings;
+    std::set<std::uint64_t> unwritten_wake_openings;
+    const auto replays_opening_give = [&](std::uint64_t attempt, bool unwritten) {
+        if (!replayable_openings) {
+            replayable_openings.emplace();
+            A2StoreBusBackend backend(*store_);
+            bus::BuiltinSecretScanner scanner;
+            bus::NullWakeSink sink;
+            bus::BusOptions opts;
+            opts.strict_quarantine = false;
+            bus::BusEngine reader(backend, *bus_clock_, scanner, sink, opts);
+            bus::BusState state;
+            if (reader.snapshot_checked(state).ok) {
+                for (const auto& message : state.messages) {
+                    if (message.attempt == 0 ||
+                        (message.stage != bus::MessageStage::Delivered &&
+                         message.stage != bus::MessageStage::TakenPending)) continue;
+                    const auto* origin = bus::find_session(state, message.origin_session);
+                    const auto* recipient = bus::find_ai(state, message.to_ai);
+                    if (origin && !origin->archived && recipient && !recipient->removed) {
+                        if (!message.from_timer) replayable_openings->insert(message.attempt);
+                        else if (bus::ascii_lower(message.from_ai) != bus::ascii_lower(message.to_ai))
+                            unwritten_wake_openings.insert(message.attempt);
+                    }
+                }
+            }
+        }
+        return replayable_openings->count(attempt) != 0 ||
+               (unwritten && unwritten_wake_openings.count(attempt) != 0);
+    };
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
             *store_, *driver_proc_host_, server_guid_, driver_home,
-            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge)
+            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge, replays_opening_give)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms(), replays_opening_give);
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
@@ -2310,11 +2344,42 @@ Status UnifiedServerEngine::open_components(
     // resolve_server_guid has already persisted the id, so a meta record always exists
     // by here and this fresh-home branch is unreachable; kept so a future resolver
     // change cannot leave a fresh home without a stored id.
-    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
+    const bool had_bus = existing_bus.has_meta || existing_bus.has_legacy;
+    if (!had_bus) {
         if (const auto bs = bus_->init_home(server_guid_); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
-    } else if (is_restart_recovery) {
+    }
+    // Driver recovery knows which attempts a cut turn held. Use that evidence before
+    // a generic reconciliation can mark a pending delivery unknown. The driver and
+    // bus session can differ, so finish every exact replay first.
+    std::vector<std::string> cut_sessions;
+    for (const auto& sid : drivers_->session_ids()) {
+        const auto maybe_read = drivers_->cut_gives(sid);
+        const auto unwritten = drivers_->unwritten_cut_gives(sid);
+        if (maybe_read.empty() && unwritten.empty()) continue;
+        if (const auto replayed = bus_->give_cut_turn_again(unwritten, maybe_read); !replayed.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::give_cut_turn_again failed: " + replayed.message};
+        }
+        cut_sessions.push_back(sid);
+    }
+    for (const auto& sid : cut_sessions) {
+        // Settle unrelated pending attempts on a cold open, too. A live driver
+        // adopted during a swap keeps its delivery state.
+        const auto bus_sid = numeric_session_id(sid);
+        const auto* session = drivers_->session(sid);
+        if (bus_sid != 0 && session != nullptr && !session->driver_alive) {
+            if (const auto settled = bus_->on_driver_exit(bus_sid); !settled.ok) {
+                return Status{Code::os, 0, "A9 BusEngine::on_driver_exit failed: " + settled.message};
+            }
+        }
+        // A refused driver write leaves the list owed. Repeating the committed
+        // bus operation on the next open is safe.
+        if (const auto acknowledged = drivers_->cut_gives_requeued(sid); !acknowledged.is_ok()) {
+            return Status{Code::os, 0, "DriverSessionManager::cut_gives_requeued failed: " + acknowledged.message()};
+        }
+    }
+    if (had_bus && is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
         }
@@ -4055,6 +4120,7 @@ void UnifiedServerEngine::close() {
     bus_scanner_.reset();
     bus_backend_.reset();
     driver_polling_ = {};
+    startup_replay_offered_ = false;
     // Reap owned children, leaving the manager available to refuse late starts.
     // Detached drivers belong to the handover.
     if (drivers_) drivers_->shutdown();
@@ -4529,7 +4595,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
     // before pump_sync returns. A later poll writes another version only when
     // the snapshot changed. The projection is the live driver, not the dispatch
     // result: a queued prompt's returned turn id is zero.
-    if (window_session_allowed(row.session_id, window_prompt_routes())) {
+    if (window_session_allowed(row.session_id, window_prompt_routes()) &&
+        !drivers_->output_checkpoint_pending(row.session_id)) {
         const auto* snap = drivers_->session(row.session_id);
         if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
@@ -4759,6 +4826,8 @@ static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
 }
 
 store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    // A failed driver checkpoint must not publish a sealed reply the next server cannot recover.
+    if (drivers_->output_checkpoint_pending(snap.config.session_id)) return store::Status::ok();
     // This runs for every session many times a second: a transcript that did not change is not copied and compared.
     std::string stamp = projection_stamp(snap);
     const auto last = published_stamp_.find(sid);
@@ -4894,6 +4963,10 @@ bool UnifiedServerEngine::drivers_at_work() const {
 std::size_t UnifiedServerEngine::tick_bus() {
     if (secrets_) secrets_->tick();
     if (!bus_) return 0;
+    // A recovered driver can drain its durable queue on this tick. Offer the already-restored mail first,
+    // including mail from a previous restart that ended after acknowledging the recovery marker.
+    std::size_t progressed = 0;
+    if (!std::exchange(startup_replay_offered_, true)) progressed = bus_->dispatch_cut_replays();
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
             std::fprintf(stderr, "nexus engine: session creation needs recovery: %s\n",
@@ -4981,7 +5054,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     announce_store_log_damage();
-    std::size_t progressed = pump_seat_endpoints();
+    progressed += pump_seat_endpoints();
     progressed += pass_house(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();

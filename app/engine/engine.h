@@ -672,6 +672,7 @@ private:
     std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
+    bool startup_replay_offered_ = false;
     // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
     drivers::UpgradeDrain upgrade_drain_;
 

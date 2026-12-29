@@ -226,10 +226,16 @@ struct BusMessage {
     bool own_moved = false;
     bool stuck_told = false;
     bool unknown_told_to_ai = false;
+    // An earlier cut turn may have reached the recipient. Keep this even after acceptance because the new
+    // turn can hold the replay unwritten until another restart.
+    bool given_again = false;
+    std::uint64_t replay_order = 0;
+    std::uint64_t replay_position = 0;
     bool operator==(const BusMessage& o) const {
         return seq == o.seq && id == o.id && stage == o.stage && to_session == o.to_session &&
                attempt == o.attempt && turn == o.turn && vendor_turn == o.vendor_turn &&
-               hold_reason == o.hold_reason && wake_error == o.wake_error;
+               hold_reason == o.hold_reason && wake_error == o.wake_error && given_again == o.given_again &&
+               replay_order == o.replay_order && replay_position == o.replay_position;
     }
 };
 

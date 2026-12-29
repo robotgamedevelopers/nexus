@@ -41,13 +41,14 @@
      stopagents  it stops the turn whatever runs (v1's code of 2026-11-30)
      keepjoin    the person's stop leaves the join set
      lose        what a failed turn did not take in is not given back
+     loseopener  a driver exit drops the opener that was never written
      unsent      the empty Enter stops a turn whose prompt is not yet written,
                  and gives it the queue without taking it off the queue
                  (the code as #2412 and #2462 first met) *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Prompts, MaxExits, MaxAgents, Fault
-ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin", "lose", "unsent"}
+ASSUME Fault \in {"none", "drop", "single", "stopagents", "keepjoin", "lose", "loseopener", "unsent"}
 
 VARIABLES s,        \* phase, turn (ids), q (entries), join, held, slated, agents, steers, into, exits, own, unsent, stale
           ids,      \* ids handed out
@@ -192,11 +193,16 @@ Done == /\ s.phase \in {"working", "stopping"} /\ ~s.own
                          SelectSeq(written, LAMBDA i : i \notin gone), asked)
         /\ UNCHANGED <<ids, mine, killed>>
 
-\* The driver exits: the turn is cut with what was written into it, never written again, and the driver stays down.
+\* An opener that never went to the driver returns at the front, already shown. A written opener stays cut.
 Exit == /\ s.phase \in {"working", "stopping"} /\ s.exits < MaxExits
-        /\ s' = [s EXCEPT !.phase = "down", !.turn = <<>>, !.into = <<>>, !.agents = 0, !.slated = FALSE,
-                          !.exits = @ + 1, !.own = FALSE, !.unsent = FALSE, !.stale = FALSE]
-        /\ UNCHANGED <<ids, mine, dropped, written, killed, asked, split>>
+        /\ LET unwritten == IF s.unsent THEN s.turn ELSE <<>>
+               back == IF unwritten = <<>> \/ Fault = "loseopener" THEN <<>> ELSE
+                           <<[ids |-> unwritten, peer |-> FALSE, back |-> TRUE]>>
+           IN /\ s' = [s EXCEPT !.phase = "down", !.turn = <<>>, !.q = back \o @,
+                                !.into = <<>>, !.agents = 0, !.slated = FALSE,
+                                !.exits = @ + 1, !.own = FALSE, !.unsent = FALSE, !.stale = FALSE]
+              /\ written' = SelectSeq(written, LAMBDA i : i \notin Range(unwritten))
+        /\ UNCHANGED <<ids, mine, dropped, killed, asked, split>>
 
 \* The turn fails: what was written into it and not known taken in goes back, unless the person stopped it. With no
 \* login (`next` "signin") nothing opens until the person has signed in.

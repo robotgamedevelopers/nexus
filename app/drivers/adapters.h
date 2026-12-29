@@ -222,6 +222,7 @@ public:
     struct UntakenSteer {
         std::string text;
         bool person = true;
+        std::uint64_t steer_id = 0;
     };
     std::vector<UntakenSteer> take_untaken_steers();
     // Every steer written into the turn and not yet taken in is untaken from now on (the turn failed or the driver is
@@ -266,6 +267,10 @@ public:
     bool harness_busy(std::uint64_t now_ms) const {
         return own_turn_running() ||
                (claude_hand_over_ms_ && now_ms < *claude_hand_over_ms_ + kHandOverMs);
+    }
+    // A settings restart also waits for a completed own turn whose words are still held.
+    bool settings_restart_waits(std::uint64_t now_ms) const {
+        return harness_busy(now_ms) || !claude_own_turn_lines_.empty();
     }
     // A prompt of nexus's that crossed Claude's own turn: what that turn said so far, for the turn just opened. Claude
     // ends its own turn first, inside the open one, then runs the prompt (v1 driver.ts:1693-1720, 2462-2475).

@@ -6,10 +6,12 @@
 //
 // Faults (--faulty-KIND): extra-spawn records one more spawn than the host made, at the first landing (Matches must
 // refuse it); disabled-step records a take when no start wants one (the trace must deadlock).
+// Seed 0 is the directed cancelled-turn power cut. Its reverse records the old model's extra wake at reopen.
 #include "app/drivers/sessions.h"
 #include "app/engine/async_jobs.h"
 #include "walk.h"
 
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -26,8 +28,12 @@ using Wait = drv::DriverSessionManager::DefinitionWait;
 int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
+    constexpr unsigned kSubmit = 0, kTake = 4, kLand = 7, kStop = 11, kReopen = 16;
+    constexpr std::array cancelled_reopen = {kSubmit, kTake, kLand, kStop, kSubmit, kReopen, kTake, kLand};
+    const bool directed = args.seed == 0;
+    if (directed && args.steps != static_cast<int>(cancelled_reopen.size())) return 2;
     if (!args.faulty.empty() && args.faulty != "extra-spawn" && args.faulty != "disabled-step" &&
-        args.faulty != "ends-stays-down") {
+        args.faulty != "ends-stays-down" && !(directed && args.faulty == "cancelled-reopen-wake")) {
         std::fprintf(stderr, "start_definition_walk: unknown fault '%s'\n", args.faulty.c_str());
         return 1;
     }
@@ -42,6 +48,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<drv::DriverSessionManager> mgr;
     int sent = 0;
     bool untold = false;
+    std::string last_prompt;
     std::uint64_t prompt_id = 0;
     // Grok, whose instructions ride its conversation's first prompt.
     drv::MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
@@ -54,6 +61,7 @@ int main(int argc, char** argv) {
         }
         if (method != "session/prompt") return {};
         ++sent;
+        if (directed) last_prompt = std::string(line);
         prompt_id = doc.get_u64("id").value_or(0);
         if (mgr->session("s1")->instructions_carried && line.find("You are a made-up AI.") == std::string_view::npos)
             untold = true;
@@ -100,12 +108,13 @@ int main(int argc, char** argv) {
         const auto& s = snap();
         const bool stale_down = args.faulty == "ends-stays-down" && !fault_reached &&
                                 std::string_view(op) == "ends" && w == Wait::Wanted && !s.driver_down;
-        if (stale_down) fault_reached = true;
+        const bool extra_wake = args.faulty == "cancelled-reopen-wake" && std::string_view(op) == "reopen";
+        if (stale_down || extra_wake) fault_reached = true;
         records.push_back(std::string("[op |-> \"") + op + "\", wait |-> \"" +
                           (w == Wait::None ? "none" : w == Wait::Wanted ? "wanted" : w == Wait::Loading ? "loading" : "fresh") +
                           "\", alive |-> " + walk::boolean(s.driver_alive) + ", down |-> " + walk::boolean(s.driver_down || stale_down) +
                           ", stopped |-> " + walk::boolean(s.stopped_by_person) + ", turn |-> " +
-                          walk::boolean(s.open_turn != 0) + ", q |-> " + std::to_string(s.queue.size()) + ", sent |-> " +
+                          walk::boolean(s.open_turn != 0) + ", q |-> " + std::to_string(s.queue.size() + extra_wake) + ", sent |-> " +
                           std::to_string(sent) + ", spawns |-> " +
                           std::to_string(static_cast<int>(host.spawned_specs().size()) + extra) + ", owed |-> " +
                           walk::boolean(s.instructions_owed) + ", carried |-> " + walk::boolean(s.instructions_carried) + ", untold |-> " + walk::boolean(untold) + "]");
@@ -135,20 +144,24 @@ int main(int argc, char** argv) {
         }
         // The rare path on purpose: a driver that owes its conversation the definition is often handed over, then
         // prompted, and a turn that carries it is often cut.
-        unsigned pick = rnd.below(23);
-        if (snap().instructions_owed && snap().driver_alive && snap().open_turn == 0 && rnd.below(2) == 0) pick = handed_over ? 0 : 17;
-        if (snap().instructions_carried && rnd.below(3) == 0) pick = 22;
+        unsigned pick = directed ? cancelled_reopen[had - 1] : rnd.below(23);
+        if (!directed && snap().instructions_owed && snap().driver_alive && snap().open_turn == 0 && rnd.below(2) == 0)
+            pick = handed_over ? kSubmit : 17;
+        if (!directed && snap().instructions_carried && rnd.below(3) == 0) pick = 22;
         handed_over = false;
         switch (pick) {
-            case 0:
+            case kSubmit:
             case 1:
             case 2:
-            case 3:
-                if (!mgr->submit_prompt("s1", "p" + std::to_string(now), nullptr, false, now).is_ok()) return 1;
+            case 3: {
+                const std::string prompt = directed ? (snap().stopped_by_person ? "replacement prompt" : "cancelled opening")
+                                                    : "p" + std::to_string(now);
+                if (!mgr->submit_prompt("s1", prompt, nullptr, false, now).is_ok()) return 1;
                 jobs.on_ai_resumed(cfg.ai_name);
                 emit("submit");
                 break;
-            case 4:
+            }
+            case kTake:
             case 5:
             case 6:
                 if (w != Wait::Wanted) break;
@@ -167,7 +180,7 @@ int main(int argc, char** argv) {
                 }
                 emit("take");
                 break;
-            case 7:
+            case kLand:
             case 8:
             case 9:
                 if (w != Wait::Loading && rnd.below(4) != 0) break;  // mostly the answer somebody waits on
@@ -186,7 +199,7 @@ int main(int argc, char** argv) {
                 (void)mgr->definition_landed("s1", drv::Status::refused("made up"), {}, now);
                 emit("refused");
                 break;
-            case 11:
+            case kStop:
                 if (!mgr->blank_slate("s1").is_ok()) return 1;
                 jobs.on_ai_stopped(cfg.ai_name);
                 emit("stop");
@@ -205,9 +218,26 @@ int main(int argc, char** argv) {
                 jobs.on_ai_stopped(cfg.ai_name);  // after the start, as the engine's loop does it
                 emit("restart");
                 break;
-            case 16:
+            case kReopen:
+                if (directed) {
+                    if (sent != 1 || snap().open_turn == 0 || snap().stopped_by_person ||
+                        snap().stopped_open_turn != snap().open_turn) {
+                        std::fprintf(stderr, "start_definition_walk: the cancelled turn was not open when power was lost\n");
+                        return 1;
+                    }
+                    mem.kill();
+                    mgr.reset();
+                    store.reset();
+                    mem.clean_reboot();
+                    if (!st::Store::open(mem, "start-definition", st::OpenOptions{}, store).is_ok()) return 1;
+                }
                 // The first poll only says that the old driver is gone; the next starts what waited (restart.cpp).
                 if (!open() || !mgr->poll_session("s1", 0, now).is_ok() || !mgr->poll_session("s1", 0, now).is_ok()) return 1;
+                if (directed && (snap().queue.size() != 1 || snap().queue.front().is_wake ||
+                                 snap().queue.front().text != "replacement prompt" || sent != 1)) {
+                    std::fprintf(stderr, "start_definition_walk: reopen must owe only the replacement prompt\n");
+                    return 1;
+                }
                 emit("reopen");
                 break;
             case 17:
@@ -234,7 +264,13 @@ int main(int argc, char** argv) {
                     emit("start");
                 }
         }
+        if (directed && records.size() == had) return 1;
         idle = records.size() == had ? idle + 1 : 0;
+    }
+    if (directed && (sent != 2 || last_prompt.find("replacement prompt") == std::string::npos ||
+                     last_prompt.find("cancelled opening") != std::string::npos)) {
+        std::fprintf(stderr, "start_definition_walk: the replacement must be the only prompt sent after reopen\n");
+        return 1;
     }
     if (!args.faulty.empty() && !fault_reached) {
         std::fprintf(stderr, "start_definition_walk: fault '%s' was never reached\n", args.faulty.c_str());

@@ -2216,6 +2216,11 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_committed_start_trace_${start_seed} StartDefinitionTrace StartDefinitionTrace.cfg pass
                            WALK app_start_definition_walk DATA StartDefinitionTraceData SEED ${start_seed} STEPS 300)
             endforeach()
+            engine_tlc(app_engine_tlc_committed_start_trace_cancelled_reopen StartDefinitionTrace StartDefinitionTrace.cfg pass
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 0 STEPS 8)
+            engine_tlc(app_engine_tlc_committed_start_trace_cancelled_reopen_wake StartDefinitionTrace StartDefinitionTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 0 STEPS 8 FAULTY cancelled-reopen-wake)
             engine_tlc(app_engine_tlc_committed_start_trace_bad StartDefinitionTrace StartDefinitionTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY extra-spawn)
@@ -2537,6 +2542,47 @@ if(NEXUS_UNIFIED_ENGINE)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_forget_cut_recovery invariant 1 2 forget-cut-recovery)
+        endif()
+
+        # Mail of a turn that a server's end cut (tests/cut_mail_walk.cpp): the bus, the wake sink and the session manager
+        # over one store, checked against bus/models/AppCutMail.tla.
+        add_executable(app_engine_cut_mail_walk tests/cut_mail_walk.cpp)
+        target_link_libraries(app_engine_cut_mail_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_cut_mail_walk PRIVATE ${app_warnings})
+        add_test(NAME app_engine_cut_mail_large_ordinary COMMAND app_engine_cut_mail_walk --large-ordinary-mail)
+        set_tests_properties(app_engine_cut_mail_large_ordinary PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_cut_mail_large_replay COMMAND app_engine_cut_mail_walk --large-replay)
+        set_tests_properties(app_engine_cut_mail_large_replay PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_cut_mail_held_replay COMMAND app_engine_cut_mail_walk --held-replay)
+        set_tests_properties(app_engine_cut_mail_held_replay PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_cut_mail_bus_owned_held_replay COMMAND app_engine_cut_mail_walk --bus-owned-held-replay)
+        set_tests_properties(app_engine_cut_mail_bus_owned_held_replay PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_cut_mail_refused_large_replay COMMAND app_engine_cut_mail_walk --refused-large-replay)
+        set_tests_properties(app_engine_cut_mail_refused_large_replay PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_cut_mail_timer_stage_failure COMMAND app_engine_cut_mail_walk --timer-stage-failure)
+        set_tests_properties(app_engine_cut_mail_timer_stage_failure PROPERTIES LABELS functional TIMEOUT 60)
+        add_test(NAME app_engine_cut_mail_order COMMAND app_engine_cut_mail_walk --order)
+        set_tests_properties(app_engine_cut_mail_order PROPERTIES LABELS functional TIMEOUT 60)
+        if(NEXUS_ENGINE_MODELS)
+            function(cut_mail_tlc name)
+                add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                         -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/bus/models ${ARGN}
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/bus/cmake/tlc.cmake)
+                set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+            endfunction()
+            set(cut_mail_walk -DMODULE=AppCutMailTrace -DCFG=AppCutMailTrace.cfg
+                -DWALK=$<TARGET_FILE:app_engine_cut_mail_walk> -DDATA=AppCutMailTraceData -DSTEPS=80)
+            foreach(seed 1 2 3 4 5 6 7 8)
+                cut_mail_tlc(app_engine_tlc_cut_mail_trace_${seed} ${cut_mail_walk} -DSEED=${seed} -DEXPECT=pass)
+            endforeach()
+            # An odd seed walks Antigravity, which holds a steer unwritten; an even one the Mock harness.
+            foreach(fault dropped:1 forgetssteers:2 twoplaces:11 order:2 stale:1 heldorder:3323)
+                string(REPLACE ":" ";" parts "${fault}")
+                list(GET parts 0 fault)
+                list(GET parts 1 seed)
+                cut_mail_tlc(app_engine_tlc_cut_mail_trace_faulty_${fault} ${cut_mail_walk} -DSEED=${seed} -DFAULTY=${fault}
+                             -DEXPECT=invariant -DPROPERTY=TraceMatches -DNODEADLOCK=ON)
+            endforeach()
         endif()
 
         add_executable(app_engine_restart_stop_test tests/engine_restart_stop_test.cpp)

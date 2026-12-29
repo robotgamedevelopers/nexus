@@ -146,7 +146,7 @@ Clear ==
 \* what waits, unless that word waits already. A driver that ran is gone, as in DriverEnds. Fault "reopen-forgets": nothing
 \* asks.
 Reopen ==
-    LET cut == (turn \/ recoveryOwed) /\ ~stopped /\ ~goOn
+    LET cut == ((turn /\ ~stoppedTurn) \/ recoveryOwed) /\ ~stopped /\ ~goOn
         waits == q + (IF cut THEN 1 ELSE 0)
         asks == waits > 0 /\ ~stopped /\ Fault # "reopen-forgets"
     IN
