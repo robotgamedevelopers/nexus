@@ -48,7 +48,7 @@ bool DriverSessionManager::recovery_can_run(const Runtime& rt, std::uint64_t now
     // did not type, so it waits for the credits, and never goes to an AI they stopped or have just restarted. Out
     // with no reset ahead, the queue waits for a new prompt: no recovery runs, unless the new prompt's pass lifts it
     // (no_reset_pass, as start_owed_work reads it).
-    return s.open_turn == 0 && !rt.closing_since_ms && rt.codex_boot == Runtime::CodexBoot::Ready &&
+    return s.open_turn == 0 && s.limit.waits == SessionSnapshot::Limit::Waits::No && !rt.closing_since_ms && rt.codex_boot == Runtime::CodexBoot::Ready &&
            !rt.codex_boot_reaping && !rt.restart && !rt.start_owed && !waits_to_start(rt) && !rt.start_refused && !s.starts_held && !held_for_sign_in(rt) &&
            !turn_waits_for_network(rt) && !login_changes(rt) &&  // sign_in.cpp goes on from those
            !s.await_person && !s.stopped_by_person && !old_driver_ending(s.config.session_id) && !account_driver_ends(rt) &&

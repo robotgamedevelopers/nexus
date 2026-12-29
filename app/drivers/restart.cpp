@@ -191,6 +191,7 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
     // a process ending, or a server restart, opens the same hole the polls would. A newly accepted prompt's pass
     // (no_reset_pass) is that new one: it survives the start and lifts the wait when its turn opens.
     if (rt.snap.sign_in_held || (!persons && (rt.snap.await_person || held_for_sign_in(rt))) ||
+        (rt.snap.limit.waits != SessionSnapshot::Limit::Waits::No && !rt.snap.next_account) ||
         (rt.snap.credits.out_without_reset() && !rt.no_reset_pass) ||
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();

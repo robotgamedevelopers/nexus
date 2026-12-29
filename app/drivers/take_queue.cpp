@@ -64,6 +64,7 @@ std::size_t DriverSessionManager::join_persons_prompts(const Runtime& rt, std::s
     for (const auto& p : rt.snap.queue) {
         // A ranked replay separates an earlier prompt from later work.
         if (p.replay_order != 0) break;
+        if (p.unfinished) continue;     // it opens by itself, first
         if (!is_persons(p)) continue;
         if (entry == nullptr && p.shown) break;
         std::string next = out;

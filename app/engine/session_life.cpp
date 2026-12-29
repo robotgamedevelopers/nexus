@@ -259,7 +259,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
     };
     if (const auto refused = text("refused"); !refused.empty()) return drivers_->append_answer(sid, refused);
     const auto account = text("account");
-    if (account.empty()) return drivers::Status::ok();       // the one it has
+    if (account.empty()) return drivers_->pin_account(sid, true);       // the one it has, and stays on
     const auto launch = account_linked(ai, account) ? account_launch(ai, account) : std::nullopt;
     if (!launch) return drivers::Status::refused("account_choice.star chose an account that is not one of " + ai + "'s");
     const auto notice = text("notice");
@@ -274,6 +274,7 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
         if (at != std::string::npos) email_end = at + email.size();
     }
     const auto chosen = drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
+    if (chosen.is_ok()) (void)drivers_->pin_account(sid, true);
     if (chosen.is_ok()) account_chosen(sid);    // the person's own switch asks what is left of it
     return chosen;
 }
