@@ -572,9 +572,6 @@ void unexpected_death_owes_recovery() {
 void agy_rpc_refusal_gives_steers_back_and_ends_the_process() {
     Rig r(Harness::Antigravity);
     CHECK(r.ok && r.submit("work") && r.say(text(kSid, "Some words.")));
-    // A step boundary ends the generation, so the queued steer may go (adapters' can_dispatch_queued_steer).
-    CHECK(r.say(update("session/update", kSid,
-                       R"({"sessionUpdate":"tool_call","toolCallId":"t","title":"look","status":"completed"})")));
     CHECK(r.mgr->steer_open_turn("s", "and this too", true, nullptr, r.now).is_ok());
     r.now += 300;  // past Antigravity's idle settle (250 ms), so the queued steer may go
     CHECK(r.poll() && r.poll());
