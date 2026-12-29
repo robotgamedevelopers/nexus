@@ -371,6 +371,14 @@ foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_${seed} GrokOwnTurnTrace GrokOwnTurnTrace.cfg pass
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED ${seed} STEPS 160)
 endforeach()
+# Remove one observed cancellation, leaving the harness inputs and all other observations intact.
+# Grok: child ends, stop, submit, result begins. Codex: submit, begin, agent starts, agent ends, stop.
+app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_lostcancel GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
+                PROPERTY TraceMatches WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData
+                SEED 2046 STEPS 4 FAULTY lostcancel)
+app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_faulty_lostcancel HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg
+                invariant PROPERTY TraceMatches WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData
+                SEED 78499 STEPS 5 FAULTY lostcancel)
 # Faulty walks: the code does not get the line it must read, and the model refuses what it then does.
 foreach(fault unread neverends)
     app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_${fault} GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
@@ -457,7 +465,8 @@ foreach(harness Codex Muse)
     string(TOLOWER ${harness} lower)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn HarnessOwnTurn${harness}.cfg pass NODEADLOCK)
 endforeach()
-foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:PromptHasItsTurn StoppedResult:StoppedResult)
+foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:PromptHasItsTurn StoppedResult:StoppedResult
+          MuseStoppedResult:StoppedResult)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -473,6 +482,20 @@ foreach(fault unread noend)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_faulty_${fault} HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+
+# Both sides of parent completion and stop, then mixed stopped/live batches.
+foreach(seed RANGE 1 9)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_muse_result_${seed} MuseResultTrace MuseResultTrace.cfg pass
+                    WALK app_drivers_muse_result_walk DATA MuseResultTraceData SEED ${seed} STEPS 1)
+endforeach()
+foreach(pair lostready:1 nointerrupt:3 wrongfirst:8)
+    string(REPLACE ":" ";" parts "${pair}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_muse_result_faulty_${fault} MuseResultTrace MuseResultTrace.cfg
+                    invariant PROPERTY TraceMatches WALK app_drivers_muse_result_walk DATA MuseResultTraceData
+                    SEED ${seed} STEPS 1 FAULTY ${fault})
 endforeach()
 
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.

@@ -127,21 +127,26 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
 }
 
 void DriverSessionManager::arm_stop_deadline(Runtime& rt) const {
-    if (rt.snap.open_turn == 0 || rt.stop_deadline_turn == rt.snap.open_turn) return;  // once for a turn
-    rt.stop_deadline_turn = rt.snap.open_turn;
-    rt.stop_deadline_ms = last_now_ms_ + kStopTurnMs;
+    if (rt.snap.open_turn == 0 && !rt.snap.stopped_children) return;
+    if (rt.stop_deadline_next_turn == rt.snap.next_turn) return;  // repeated stop, including after Done
+    rt.stop_deadline_next_turn = rt.snap.next_turn;
+    rt.stop_deadline_ms = last_now_ms_ == 0 ? 0 : last_now_ms_ + kStopTurnMs;
 }
 
 bool DriverSessionManager::end_hung_stop(Runtime& rt, std::uint64_t now_ms, Status& status) {
     status = Status::ok();
-    if (faults_.hung_stop || rt.snap.open_turn == 0 || rt.stop_deadline_turn != rt.snap.open_turn || !rt.proc ||
+    if (faults_.hung_stop || now_ms == 0 || rt.stop_deadline_next_turn != rt.snap.next_turn || !rt.proc ||
         rt.closing_since_ms) {
         return false;
     }
-    rt.stop_deadline_ms = std::min(rt.stop_deadline_ms, now_ms + kStopTurnMs);  // a clock set back
+    const bool children_only = rt.snap.open_turn == 0;
+    if (children_only && !rt.snap.stopped_children) return false;
+    // The clock may be unknown at stop or have stepped back since then.
+    if (rt.stop_deadline_ms == 0 || rt.stop_deadline_ms > now_ms + kStopTurnMs)
+        rt.stop_deadline_ms = now_ms + kStopTurnMs;
     if (now_ms < rt.stop_deadline_ms) return false;
-    // v1's words (supervisor.cpp:2010). Nothing is owed for it: the person stopped this turn.
-    end_driver_by_person(rt, now_ms, rt.snap.config.ai_name + "'s driver did not end the stopped turn within " +
+    const char* what = children_only ? "stop its background work" : "end the stopped turn";
+    end_driver_by_person(rt, now_ms, rt.snap.config.ai_name + "'s driver did not " + what + " within " +
                                          std::to_string(kStopTurnMs / 1000) + " seconds, so it was ended.");
     start_what_waits(rt);
     status = persist_session(rt.snap);

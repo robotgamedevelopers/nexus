@@ -124,6 +124,7 @@ struct SessionSnapshot {
     // A recovery is owed for work a failure cut (recovery.h): the server after this one tells the AI to go on (v1
     // DriverState::working, supervisor.cpp markWorking).
     bool go_on_owed = false;
+    bool sign_in_go_on_owed = false; // work cut by a confirmed login refusal; the login hold itself is transient
     bool wake_pending = false;
     std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
     // The driver's own wake (a Wake, or its children ending with wakeRequired) kept through a credits hold, its
@@ -155,12 +156,14 @@ struct SessionSnapshot {
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
+    std::uint64_t take_queue_stopped_turn = 0; // an empty Enter interrupted this turn without clearing its queue
     // An already shown person's prompt held behind Claude's own turn or Muse's model change.
     // At the first write boundary only its turn number remains, never an exact retry.
     std::optional<QueuedPrompt> deferred_person_prompt;
     // An accepted self timer or queue-owned peer prompt without a bus attempt waits here before its first write.
     std::optional<QueuedPrompt> deferred_bus_prompt;
     std::uint64_t deferred_write_turn = 0;
+    bool deferred_write_is_self_timer = false;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
     std::uint64_t opening_give = 0; // which of the turn's attempts opened it, if any
     std::vector<std::uint64_t> turn_gives;
@@ -868,8 +871,9 @@ private:
         bool polled_since_open = false;
         std::optional<std::uint64_t> start_owed_since_ms;
         Recovery recovery;
-        // The open turn told to stop, and when its driver is ended if it has not ended the turn.
-        std::uint64_t stop_deadline_turn = 0;
+        // A stopped turn and its children share one deadline. Opening another turn advances
+        // next_turn and invalidates it. Zero means unarmed, or for the clock, awaiting its first sample.
+        std::uint64_t stop_deadline_next_turn = 0;
         std::uint64_t stop_deadline_ms = 0;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -882,7 +886,7 @@ private:
         std::uint64_t delivery_only_answer_turn = 0;
         // The live driver can still answer while it closes. A cold open has the durable write intent.
         std::uint64_t uncertain_person_turn = 0;
-        std::uint64_t person_write_buffered_end = 0;
+        std::uint64_t prompt_write_buffered_end = 0;
         bool read_predates_prompt() const {
             // A refused intent can leave the released frame waiting for another poll.
             return snap.deferred_person_prompt.has_value() || snap.deferred_bus_prompt.has_value() ||
@@ -1126,6 +1130,7 @@ private:
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
     bool turn_stopping(const Runtime& rt) const;
+    ProcessWriteResult stop_open_turn(Runtime& rt);
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that
     // is shown already, which opens a turn of its own.
     std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out,
@@ -1304,7 +1309,7 @@ private:
     void start_what_waits(Runtime& rt) const;
     // The drain; a start that fails leaves the session down, and what waits owed.
     Status drain_or_down(Runtime& rt, std::uint64_t now_ms);
-    // The open turn was told to stop: its driver has kStopTurnMs to end it, else end_hung_stop ends the driver.
+    // Give the driver kStopTurnMs to finish the stopped turn and its cancelled children.
     void arm_stop_deadline(Runtime& rt) const;
     bool end_hung_stop(Runtime& rt, std::uint64_t now_ms, Status& status);
     // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.

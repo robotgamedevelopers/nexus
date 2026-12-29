@@ -34,6 +34,10 @@ public:
     Change on_notification(const std::string& root, std::string_view method, const JsonValue& params, bool root_item_stale);
 
     const std::vector<std::pair<std::string, std::string>>& results() const { return results_; }
+    bool result_stopped(const std::string& id) const {
+        const auto it = known_.find(id);
+        return it != known_.end() && it->second.stopped;
+    }
     void stop_results() {
         results_.clear();
         for (auto& entry : known_) entry.second.stopped = true;

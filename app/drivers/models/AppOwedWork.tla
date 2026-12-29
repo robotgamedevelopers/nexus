@@ -35,8 +35,8 @@
 (* until the login lands (Landed), or for the next prompt.                 *)
 (*                                                                         *)
 (* Time comes with the polls, in units (the trace's: 5 s); StopWait is     *)
-(* v1's 10 s for a stopped turn's end, EndWait the grace of a driver ended *)
-(* with nothing open. Credits, sign-in, the wait after a /restart and the  *)
+(* 10 s for the stopped turn and its children, EndWait the grace when a    *)
+(* driver ends idle. Credits, sign-in, the wait after a /restart and the    *)
 (* boots of Codex, Grok, Antigravity and Muse are left to the tests        *)
 (* (owed_work_test.cpp, recovery_test.cpp) and to AppDrivers.tla.          *)
 (*                                                                         *)
@@ -79,8 +79,9 @@ SmallBackoff == <<1, 2, 2>>
 (*   stoppedKids   the running children were cancelled, even after Done     *)
 (*   queue    what waits, oldest first                                      *)
 (*   stopped  stopped by the person                                         *)
-(*   stopping the open turn was told to stop; stopLeft until its driver is  *)
-(*            ended for not ending it                                       *)
+(*   stopping the open turn was told to stop                               *)
+(*   childWait only its children remain on the original deadline           *)
+(*   stopLeft time left on that deadline, independent of the session stop   *)
 (*   done     this driver has finished a turn (finished_since_start)        *)
 (*   fails, held   failed starts in a row; no more until a prompt           *)
 (*   owed, seen    Runtime::work_owed, polled_since_open                    *)
@@ -105,7 +106,8 @@ Less(a, n) == IF a > n THEN a - n ELSE 0
 Told(q) == q # <<>> /\ Head(q) = "w"
 
 Init == s = [alive |-> FALSE, ending |-> FALSE, endLeft |-> 0, turn |-> "none", kids |-> FALSE, queue |-> <<>>,
-             stopped |-> FALSE, stopping |-> FALSE, stoppedKids |-> FALSE, stopLeft |-> 0, done |-> FALSE, fails |-> 0, held |-> FALSE,
+             stopped |-> FALSE, stopping |-> FALSE, stoppedKids |-> FALSE, childWait |-> FALSE, stopLeft |-> 0,
+             done |-> FALSE, fails |-> 0, held |-> FALSE,
              owed |-> FALSE, seen |-> FALSE, err |-> FALSE, down |-> FALSE, rec |-> FALSE, work |-> FALSE,
              left |-> 0, runs |-> 0, window |-> 0,
              missed |-> FALSE, late |-> FALSE, broke |-> FALSE, lost |-> FALSE, waited |-> 0, early |-> FALSE,
@@ -115,8 +117,8 @@ Settled(t) == [t EXCEPT !.rec = FALSE, !.work = FALSE, !.left = 0, !.waited = 0]
 
 \* A turn opens: it settles what was owed.
 Open(t, k) ==
-    [Settled(t) EXCEPT !.turn = k, !.stopping = FALSE, !.stopLeft = 0, !.err = FALSE, !.down = FALSE, !.owed = FALSE,
-                       !.lost = FALSE, !.broke = t.broke \/ t.stopped]
+    [Settled(t) EXCEPT !.turn = k, !.stopping = FALSE, !.childWait = FALSE, !.stopLeft = 0,
+                       !.err = FALSE, !.down = FALSE, !.owed = FALSE, !.lost = FALSE, !.broke = t.broke \/ t.stopped]
 
 Start(t) == IF t.alive THEN t ELSE [t EXCEPT !.alive = TRUE, !.done = FALSE, !.refused = FALSE]
 
@@ -178,7 +180,8 @@ StartOwed(t, starts) ==
 Gone(t0) ==
     LET t == IF Fault = "losesqueue" THEN [t0 EXCEPT !.queue = <<>>] ELSE t0 IN
     [t EXCEPT !.alive = FALSE, !.ending = FALSE, !.endLeft = 0, !.turn = "none", !.kids = FALSE,
-              !.stopping = FALSE, !.stoppedKids = FALSE, !.stopLeft = 0, !.owed = t.queue # <<>>, !.seen = TRUE]
+              !.stopping = FALSE, !.stoppedKids = FALSE, !.childWait = FALSE, !.stopLeft = 0,
+              !.owed = t.queue # <<>>, !.seen = TRUE]
 
 \* v1 forgetDue: the window passes with nothing owed and the AI well.
 Forgot(t) == IF t.runs > 0 /\ ~t.rec /\ ~t.err /\ ~t.down /\ t.window = 0 THEN [t EXCEPT !.runs = 0] ELSE t
@@ -186,14 +189,21 @@ Forgot(t) == IF t.runs > 0 /\ ~t.rec /\ ~t.err /\ ~t.down /\ t.window = 0 THEN [
 Aged(t, n) == [t EXCEPT !.left = Less(t.left, n), !.window = Less(t.window, n), !.stopLeft = Less(t.stopLeft, n),
                         !.endLeft = Less(t.endLeft, n),
                         !.waited = IF t.rec THEN Min(t.waited + n, Backoff[MaxRuns]) ELSE 0]
+Stopping(t) == t.stopping \/ t.childWait
+\* Recovery runs first. Even a poll that clears a stopped turn's error
+\* must still apply its deadline before draining the queue.
+AfterRecovery(t, starts) ==
+    IF Stopping(t) /\ t.stopLeft = 0 /\ Fault # "hungstop" THEN Gone(t)
+    ELSE Drain(t, starts)
+
 \* A poll, n units after the last. `starts`: whether a driver can start now.
 Polled(t0, starts) ==
     LET t == Forgot(t0) IN
-    IF Due(t) /\ Fault # "neverdue" THEN LET r == Recover(t) IN IF r.alive THEN Drain(r, starts) ELSE StartOwed(r, starts)
+    IF Due(t) /\ Fault # "neverdue" THEN
+        LET r == Recover(t) IN IF r.alive THEN AfterRecovery(r, starts) ELSE StartOwed(r, starts)
     ELSE IF ~t.alive THEN StartOwed(t, starts)
     ELSE IF t.ending THEN IF t.endLeft = 0 THEN StartOwed(Gone(t), starts) ELSE t
-    ELSE IF t.turn # "none" /\ t.stopping /\ t.stopLeft = 0 /\ Fault # "hungstop" THEN Gone(t)
-    ELSE Drain(t, starts)
+    ELSE AfterRecovery(t, starts)
 \* missed and late are judged by what came of the poll, not by what it meant to do.
 Poll(n, starts) ==
     s' = LET t == Polled(Aged(s, n), starts) IN
@@ -253,7 +263,10 @@ Peer ==
     /\ Len(s.queue) < MaxQueue - 1     \* the bound leaves room for the person's prompt, which ends a stop
     /\ s' = [s EXCEPT !.queue = Append(s.queue, "m"), !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails]
 
-TurnOver(t) == [t EXCEPT !.turn = "none", !.stopping = FALSE, !.stopLeft = 0, !.fails = 0, !.done = TRUE]
+TurnOver(t) ==
+    LET wait == t.stopping /\ t.stoppedKids IN
+    [t EXCEPT !.turn = "none", !.stopping = FALSE, !.childWait = wait,
+              !.stopLeft = IF wait THEN t.stopLeft ELSE 0, !.fails = 0, !.done = TRUE]
 
 \* The driver ends its turn; the next that waits opens, but not on a stopped AI.
 \* This step and the next three come with a poll of their own, at the time of the last.
@@ -273,8 +286,15 @@ Crash ==
                      t == IF s.done THEN Gone(Forgot(s)) ELSE FailedStart(Gone(Forgot(s)))
                  IN Drain([Owe(t, goes) EXCEPT !.err = TRUE, !.down = cut \/ s.kids, !.lost = s.lost \/ goes], TRUE)
 
-Kids == s.alive /\ ~s.ending /\
-        s' = [Forgot(s) EXCEPT !.kids = ~s.kids, !.stoppedKids = ~s.kids /\ (s.stopping \/ s.stopped)]
+\* A first positive report can arrive after Done. If the session is still
+\* stopped the children get a deadline from that report. While the stopped
+\* turn is open its existing deadline covers them instead.
+Kids ==
+    /\ s.alive /\ ~s.ending
+    /\ LET late == ~s.kids /\ s.turn = "none" /\ s.stopped
+       IN s' = [Forgot(s) EXCEPT !.kids = ~s.kids, !.stoppedKids = ~s.kids /\ (s.stopping \/ s.stopped),
+                                  !.childWait = late,
+                                  !.stopLeft = IF s.stopping THEN s.stopLeft ELSE IF late THEN StopWait ELSE 0]
 
 \* A new turn adds a child before the previous group finishes. The count
 \* remains positive, but the group now includes work the person did not stop.
@@ -282,12 +302,14 @@ FreshChild ==
     /\ s.kids /\ s.stoppedKids /\ s.turn # "none" /\ ~s.stopping /\ ~s.stopped
     /\ s' = [Forgot(s) EXCEPT !.stoppedKids = FALSE]
 
-\* The person's /stop: only other AIs' messages are kept, and a recovery owed tells nobody to go on. The turn runs on
-\* until its driver ends it, for StopWait at most.
+\* A stop keeps other AIs' messages and cancels the continuation. The turn
+\* and its children share one deadline. A repeat cannot extend it.
 Stop ==
     s' = [s EXCEPT !.stopped = TRUE, !.queue = SelectSeq(s.queue, LAMBDA k : k = "m"), !.work = FALSE, !.lost = FALSE,
                    !.stopping = s.turn # "none", !.stoppedKids = s.kids,
-                   !.stopLeft = IF s.turn = "none" THEN 0 ELSE IF s.stopping THEN s.stopLeft ELSE StopWait]
+                   !.childWait = s.turn = "none" /\ s.kids,
+                   !.stopLeft = IF Stopping(s) THEN s.stopLeft
+                                ELSE IF s.turn # "none" \/ s.kids THEN StopWait ELSE 0]
 
 \* A new prompt can lift the session stop before the old turn ends. Its cancellation
 \* still covers the turn and its children (sessions.cpp stopped_open_turn).
@@ -329,6 +351,7 @@ TypeOK ==
     /\ s.ending => s.turn = "none" /\ ~s.kids
     /\ s.stopping => s.turn # "none"
     /\ s.stoppedKids => s.kids
+    /\ s.childWait => (s.stoppedKids /\ s.turn = "none")
     /\ s.work => s.rec
 
 \* What was left owed starts at the first poll that can start it, with nobody prompting.
@@ -356,8 +379,8 @@ RetriesBounded == s.runs <= MaxRuns
 StartsBounded == s.fails <= MaxFails
 \* An AI shown down is one that comes back by itself, or whose tries are spent, or that the person stopped.
 DownIsOwed == s.down => s.rec \/ s.owed \/ s.held \/ s.stopped \/ s.runs >= MaxRuns \/ s.refused
-\* Every open turn ends: a stopped one at its deadline at the latest.
-StopEnds == ~(s.turn # "none" /\ s.stopping /\ s.stopLeft = 0)
+\* A stopped turn and any children it leaves must end on the same budget.
+StopEnds == ~(Stopping(s) /\ s.stopLeft = 0)
 
 \* Another AI's message leaves the queue only to open its turn, the person's prompt only so or at the person's stop.
 Count(q, k) == Len(SelectSeq(q, LAMBDA x : x = k))

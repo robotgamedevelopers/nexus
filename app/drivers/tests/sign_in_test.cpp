@@ -519,6 +519,33 @@ void cut_turn_gets_one_go_on_after_sign_in() {
     CHECK(r.s("s1").open_turn != 0);
 }
 
+// v1 clears the login hold on cold start but keeps the interrupted work in
+// DriverState::working. Recover that work once even if the server cuts again.
+void cold_start_keeps_a_turn_cut_by_login_refusal() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    REQUIRE(r.s("s1").sign_in_held && r.s("s1").open_turn == 0);
+    REQUIRE(r.mgr->owes_go_on("s1") && r.host.wrote(kGoOn) == 0);
+
+    for (int cut = 0; cut < 2; ++cut) {
+        r.mem.kill();
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        REQUIRE(st::Store::open(r.mem, "sign-in", st::OpenOptions{}, r.store).is_ok());
+        r.open();
+        CHECK(!r.s("s1").sign_in_held);
+    }
+
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 2000);
+    r.poll("s1", 62000);
+    CHECK(r.host.wrote(kGoOn) == 1 && r.s("s1").open_turn == 2);
+    r.done("s1", 2, proto::Outcome::Ok, 63000);
+    r.poll("s1", 120000);
+    CHECK(r.host.wrote(kGoOn) == 1 && r.s("s1").open_turn == 0);
+}
+
 // Signing back in may clear an account hold. It must not resume a turn
 // cancelled by /stop, even if a sibling tab has already lifted that stop.
 void stop_cancels_pending_login_recovery() {
@@ -1984,6 +2011,7 @@ const Case kCases[] = {
     {"exactly_one_waiting_prompt_after_sign_in", exactly_one_waiting_prompt_after_sign_in},
     {"sign_in_with_nothing_waiting_starts_nothing", sign_in_with_nothing_waiting_starts_nothing},
     {"cut_turn_gets_one_go_on_after_sign_in", cut_turn_gets_one_go_on_after_sign_in},
+    {"cold_start_keeps_a_turn_cut_by_login_refusal", cold_start_keeps_a_turn_cut_by_login_refusal},
     {"stop_cancels_pending_login_recovery", stop_cancels_pending_login_recovery},
     {"late_login_failure_does_not_revive_stopped_turn", late_login_failure_does_not_revive_stopped_turn},
     {"waiting_prompt_settles_the_go_on", waiting_prompt_settles_the_go_on},

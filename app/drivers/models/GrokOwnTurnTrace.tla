@@ -28,10 +28,15 @@ Step(r) ==
       [] OTHER               -> FALSE
 
 \* The code's state after record i - 1. ownRuns is HarnessAdapter::own_turn_running; mineIn is what reached Grok.
+\* The adapter consumes stopped child IDs as their result prompts begin.
+\* Compare both the live markers and the history of dropped results, including
+\* held lines discarded when the person stopped the parent.
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ open = r.open /\ unsent = r.unsent /\ queued = r.queued /\ stopped = r.stopped
              /\ held = r.held /\ shown = r.shown /\ mineIn = r.mineIn
+             /\ cancelled = r.cancelled
+             /\ (cancelled \cap ((n + 1)..(n + results))) = r.pendingCancelled
              /\ (quelled \/ ends > 0 \/ heldRuns) = r.ownRuns
 
 traceVars == <<run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown,
