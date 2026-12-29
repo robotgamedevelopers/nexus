@@ -543,7 +543,23 @@ void commands_that_wait_on_its_page(const char* root) {
     require(r.desktop->pump_until([&] { return at("and a line") < all() && at("with a file") < all(); }, 400), "the message and the line have gone");
     r.desktop->pump(20);
     require(at("/goal win the match") < all(), "and so has the command");
-    require(at("/goal win the match") < at("and a line"), "in the order pressed");
+    require(at("/goal win the match") < at("with a file") && at("with a file") < at("and a line"), "in the order pressed");
+
+    // A message with a file there, while another conversation's file is still going up when the session comes: it waits, and
+    // the line behind it.
+    require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, old, 0).is_ok(), "the first again");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, true);
+    put_file();
+    r.send("slow for the old one");
+    r.press('n', kCommand);
+    put_file();
+    r.send("second with a file");
+    r.send("second line");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(3); }), "it is made while the file goes up");
+    require(r.desktop->window().draft_upload_pending(old) && at("second line") == all() && r.draft(r.shown()).held_text.empty(), "both wait");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
+    require(r.desktop->pump_until([&] { return at("second line") < all(); }, 400), "they go");
+    require(at("second with a file") < at("second line"), "in the order pressed too");
 }
 
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.

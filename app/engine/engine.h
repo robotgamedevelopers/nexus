@@ -1261,7 +1261,6 @@ private:
             std::string act;                            // sync::kCmdSession...
             std::optional<window::DraftState> files;    // a message with images, as it stood in the prompt
             bool interrupt = false;
-            std::uint64_t pressed = 0;                  // its place among what waits for files (AfterUpload::pressed)
         };
         std::vector<Entered> entered;
     };

@@ -311,7 +311,8 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         return;
     }
     const bool with_images = composer::has_ready_image(draft) && !goal_set_text(text).empty();   // a goal takes its images with it
-    if (after_files && !draft_uploads_.empty()) {
+    // On the page of a session on its way everything waits in one line, in the order pressed (session_life.cpp).
+    if (after_files && !draft_uploads_.empty() && new_page(sid) == nullptr) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt, entering_for_him_};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
@@ -340,7 +341,6 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
         one.text = std::move(text);
         one.slash_position = slash_position;
         one.for_him = entering_for_him_;
-        one.pressed = ++after_upload_presses_;
         page->entered.push_back(std::move(one));
         return true;
     }

@@ -514,9 +514,6 @@ void UnifiedWindowEngine::show_what_came_back() {
 // has what was entered, held (v1 src/sync/mirror.cpp leaveNewPage, src/frame_host.cpp sendAfterCreate).
 void UnifiedWindowEngine::leave_new_page(NewSession& made, const char* end) {
     made.on_page = false;
-    if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
-        for (auto& next : waiting.mapped()) take_back_waiting(shell_.draft_for_session(made.page), std::move(next));
-    }
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
     std::vector<std::uint64_t> sessions;
     if (const auto* open = shell_.tab_sessions(made.tab_id)) {
@@ -554,35 +551,45 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
             std::fprintf(stderr, "nexus window: %s: %s\n", sync::kCmdSessionOpening, sent.message.c_str());
     }
     for (auto& one : std::exchange(made.entered, {})) {
-        // While a message's files are on their way, what came after it waits.
+        // One message's files go at a time, whichever conversation it is in: while some are on their way, or wait for that,
+        // what came after waits behind them (send_after_uploads).
         const auto going = draft_uploads_.find(sid);
-        if (one.act == sync::kCmdSessionTakeQueue && going != draft_uploads_.end()) {
+        const auto behind = after_uploads_.find(sid);
+        const bool waits = !draft_uploads_.empty() || behind != after_uploads_.end();
+        const auto wait = [&](AfterUpload next) {
+            next.pressed = ++after_upload_presses_;
+            after_uploads_[sid].push_back(std::move(next));
+        };
+        if (one.act == sync::kCmdSessionTakeQueue && behind != after_uploads_.end() && behind->second.back().upload) {
+            behind->second.back().upload->take_after = true;
+        } else if (one.act == sync::kCmdSessionTakeQueue && going != draft_uploads_.end()) {
             going->second.take_after = true;
         } else if (!one.act.empty()) {
             if (const auto sent = send_session_action(one.act.c_str(), sid, one.text); !sent.is_ok())
                 std::fprintf(stderr, "nexus window: %s: %s\n", one.act.c_str(), sent.message.c_str());
         } else if (one.files) {
-            // One message's files go at a time: a message that cannot go now stays in the prompt, held.
+            // A message that cannot go stays in the prompt, held.
             join_draft(shell_.draft_for_session(sid), std::move(*one.files), pressed_now());
-            if (!begin_draft_send_with_images(sid, one.interrupt)) (void)composer::hold(shell_.draft_for_session(sid));
-        } else if (going != draft_uploads_.end()) {
+            AfterUpload next;
+            if (waits && (next.upload = take_draft_with_images(sid))) {
+                next.upload->take_after = one.interrupt;
+                next.text = next.upload->typed;     // the person's again if it does not go (take_back_waiting)
+                wait(std::move(next));
+            } else if (waits || !begin_draft_send_with_images(sid, one.interrupt)) {
+                (void)composer::hold(shell_.draft_for_session(sid));
+            }
+        } else if (waits) {
             AfterUpload next;
             next.text = std::move(one.text);
             next.position = one.slash_position;
             next.entered_for_him = one.for_him;
-            next.pressed = one.pressed;
-            after_uploads_[sid].push_back(std::move(next));
+            wait(std::move(next));
         } else {
             entering_for_him_ = one.for_him;
             if (!send_prompt(sid, one.text, one.slash_position) && one.slash_position)
                 composer::type_again(shell_.draft_for_session(sid), std::move(one.text));
             entering_for_him_ = false;
         }
-    }
-    if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
-        auto& behind = after_uploads_[sid];
-        std::move(waiting.mapped().begin(), waiting.mapped().end(), std::back_inserter(behind));
-        std::stable_sort(behind.begin(), behind.end(), [](const auto& a, const auto& b) { return a.pressed < b.pressed; });
     }
     // Then the session's own words are in its prompt again, in sight, with what was typed on the page after them.
     auto& draft = shell_.draft_for_session(sid);
