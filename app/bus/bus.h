@@ -87,6 +87,8 @@ public:
     // An archived session of this AI's, on this machine, open again under its own ID; Ok, changing nothing, when it is
     // open. Mail its close moved to another session stays there. A short address taken meanwhile stays with its taker.
     Status restore_session(std::uint64_t session_id, std::string_view ai_name);
+    // Whether this session is a closed tab; false for one the bus does not know.
+    bool session_archived(std::uint64_t session_id) const;
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
@@ -105,20 +107,34 @@ public:
     struct TabSettings {
         std::string model;
         std::string effort;
+        std::string title = {};  // the tab's name in its AI's session menu; empty: the slug, else "new session"
+        std::string down = {};   // why its driver shows broken, empty when it does not (who_for)
     };
+    // The server's own roster: every session with its addresses, for nexus's RPC. What an AI reads is who_for.
     std::string who(std::string_view name = {},
                     const std::map<std::uint64_t, TabSettings>& settings = {}) const;
 
-    // What an AI says of itself (nexus_bus_status status). In memory, beside presence; who(name) prints it.
+    // nexus_bus_status who, as v1.0.80 answers it (friends.cpp). asked: "" every AI, "live", "offline", or one name, in
+    // full, with what `caller` sent it and where that is. read: the engine's latest reading of every AI (update_friends).
+    std::string who_for(std::string_view caller, std::string_view asked, const std::vector<FriendStatus>& read,
+                        const std::map<std::uint64_t, TabSettings>& settings = {}) const;
+    // The names outside nexus an AI may send to: its message bus roster (v1 Hub::busSenders_).
+    using OutsideNamesFn = std::function<std::set<std::string>(const std::string& ai)>;
+    void set_outside_names_fn(OutsideNamesFn fn);
+
+    // What an AI says of itself (nexus_bus_status status), which its friends read with who. In memory, as v1's.
     struct SaidStatus {
         std::string text;
         std::string taking;
     };
     void set_said(std::string ai_name, SaidStatus said);
     SaidStatus said_status(std::string_view ai_name) const;
-    // Friend-note kinds this AI has turned off (bitmask of NoteKind). In memory, on RuntimeAvailability.
-    std::uint32_t notify_off(std::string_view ai_name) const;
-    void set_notify_off(std::string ai_name, std::uint32_t kinds_off);
+    // The friend-note kinds an AI turned off, kept in the store. Turning one off lets go what is held of it.
+    KindsOff notify_off(std::string_view ai_name) const;
+    Status set_notify_off(std::string_view ai_name, KindsOff off);
+    // The whole of nexus_bus_status notify: a comma list of kinds to turn on or off, or neither to be told the choice.
+    // The answer is v1's text.
+    std::string notify(std::string_view ai_name, const std::string* on, const std::string* off);
     // The session menu's name. Not the address slug, and not written into the SESS record.
     Status set_menu_name(std::uint64_t session_id, std::string name);
     std::string menu_name(std::uint64_t session_id) const;
@@ -158,10 +174,35 @@ public:
     void set_relies_on_fn(ReliesOnFn fn);
     void set_outside_relay_fn(OutsideRelayFn fn);
     void set_redactor(RedactorFn fn);
-    void update_friends(const std::vector<FriendStatus>& friends,
-                        const std::vector<Undelivered>& landed = {});
+    // Friend notes (friends.cpp; presence.h FriendNotes; models/FriendPush.tla). The engine reads its drivers and gives
+    // the reading here whenever friends_due says so; changed: something it reads changed since it last asked.
+    bool friends_due(bool changed);
+    // Whether something changed since the last reading, however lately that was: a turn about to open is given the news
+    // as it is now (v1 observes before it gives). False before the first reading.
+    bool friends_changed(bool changed);
+    void update_friends(const std::vector<FriendStatus>& read);
+    // The AIs the bus did not know before this run: their friends are told of them at the first reading.
+    void new_at_start(std::set<std::string> ais);
+    // What would ride on the turn an AI is about to open, and when that was read. Nothing is let go until the caller says
+    // the turn has them (friend_notes_given): a turn refused keeps them for the next.
+    struct FriendNotesReady {
+        std::vector<std::string> notes;
+        std::uint64_t at_ms = 0;
+    };
+    FriendNotesReady friend_notes_ready(std::string_view ai_name) const;
+    void friend_notes_given(std::string_view ai_name, std::uint64_t at_ms);
     std::vector<std::string> take_ready_friend_notes(std::string_view ai_name);
-    std::vector<std::string> friends_to_wake(const std::function<bool(const std::string&)>& working) const;
+    // The AIs a note wakes now (a new AI joined; to an admin, a friend stalled), each with the turn of its own to open.
+    // Only one at rest with nothing waiting and nothing held. Given as above.
+    struct FriendWake {
+        std::uint64_t session_id = 0;
+        std::string ai_name;
+        std::string address;
+        std::string prompt;
+        std::string shown;      // what the person sees of it
+        std::uint64_t at_ms = 0;
+    };
+    std::vector<FriendWake> friend_wakes() const;
 
     // Dispatch & A8 vendor turn reconciliation (#1016 §3.5)
     DispatchReport dispatch_session(std::uint64_t session_id);
@@ -200,6 +241,9 @@ public:
     Status snapshot_checked(BusState& out) const;
     std::vector<BusMessage> messages_for_session(std::uint64_t session_id) const;
 
+    // What is held for each AI, for the trace walk (app/tests/friend_push_walk.cpp) only.
+    const FriendNotes& friend_notes_for_test() const { return friend_notes_; }
+
     // Test-only fault injection (for TLA+ trace walk rejection witnesses).
     void set_fault_for_test(BusFault fault);
     // The backend this bus commits through, for a caller that adds its own records to a bus commit
@@ -227,7 +271,6 @@ private:
         WakeDeliveryOutcome::Split split = WakeDeliveryOutcome::Split::None;
         bool new_mail = false;
         std::string summary;
-        std::string friend_notes;
     };
     DispatchReport dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
                                   ReplayRetry& retry);
@@ -240,6 +283,8 @@ private:
     Status load_checked_unlocked(BusState& out) const;
     // The bus as far as one message needs it: the meta and that message alone where the store reads one record.
     Status load_for_message_unlocked(const std::string& message_id, BusState& out) const;
+    // The person's prompts waiting in that session, as its driver was last read.
+    std::size_t person_queued(std::uint64_t session_id) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
@@ -259,6 +304,21 @@ private:
     // Row 2.10: every message whose stage is unknown and whose recipient has not been told is told, as a notice with
     // no content, through WakeSink::tell; told ones are marked. Returns how many were told.
     std::size_t tell_unknowns();
+
+    // friends.cpp
+    const BusState* read_unlocked(BusState& scratch) const;
+    void complete_friend(const BusState& st, FriendStatus& f) const;
+    std::vector<FriendStatus> all_friends(const BusState& st, const std::vector<FriendStatus>& read) const;
+    void read_undelivered(const BusState& st, std::uint64_t now_ms, std::vector<Undelivered>& stuck,
+                          std::vector<Undelivered>& landed);
+    std::vector<std::string> sent_lines(const BusState& st, std::string_view sender, std::string_view to,
+                                        std::size_t most) const;
+    void who_in_full(const BusState& st, const FriendStatus& f, std::string_view caller, std::uint64_t now_ms,
+                     const std::map<std::uint64_t, TabSettings>& settings,
+                     const std::function<void(const std::string&)>& line) const;
+    // "\tpip <colour> since <time>: <why>" of a tab, observed now (#1919).
+    std::string pip_text(const BusState& st, const SessionEndpoint& s, std::uint64_t now_ms,
+                         const std::string& down = {}) const;
 
     // Swap row 3.1: the bus as the store last held it, decoded, kept while the store's meta version says nothing
     // else wrote since; an operation then decodes no record and encodes only the records it changed.
@@ -284,7 +344,6 @@ private:
     mutable std::mutex mu_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
-    std::map<std::string, SaidStatus> said_;
     std::map<std::uint64_t, std::string> menu_names_;
     std::map<std::string, DriverHolds> driver_holds_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
@@ -301,6 +360,13 @@ private:
     std::set<std::uint64_t> active_deliveries_;
     std::map<std::uint64_t, UnrecordedFinish> unrecorded_finishes_;  // by session id; one take per tab at a time
     FriendNotes friend_notes_;
+    std::uint64_t started_ms_ = 0;
+    bool friends_dirty_ = false;                         // something friends read of an AI changed since the last reading
+    std::optional<std::uint64_t> friends_read_at_;
+    std::map<std::string, std::uint64_t> stuck_seen_;    // message id -> when it was first seen undelivered
+    std::set<std::string> stuck_told_;                   // those told stuck and still so
+    std::map<std::string, SaidStatus> said_;             // lower(ai)
+    OutsideNamesFn outside_names_fn_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;

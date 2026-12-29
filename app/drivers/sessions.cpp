@@ -3404,6 +3404,22 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.instructions_owed = rt.snap.instructions_owed || instructions_wait;
         return Status::refused(std::string(kPromptLineTooLarge));
     }
+    // A slash command is the harness's own and opens no turn that reads what rides. A line written later may never be.
+    TurnRider rider;
+    const auto first = prompt.find_first_not_of(" \t\r\n");
+    const bool written_later = !adopt && (rt.adapter->own_turn_running() || muse_model_changed(rt));
+    if (turn_rider_ && !alone && !written_later && (first == std::string::npos ? is_wake : prompt[first] != '/')) {
+        rider = turn_rider_(rt.snap.config.ai_name, rt.snap.config.session_id);
+    }
+    if (!rider.text.empty()) {
+        std::string with_rider = turn_line(rt, full_prompt + rider.text, turn, p0_req_id, is_wake, is_peer);
+        if (with_rider.size() <= max_write_line_bytes(rt.snap.config.harness)) {
+            line = std::move(with_rider);
+            full_prompt += rider.text;
+        } else {
+            rider = {};
+        }
+    }
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
     const bool prev_instructions_owed = rt.snap.instructions_owed || instructions_wait;
@@ -3727,6 +3743,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     rt.work_owed = false;
     rt.jobs.finished.clear();  // the harness is alive to tell the AI of those itself
+    rt.snap.tool.clear();
+    if (rider.taken) rider.taken();
     if (turn_out) *turn_out = turn;
     rt.reach.cut = false;   // it finds out for itself; `tries` stays until a turn is answered (sign_in.cpp)
     rt.go_on_owed = false;  // any turn that opens settles the "go on" a refused login owed (sign_in.cpp)
@@ -4897,6 +4915,10 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.snap.stopped_by_person = current.snap.stopped_by_person;
     fresh.snap.await_person = current.snap.await_person;
     fresh.snap.credits = current.snap.credits;
+    // Counts friends read go on: a new conversation is no end of a driver and no word of one.
+    fresh.snap.heard = current.snap.heard;
+    fresh.snap.driver_ends = current.snap.driver_ends;
+    fresh.snap.last_end = current.snap.last_end;
     fresh.recovery = current.recovery;  // the recoveries run count on; the one owed was for what is cleared
     fresh.recovery.settle();
     // Nothing that waited goes on: no prompt, another AI's included, no steer and no wake (v1 Supervisor::resetContext,
@@ -5410,10 +5432,27 @@ void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
     (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
 }
 
+namespace {
+
+// What the driver said of its own, for what friends read of it (SessionSnapshot::heard, tool).
+void note_heard(SessionSnapshot& snap, const proto::DriverMessage& msg) {
+    const auto* text = std::get_if<proto::Text>(&msg);
+    const bool ended = std::holds_alternative<proto::Done>(msg) || std::holds_alternative<proto::Error>(msg);
+    if ((text != nullptr && !text->delta.empty()) || ended) snap.tool.clear();
+    if ((text != nullptr && !text->delta.empty()) || ended || std::holds_alternative<proto::Tool>(msg) ||
+        std::holds_alternative<proto::ChildAgents>(msg) || std::holds_alternative<proto::BusQuery>(msg) ||
+        std::holds_alternative<proto::BusSend>(msg)) {
+        ++snap.heard;
+    }
+}
+
+} // namespace
+
 Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg,
                                                             std::uint64_t now_ms,
                                                             const SessionSnapshot::QueuedPrompt* retry_prompt) {
     ++rt.snap.revision;
+    note_heard(rt.snap, msg);
     const auto* tx = std::get_if<proto::Text>(&msg);
     const auto* tl = std::get_if<proto::Tool>(&msg);
     const auto turn = rt.snap.open_turn;
@@ -5510,6 +5549,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (tl) {
         if (rt.snap.open_turn == 0 || tl->turn != rt.snap.open_turn) return Status::ok();
+        rt.snap.tool = scrub_text(tl->name);
+        rt.snap.tool_at_ms = now_ms;
         if (harness_queues(rt.snap.config.harness) &&
             (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||
              tl->name.rfind("nexus_", 0) == 0)) {
@@ -6209,6 +6250,13 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         // The driver is gone: its stderr's last lines are read and redacted to the end, for the cause (row 2.12).
         drain_stderr(rt, session_id, true);
         const std::string said = stderr_ends(rt);
+        // As v1's supervisor says it (supervisor.cpp:1885): how, and who ended it.
+        const bool by_nexus = rt.stopped_for_oversized_line || rt.guard_version_refused;
+        note_driver_end(rt, (ex.signal ? "was ended by signal " + std::to_string(*ex.signal)
+                             : ex.status ? "exited with status " + std::to_string(*ex.status)
+                                         : std::string("closed its output")) +
+                                (by_nexus ? ": ended by nexus: " + rt.snap.last_error_message
+                                          : std::string(": it ended by itself, with nobody ending it")));
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             if (rt.snap.config.harness != Harness::Codex) {
                 // v1's words for a harness that ended its stream, and how it ended (driver.py:386, 1860-1863).
@@ -6393,7 +6441,13 @@ bool DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) co
     return admin && c.harness == Harness::Claude && static_cast<bool>(guard_judge_);
 }
 
+void DriverSessionManager::note_driver_end(Runtime& rt, std::string how) {
+    rt.snap.last_end = std::move(how);
+    ++rt.snap.driver_ends;
+}
+
 void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
+    note_driver_end(rt, "ended by nexus: what its wall depends on changed");
     if (rt.proc) {
         end_driver_now(rt, last_now_ms_);
         rt.proc.reset();
@@ -6627,6 +6681,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     const bool at_work = had_open && !turn_stopping(rt) &&
                          ((!rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt && rt.unsent_peer_text.empty()) ||
                           (rt.snap.child_count > 0 && !rt.snap.stopped_children) || rt.adapter->own_turn_running());
+    note_driver_end(rt, "ended by nexus: " + scrub_text(reason));
     reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;

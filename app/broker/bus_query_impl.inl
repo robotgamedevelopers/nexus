@@ -56,15 +56,6 @@ inline std::string bus_pending_list(const bus::BusState& st, std::uint64_t sessi
     return out + items;
 }
 
-inline std::string bus_kind_list() {
-    std::string kinds;
-    for (unsigned i = 0; i < static_cast<unsigned>(bus::NoteKind::Count); ++i) {
-        if (i != 0) kinds += ", ";
-        kinds += bus::kind_name(static_cast<bus::NoteKind>(i));
-    }
-    return kinds;
-}
-
 inline std::string bus_cut_status(std::string note, std::string& cut) {
     for (char& c : note) {
         if (c == '\n' || c == '\r' || c == '\t') c = ' ';
@@ -90,33 +81,6 @@ inline std::string bus_trim_lower(std::string text) {
     return bus::ascii_lower(text);
 }
 
-inline std::string bus_roster_v1(std::string roster) {
-    std::string text;
-    std::size_t start = 0;
-    while (start < roster.size()) {
-        const std::size_t end = roster.find('\n', start);
-        const std::string_view row = std::string_view(roster).substr(start, (end == std::string::npos ? roster.size() : end) - start);
-        const std::size_t tab = row.find('\t');
-        if (tab != std::string_view::npos) {
-            const auto field = row.substr(tab + 1);
-            const std::string on_duty = "on duty";
-            if (field == on_duty || field.rfind(on_duty + "	", 0) == 0) {
-                text.append(row.data(), tab + 1);
-                text += "configured";
-                text.append(field.data() + on_duty.size(), field.size() - on_duty.size());
-            } else {
-                text.append(row.data(), row.size());
-            }
-        } else {
-            text.append(row.data(), row.size());
-        }
-        if (end == std::string::npos) break;
-        text.push_back('\n');
-        start = end + 1;
-    }
-    return text;
-}
-
 inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const PeerBusQuery& query) {
     if (!configured(caller.ai_name)) return {false, kDutyCallerRefusal};
     bus::BusState st;
@@ -136,24 +100,17 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         return {true, "No message with that id was sent from this conversation's AI."};
     }
     if (query.action == "who") {
-        const std::string low = bus::ascii_lower(query.name);
-        if (low == "live" || low == "offline") {
-            return {true, "The native roster has no live/offline split."};
+        if (who_) {
+            const std::string told = who_(caller.ai_name, query.name);
+            return {told.rfind("ERROR [", 0) != 0, told};
         }
         std::map<std::uint64_t, bus::BusEngine::TabSettings> settings;
         for (const auto& tab : st.sessions) {
             if (query.name.empty() || tab.archived || !tab_settings_) continue;
             if (const auto runs = tab_settings_(tab.id)) settings[tab.id] = {runs->first, runs->second};
         }
-        const std::string roster = bus_.who(query.name, settings);
-        if (roster.rfind("ERROR [", 0) == 0) return {false, roster};
-        if (!query.name.empty()) {
-            const std::string needle = std::string(1, '\n') + bus::ascii_lower(query.name) + "	";
-            if (bus::ascii_lower(roster).find(needle) == std::string::npos) {
-                return {true, "No AI named " + query.name + " is in this nexus or your message bus roster. nexus_bus_status who lists them."};
-            }
-        }
-        return {true, bus_roster_v1(roster)};
+        const std::string told = bus_.who_for(caller.ai_name, query.name, {}, settings);
+        return {told.rfind("ERROR [", 0) != 0, told};
     }
     if (query.action == "pending") {
         if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
@@ -205,39 +162,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         return {true, line};
     }
     if (query.action == "notify") {
-        std::uint32_t off = bus_.notify_off(caller.ai_name);
-        if (query.has_on || query.has_off) {
-            const std::string list = query.has_on ? query.on : query.off;
-            std::uint32_t named = 0;
-            std::size_t at = 0;
-            while (at <= list.size()) {
-                const auto comma = std::min(list.find(',', at), list.size());
-                const std::string kind = list.substr(at, comma - at);
-                const auto parsed = bus::kind_named(kind);
-                if (!parsed) {
-                    return {true, "No kind named \"" + kind + "\". The kinds: " + bus_kind_list() + "."};
-                }
-                named |= bus::bit(*parsed);
-                if (comma == list.size()) break;
-                at = comma + 1;
-            }
-            if (query.has_on) off &= ~named;
-            else off |= named;
-            bus_.set_notify_off(caller.ai_name, off);
-        }
-        std::string on_list, off_list;
-        for (unsigned i = 0; i < static_cast<unsigned>(bus::NoteKind::Count); ++i) {
-            auto& dest = (off & bus::bit(static_cast<bus::NoteKind>(i))) ? off_list : on_list;
-            if (!dest.empty()) dest += ", ";
-            dest += bus::kind_name(static_cast<bus::NoteKind>(i));
-        }
-        if (on_list.empty()) on_list = "none";
-        if (off_list.empty()) off_list = "none";
-        std::string line = "Friend notes you get: " + on_list + ".";
-        line.push_back('\n');
-        line += "Off: " + off_list + ".";
-        line += " This server sends no friend note yet, and forgets this choice when it restarts.";
-        return {true, line};
+        return {true, bus_.notify(caller.ai_name, query.has_on ? &query.on : nullptr, query.has_off ? &query.off : nullptr)};
     }
     return {false, "Unknown bus action."};
 }
