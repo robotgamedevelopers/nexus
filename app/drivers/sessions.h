@@ -145,6 +145,7 @@ struct SessionSnapshot {
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
+    std::vector<std::uint8_t> child_programs; // proto::ChildAgents::programs
     struct QueuedPrompt {
         std::string text;
         bool is_peer = false;
@@ -396,6 +397,8 @@ struct CorruptSessionRecord {
 // "2026-12-24T16:00:00Z", as nexus tells an AI a time (driver_jobs.cpp).
 std::string utc_of(std::uint64_t now_ms);
 
+struct GrokBatch;
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
@@ -449,6 +452,8 @@ public:
     void set_seat_mcp_provider(SeatMcpProvider provider) { seat_mcp_provider_ = std::move(provider); }
     const SeatMcpBinding* active_seat_mcp(const std::string& session_id) const;
     const SeatMcpBinding* active_child_seat_mcp(const std::string& session_id) const;
+    // The batch behind nexus_child_batch: a Grok session's with its project tools, null for any other (grok_batches.cpp).
+    grok_batch::GrokBatchRunner* grok_batch_runner(const std::string& session_id);
     Status acquire_child_seat_mcp(const std::string& session_id, SeatMcpBinding& out);
     void release_child_seat_mcp(const std::string& session_id);
 
@@ -568,6 +573,17 @@ public:
     // The engine answers from the bus: an archived session is a closed tab and /restart skips it.
     using LiveSession = std::function<bool(const std::string& session_id)>;
     void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
+
+    // The return summary the person's prompt opens a turn with ("" for none), as v1 Supervisor::Config::returnSummary; and
+    // that `given`, what of it the prompt had, was written to the driver ("" when there was none to give): one whose line
+    // waited and came back unwritten is owed still. A turn of another AI's message has its own
+    // from the bus. Never the person's transcript's.
+    using ReturnSummary = std::function<std::string(const std::string& session_id)>;
+    using ReturnGiven = std::function<void(const std::string& session_id, const std::string& given)>;
+    void set_return_summary(ReturnSummary fn, ReturnGiven given) {
+        return_summary_ = std::move(fn);
+        return_given_ = std::move(given);
+    }
 
     // Whether the person has this AI stopped, as the bus holds it for the whole AI. Unset: each session's own mark is
     // all there is. What a restart left owed is not started while it says so.
@@ -931,6 +947,8 @@ public:
     const std::map<std::pair<Harness, std::string>, HarnessCatalog>& catalogs() const { return catalogs_; }
     std::uint64_t catalogs_version() const { return catalogs_version_; }
     const HarnessCatalog* catalog(Harness harness, const std::string& account) const;
+    // The levels a Grok account offers its model (v1 worker_types.model_efforts); nothing before its first answer.
+    std::optional<std::vector<std::string>> grok_efforts(const SessionConfig& cfg) const;
     SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
     SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
 
@@ -976,6 +994,7 @@ private:
     friend struct DriverRecoveryWalkProbe;
     struct Runtime {
         SessionSnapshot snap;
+        std::shared_ptr<GrokBatch> batch;  // a Grok session's, once its AI may ask for one (grok_batches.h)
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
         std::unique_ptr<TurnStreamRedactor> turn_redactor;
@@ -1179,6 +1198,7 @@ private:
         std::uint64_t stderr_seen_ms = 0;
         // What the running driver started, as far as the looks have seen (driver_jobs.cpp).
         DriverJobs jobs;
+        std::optional<std::string> return_unwritten;  // the return summary in the open turn's line, until that is written
         // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
         bool ended_by_nexus = false;
         // nexus itself ended this driver after a failed turn that it still ran something for (HarnessAdapter::take_host_spent):
@@ -1221,6 +1241,13 @@ private:
     Status mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false, bool release_account = true);
     // model_catalog.cpp: a driver that has started is asked; each line of its is read for the answer (true: it was only
     // that); and the name of a session's model as its harness is given it.
+    // grok_batches.cpp. The batch is the conversation's (its ledger), its workers the running driver's.
+    void bind_grok_batch(Runtime& rt);
+    void end_grok_batch(Runtime& rt, grok_batch::EndKind kind, std::string_view why);
+    Status poll_grok_batch(Runtime& rt, std::uint64_t now_ms);
+    Status spawn_grok_worker(const std::string& session_id, std::unique_ptr<ProcessHandle>& out);
+    // What runs now. `wake`: the harness's own children have all ended, and the AI is owed the word of it.
+    Status count_children(Runtime& rt, const proto::ChildAgents& ca, bool wake, std::uint64_t now_ms);
     void ask_catalog(Runtime& rt);
     bool catalog_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     void note_catalog(Runtime& rt, HarnessCatalog found);
@@ -1426,6 +1453,7 @@ private:
         "outcome is uncertain. Do not repeat completed work.]\n\n";
     struct TurnWords {
         bool ended_work = false, returned = false, summary = false, unfinished = false;
+        std::string away;  // the return summary (set_return_summary), empty for none
     };
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
     HarnessLaunchOptions launch_options(const SessionConfig& config, const std::string& resume, bool admin) const;
@@ -1652,6 +1680,12 @@ private:
     std::vector<std::string> walled_codex_sdk_reach_;
     LiveSession live_session_;
     AiStopped ai_stopped_;
+    ReturnSummary return_summary_;
+    ReturnGiven return_given_;
+    void return_written(Runtime& rt) {
+        if (const auto text = std::exchange(rt.return_unwritten, std::nullopt); text && return_given_)
+            return_given_(rt.snap.config.session_id, *text);
+    }
     std::vector<ReapingDriver> reaping_;
     std::vector<JobSweep> job_sweeps_;
     std::uint64_t jobs_looked_ms_ = 0;

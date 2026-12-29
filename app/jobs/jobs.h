@@ -572,6 +572,9 @@ public:
     void refuse_writes_for_test(std::string why) { refuse_writes_for_test_ = std::move(why); }
 
 private:
+    Status declare_entry(const std::string& owner, const std::string& what, const std::string& until_spec,
+                         const std::string& how_to_stop, const std::string& origin, const std::string& host,
+                         const std::string& job_id, OwnedEntry& out);
     std::string refuse_writes_for_test_;
     Clock& clock_;
     AuditLog& audit_;

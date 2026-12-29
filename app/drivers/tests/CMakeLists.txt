@@ -630,6 +630,12 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_limit_moves_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_limit_moves COMMAND app_drivers_limit_moves_test)
     set_tests_properties(app_drivers_limit_moves PROPERTIES LABELS unit TIMEOUT 60)
+    # When a limit resets, from Claude's words (reset_words.h).
+    add_executable(app_drivers_reset_words_test reset_words_test.cpp)
+    target_link_libraries(app_drivers_reset_words_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_reset_words_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_reset_words COMMAND app_drivers_reset_words_test)
+    set_tests_properties(app_drivers_reset_words PROPERTIES LABELS unit TIMEOUT 60)
     # The person's /compact (session_account.cpp compact_session).
     add_executable(app_drivers_session_compact_test session_compact_test.cpp)
     target_link_libraries(app_drivers_session_compact_test PRIVATE nexus_app_drivers)
@@ -647,6 +653,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_model_catalog_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_model_catalog COMMAND app_drivers_model_catalog_test)
     set_tests_properties(app_drivers_model_catalog PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A Grok session's child batch in the session manager (grok_batches.cpp).
+    add_executable(app_drivers_grok_batches_test grok_batches_test.cpp)
+    target_link_libraries(app_drivers_grok_batches_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_grok_batches_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_grok_batches COMMAND app_drivers_grok_batches_test)
+    set_tests_properties(app_drivers_grok_batches PROPERTIES LABELS unit TIMEOUT 60)
 
     # The person's /goal: what each harness is written, and a kept goal sent again (goal_command.cpp).
     add_executable(app_drivers_goal_command_test goal_command_test.cpp)

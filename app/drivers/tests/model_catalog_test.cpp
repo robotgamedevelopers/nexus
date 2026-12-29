@@ -292,6 +292,32 @@ void test_muse_and_grok() {
     CHECK(g.known(Harness::Grok) == "grok-4[]");
 }
 
+// Grok's levels are worker types from the next start on, for its children at any effort (v1 grok_account.py _prepare and
+// child_line); before its account has said any, only nexus-worker, at medium.
+void test_grok_workers_at_every_effort() {
+    Rig g(Harness::Grok);
+    const auto workers = [&] {
+        std::string out;
+        for (const char* effort : {"high", "low", "medium", "xhigh"}) {
+            const auto file = std::filesystem::path(g.home) / ".grok/agents" / ("nexus-worker-" + std::string(effort) + ".md");
+            if (std::filesystem::exists(file)) out += (out.empty() ? "" : " ") + std::string(effort);
+        }
+        return out;
+    };
+    CHECK(workers().empty());
+    const auto opened = [&](const std::string& levels) {
+        g.say(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":[{"id":"model","category":"model","currentValue":"grok-4",)"
+              R"("options":[{"value":"grok-4"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[)" + levels + "]}]}}");
+    };
+    opened(R"({"value":"low"},{"value":"medium"},{"value":"high"})");
+    CHECK(g.known(Harness::Grok) == "grok-4!high[low,medium,high]");
+    g.open();   // the next server, whose store has the account's levels
+    g.add("2", Harness::Grok, "main");
+    g.lines.clear();
+    CHECK(g.mgr->start_driver("2").is_ok());
+    CHECK(workers() == "high low medium");
+}
+
 void test_too_large_is_not_kept() {
     Rig r(Harness::Claude);
     std::string rows;
@@ -311,6 +337,7 @@ int main() {
     test_a_list_that_goes_round();
     test_antigravity();
     test_muse_and_grok();
+    test_grok_workers_at_every_effort();
     test_too_large_is_not_kept();
     std::printf("app_drivers_model_catalog_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

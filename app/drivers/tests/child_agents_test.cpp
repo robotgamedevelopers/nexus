@@ -122,6 +122,12 @@ void claude_shells_say_no_command() {
          evs);
     ca = last_children(evs);
     CHECK(ca.count == 2 && ca.labels == (Strings{"", "run the tests"}));
+    CHECK(ca.programs == (std::vector<std::uint8_t>{1, 1}));
+    // An agent beside them is none (v1 driver.ts:887-891 counts the two apart).
+    feed(claude,
+         R"({"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"a9","description":"probe"})", evs);
+    CHECK(last_children(evs).programs == (std::vector<std::uint8_t>{1, 1, 0}));
+    feed(claude, R"({"type":"system","subtype":"task_notification","task_id":"a9","status":"completed","summary":"ok"})", evs);
     // A foreground shell moved to the background keeps the label its start gave, never its task id.
     feed(claude,
          R"({"type":"assistant","message":{"id":"m4","content":[{"type":"tool_use","id":"tool-b3","name":"Bash","input":{"command":"sleep 60","description":"wait a while"}}]}})",
