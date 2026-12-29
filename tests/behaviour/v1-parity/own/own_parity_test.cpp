@@ -3,18 +3,20 @@
 // (app/drivers/ended_work.h EndedWorkNotice), compared with v1's behaviour as data: tests/fixtures/v1-parity/own/cases.json
 // (its README cites the main source lines of each case).
 //
-// Expected to FAIL on v2 as of e7a726da4: v2's nexus_own answers in its own words, keeps no wall clock, loses the
-// ledger on a new server. The notice and its release are v1's (rowan/v2-ended-work). Each case is a check (common/v1_check.h): exit 1
+// v2 numbers declarations over all AIs, forgets one that was released, and does not refuse a field beside the wrong action:
+// those cases fail and are counted in expected-fail.tsv. Each case is a check (common/v1_check.h): exit 1
 // when one fails, with what differed; 0 when v2 behaves as v1 did; 2 when the fixture cannot be read.
 //
 // Two adapter points name what a v2 port must expose, and are the only lines a port should need to touch here:
-//   Harness::restart          a new McpServer over the same durable state (today: a fresh McpServer, which forgets)
+//   Harness::restart          a new McpServer and ledger over what the last one kept (app/engine/jobs_store.h StoredOwnedWork)
 //   Harness::plant_ended_work a notice of ended work waiting for a conversation, which the broker reaches as the
 //                             engine gives it (BrokerConfig::ended_work_list, release_ended_work)
 // No real time, sockets, network or processes: the clock is the fixture's, and nothing is run.
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "app/engine/jobs_store.h"
+#include "app/jobs/jobs.h"
 #include "ended_work.h"
 #include "../common/v1_check.h"
 
@@ -83,14 +85,29 @@ struct Answer {
 
 // The v2 server under test, with the fixture's wall clock.
 struct Harness {
+    struct FixtureClock final : nexus::app::jobs::Clock {
+        const std::uint64_t& ms;
+        explicit FixtureClock(const std::uint64_t& at) : ms(at) {}
+        std::int64_t now_seconds() override { return static_cast<std::int64_t>(ms / 1000); }
+    };
     std::uint64_t now_ms = 0;
+    FixtureClock clock{now_ms};
+    nexus::app::jobs::MemoryOwnedStore kept;
+    nexus::app::jobs::AuditLog audit{clock};
+    std::unique_ptr<nexus::app::jobs::OwnedLedger> ledger;
+    std::unique_ptr<nexus::app::engine::StoredOwnedWork> owned;
     std::unique_ptr<McpServer> server;
     std::int64_t next_id = 1;
 
     Harness() { make(); }
 
     void make() {
+        server.reset();
+        ledger = std::make_unique<nexus::app::jobs::OwnedLedger>(clock, audit, &kept);
+        SETUP(ledger->load().ok(), "the ledger's store does not load");
+        owned = std::make_unique<nexus::app::engine::StoredOwnedWork>(*ledger, clock);
         BrokerConfig cfg;
+        cfg.owned_work = owned.get();
         cfg.directory.owner = "person";
         cfg.clock_ms = [this] { return now_ms; };
         cfg.ended_work_list = [this](const CallerContext& c) {
@@ -117,8 +134,7 @@ struct Harness {
         server = std::make_unique<McpServer>(std::move(cfg));
     }
 
-    // ADAPTER: a restart of the server over the same durable state. A port that keeps the ledger in a store passes
-    // the same store to the new server here.
+    // ADAPTER: a restart of the server over the same store.
     void restart() { make(); }
 
     // ADAPTER: put a notice of ended work, as v1's driver end leaves it, on conversation `session` of AI `ai`: its

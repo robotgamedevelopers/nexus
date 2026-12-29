@@ -145,6 +145,7 @@ struct SessionSnapshot {
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
+    std::vector<std::uint8_t> child_programs; // proto::ChildAgents::programs
     struct QueuedPrompt {
         std::string text;
         bool is_peer = false;

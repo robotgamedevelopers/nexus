@@ -112,6 +112,7 @@ add_library(nexus_app_broker STATIC
     broker/duty_tool.cpp
     broker/bus_mcp.cpp
     broker/bus_duty_host.h
+    broker/ledger_view.h
     broker/board_tools.h
     broker/board_tools.cpp
     broker/git_routes.h
@@ -1950,7 +1951,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
                     offered=each_harness_is_offered_v1s_tools
                     called=every_field_v1_had_reaches_its_handler,tools_from_a_session,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
-                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart)
+                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
                 add_test(NAME app_${name}_test COMMAND app_${name}_test
@@ -1962,6 +1963,22 @@ if(NEXUS_UNIFIED_ENGINE)
             LABELS "unit;expected-fail"
             PASS_REGULAR_EXPRESSION "SWAP-TOOLS held-driver V1-NOT-MET"
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+        # The person's switch of account by the sign-in's card, against v1.0.80.
+        add_executable(app_parity_item05b_sign_in_card_test tests/parity_item05b_sign_in_card_test.cpp)
+        target_link_libraries(app_parity_item05b_sign_in_card_test PRIVATE nexus_app_engine)
+        target_include_directories(app_parity_item05b_sign_in_card_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_parity_item05b_sign_in_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_parity_item05b_sign_in_card_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_parity_item05b_sign_in_card_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(TARGET nexus-wall-exec)
+            add_dependencies(app_parity_item05b_sign_in_card_test nexus-wall-exec)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05b_sign_in_card_test)
+        add_test(NAME app_parity_item05b_sign_in_card_test COMMAND app_parity_item05b_sign_in_card_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05b_sign_in_card_test)
+        set_tests_properties(app_parity_item05b_sign_in_card_test PROPERTIES LABELS functional TIMEOUT 120)
 
         add_executable(app_engine_seat_endpoint_functional_test tests/engine_seat_endpoint_functional_test.cpp)
         target_link_libraries(app_engine_seat_endpoint_functional_test PRIVATE nexus_app_engine)
