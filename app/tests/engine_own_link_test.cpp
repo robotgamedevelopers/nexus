@@ -624,23 +624,37 @@ void elsewhere(const char* repo_root) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "usage: app_engine_own_link_test <repo-root>\n";
+        std::cerr << "usage: app_engine_own_link_test <repo-root> [hostile | work | ends]\n";
         return 2;
     }
+    const std::string part = argc > 2 ? argv[2] : "";
+    int ran = 0;
+    const auto run = [&](const char* of, const char* name, void (*test)(const char*)) {
+        if (!part.empty() && part != of) return;
+        const auto began = Clock::now();
+        test(argv[1]);
+        ++ran;
+        std::fprintf(stderr, "%s: %lld ms\n", name,
+                     static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count()));
+    };
     try {
-        hostile(argv[1]);
-        others_connections(argv[1]);
-        busy(argv[1]);
-        busy_with_commands(argv[1]);
-        unread(argv[1]);
-        once(argv[1]);
-        stopped(argv[1]);
-        endless(argv[1]);
-        broken(argv[1]);
-        elsewhere(argv[1]);
+        run("hostile", "hostile", hostile);
+        run("hostile", "others' connections", others_connections);
+        run("work", "busy", busy);
+        run("work", "busy with commands", busy_with_commands);
+        run("work", "unread", unread);
+        run("ends", "once", once);
+        run("ends", "stopped", stopped);
+        run("ends", "endless", endless);
+        run("ends", "broken", broken);
+        run("ends", "elsewhere", elsewhere);
     } catch (const std::exception& e) {
         std::cerr << "app_engine_own_link_test: " << e.what() << "\n";
         return 1;
+    }
+    if (ran == 0) {
+        std::cerr << "app_engine_own_link_test: no part is called " << part << "\n";
+        return 2;
     }
     std::cout << "app_engine_own_link_test: passed\n";
     return 0;
