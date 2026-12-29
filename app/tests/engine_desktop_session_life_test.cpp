@@ -570,12 +570,12 @@ void where_it_works(const char* root, bool another_aside) {
          R"("accounts":["fixture","home","code"],"instances":[{"name":"main","machine":"here","dir":")" + here.string() + R"("}],)");
     if (another_aside) {
         edit(r.state.path / "nexus-config" / "ais.json", R"("accounts":["fixture","paid"]})",
-             R"("accounts":["fixture","paid"]},{"name":"gamma","accounts":["fixture"],"admin":"yes"})");
+             R"("accounts":["fixture","paid"]},{"name":"a.b","accounts":["fixture"]})");
         fs::remove(r.state.path / "nexus-config" / "roster.last");      // or that is what is read
     }
     r.reopen();
     const auto& all = r.desktop->shell().tab_strip().tabs();
-    require(std::none_of(all.begin(), all.end(), [](const auto& tab) { return tab.title == "gamma"; }), "the bad entry has no tab");
+    require(std::none_of(all.begin(), all.end(), [](const auto& tab) { return tab.title == "a.b"; }), "the bad entry has no tab");
     require(r.snap(first).config.project_dir == here, "the open one works there");
     auto brought = r.snap(second).config;
     brought.project_dir.clear();
