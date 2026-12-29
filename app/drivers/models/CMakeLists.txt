@@ -359,7 +359,7 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
 
 # The turns Grok begins itself (app/drivers/grok_own_turn.cpp): adopted as the wake's, none of their words lost.
 app_drivers_tlc(app_drivers_tlc_grok_own_turn GrokOwnTurn GrokOwnTurn.cfg pass NODEADLOCK)
-foreach(w Unread:NothingLost Folds:PromptNotFolded NeverEnds:WakeCloses)
+foreach(w Unread:NothingLost Folds:PromptNotFolded NeverEnds:WakeCloses StoppedResult:StoppedResult)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -457,7 +457,7 @@ foreach(harness Codex Muse)
     string(TOLOWER ${harness} lower)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn HarnessOwnTurn${harness}.cfg pass NODEADLOCK)
 endforeach()
-foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:PromptHasItsTurn)
+foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:PromptHasItsTurn StoppedResult:StoppedResult)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)

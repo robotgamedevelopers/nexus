@@ -37,14 +37,15 @@ VARIABLES
     stopped,    \* the person has the AI stopped
     shown,      \* own turns whose words are in the conversation
     dropped,    \* history: own turns dropped because the AI was stopped
+    cancelled,  \* pending result prompt ids at stop, still cancelled after Submit
     prompts,    \* history: prompts submitted
     folded      \* history: a prompt was written while an own turn ran
 
 vars == <<run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
-          prompts, folded>>
+          prompts, folded, cancelled>>
 
 Init ==
-    /\ run = "none" /\ mineIn = FALSE /\ ans = FALSE /\ results = 0 /\ n = 0
+    /\ run = "none" /\ mineIn = FALSE /\ ans = FALSE /\ results = 0 /\ n = 0 /\ cancelled = {}
     /\ open = "none" /\ unsent = FALSE /\ queued = 0 /\ held = {} /\ heldRuns = FALSE /\ ends = 0
     /\ quelled = FALSE /\ stopped = FALSE /\ shown = {} /\ dropped = {} /\ prompts = 0 /\ folded = FALSE
 
@@ -54,14 +55,15 @@ OpenPrompt(rq) ==
     LET runs == quelled \/ heldRuns
         waits == runs /\ Fault # "folds" IN
     /\ open' = "prompt" /\ queued' = rq
-    /\ shown' = shown \cup held
+    /\ shown' = shown \cup (held \ cancelled)
+    /\ dropped' = dropped \cup (held \cap cancelled)
     /\ ends' = (IF heldRuns THEN 1 ELSE 0)
     \* those that have ended end again as their lines are given to it, at once
     /\ held' = {} /\ heldRuns' = FALSE
     /\ unsent' = waits
     /\ mineIn' = (mineIn \/ ~waits)
     /\ folded' = (folded \/ (~waits /\ run' = "own"))
-    /\ UNCHANGED <<quelled, dropped>>
+    /\ UNCHANGED quelled
 
 \* The held own turns become the wake's: dropped when the AI is stopped, else opened as one turn, which only the last
 \* one's end closes.
@@ -70,8 +72,11 @@ TakeHeld ==
     /\ IF stopped
        THEN /\ dropped' = dropped \cup held /\ quelled' = heldRuns /\ open' = "none"
             /\ ends' = 0 /\ UNCHANGED shown
-       ELSE /\ shown' = shown \cup held /\ open' = (IF heldRuns THEN "wake" ELSE "none")
-            /\ ends' = 0 /\ UNCHANGED <<dropped, quelled>>
+       ELSE /\ shown' = shown \cup (held \ cancelled)
+            /\ dropped' = dropped \cup (held \cap cancelled)
+            /\ open' = (IF heldRuns /\ n \notin cancelled THEN "wake" ELSE "none")
+            /\ quelled' = (quelled \/ (heldRuns /\ n \in cancelled))
+            /\ ends' = 0
 
 \* An open turn ends: the queue goes first, then what is held.
 Close ==
@@ -82,12 +87,14 @@ Close ==
             ELSE open' = "none" /\ ends' = 0 /\ UNCHANGED <<held, heldRuns, shown, dropped, quelled>>
 
 ChildEnds ==
+    /\ UNCHANGED cancelled
     /\ n + results < MaxOwn /\ results' = results + 1
     /\ UNCHANGED <<run, mineIn, ans, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
                    prompts, folded>>
 
 \* The person's prompt: it ends a stop, and waits while a turn is open.
 Submit ==
+    /\ UNCHANGED cancelled
     /\ prompts < MaxPrompts /\ prompts' = prompts + 1
     /\ stopped' = FALSE
     /\ UNCHANGED <<run, ans, results, n>>
@@ -99,10 +106,16 @@ Submit ==
 Stop ==
     /\ ~stopped /\ ~unsent
     /\ stopped' = TRUE /\ queued' = 0
-    /\ UNCHANGED <<run, mineIn, ans, results, n, open, unsent, held, heldRuns, ends, quelled, shown, dropped, prompts,
-                   folded>>
+    \* The walk begins subagent-completed-child-N in completion order.
+    /\ cancelled' = cancelled \cup held \cup ((n + 1)..(n + results))
+    \* The parent's answer has not released the buffered result yet. Stop discards
+    \* the lines immediately and ignores the rest of that turn up to its end.
+    /\ dropped' = dropped \cup held /\ held' = {} /\ heldRuns' = FALSE
+    /\ quelled' = (quelled \/ heldRuns)
+    /\ UNCHANGED <<run, mineIn, ans, results, n, open, unsent, ends, shown, prompts, folded>>
 
 OwnBegins ==
+    /\ UNCHANGED cancelled
     /\ run = "none" /\ results > 0
     /\ run' = "own" /\ results' = results - 1 /\ n' = n + 1
     /\ UNCHANGED <<mineIn, ans, unsent, queued, ends, stopped, prompts, folded>>
@@ -110,10 +123,12 @@ OwnBegins ==
        ELSE IF open # "none"
        THEN held' = held \cup {n + 1} /\ heldRuns' = TRUE /\ UNCHANGED <<open, quelled, shown, dropped>>
        ELSE /\ UNCHANGED <<held, heldRuns>>
-            /\ IF stopped THEN dropped' = dropped \cup {n + 1} /\ quelled' = TRUE /\ UNCHANGED <<open, shown>>
+            /\ IF stopped \/ ((n + 1) \in cancelled /\ Fault # "stoppedresult")
+               THEN dropped' = dropped \cup {n + 1} /\ quelled' = TRUE /\ UNCHANGED <<open, shown>>
                ELSE open' = "wake" /\ shown' = shown \cup {n + 1} /\ UNCHANGED <<quelled, dropped>>
 
 OwnEnds ==
+    /\ UNCHANGED cancelled
     /\ run = "own" /\ run' = "none"
     /\ UNCHANGED <<ans, results, n, stopped, prompts>>
     /\ IF quelled
@@ -129,16 +144,19 @@ OwnEnds ==
        ELSE UNCHANGED <<mineIn, open, unsent, queued, held, heldRuns, ends, quelled, shown, dropped, folded>>
 
 MineBegins ==
+    /\ UNCHANGED cancelled
     /\ run = "none" /\ mineIn /\ run' = "mine" /\ mineIn' = FALSE
     /\ UNCHANGED <<ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped, prompts,
                    folded>>
 
 MineEnds ==
+    /\ UNCHANGED cancelled
     /\ run = "mine" /\ run' = "none" /\ ans' = TRUE
     /\ UNCHANGED <<mineIn, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
                    prompts, folded>>
 
 AnswerRead ==
+    /\ UNCHANGED cancelled
     /\ ans /\ ans' = FALSE
     /\ UNCHANGED <<run, results, n, stopped, prompts>>
     /\ Close
@@ -148,10 +166,12 @@ Next == ChildEnds \/ Submit \/ Stop \/ OwnBegins \/ OwnEnds \/ MineBegins \/ Min
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
+    /\ cancelled \subseteq 1..(n + results)
     /\ run \in {"none", "mine", "own"} /\ open \in {"none", "prompt", "wake"}
     /\ held \subseteq 1..MaxOwn /\ shown \subseteq 1..MaxOwn /\ dropped \subseteq 1..MaxOwn
     /\ ends \in 0..1 /\ results \in 0..MaxOwn /\ n \in 0..MaxOwn
 
+StoppedResult == shown \cap cancelled = {}
 NothingLost == 1..n \subseteq (shown \cup held \cup dropped)
 ShownOnce == shown \cap (held \cup dropped) = {}
 PromptNotFolded == ~folded
