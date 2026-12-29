@@ -733,6 +733,21 @@ void a_stop_tells_the_parent_only_after_commit() {
     }
 }
 
+// What nexus cannot get past alone is said in the account's open tabs, and in no closed one.
+void a_closed_tab_is_told_nothing() {
+    for (const bool open : {true, false}) {
+        Rig r(true, record_of(1, kStart));
+        r.put("bin/claude", "#!/bin/sh\nexit 0\n");
+        CHECK(r.person("prompt-one").is_ok());
+        r.refuse();
+        r.eng->drivers().set_live_session([open](const std::string&) { return open; });
+        (void)r.look();
+        std::size_t told = 0;
+        for (const auto& item : r.snap().transcript) told += item.text.find("nexus cannot renew") != std::string::npos ? 1 : 0;
+        CHECK(told == (open ? 1u : 0u));
+    }
+}
+
 // A start waits for a renewal the provider puts off. The pace slows after ten in a row; and once the tab that waited is
 // closed, nobody waits and nothing more is sent.
 void a_renewal_nobody_waits_for_is_not_tried_again() {
@@ -801,6 +816,7 @@ int main() {
     a_look_that_fails_draws_nothing();
     a_look_never_holds_back_a_refusal();
     a_renewal_nobody_waits_for_is_not_tried_again();
+    a_closed_tab_is_told_nothing();
     a_refusal_during_a_queued_check_is_not_lost();
     a_stop_starts_nothing_and_saves_what_left();
     a_stop_tells_the_parent_only_after_commit();
