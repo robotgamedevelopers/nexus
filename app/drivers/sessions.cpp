@@ -1374,7 +1374,9 @@ Status DriverSessionManager::recover_from_store(
             mutated = mutated || s.driver_down != down;
             s.driver_down = down;
             // Nor is what the last server saw fail shown as failed now (v1 keeps crashed_ and turnErrored_ in memory).
-            if (!s.sign_in_held && !s.credits.held_out(now_ms) && (s.last_turn_errored || s.last_exit_status)) {
+            // An account still out of credits stays shown: the out persists, and the queue waits on it.
+            if (!s.sign_in_held && !s.credits.held_out(now_ms) && !s.credits.out() &&
+                (s.last_turn_errored || s.last_exit_status)) {
                 s.last_turn_errored = false;
                 s.last_error_code.clear();
                 s.last_error_message.clear();
