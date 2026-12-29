@@ -59,9 +59,11 @@ std::string overdue_prompt(const std::vector<std::pair<const ScheduledWake*, std
 // What the person sees of a delivery (v1's Bus entries: src/sync/hub.cpp deliverBus, src/server/drivers.cpp
 // serveWakes), an entry for each message and one for the overdue timed messages together: the sender on the first line,
 // "nexus/<name>" for an AI of this nexus and the bare name for one outside it, then the text. `overdue` are the first
-// of `batch`. An outside AI's own broadcast come back to it is not shown (v1 visibleBus).
+// of `batch`. An outside AI's own broadcast come back to it is not shown (v1 visibleBus). `again`: the places in the
+// answer of messages given again after a cut turn.
 std::vector<std::string> shown_messages(const BusState& state, const std::vector<BusMessage*>& batch,
-                                        const std::vector<const ScheduledWake*>& overdue, std::uint64_t now_ms);
+                                        const std::vector<const ScheduledWake*>& overdue, std::uint64_t now_ms,
+                                        std::vector<std::size_t>& again);
 
 // Board operations (put on, take off; atomic single-winner CAS via BusEngine).
 bool board_can_see(const BoardNote& note, std::string_view ai_name);

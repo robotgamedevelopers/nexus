@@ -29,6 +29,11 @@ struct Day {
             return {};
         prompts.emplace_back(line);
         if (line.find("HOLD_") != line.npos) return {make_text_delta("working ")};
+        if (line.find("BACK_BETA") != line.npos) {
+            return {make_text_delta("Shall I continue?"),
+                    R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})",
+                    R"({"type":"result","subtype":"success","is_error":false,"result":"Shall I continue?"})"};
+        }
         return {make_text_delta("done"), answer};
     }};
     engine::EngineConfig config;
@@ -83,11 +88,11 @@ struct Day {
         tick();
         require(prompts.size() == 1 && !busy("alpha"), "an ordinary change must not wake alpha");
     }
-    Text status(const Text& args) {
+    Text status(const Text& args, const Text& tool = "nexus_bus_status") {
         broker::CallerContext caller{"alpha", "pat", "robotgamedevelopers", true,
                                      std::to_string(id("alpha")), false, {}, {}, "fixture"};
         const Text rpc = R"({"jsonrpc":"2.0","method":"tools/call","id":)" + std::to_string(++sequence) +
-                         R"(,"params":{"name":"nexus_bus_status","arguments":)" + args + "}}";
+                         R"(,"params":{"name":")" + tool + R"(","arguments":)" + args + "}}";
         broker::JsonValue doc;
         Text why, text;
         require(broker::parse_json(server->broker().handle_json(caller, rpc), doc, why), "parse status");
@@ -114,8 +119,12 @@ struct Day {
     }
 };
 
+#include "job_and_outage.inc"
+
 void run(Day& d, const Text& scene) {
-    if (scene == "ordinary") {
+    if (scene == "job_and_outage") {
+        job_and_outage(d);
+    } else if (scene == "ordinary") {
         d.start();
         d.receive();
         require(has(d.status(R"({"action":"who","name":"live"})"), "beta\tworking\tpips 1"),

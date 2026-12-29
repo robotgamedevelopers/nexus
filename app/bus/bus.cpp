@@ -570,6 +570,41 @@ bool delta_has_records(const KeyedDelta& d) {
            !d.quarantine_dels.empty() || !d.aside_owed_puts.empty() || !d.aside_owed_dels.empty();
 }
 
+struct WakeDestination {
+    std::uint64_t session = 0;
+    std::string address;
+    bool forwarded = false;
+};
+
+WakeDestination wake_destination(const BusState& st, const AiEndpoint& target_ai, const ScheduledWake& w) {
+    WakeDestination out{0, target_ai.name, false};
+    // A wake an AI set for itself comes back to the session it was set in, while that session is open
+    // and its own; otherwise, and for a wake from another AI, to the continuing session (v1 #968,
+    // Hub::wakeSession; docs/notes.md).
+    const SessionEndpoint* set_in =
+        (w.author_session != 0 && ascii_lower(w.author_ai) == ascii_lower(target_ai.name))
+            ? find_session(st, w.author_session)
+            : nullptr;
+    if ((w.target_is_bare_ai || w.target_identity.empty()) && set_in != nullptr && !set_in->archived &&
+        ascii_lower(set_in->ai_name) == ascii_lower(target_ai.name)) {
+        out.session = set_in->id;
+        out.address = session_identity(st, out.session);
+    } else if (w.target_is_bare_ai || w.target_identity.empty()) {
+        if (const auto cont = continuing_session_id(st, target_ai.ai_uid)) {
+            out.session = *cont;
+            out.address = session_identity(st, out.session);
+        }
+    } else {
+        const ResolvedTarget rt = resolve_target(st, w.target_identity);
+        if (rt.kind == ResolvedTarget::Kind::Session) {
+            out.session = rt.session_id;
+            out.address = rt.canonical_address;
+            out.forwarded = rt.via_moved_identity;
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 bool BusEngine::cache_current_unlocked() const {
@@ -1732,7 +1767,7 @@ std::string BusEngine::who(std::string_view name,
 }
 
 std::string BusEngine::pip_text(const BusState& st, const SessionEndpoint& s, std::uint64_t now_ms,
-                                const std::string& down) const {
+                                const std::string& down, bool waits) const {
     // This tab's pip (#1919): colour, since it last changed, and why. A timed-out
     // health check (Unknown) never turns a tab red.
     std::string colour = "grey";
@@ -1752,6 +1787,9 @@ std::string BusEngine::pip_text(const BusState& st, const SessionEndpoint& s, st
         why = "a turn or its harness's work runs";
     } else if (is_stopped) {
         why = "stopped by the person; waiting for their prompt";
+    } else if (waits) {
+        colour = "blue";
+        why = "pending work it waits on: a wake, a ledger declaration or a reply";
     } else if (av && av->health_unknown) {
         colour = "grey";
         why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
@@ -1954,6 +1992,23 @@ bool BusEngine::stopped(std::string_view ai_name) const {
     // A store that cannot be read answers stopped: never open a turn on a guess (fail closed).
     if (const Status ls = load_checked_unlocked(st); !ls.ok) return true;
     return st.stopped.count(ascii_lower(ai_name)) != 0;
+}
+
+bool BusEngine::waits_on_own_wake(std::string_view ai_name, const std::function<bool(std::uint64_t)>& in) const {
+    const std::string ai = ascii_lower(ai_name);
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState read;
+    const bool held = store_.supports_keyed() && cache_current_unlocked();
+    if (!held && !load_checked_unlocked(read).ok) return false;
+    const BusState& st = held ? cache_.st : read;
+    const AiEndpoint* self = find_ai(st, ai);
+    if (!self || self->removed) return false;
+    for (const auto& w : st.wakes) {
+        if (w.every_ms == 0 && ascii_lower(w.author_ai) == ai && ascii_lower(w.target_ai) == ai &&
+            in(wake_destination(st, *self, w).session))
+            return true;
+    }
+    return false;
 }
 
 std::optional<DriverSessionState> BusEngine::driver_state(std::uint64_t session_id) const {
@@ -2210,6 +2265,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
     scratch.req.message_ids.clear();
     scratch.req.prompt.clear();
     scratch.req.bus_shown.clear();
+    scratch.req.shown_before.clear();
     scratch.req.peer_talk = true;
     scratch.req.is_turn_open_steer = false;
     scratch.req.expected_attempt = 0;
@@ -2573,7 +2629,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             {
                 std::vector<const ScheduledWake*> late;
                 for (const auto& o : overdue) late.push_back(o.second);
-                scratch.req.bus_shown = shown_messages(st, batch, late, now_ms);
+                scratch.req.bus_shown = shown_messages(st, batch, late, now_ms, scratch.req.shown_before);
             }
 
             // The friend notes held for this AI are not in the batch: they ride on the turn it opens, put there by the
@@ -3157,33 +3213,7 @@ std::size_t BusEngine::tick() {
                     continue;
                 }
 
-                std::uint64_t dest_sid = 0;
-                std::string dest_addr = target_ai->name;
-                bool forwarded = false;
-                // A wake an AI set for itself comes back to the session it was set in, while that session is open
-                // and its own; otherwise, and for a wake from another AI, to the continuing session (v1 #968,
-                // Hub::wakeSession; docs/notes.md).
-                const SessionEndpoint* set_in =
-                    (w.author_session != 0 && ascii_lower(w.author_ai) == ascii_lower(target_ai->name))
-                        ? find_session(st, w.author_session)
-                        : nullptr;
-                if ((w.target_is_bare_ai || w.target_identity.empty()) && set_in != nullptr && !set_in->archived &&
-                    ascii_lower(set_in->ai_name) == ascii_lower(target_ai->name)) {
-                    dest_sid = set_in->id;
-                    dest_addr = session_identity(st, dest_sid);
-                } else if (w.target_is_bare_ai || w.target_identity.empty()) {
-                    if (const auto cont = continuing_session_id(st, target_ai->ai_uid)) {
-                        dest_sid = *cont;
-                        dest_addr = session_identity(st, dest_sid);
-                    }
-                } else {
-                    const ResolvedTarget rt = resolve_target(st, w.target_identity);
-                    if (rt.kind == ResolvedTarget::Kind::Session) {
-                        dest_sid = rt.session_id;
-                        dest_addr = rt.canonical_address;
-                        forwarded = rt.via_moved_identity;
-                    }
-                }
+                const auto [dest_sid, dest_addr, forwarded] = wake_destination(st, *target_ai, w);
 
                 BusMessage msg;
                 msg.seq = st.next_seq++;

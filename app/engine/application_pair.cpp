@@ -2,6 +2,7 @@
 #include "core/boot/login_save_notice.h"
 
 #include "app/engine/client_channel.h"
+#include "app/engine/notice_channel.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/overlay_channel.h"
 
@@ -277,6 +278,7 @@ void ApplicationPair::carry_out() {
 void ApplicationPair::new_window() {
     auto& presenter = display_.presenter();
     if (owner_ != 0) (void)presenter.notify_owner_fault(owner_, false);
+    focus_told_ = false;
     owner_ = ++owners_;
     const auto st = owner_ == 1 ? presenter.activate_initial(owner_) : presenter.request_swap(owner_);
     if (!st.ok() && display_status_.ok()) display_status_ = st;
@@ -362,6 +364,7 @@ cp::Status ApplicationPair::receive() {
     poll_exits();
     send_to_server();
     if (keeper_.life(Child::server) == Life::up) beat_server();
+    pass_click();
     carry_out();
     return display_status_;
 }
@@ -521,6 +524,12 @@ cp::Status ApplicationPair::from_window(ci::Message& m) {
         else quit_window();
         return {};
     }
+    if (m.kind == ci::MessageKind::channel && m.channel.name == notice_channel::kToCore) {
+        notice_channel::Notice said;
+        if (!notice_channel::decode(m.channel, said)) return {cp::Code::invalid, 0, "it sent a notification that cannot be read"};
+        if (notice) notice(said);
+        return {};
+    }
     if (m.kind == ci::MessageKind::channel && m.channel.name == composer_caret::kChannelName) {
         if (pacer_.in_flight() != 0) (void)composer_caret::decode(m.channel, caret_);
         return {};
@@ -619,8 +628,11 @@ void ApplicationPair::take_input() {
             continue;
         }
         if (!received) return;
-        if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) continue;
         const auto kind = input.input.kind;
+        if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) {
+            if (kind == ci::InputKind::focus) focus_told_ = false;
+            continue;
+        }
         if (drop_typed_ && is_typed(kind)) continue;
         const bool moves = kind == ci::InputKind::pointer_move;
         if (moves && !held_input_.empty() && held_input_.back().input.kind == ci::InputKind::pointer_move) held_input_.pop_back();
@@ -632,6 +644,14 @@ void ApplicationPair::take_input() {
 void ApplicationPair::send_held_input() {
     if (keeper_.life(Child::window) != Life::up || keeper_.asked() || recovering_) return;
     if (display_.presenter().wants_frames() && !pacer_.has_surface()) return;
+    // The native window says who has the keyboard only as that changes: a window that is new to it is told how it stands.
+    if (window_ && !std::exchange(focus_told_, true)) {
+        ci::Message focus;
+        focus.kind = ci::MessageKind::input;
+        focus.input.kind = ci::InputKind::focus;
+        focus.input.focused = display_.presenter().geometry().focused;
+        if (const auto st = window_->send(std::move(focus)); !st.ok()) return lose(Child::window, st.what);
+    }
     while (window_ && !held_input_.empty()) {
         auto input = std::move(held_input_.front());
         held_input_.pop_front();
@@ -725,6 +745,18 @@ void ApplicationPair::open_window() {
     show_when_configured_ = options_.overlay;
     keeper_.open_window(AwakeClock::seconds());
     carry_out();
+}
+
+void ApplicationPair::notice_clicked(std::uint64_t session) {
+    open_window();
+    clicked_ = session;
+    pass_click();
+}
+
+// For the window that is up: one that starts, or is being replaced, is given it once it can show it.
+void ApplicationPair::pass_click() {
+    if (clicked_ == 0 || keeper_.life(Child::window) != Life::up || keeper_.asked()) return;
+    to_window(notice_channel::clicked(std::exchange(clicked_, 0)));
 }
 
 void ApplicationPair::quit_and_wait() {

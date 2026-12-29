@@ -127,7 +127,9 @@ struct Opened {
 void whole() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
-    make_v1_whole(v1);
+    V1StoreState whole_state = fixture_store_whole();
+    whole_state.raw_applied["nexus:fresh:1:" + std::to_string(kT0 + 1600)] = 1;  // its session was cleared after they were made
+    make_v1_whole(v1, whole_state);
     ImportReport rep;
     const Status st = import(v1, to, rep);
     check(st.ok(), "the import succeeds: " + st.message);
@@ -157,12 +159,14 @@ void whole() {
         bool kiln = false, let_go = false;
         for (const auto& o : owned) {
             kiln = kiln || (o.owner == "alder" && o.id == "own-1" && o.what == "The kiln is firing" &&
-                            o.how_to_stop == "turn the red valve" &&
+                            o.how_to_stop == "turn the red valve" && o.session == 1 &&
                             o.declared_unix == static_cast<std::int64_t>((kT0 + 1500) / 1000) &&
                             o.until_unix == static_cast<std::int64_t>((kT0 + kHourMs) / 1000));
             let_go = let_go || o.id == "own-3";
         }
         check(kiln && !let_go, "each with its words and times; the released one is not held");
+        check(v2.session("1").declared_before == 4 && v2.session("2").declared_before == 0,
+              "alder's session was cleared after they were made, so they hold its cursor blue no more");
 
         check(drivers::CreditsBook::until(*v2.st, "acct-north", 1) == kFixtureCreditsBackS &&
                   drivers::CreditsBook::until(*v2.st, "acct-north", kFixtureCreditsBackS) == 0,

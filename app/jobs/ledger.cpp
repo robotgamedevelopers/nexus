@@ -138,13 +138,14 @@ Status OwnedLedger::check_declare(const std::string& owner, const std::string& w
 }
 
 Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
-                            const std::string& how_to_stop, OwnedEntry& out, const std::string& origin) {
-    return declare_entry(owner, what, until_spec, how_to_stop, origin, {}, {}, out);
+                            const std::string& how_to_stop, OwnedEntry& out, const std::string& origin,
+                            std::uint64_t session) {
+    return declare_entry(owner, what, until_spec, how_to_stop, origin, {}, {}, session, out);
 }
 
 Status OwnedLedger::declare_entry(const std::string& owner, const std::string& what, const std::string& until_spec,
                                   const std::string& how_to_stop, const std::string& origin, const std::string& host,
-                                  const std::string& job_id, OwnedEntry& out) {
+                                  const std::string& job_id, std::uint64_t session, OwnedEntry& out) {
     if (Status cs = check_declare(owner, what, how_to_stop); !cs.ok()) return cs;
     const std::int64_t now = clock_.now_seconds();
     std::int64_t until_unix = 0;
@@ -166,6 +167,7 @@ Status OwnedLedger::declare_entry(const std::string& owner, const std::string& w
     entry.origin = origin;
     entry.ssh_host = host;
     entry.ssh_job = job_id;
+    entry.session = session;
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     entries_.push_back(entry);
     out = entry;
@@ -199,7 +201,7 @@ std::vector<OwnedEntry> OwnedLedger::list(const std::string& owner) const {
 }
 
 Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
-                                         const std::string& command_preview, OwnedEntry& out) {
+                                         const std::string& command_preview, OwnedEntry& out, std::uint64_t session) {
     if (host.empty() || job_id.empty()) {
         return Status{Code::invalid, 0, "ssh job hook: host and job_id are required"};
     }
@@ -218,7 +220,7 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     std::string stop = "nexus_ssh action wait, host " + host + ", job " + job_id;
     if (stop.size() > kMaxOwnedHowToStopBytes) stop.resize(kMaxOwnedHowToStopBytes);
     // In one write: a server that dies after it has the job, and with it what its machine is asked by.
-    return declare_entry(owner, what, "", stop, {}, host, job_id, out);
+    return declare_entry(owner, what, "", stop, {}, host, job_id, session, out);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {

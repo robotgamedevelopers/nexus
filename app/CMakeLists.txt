@@ -513,6 +513,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/overlay_channel.h
         engine/window_overlay.h
         engine/window_overlay.cpp
+        engine/window_notices.cpp
         engine/terminals_engine.cpp
         engine/awake_clock.h
         engine/app_keeper.h
@@ -608,8 +609,9 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(nexus_app_engine PUBLIC "-framework CoreServices")   # url_opener.cpp
     endif()
     if(APPLE)
-        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm)
-        set_source_files_properties(engine/window_comfort_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm engine/system_notices_mac.mm)
+        target_link_libraries(nexus_app_engine PUBLIC "-framework UserNotifications")
+        set_source_files_properties(engine/window_comfort_mac.mm engine/system_notices_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(nexus_app_engine PUBLIC "-framework AppKit" "-framework IOKit")
     else()
         target_sources(nexus_app_engine PRIVATE engine/window_comfort.cpp)
@@ -1424,7 +1426,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_desktop_error_recovery_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         foreach(scenario IN ITEMS
                 multi_window_sync reconnect_midstream queued_turn_burst large_transcript
-                cursor_meter bus_peer_notice secret_redaction
+                cursor_meter waiting_cursor bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention picker_facts dashboards window_keys window_kept terminals

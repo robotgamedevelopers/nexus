@@ -194,6 +194,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     }
     if (!s.account_request.empty()) o["account_request"] = s.account_request;
     if (s.closed) o["closed"] = true;
+    if (s.declared_before != 0) o["declared_before"] = s.declared_before;
     if (s.summary_owed) o["summary_owed"] = true;
     if (s.summary_carried) o["summary_carried"] = true;
     if (!s.summary_text.empty()) o["summary_text"] = s.summary_text;
@@ -480,6 +481,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         if (!request.text.empty()) out.turn_request = std::move(request);
     }
     out.closed = doc.get_bool("closed").value_or(false);
+    out.declared_before = doc.get_u64("declared_before").value_or(0);
     // An older build of the window's line kept the text itself under this key.
     out.summary_text = doc.get_str("summary_text").value_or(doc.get_str("summary_owed").value_or(""));
     out.summary_owed = doc.get_bool("summary_owed").value_or(!out.summary_text.empty());
@@ -1684,6 +1686,27 @@ Status DriverSessionManager::submit_bus_prompt(const std::string& session_id, st
                                                bool* delivery_uncertain) {
     BusGiveScope scope(bus_give_, bus_give_session_, give, session_id);
     return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown), delivery_uncertain);
+}
+
+void DriverSessionManager::leave_out_shown(const std::string& session_id, const std::vector<std::size_t>& before,
+                                           std::vector<std::string>& shown) const {
+    const auto it = sessions_.find(session_id);
+    if (before.empty() || it == sessions_.end()) return;
+    const auto& transcript = it->second.snap.transcript;
+    // From the last back, so that of two messages with the same words each needs an entry of its own.
+    auto row = transcript.rbegin();
+    std::map<std::string, std::size_t> spare;  // entries passed on the way and not yet matched
+    for (auto place = before.rbegin(); place != before.rend(); ++place) {
+        if (*place >= shown.size()) continue;
+        const std::string text = scrub_text(shown[*place]);
+        while (spare[text] == 0 && row != transcript.rend()) {
+            if (row->kind == SessionSnapshot::TranscriptItem::Kind::Bus) ++spare[row->text];
+            ++row;
+        }
+        if (spare[text] == 0) continue;
+        --spare[text];
+        shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(*place));
+    }
 }
 
 Status DriverSessionManager::steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
@@ -4954,12 +4977,13 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     return Status::ok();
 }
 
-Status DriverSessionManager::clear_session_context(const std::string& session_id) {
+Status DriverSessionManager::clear_session_context(const std::string& session_id, std::uint64_t declared_before) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& current = it->second;
     Runtime fresh;
     fresh.snap.global_id = current.snap.global_id;
+    fresh.snap.declared_before = std::max(current.snap.declared_before, declared_before);
     fresh.snap.config = current.snap.config;
     fresh.snap.former_dirs = current.snap.former_dirs;
     fresh.snap.next_account = current.snap.next_account;
