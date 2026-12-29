@@ -18,7 +18,11 @@ if mode == "control":
     words = words.replace("basic checks", "routine checks")
 bad = []
 prose_checks = 0
-prose_only = os.environ.get("TOOL_DAY_FOCUS") == "prose"
+# "all": every difference fails the day, the known ones too. "prose": the prose checks alone. Unset: what has been mended
+# in v2, which must stay so. A repair adds its keys here; when none is left to add, "all" becomes the default.
+focus = os.environ.get("TOOL_DAY_FOCUS", "mended")
+mended = {"nexus_github/ordinary", "nexus_ssh/ordinary", "nexus_fleet/wrong", "nexus_sandbox/wrong",
+          "nexus_go_cache_clean/wrong"}
 
 
 def check(key, passed, *details):
@@ -27,7 +31,8 @@ def check(key, passed, *details):
     if targeted:
         prose_checks += 1
     if not passed:
-        if prose_only and not targeted and key not in ("engine", "answered", "prose-total"):
+        required = focus == "all" or (targeted if focus == "prose" else key in mended)
+        if not required and key not in ("engine", "answered", "prose-total"):
             print("OTHER", mode, seat, key, *details, flush=True)
             return
         bad.append(key)

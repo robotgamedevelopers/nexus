@@ -1,7 +1,5 @@
 # Tool day
 
-Use the test-only branch `stella/v2-tool-day` on top of v2 `31fb97672`.
-To check a repair, combine the branch with the candidate in a scratch checkout.
 Keep the v1 fixture unchanged. Use a Linux Clang unified build with
 `NEXUS_PRAX_WINDOW=ON`. From the build directory run
 
@@ -10,8 +8,9 @@ cmake --build . --target app_tool_day -j 8
 ctest -j 5 --no-tests=error --output-on-failure -R '^app_tool_day_'
 ```
 
-The comparison intentionally fails on known v2 differences. For the
-plain-language repair alone run
+So run, a day fails on what has been mended in v2 (`mended` in `tool_day.py`: a repair adds
+its keys) and prints the other differences as `OTHER`. `TOOL_DAY_FOCUS=all` fails on every
+difference from v1, the known ones too. For the plain-language repair alone run
 
 ```sh
 TOOL_DAY_FOCUS=prose ctest -j 5 --no-tests=error --output-on-failure -R '^app_tool_day_'
