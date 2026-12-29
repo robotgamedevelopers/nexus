@@ -728,6 +728,28 @@ void failed_model_resend_ends_the_driver() {
     CHECK(r.host.running() == 0);
 }
 
+// An account change on an open waiting turn disturbs nothing: v1's
+// setAccount sends nothing (supervisor.cpp:660-676, only the credits
+// and the holds move), so the wait stands and the successor resend
+// still goes to the running driver under its old launch; the new
+// account applies at the next turn open. Pinned either way.
+void account_change_keeps_the_wait() {
+    Rig r("acct");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    r.say(busy_error(r.last_id("turn/start"), busy_full()));
+    SessionConfig c = r.snap().config;
+    c.account = "other-account";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    r.now += 1000;
+    r.polls(2);
+    CHECK(r.count("turn/start") == 2);
+    CHECK(r.command_ids("turn/start").size() == 2);
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+}
+
 // Two sessions on one manager: one waits for admission while the other's
 // calls go through, on the same polls. The wait is per session and per call,
 // never a global block.
@@ -961,6 +983,7 @@ int main() {
     RUN(failed_model_resend_ends_the_driver());
     RUN(own_turn_during_wait_closes_nothing());
     RUN(handover_carries_the_start_wait());
+    RUN(account_change_keeps_the_wait());
     RUN(sessions_do_not_wait_behind());
     RUN(decide_cancel_ends_the_wait());
     RUN(decide_turn_end_keeps_the_retry());

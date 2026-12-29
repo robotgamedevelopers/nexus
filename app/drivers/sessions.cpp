@@ -3124,6 +3124,14 @@ Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t no
     if (rt.snap.config.harness != Harness::Muse || !rt.adapter) return Status::ok();
     if (Status as = absorb_muse_admission(rt, now_ms); !as.is_ok()) return as;
     if (!rt.proc || rt.closing_since_ms) return Status::ok();
+    // Due times have no guard against the clock being set back; v2's recovery has one, in the same shape: clamp
+    // every wait to now plus the longest pacing step, so a stepped-back clock stalls no wait past its words.
+    // (A due of 0 is a sent model call awaiting its answer, never a wait: min keeps it.)
+    constexpr std::uint64_t kLongestAdmissionWaitMs = 5000;
+    const std::uint64_t latest = now_ms + kLongestAdmissionWaitMs;
+    if (rt.muse_start_wait_) rt.muse_start_wait_->due_ms = std::min(rt.muse_start_wait_->due_ms, latest);
+    if (rt.muse_model_wait_) rt.muse_model_wait_->due_ms = std::min(rt.muse_model_wait_->due_ms, latest);
+    for (auto& [id, wait] : rt.muse_steer_waits_) wait.due_ms = std::min(wait.due_ms, latest);
     if (const auto& wait = rt.muse_start_wait_;
         wait && now_ms >= wait->due_ms && rt.snap.open_turn != 0 && rt.snap.open_turn == wait->turn &&
         rt.muse_model_req == 0 && rt.driver_number == wait->driver &&
