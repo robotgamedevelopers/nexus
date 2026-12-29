@@ -1122,8 +1122,15 @@ class Run:
                 why = self.running()
                 if why:
                     raise Stop(why)
-            {"before": self.before, "backup": self.backup, "import": self.import_, "receipt": self.receipt, "counts": self.counts,
+            try:
+                {"before": self.before, "backup": self.backup, "import": self.import_, "receipt": self.receipt, "counts": self.counts,
              "release": self.release, "guard": self.guard, "open": self.open_, "after": self.after, "app": self.app_, "start": lambda: self.start(start_v2), "homes": self.homes}[name]()
+            except Stop as e:
+                # A rehearsal goes on where it can, so that one run says all that would stop the real one.
+                if not self.rehearsal or name not in ("counts", "guard", "open", "after", "homes"):
+                    raise
+                self.s["would_stop"]["FAULT in " + name] = str(e)
+                say("  THE REAL ONE STOPS HERE: %s" % e)
             self.s["seconds"][name] = round(time.time() - t, 2)
             self.s["done"][name] = int(t)
             self.save()
@@ -1615,7 +1622,12 @@ def rehearse_inside(a):
     first = dict(run.s["seconds"])
     stops = dict(run.s["would_stop"])
     say("=== v2's server, held")
-    run.serve(a.serve)
+    try:
+        run.serve(a.serve)
+    except Stop as e:
+        run.s["would_stop"]["FAULT in the held server"] = str(e)
+        say("  FAULT: %s" % e)
+    stops.update({n: w for n, w in run.s["would_stop"].items() if n.startswith("FAULT")})
     say("=== the switch, run a second time")
     run.go()
     say("=== the way back")
@@ -1630,6 +1642,9 @@ def rehearse_inside(a):
     say("WOULD STOP THE REAL SWITCH: %s" % ("nothing found here" if not stops else ""))
     for n, w in stops.items():
         say("  %s: %s" % (n, w))
+    faults = [n for n in stops if n.startswith("FAULT")]
+    if faults:
+        raise Stop("rehearsed to the end, with %d faults: %s" % (len(faults), "; ".join(faults)))
     say("REHEARSED")
 
 
