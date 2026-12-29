@@ -2537,7 +2537,6 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (Status gs = pass_start_gate(rt, ready); !gs.is_ok() || !ready) return gs;
 
     drop_session_of_other_dir(rt);
-    const std::string first = first_offered(catalog(rt.snap.config.harness, rt.snap.config.account));
     const std::string tab_room = antigravity_tab_room(rt.snap.config);
     if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools && tab_room.empty()) {
         return Status::refused("Antigravity tab ID cannot name a private room");

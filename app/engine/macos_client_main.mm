@@ -134,7 +134,8 @@ void take_shell_path() {
     const std::atomic<bool> never{false};
     const auto said = ae::login_shell_path(of("SHELL", me ? me->pw_shell : nullptr), home, of("USER", me ? me->pw_name : nullptr),
                                            never, kAskMs, /*login=*/true);
-    if (said.empty()) std::fprintf(stderr, "Nexus.app: the login shell gave no PATH in %d ms\n", kAskMs);
+    if (said.empty()) std::fprintf(stderr, "Nexus.app: the login shell gave no PATH, or took over %d seconds: until nexus is started again "
+                                           "programs are looked for in %s\n", kAskMs / 1000, std::getenv("PATH"));
     else (void)::setenv("PATH", ae::server_path(said, home).c_str(), 1);
 }
 

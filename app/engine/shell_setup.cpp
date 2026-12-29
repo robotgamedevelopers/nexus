@@ -83,7 +83,8 @@ std::string login_shell_path(const std::string& shell, const std::string& home, 
     WalledPreparedSpawn run;
     run.unwalled = true;
     run.argv = {shell, "-c", std::string("printf \"\\n%s%s\" ") + kMark + " \"$PATH\""};
-    if (login) run.argv.insert(run.argv.begin() + 1, "-l");
+    const auto name = fs::path(shell).filename();
+    if (login && name != "csh" && name != "tcsh") run.argv.insert(run.argv.begin() + 1, "-l");
     run.base_environment = {"HOME=" + home, std::string("PATH=") + kShellSystemPath, "LANG=en_US.UTF-8",
                             "USER=" + user, "LOGNAME=" + user, "SHELL=" + shell};
     run.working_directory = "/";

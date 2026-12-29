@@ -31,6 +31,8 @@ void test_the_login_shell() {
     const auto login = script(dir / "login", "#!/bin/sh\n[ \"$1\" = -l ] || exit 3\nshift\nPATH=/of/the/login:$PATH\n"
                                              "export PATH\nexec /bin/sh \"$@\"\n");
     CHECK(engine::login_shell_path(login, dir.string(), "pat", cancel, 20000, true).compare(0, 14, "/of/the/login:") == 0);
+    const auto tcsh = script(dir / "tcsh", "#!/bin/sh\n[ \"$1\" = -c ] || exit 1\nPATH=/of/tcsh:$PATH\nexport PATH\nexec /bin/sh \"$@\"\n");
+    CHECK(engine::login_shell_path(tcsh, dir.string(), "pat", cancel, 20000, true).compare(0, 9, "/of/tcsh:") == 0);
     const auto hangs = script(dir / "hangs", "#!/bin/sh\nsleep 600\n");
     const auto t0 = std::chrono::steady_clock::now();
     CHECK(engine::login_shell_path(hangs, dir.string(), "pat", cancel, 500, true).empty());

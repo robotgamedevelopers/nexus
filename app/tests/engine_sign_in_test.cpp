@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -115,6 +116,8 @@ struct Rig {
             "(echo x > \"$state/tmp/alpha/planted\") 2>/dev/null && no tmp\n"
             "(echo x > /tmp/nexus-sign-in-planted) 2>/dev/null && no shared-tmp\n"
             "(ls \"$state/harness\") >/dev/null 2>&1 && no homes\n"
+            // The server's PATH is the program's too, but for what its wall does not let it read.
+            "case \":$PATH:\" in *:/not/for/it:*) no a-place-of-the-persons;; *:/usr/local/lib/of-the-server:*) ;; *) no none-of-the-servers-path;; esac\n"
             "fi\n" + signs_in + "\n");
         fs::permissions(program, fs::perms::owner_all);
         test::write_fixture(state / "nexus-config/driver-launch.json",
@@ -903,6 +906,7 @@ void a_closed_tab_asks_for_nobody(const std::string& root) {
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const std::string root = argv[1];
+    ::setenv("PATH", (std::string("/not/for/it:/usr/local/lib/of-the-server:") + (std::getenv("PATH") ? std::getenv("PATH") : "/usr/bin:/bin")).c_str(), 1);
     int failed = 0;
     const auto run = [&](const char* name, const std::function<void()>& test) {
         try {
