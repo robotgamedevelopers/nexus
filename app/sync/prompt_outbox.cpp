@@ -38,6 +38,7 @@ std::string effective_session_name(const std::optional<store::Record>& own, cons
         if (!decode_called_names(called->value, names)) names = {};
     }
     if (const auto label = called_label(names); !label.empty()) return label;
+    if (names.prompt_decided) return {};
     const auto opening = opening_of(names);
     std::uint64_t open_turn = 0;
     std::vector<SyncedTranscriptEntry> entries;

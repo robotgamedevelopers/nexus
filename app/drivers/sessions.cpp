@@ -45,7 +45,7 @@ store::Status note_first_person_name(store::Store& store, const SessionSnapshot&
     const std::string& session_id = snap.config.session_id;
     sync::CalledNames names;
     if (!sync::load_called_names(store, session_id, names)) return store::Status::ok();
-    if (!(names.prompt_kept || (names.prompt_decided && !names.prompt.empty()))) {
+    if (!names.prompt_kept && !names.prompt_decided) {
         bool first = true;
         for (const auto& item : snap.transcript) {
             if (item.kind != SessionSnapshot::TranscriptItem::Kind::UserPrompt || item.peer) continue;
@@ -3596,6 +3596,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, named_prompt, is_peer});
         const bool goal_line = !rt.snap.goal.empty() && named_prompt == rt.snap.goal;
         remember_prompt_name = !is_peer && !command && !goal_line;
+        if (goal_line && !is_peer) {
+            if (!sync::note_prompt_line_decided(store_, rt.snap.config.session_id).is_ok()) {
+                std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
+                             rt.snap.config.session_id.c_str());
+            }
+        }
     }
     const auto keep_prompt_name = [&]() {
         if (!remember_prompt_name) return;
@@ -7254,14 +7260,15 @@ void DriverSessionManager::finish_claude_title(const std::string& session_id, st
     if (it == sessions_.end()) return;
     Runtime& rt = it->second;
     ClaudeTitleMemory& memory = rt.claude_title;
-    if (memory.state.session != vendor_id || memory.epoch != epoch) {
+    if (rt.snap.config.harness != Harness::Claude || rt.snap.vendor_session_id != vendor_id ||
+        memory.state.session != vendor_id || memory.epoch != epoch) {
         memory.inflight = false;
         return;
     }
     memory.inflight = false;
     if (result.code == ClaudeTitleResult::Code::Ready || result.code == ClaudeTitleResult::Code::More) {
         memory.state = result.state;
-        if (!result.say.empty() &&
+        if (result.code == ClaudeTitleResult::Code::Ready && !result.say.empty() &&
             !sync::note_harness_session_name(store_, rt.snap.config.session_id, scrub_text(result.say)).is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: could not keep the harness session name\n",
                          rt.snap.config.session_id.c_str());

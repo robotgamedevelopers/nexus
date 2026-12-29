@@ -731,6 +731,64 @@ void test_a_harness_name_is_scrubbed() {
     CHECK(name.find("REDACTED") != std::string::npos);
 }
 
+void test_a_changed_goal_does_not_name_the_session() {
+    Rig r(Harness::Mock);
+    r.goal("win");
+    finish_turn(r);
+    r.goal("draw");
+    finish_turn(r);
+    r.send("Hello there");
+    CHECK(called_name(*r.store) == "Hello there");
+}
+
+void test_a_title_is_kept_when_the_read_is_done() {
+    Rig r(Harness::Claude, "claude-title-ready");
+    ClaudeTitleResult more;
+    more.code = ClaudeTitleResult::Code::More;
+    more.say = "old title";
+    more.state.ai = "old title";
+    more.state.said = "old title";
+    r.mgr->finish_claude_title("1", "", 0, more);
+    CHECK(called_name(*r.store).empty());
+    ClaudeTitleResult ready;
+    ready.code = ClaudeTitleResult::Code::Ready;
+    ready.say = "new title";
+    ready.state.ai = "new title";
+    ready.state.said = "new title";
+    r.mgr->finish_claude_title("1", "", 0, ready);
+    CHECK(called_name(*r.store) == "new title");
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-ready");
+}
+
+void test_an_old_title_does_not_land() {
+    {
+        Rig r(Harness::Mock);
+        ClaudeTitleResult landed;
+        landed.code = ClaudeTitleResult::Code::Ready;
+        landed.say = "Old title";
+        landed.state.said = "Old title";
+        r.mgr->finish_claude_title("1", "", 0, landed);
+        CHECK(called_name(*r.store).empty());
+    }
+    {
+        Rig r(Harness::Claude, "claude-title-vendor");
+        ClaudeTitleResult primed;
+        primed.code = ClaudeTitleResult::Code::More;
+        primed.state.session = "sess-old";
+        primed.state.off = 4;
+        r.mgr->finish_claude_title("1", "", 0, primed);
+        ClaudeTitleResult landed;
+        landed.code = ClaudeTitleResult::Code::Ready;
+        landed.say = "Old title";
+        landed.state.session = "sess-old";
+        landed.state.said = "Old title";
+        landed.state.ai = "Old title";
+        r.mgr->finish_claude_title("1", "sess-old", 0, landed);
+        CHECK(called_name(*r.store).empty());
+        std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-vendor");
+    }
+}
+
 void test_a_claude_title_stays_due() {
     Rig r(Harness::Claude, "claude-name-home");
     ClaudeTitleResult result;
@@ -746,6 +804,9 @@ void test_a_claude_title_stays_due() {
 
 int main() {
     test_a_goal_does_not_name_the_session();
+    test_a_changed_goal_does_not_name_the_session();
+    test_a_title_is_kept_when_the_read_is_done();
+    test_an_old_title_does_not_land();
     test_a_stored_line_names_the_session_before_this_prompt();
     test_a_slash_line_does_not_name_the_session();
     test_a_claude_title_stays_due();

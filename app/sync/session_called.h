@@ -21,7 +21,7 @@ inline constexpr std::string_view kStockOpeningPrompt = "Let's begin";
 struct CalledNames {
     std::string harness;
     std::string prompt;
-    bool prompt_decided = false;  // a prompt name was stored, or the first line was the opening and was skipped
+    bool prompt_decided = false;  // a prompt name was stored, the opening was skipped, or a goal line was decided
     bool prompt_kept = false;     // the prompt half is a name, including one equal to the opening that came later
     bool opening_known = false;   // this session was given its opening word (empty: it sends none)
     std::string opening;
@@ -142,6 +142,17 @@ inline store::Status note_harness_session_name(store::Store& store, const std::s
     const std::string kept = name.empty() ? std::string() : kept_session_name(name);
     if (names.harness == kept) return store::Status::ok();
     names.harness = kept;
+    return write_called_names(store, session_id, names);
+}
+
+// A goal line decides the prompt half empty. A name already kept stays. Once decided, the transcript scans stop.
+inline store::Status note_prompt_line_decided(store::Store& store, const std::string& session_id) {
+    CalledNames names;
+    if (!load_called_names(store, session_id, names)) return store::Status::ok();
+    if (names.prompt_kept || names.prompt_decided) return store::Status::ok();
+    names.prompt.clear();
+    names.prompt_decided = true;
+    names.prompt_kept = false;
     return write_called_names(store, session_id, names);
 }
 

@@ -663,6 +663,14 @@ void test_a_goal_line_is_not_the_session_name() {
     };
     CHECK(publish_session_projection(*st, slash).is_ok());
     CHECK(read_session_name(*st, "5") == "Hello there");
+    CalledNames decided;
+    decided.prompt_decided = true;
+    CHECK(write_called_names(*st, "7", decided).is_ok());
+    SessionProjectionInput after;
+    after.session_id = 7;
+    after.transcript_entries = {{1u, 1u, SyncedTranscriptKind::Person, true, false, "climb the hill"}};
+    CHECK(publish_session_projection(*st, after).is_ok());
+    CHECK(read_session_name(*st, "7").empty());
 }
 
 int main() {
