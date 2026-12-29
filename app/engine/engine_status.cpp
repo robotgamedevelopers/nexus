@@ -80,9 +80,13 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
         health.capacity = "Sub-agents: not known (this call names no session of yours).";
     } else {
         health.harness = std::string(drivers::harness_name(snap->config.harness));
-        health.subagent_labels = snap->child_labels;
+        // v1 drivers/claude/src/driver.ts:887-891: the agents by their labels, the background programs counted.
+        for (std::size_t i = 0; i < snap->child_labels.size(); ++i) {
+            if (i < snap->child_programs.size() && snap->child_programs[i] != 0) ++health.background_programs;
+            else health.subagent_labels.push_back(snap->child_labels[i]);
+        }
         if (snap->child_count > snap->child_labels.size()) {
-            health.background_programs = snap->child_count - snap->child_labels.size();
+            health.background_programs += snap->child_count - snap->child_labels.size();
         }
         health.subagent_limit = snap->config.harness == drivers::Harness::Antigravity
                                     ? static_cast<std::int64_t>(-1)

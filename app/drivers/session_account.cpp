@@ -299,6 +299,7 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     next.child_labels.clear();
     next.child_models.clear();
     next.child_efforts.clear();
+    next.child_programs.clear();
     next.stopped_children = false;
     next.driver_alive = false;
     // As clear_session_context: what is owed of ended work goes with it, and so does the mark of the driver about to end.

@@ -182,6 +182,12 @@ void test_tools_from_a_session() {
     const std::string health = rig.call(eng, rig.rowan, "nexus_health", {});
     CHECK(has(health, "Tools: up (this call came over them).\nBus: delivering; 2 messages waiting for this turn.\n"));  // emma's second and her sub-agent's
     CHECK(has(health, "Sub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."));
+    // A shell Claude runs in the background is a program, not a sub-agent (v1 driver.ts:887-891).
+    rig.host.enqueue_stdout_all(
+        R"({"type":"system","subtype":"task_started","task_type":"local_bash","task_id":"b1","is_backgrounded":true,"description":"make"})");
+    CHECK(eng.drivers().poll_session(std::to_string(rig.rowan)).is_ok());
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}),
+              "Sub-agents: none running, and 1 background program; at most 1024 at once.\nMeter: "));
     const std::string child = rig.call(eng, rig.rowan, "nexus_health", {}, true);
     CHECK(has(child, "\nBus: delivering; "));  // its AI's
     const std::string outside = text_of(eng.handle_rpc("rowan", request("nexus_health", {})));
