@@ -628,6 +628,29 @@ void a_switch_to_an_idle_account_renews_it() {
     CHECK(r.looked.size() == 1);
 }
 
+// The person chooses another account in the middle of a turn: no conversation runs on it yet, and its login is renewed
+// all the same.
+void an_account_chosen_during_a_turn_is_renewed() {
+    std::string spare = record_of(1, kStart);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    Rig r(true, record_of(1, kStart), "Person@Example.test", spare);
+    r.eng->close();
+    r.put("nexus-config/driver-launch.json",
+          "{\"version\":1,\"binaries\":{\"claude\":\"" + (r.base / "bin/claude").generic_string() + "\"}}");
+    r.open();
+    CHECK(r.person("hello").is_ok());
+    CHECK(r.snap().open_turn != 0);
+    r.clock.now += 24 * kHour;
+    drv::DriverSessionManager::AccountChange change;
+    change.next = {"spare", drv::Harness::Claude, (r.base / "bin/claude").string(), r.snap().config.account_home, {}, {}, false, false};
+    CHECK(r.eng->drivers().set_account("7", change, r.clock.now).is_ok());
+    CHECK(r.snap().config.account == "work" && r.snap().shown_account() == "spare");
+    r.eng->account_chosen("7");
+    (void)r.look();
+    CHECK(r.wire->provider.requests == 1);
+}
+
 // Two looks and a prompt while the renewal is out: one renewal, one lookup, each /usage answered, and the prompt goes.
 void looks_and_a_prompt_share_one_renewal() {
     Rig r(true, record_of(1, kStart));
@@ -1122,6 +1145,7 @@ int main() {
     usage_of_an_idle_account_is_renewed_and_shown();
     a_card_shows_at_once_and_is_written_again();
     a_switch_to_an_idle_account_renews_it();
+    an_account_chosen_during_a_turn_is_renewed();
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
     a_look_signs_nobody_out();
