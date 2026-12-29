@@ -133,6 +133,9 @@ FLEET_START_STEP = "Set up runner"
 # the watchdog's. Each workflow says `timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}`;
 # everywhere_test.py holds them to this number.
 JOB_LIMIT_MINUTES = 6
+# The legs with a longer one, by the name GitHub shows, and why. v2's Mac leg builds everything and runs some 200 tests, on a
+# Mac that takes other repositories' jobs beside it: 7 minutes on a calm one, 2026-12-28.
+LEG_LIMIT_MINUTES = {"v2-unified (macos-arm64)": 15}
 # The events the fleet's watchdog times (tools/toolkit/assets/fleet/README.md, "CI rules"); a manual dispatch has no
 # fleet limit, so its legs keep LIMIT as their own timeout-minutes.
 UNTIMED_BY_FLEET = ("workflow_dispatch",)
@@ -246,7 +249,7 @@ def classify_leg(job, limit, limit_s, event=None):
     hook = fleet_times(job)
     fleet_timed = hook is not None and event not in UNTIMED_BY_FLEET
     hook_end = hook[1] if fleet_timed else None
-    job_limit_s = JOB_LIMIT_MINUTES * 60 if fleet_timed else limit_s
+    job_limit_s = LEG_LIMIT_MINUTES.get(job.get("name"), JOB_LIMIT_MINUTES) * 60 if fleet_timed else limit_s
     took = _seconds(job.get("started_at"), job.get("completed_at"))
     if conclusion == "failure":
         step = red_step(job, hook_end, limit_s)
