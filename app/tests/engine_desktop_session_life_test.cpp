@@ -529,6 +529,7 @@ void commands_that_wait_on_its_page(const char* root) {
     r.press('n', kCommand);
     r.type("/goal win the match");
     r.press(kEnter);
+    require(r.desktop->window().sending_bubbles(r.shown()).size() == 1, "in sight, on its way");
     require(r.desktop->pump_until([&] { return !r.desktop->window().draft_upload_pending(old); }, 400), "it is up, and nothing is made yet");
     put_file();
     r.send("with a file");

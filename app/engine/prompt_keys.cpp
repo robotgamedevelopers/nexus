@@ -416,7 +416,7 @@ std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t sess
     if (const auto* page = new_page(session_id)) {
         for (const auto& one : page->entered) {
             auto text = one.files ? composer::body(*one.files) : one.text;
-            if (one.act.empty() && !one.slash_position && !text.empty()) out.push_back(std::move(text));
+            if (one.act.empty() && (!one.slash_position || !goal_set_text(text).empty()) && !text.empty()) out.push_back(std::move(text));
         }
     }
     return out;
