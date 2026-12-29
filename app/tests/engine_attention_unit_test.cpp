@@ -149,6 +149,12 @@ int main() {
     m = mark(*st, 1);
     CHECK(m && m->mark.reason == AttentionReason::Failed && m->mark.text == "Ada has no such model." && m->code.empty());
 
+    // A session that is closed wants nobody.
+    facts.closed(1);
+    CHECK(facts.flush().is_ok() && !mark(*st, 1));
+    ada.poll(drivers::SessionActivity::Idle);
+    CHECK(!mark(*st, 1));
+
     // A turn that opened and ended between two polls is still a turn.
     CHECK(view("laptop", 1) && view("laptop", 0) && !mark(*st, 1));
     ++ada.snap.next_turn;

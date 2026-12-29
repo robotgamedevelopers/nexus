@@ -87,9 +87,14 @@ void test_attention(const char* repo_root) {
         require(desktop.pump_until([&] { return call(desktop, "runs") == "[true]"; }), "the window reads the server's run");
         require(call(desktop, "marks") == "[]" && call(desktop, "views") == "[]", "no mark and no view at first");
 
+        // A mark of a session that no window has holds up no other's.
+        require(server.store().transact([](store::Transaction& tx) {
+                    return tx.put(sync::kKindAttention, "999", sync::encode_attention_record(
+                        {999, {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Failed, 1, "gone"}, {}}));
+                }).is_ok(), "a mark that was left behind");
         desktop.type_and_submit(alpha, kPrompt);
         require(desktop.pump_until([&] {
-                    return call(desktop, "marks") == std::string("[\"question/") + kQuestion + "\"]";
+                    return call(desktop, "marks").find(std::string("\"question/") + kQuestion + "\"") != std::string::npos;
                 }),
                 "the question marks the session, with its text");
 
@@ -119,12 +124,16 @@ void test_attention(const char* repo_root) {
             input.focused = has;
             desktop.window().route_input(input);
         };
+        const auto commands = [&] { return desktop.window_sync()->acked_command_watermark(); };
+        const auto before = commands();
         keyboard(true);
         require(desktop.pump_until([&] {
-                    return call(desktop, "marks") == "[]" && call(desktop, "views") == "[" + std::to_string(id) + "]";
+                    return call(desktop, "marks") == "[\"failed/gone\"]" && call(desktop, "views") == "[" + std::to_string(id) + "]";
                 }),
                 "the mark is cleared, and the window reads what it is held to view");
         require(desktop.pump_until([&] { return heard(2); }) && said[1].withdraw && said[1].session == id, "and its notification taken away");
+        desktop.pump(16);
+        require(commands() == before + 1, "and the server is told once what the window looks at");
         for (const auto& record : server.store().list(sync::kKindWindowView))
             require(record.key != client, "a window's own id is in no record that others read");
 
@@ -138,7 +147,7 @@ void test_attention(const char* repo_root) {
                 }),
                 "the turn broke");
         desktop.pump(16);
-        require(call(desktop, "marks") == "[]" && heard(2), "a broken turn is no question to the person");
+        require(call(desktop, "marks") == "[\"failed/gone\"]" && heard(2), "a broken turn is no question to the person");
 
         // A click shows the session's tab, from any other.
         const auto beta = desktop.tab("beta");

@@ -114,6 +114,7 @@ private:
     void to_server(core::interface::Message message);
     void send_to_server();
     void pass_click();
+    bool focus_told_ = false;       // the window was told whether it has the keyboard
     std::uint64_t clicked_ = 0;     // the session of a notification that was clicked, for the window that can show it
     void to_window(core::interface::Channel said);
     void beat_server();

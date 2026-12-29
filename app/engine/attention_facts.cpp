@@ -106,6 +106,13 @@ void AttentionFacts::gone(const std::string& client) {
     views_owed_.insert(client);
 }
 
+void AttentionFacts::closed(std::uint64_t sid) {
+    desk_.forget(sid);
+    codes_.erase(sid);
+    seen_.erase(sid);
+    marks_owed_.insert(sid);
+}
+
 void AttentionFacts::link_ended() {
     const std::set<std::string> clients = viewers_;
     for (const std::string& client : clients) gone(client);

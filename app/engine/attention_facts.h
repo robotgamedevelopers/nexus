@@ -48,6 +48,8 @@ public:
     void gone(const std::string& client);
     // The server's one window link ended: every window on it is gone.
     void link_ended();
+    // The session was closed: its mark goes, and the notification of it with that.
+    void closed(std::uint64_t sid);
     // Writes what changed since the last call that could; on a failure it stays to be written by the next.
     [[nodiscard]] store::Status flush();
 

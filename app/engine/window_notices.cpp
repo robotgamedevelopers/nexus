@@ -15,12 +15,8 @@ namespace {
 namespace jl = nexus::starlark::detail;
 using broker::JsonValue;
 
-struct Settings {
-    sync::NotifyRules rules;
-    bool sound = true, when_active = true;
-};
-
-bool read_settings(const starlark::StarlarkHost& game, const std::string& layer, Settings& out, std::string& why) {
+template <typename Settings>
+bool read_settings(const starlark::StarlarkHost& game, const std::string& layer, std::optional<Settings>& out, std::string& why) {
     const auto said = game.call(kWindowNoticesModule, "settings", "[" + layer + "]");
     JsonValue value;
     why = said.error;
@@ -60,11 +56,20 @@ std::uint64_t number_of(const sync::WindowSync& sync, const char* kind, const st
 void WindowNotices::report(sync::WindowSync& sync, std::uint64_t looks_at, bool connected) {
     if (asked_) {
         if (const auto answer = sync.take_command_result(*asked_)) {
-            if (answer->accepted) name_.assign(answer->payload.begin(), answer->payload.end());
+            const std::string name(answer->payload.begin(), answer->payload.end());
+            if (!answer->accepted || (!name_.empty() && name != name_)) taken_.reset();
+            else if (taken_) taken_->answered = true;
+            if (answer->accepted) name_ = name;
             asked_.reset();
         }
     }
-    const std::uint64_t believed = name_.empty() ? 0 : number_of(sync, sync::kKindWindowView, name_);
+    const auto record = name_.empty() ? std::nullopt : sync.get(sync::kKindWindowView, name_);
+    const std::uint64_t version = record ? record->version : 0;
+    std::uint64_t believed = 0;
+    if (record) (void)sync::decode_attention_number(record->value, believed);
+    // A link that ended took the view with it, whatever was on its way.
+    if (!connected || (taken_ && taken_->version != version)) taken_.reset();
+    if (taken_ && taken_->answered) believed = taken_->view;
     const std::uint64_t next = asked_ ? *asked_ : sync.acked_command_watermark() + 1;
     const auto view = reporter_.step(looks_at, believed, next, connected);
     if (!view) return;
@@ -72,32 +77,43 @@ void WindowNotices::report(sync::WindowSync& sync, std::uint64_t looks_at, bool 
     if (!sync.send_command(sync::kCmdWindowView, sync::encode_attention_number(*view), &seq).is_ok()) return;
     reporter_.sent(*view, seq);
     asked_ = seq;
+    taken_ = Taken{*view, version, false};
 }
 
 void WindowNotices::step(sync::WindowSync& sync, const starlark::StarlarkHost& game, const std::string& layer,
                          std::uint64_t looks_at, bool connected, std::uint64_t now_ms) {
     report(sync, looks_at, connected);
-    if (!connected) return;
-    const auto now = std::pair{sync.applied_seq(), looks_at};
-    if (seen_ == now) return;
+    if (!connected || (applied_ == sync.applied_seq() && looked_at_ == looks_at)) return;
+    applied_ = sync.applied_seq();
     std::vector<sync::NotifySession> sessions;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> marks;
     for (const auto& record : sync.list(sync::kKindAttention)) {
         sync::AttentionRecord mark;
         if (!sync::decode_attention_record(record.value, mark)) continue;
         const auto info = sync::read_replicated_session_info(sync, mark.session_id);
-        if (!info) return;      // its facts are on their way: the mark is judged with them
+        if (!info) continue;    // judged once its facts are here, if it is a session still
         sessions.push_back({mark.session_id, info->ai, mark.mark});
+        marks.emplace_back(mark.session_id, mark.mark.seq);
     }
-    seen_ = now;
-    Settings settings;
-    if (std::string why; !sessions.empty() && !read_settings(game, layer, settings, why)) {
-        if (why != std::exchange(reported_, why)) std::fprintf(stderr, "nexus window: the notifications' settings: %s\n", why.c_str());
-        settings = {};
+    const auto run = number_of(sync, sync::kKindServerRun, sync::kServerRunKey);
+    if (looks_at != std::exchange(looked_at_, looks_at)) {
+        // Read now, whichever window asked for its notification: one before this window may have.
+        if (looks_at != 0) out_.push_back(notice_channel::encode({looks_at, true, {}, {}, false, false}));
+    } else if (primed_ && run == run_ && marks == marks_) {
+        return;
     }
-    notifier_.serverRun(number_of(sync, sync::kKindServerRun, sync::kServerRunKey));
-    const auto step = notifier_.step(sessions, looks_at, now_ms, settings.rules);
-    for (const auto session : step.withdraw) out_.push_back(notice_channel::encode({session, true, {}, {}, false, false}));
-    for (const auto& n : step.post) post(game, layer, n, settings.sound, settings.when_active);
+    primed_ = true;
+    run_ = run;
+    marks_ = std::move(marks);
+    if (std::string why; !sessions.empty() && !read_settings(game, layer, settings_, why) && why != std::exchange(reported_, why))
+        std::fprintf(stderr, "nexus window: the notifications' settings: %s\n", why.c_str());
+    sync::NotifyRules none;
+    none.enabled = false;
+    notifier_.serverRun(run);
+    const auto step = notifier_.step(sessions, looks_at, now_ms, settings_ ? settings_->rules : none);
+    for (const auto session : step.withdraw)
+        if (session != looks_at) out_.push_back(notice_channel::encode({session, true, {}, {}, false, false}));
+    for (const auto& n : step.post) post(game, layer, n, settings_->sound, settings_->when_active);
 }
 
 void WindowNotices::post(const starlark::StarlarkHost& game, const std::string& layer, const sync::Notification& n, bool sound,

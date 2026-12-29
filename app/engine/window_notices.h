@@ -37,8 +37,17 @@ private:
     sync::AttentionNotifier notifier_;
     std::optional<std::uint64_t> asked_;    // the view command that is not answered yet
     std::string name_;                      // the name under which the server keeps what this window views
-    // What the last look at the marks was made of: with none of it changed there is nothing new.
-    std::optional<std::pair<std::uint64_t, std::uint64_t>> seen_;   // the sync's applied number, and looks_at
+    // The view the server has taken, until its record comes: that is written a step after the answer. With it, the record's
+    // version as the view was said.
+    struct Taken { std::uint64_t view = 0, version = 0; bool answered = false; };
+    std::optional<Taken> taken_;
+    // What the last look was made of: with none of it changed there is nothing new.
+    bool primed_ = false;
+    std::uint64_t applied_ = 0, looked_at_ = 0, run_ = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> marks_;    // each session's, by its number
+    // The last settings that could be read; before any, none is posted.
+    struct Settings { sync::NotifyRules rules; bool sound = true, when_active = true; };
+    std::optional<Settings> settings_;
     std::string reported_;                  // the last error said, so that it is said once
     std::vector<core::interface::Channel> out_;
 };

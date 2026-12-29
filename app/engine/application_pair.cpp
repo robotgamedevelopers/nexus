@@ -278,6 +278,7 @@ void ApplicationPair::carry_out() {
 void ApplicationPair::new_window() {
     auto& presenter = display_.presenter();
     if (owner_ != 0) (void)presenter.notify_owner_fault(owner_, false);
+    focus_told_ = false;
     owner_ = ++owners_;
     const auto st = owner_ == 1 ? presenter.activate_initial(owner_) : presenter.request_swap(owner_);
     if (!st.ok() && display_status_.ok()) display_status_ = st;
@@ -627,8 +628,11 @@ void ApplicationPair::take_input() {
             continue;
         }
         if (!received) return;
-        if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) continue;
         const auto kind = input.input.kind;
+        if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) {
+            if (kind == ci::InputKind::focus) focus_told_ = false;
+            continue;
+        }
         if (drop_typed_ && is_typed(kind)) continue;
         const bool moves = kind == ci::InputKind::pointer_move;
         if (moves && !held_input_.empty() && held_input_.back().input.kind == ci::InputKind::pointer_move) held_input_.pop_back();
@@ -640,6 +644,14 @@ void ApplicationPair::take_input() {
 void ApplicationPair::send_held_input() {
     if (keeper_.life(Child::window) != Life::up || keeper_.asked() || recovering_) return;
     if (display_.presenter().wants_frames() && !pacer_.has_surface()) return;
+    // The native window says who has the keyboard only as that changes: a window that is new to it is told how it stands.
+    if (window_ && !std::exchange(focus_told_, true)) {
+        ci::Message focus;
+        focus.kind = ci::MessageKind::input;
+        focus.input.kind = ci::InputKind::focus;
+        focus.input.focused = display_.presenter().geometry().focused;
+        if (const auto st = window_->send(std::move(focus)); !st.ok()) return lose(Child::window, st.what);
+    }
     while (window_ && !held_input_.empty()) {
         auto input = std::move(held_input_.front());
         held_input_.pop_front();

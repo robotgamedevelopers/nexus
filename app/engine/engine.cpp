@@ -5245,11 +5245,15 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
 // Kept in memory, and written at the next tick (AttentionFacts::flush): done again, it changes nothing.
 store::Status UnifiedServerEngine::take_window_view(std::uint64_t window, const sync::SyncCommand& cmd, sync::CommandResult& result) {
     // By its public name: every window reads the record's key, and a window's own id is its secret.
-    const std::string& name = cmd.public_name.empty() ? cmd.client_id : cmd.public_name;
+    const std::string& name = cmd.public_name;
     std::uint64_t sid = 0;
     auto viewed = store::Status::refused("a view that cannot be read");
-    if (attention_ && sync::decode_attention_number(cmd.payload, sid)) {
-        window_views_[window].insert(name);
+    if (attention_ && !name.empty() && sync::decode_attention_number(cmd.payload, sid)) {
+        // A link is one window's: under a new name it is still the one it was.
+        if (auto& before = window_views_[window]; before != name) {
+            if (!before.empty()) attention_->gone(before);
+            before = name;
+        }
         viewed = attention_->view(name, sid);
     }
     result.accepted = viewed.is_ok();
@@ -5259,9 +5263,9 @@ store::Status UnifiedServerEngine::take_window_view(std::uint64_t window, const 
 }
 
 void UnifiedServerEngine::clear_window_views(std::uint64_t window) {
-    const auto views = window_views_.extract(window);
-    if (!attention_ || views.empty()) return;
-    for (const auto& name : views.mapped()) attention_->gone(name);
+    const auto view = window_views_.extract(window);
+    if (!attention_ || view.empty()) return;
+    attention_->gone(view.mapped());
     if (const auto gone = attention_->flush(); !gone.is_ok()) {
         std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
     }

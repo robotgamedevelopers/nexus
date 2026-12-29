@@ -843,7 +843,7 @@ private:
     std::function<store::Status()> harness_update_;
     std::map<std::string, std::string> pronouns_;      // by AI, from its startup definition; for /info
     std::unique_ptr<AttentionFacts> attention_;
-    std::map<std::uint64_t, std::set<std::string>> window_views_;   // by link, the names that said what they view
+    std::map<std::uint64_t, std::string> window_views_;    // by link, the name that said what it views
     store::Status take_window_view(std::uint64_t window, const sync::SyncCommand& cmd, sync::CommandResult& result);
     std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;

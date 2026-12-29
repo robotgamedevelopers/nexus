@@ -231,6 +231,11 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 1;
     };
+    // None on the machine a test or a silent run is on, as v1's (src/main.cpp). Before the display opens, which ends the
+    // app's launch: a click that started nexus is told then.
+    const bool notifies = !headless && !once &&
+                          !nexus::app::window_audio::uiAudioSilenced(std::getenv(nexus::app::window_audio::kUiAudioSilentVariable));
+    if (notifies) ae::system_notices_start();
     cr::DisplayRuntime display;
     cw::WindowOptions opts;
     opts.headless = headless;
@@ -273,11 +278,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     ae::ApplicationPair pair(std::move(options), display);
     pair.before_close = [&presenter] { presenter.unwatch(); };
     pair.native_window = [&presenter](bool there) { presenter.set_there(there); };
-    // None on the machine a test or a silent run is on, as v1's (src/main.cpp).
-    if (!headless && !once && !nexus::app::window_audio::uiAudioSilenced(std::getenv(nexus::app::window_audio::kUiAudioSilentVariable))) {
-        ae::system_notices_start();
-        pair.notice = [](const ae::notice_channel::Notice& notice) { ae::show_system_notice(notice); };
-    }
+    if (notifies) pair.notice = [](const ae::notice_channel::Notice& notice) { ae::show_system_notice(notice); };
     presenter.on_terminate([&pair] { pair.quit_and_wait(); });
     std::signal(SIGTERM, [](int) { asked_to_end = 1; });
     pair.begin();
