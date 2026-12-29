@@ -62,10 +62,8 @@ void DriverSessionManager::images_read(const std::string& session_id, std::uint6
     rt.images_job = 0;
     const bool in_turn = rt.snap.open_turn != 0;
     Status sent = in_turn ? push_pending_steers(rt, last_now_ms_) : drain_queue_internal(rt, last_now_ms_);
-    // The person asked for what is queued meanwhile: now it can go, behind the messages that were there (take_queue.cpp), and
-    // behind a goal that was there before it.
+    // The person asked for what is queued meanwhile: now it can go, behind the messages that were there (take_queue.cpp).
     const bool takes = rt.take.reads_pictures;
-    if (takes && in_turn && sent.is_ok() && !store_.failed()) sent = goals_into_turn(rt, true, last_now_ms_);
     if (takes && in_turn && sent.is_ok() && !store_.failed()) sent = take_queue(session_id, std::string(rt.take.join), last_now_ms_);
     if (rt.images_job == 0) rt.take.reads_pictures = false;
     // And a goal that waited behind either (goal_command.cpp).
