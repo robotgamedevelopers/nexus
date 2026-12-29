@@ -585,14 +585,14 @@ void fresh_peer_releases_the_head() {
     V1(r.snap("ada").credits.out() && r.snap("ada").credits.reset_at() == 0);
     V1(r.snap("ada").queue.size() == 1);
     // A replayed attempt arms nothing: what waits stays waiting.
-    SETUP(r.mgr->submit_bus_prompt("ada", "replay", BusGive{7, 1}, &turn, true, std::nullopt, false).is_ok());
+    SETUP(r.mgr->submit_bus_prompt("ada", "replay", BusGive{7, 1}, &turn, true, std::nullopt, nullptr, false).is_ok());
     SETUP(turn == 0);
     r.poll("ada", kT0 + 3);
     V1(r.snap("ada").open_turn == 0);
     V1(r.snap("ada").queue.size() == 2);
     V1(!r.reached_driver("old peer"));
     // A fresh arrival releases the head, old first; the rest waits for the next check.
-    SETUP(r.mgr->submit_bus_prompt("ada", "fresh", BusGive{7, 2}, &turn, true, std::nullopt, true).is_ok());
+    SETUP(r.mgr->submit_bus_prompt("ada", "fresh", BusGive{7, 2}, &turn, true, std::nullopt, nullptr, true).is_ok());
     V1(r.snap("ada").open_turn != 0);
     V1(r.snap("ada").queue.size() == 2);
     V1(r.reached_driver("old peer") && !r.reached_driver("fresh"));
