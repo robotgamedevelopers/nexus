@@ -90,13 +90,6 @@ bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
     return (!rt.settings.model.empty() && cfg.model.empty()) || (!rt.settings.effort.empty() && cfg.effort.empty());
 }
 
-bool DriverSessionManager::own_turn_before_new_driver(const Runtime& rt) const {
-    const Harness h = rt.snap.config.harness;
-    return (h == Harness::Grok || h == Harness::Antigravity) && rt.proc && rt.snap.driver_alive && rt.adapter &&
-           !rt.closing_since_ms && rt.snap.open_turn == 0 && rt.snap.child_count == 0 && setting_needs_new_driver(rt) &&
-           (rt.adapter->own_turn_running() || !rt.adapter->held_own_turn_lines().empty());
-}
-
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (Status as = apply_next_account(rt, last_now_ms_); !as.is_ok()) return as;
     if (!rt.proc || !rt.snap.driver_alive || rt.closing_since_ms) return Status::ok();
@@ -105,6 +98,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     const bool unbegun_acp = rt.snap.open_turn != 0 && !rt.unsent_prompt.empty() && !opener_waits(rt) &&
                              (rt.snap.config.harness == Harness::Grok || rt.snap.config.harness == Harness::Antigravity);
     if (rt.snap.open_turn != 0 && !unbegun_acp) return Status::ok();
+    if (unbegun_acp && setting_needs_new_driver(rt)) return Status::ok();  // the fresh driver waits for the next turn
     // A saved conversation still loading names its session already, but its options have not arrived: a set sent
     // now would judge the effort by no levels, or tell a session not yet open. Grok and Antigravity settings wait
     // for the boot; the other harnesses keep the earlier behavior and mark the choice taken during it.
@@ -125,8 +119,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     const bool learned = used.model.empty() && cfg.model.empty() && !wanted.empty() && wanted != used.given;
     if (used.model == cfg.model && used.effort == cfg.effort && !learned) return Status::ok();
     // Retire only when Claude has finished handing over its output (start_gate.cpp asks the same).
-    // The open turn is not ended for it: its fresh driver waits for the next turn.
-    if (!unbegun_acp && setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->settings_restart_waits(last_now_ms_)) {
+    if (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->settings_restart_waits(last_now_ms_)) {
         stop_for_wall_change(rt);
         return Status::ok();
     }

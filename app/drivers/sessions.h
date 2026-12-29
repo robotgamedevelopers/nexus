@@ -1464,8 +1464,6 @@ private:
     Status apply_next_account(Runtime& rt, std::uint64_t now_ms);   // session_account.cpp
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
-    // The same for Grok and Antigravity while a turn of the harness's own runs, or what it said is not shown: no prompt opens.
-    bool own_turn_before_new_driver(const Runtime& rt) const;
     // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
     void replace_host_without_tools(Runtime& rt);
     // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
