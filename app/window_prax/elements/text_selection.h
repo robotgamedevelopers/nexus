@@ -66,6 +66,7 @@ private:
     std::vector<PrLayoutNode> selected_images_;
     std::vector<window::ClipPiece> pieces_;
     PrLayoutTextPosition anchor_{};
+    bool touching_ = false;   // the press is a finger's
     bool dragging_ = false;
     std::optional<Quote> quote_;
 };

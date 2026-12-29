@@ -1,7 +1,7 @@
 """Scripting Layer S3: Tab Strip, Group Routing, Command Palette, Key Dispatcher, and Responsive Layout."""
 
 load("scripts/views/ui_dsl.star", "ui")
-load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/theme.star", "drawn_theme")
 load("scripts/views/window_words.star", "COMMAND_PROBLEMS")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
@@ -30,17 +30,17 @@ DEFAULT_WINDOW_COMMANDS = [
 # These verbs belong to Nexus even when the current engine has no handler.
 # Unknown slash-leading input stays a prompt (for example, /tmp or /review).
 _SLASH_COMMANDS = {
-    "/info": ("info", 0),
-    "/usage": ("usage", 0),
+    "/info": ("info", -1),
+    "/usage": ("usage", -1),
     "/model": ("model", 2),
     "/effort": ("effort", 1),
     "/stop": ("stop", 0),
     "/account": ("unavailable", 1),
-    "/agents": ("unavailable", 0),
+    "/agents": ("agents", -1),
     "/clear": ("clear", 0),
     "/close": ("unavailable", 1),
-    "/compact": ("unavailable", 0),
-    "/goal": ("unavailable", -1),
+    "/compact": ("compact", 0),
+    "/goal": ("goal", -1),
     "/help": ("unavailable", 0),
     "/load": ("unavailable", 0),
     "/logout": ("unavailable", 0),
@@ -55,7 +55,7 @@ _SLASH_COMMANDS = {
     "/restart": ("restart", 0),
     "/secrets": ("unavailable", 2),
     "/terminal": ("unavailable", 0),
-    "/update": ("unavailable", 0),
+    "/update": ("update", 0),
     "/login": ("account_hint", -1),
     # The account's sign-in, in nexus. Never sent as a prompt: a harness has a command of its own by that name.
     "/signin": ("sign_in", 0),
@@ -83,8 +83,12 @@ def route_slash_command(text):
         return {"op": "notice", "args": ["Use /account"]}
     if op == "unavailable":
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
-    if op == "usage":
-        return {"op": "usage", "args": []}
+    # They ask for nothing else, so words after them change nothing.
+    if op in ["info", "usage", "agents"]:
+        return {"op": op, "args": []}
+    if op == "goal":
+        # The goal as it was typed, its lines and spaces kept.
+        return {"op": "goal", "args": [text.strip()[len(verb):].strip()]}
     if op == "name":
         return {"op": "name", "args": []}
     if op == "stop":
@@ -97,13 +101,22 @@ def route_slash_command(text):
     if op == "quit_window" and args:
         return {"op": "notice", "args": [COMMAND_PROBLEMS[verb]]}
     if len(args) > max_args:
-        usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]", "sign_in": "/signin"}
+        usage = {
+            "model": "/model [model [effort]]",
+            "effort": "/effort [effort]",
+            "sign_in": "/signin",
+            "clear": "/clear on its own.",
+            "compact": "/compact on its own.",
+            "update": "/update on its own to refresh all harnesses.",
+        }
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
     return {"op": op, "args": args}
 
 def test_route_slash_command():
     cases = [
         ("  /model\tsonnet high\n", "model", ["sonnet", "high"]),
+        ("/goal win\n  the match ", "goal", ["win\n  the match"]),
+        ("/goal", "goal", [""]),
         ("/model", "model", []),
         ("/effort high", "effort", ["high"]),
         ("/usage", "usage", []),
@@ -114,7 +127,13 @@ def test_route_slash_command():
         ("/stop all", "stop", []),
         ("  /stop now please", "stop", []),
         ("  /clear  ", "clear", []),
-        ("/clear extra", "notice", ["Use /clear"]),
+        ("/clear extra", "notice", ["Use /clear on its own."]),
+        ("/compact", "compact", []),
+        ("/compact now", "notice", ["Use /compact on its own."]),
+        ("/update", "update", []),
+        ("/update all", "notice", ["Use /update on its own to refresh all harnesses."]),
+        ("/agents", "agents", []),
+        ("/agents all", "agents", []),
         ("/restart", "restart", []),
         ("/restart now", "notice", [_RESTART_USAGE]),
         (" /restart  window ", "restart_window", []),
@@ -124,7 +143,7 @@ def test_route_slash_command():
         ("/info", "info", []),
         ("/name", "name", []),
         ("  /name Store survey of the sync", "name", []),
-        ("/info extra", "notice", ["Use /info"]),
+        ("/info please", "info", []),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
         ("/select example", "notice", ["Use /account"]),
         ("/signin", "sign_in", []),
@@ -421,8 +440,8 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
     idiom = state.get("idiom", "desktop")
     if idiom not in ["desktop", "tablet", "phone"]:
         idiom = "desktop"
-    theme_res = resolve_theme(theme_layer, state.get("theme_mode", "dark"))
-    theme = theme_res["theme"] if theme_res["ok"] else resolve_theme()["theme"]
+    theme_res = drawn_theme(theme_layer, state.get("theme_mode", "dark"))
+    theme = theme_res["theme"] if theme_res["ok"] else drawn_theme()["theme"]
     ordered = order_tabs(state.get("tabs", []), state.get("tab_labels", {"sprint": "Dashboard"}))
     active_id = str(state.get("active_tab", ordered[0]["id"] if ordered else ""))
     active_tab = ordered[0] if ordered else {"id": "", "kind": "dashboard", "title": "Workspace", "surface_id": ""}

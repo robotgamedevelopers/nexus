@@ -49,6 +49,9 @@ std::size_t count_near(const std::vector<std::uint8_t>& rgba, std::uint32_t widt
 
 // The window's clock, for paint and input alike (frame_time_override): held, and moved on by the test.
 double g_now = 0.0;
+// What the system says of moving pictures, and how often it was asked.
+engine::WindowComfort g_comfort;
+int g_asked = 0;
 
 void test_prax_header(const char* repo_root) {
     Scratch state("nexus-prax-window");
@@ -76,6 +79,7 @@ void test_prax_header(const char* repo_root) {
     if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
 
     Desktop desktop(server, config);
+    desktop.open_board();
     const auto alpha = desktop.tab("alpha");
     const auto beta = desktop.tab("beta");
     desktop.select(alpha);
@@ -528,6 +532,10 @@ void test_live_edits(const char* repo_root) {
         return engine::AnimationClock::Clock::time_point{} +
                std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_now));
     };
+    config.window_comfort = [] {
+        ++g_asked;
+        return g_comfort;
+    };
     config.window_painter = window_prax::make_prax_painter();
     g_now = 0.0;
     engine::UnifiedServerEngine server(config);
@@ -601,7 +609,7 @@ void test_live_edits(const char* repo_root) {
     edited("                \"color\": \"#ff0000\",\n", "                \"color\": tabs[\"selected_fill\"],\n");
     const auto layer = [&](const std::string& settings) {
         std::string error;
-        require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error), error.c_str());
+        require(engine::ui_layer_store::save(server.store(), "{\"version\":1,\"settings\":" + settings + "}", "[]", error), error.c_str());
         draw();
     };
     layer(R"({"tab_style":{"selected_fill":"#00ff00"}})");
@@ -675,6 +683,133 @@ void test_live_edits(const char* repo_root) {
             require(whole && whole->entries->size() == 40 && whole->entries->front().text == "line 0" &&
                         whole->revision != revision,
                     "and the older ones are read once they came");
+            // However many pages it comes in, and whatever is said meanwhile, each entry is decoded once.
+            for (int i = 40; i < 3000; ++i) {
+                sync::SyncedTranscriptEntry entry;
+                entry.turn_id = 1;
+                entry.sealed = true;
+                entry.text = "line " + std::to_string(i) + std::string(400, 'x');
+                if (i % 100 == 0) entry.kind = sync::SyncedTranscriptKind::Person;
+                in.transcript_entries.push_back(std::move(entry));
+            }
+            in.session_id = 4244;
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a longer one is stored");
+            // To a window that comes after it was said: the one above heard each as it was.
+            sync::MemoryChannelPair later;
+            sync::ServerSync serving_later(server.store(), later.server_side());
+            require(serving_later.start().is_ok(), "a server's end for it");
+            sync::WindowSync latest(later.window_side(), options);
+            const auto pump_later = [&](int rounds) {
+                while (rounds-- > 0) require(latest.tick().is_ok() && serving_later.tick().is_ok() && latest.tick().is_ok(), "its link");
+            };
+            pump_later(4);
+            reader.set_source(&latest, desktop.shell());
+            require(reader.transcript(4244).has_value(), "its newest are there");
+            latest.want_history(4244);
+            // The shell's own copy, in a window of its own, looks as often.
+            window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
+            window::TabState its;
+            its.tab_id = 2;
+            its.session_id = 4244;
+            its.title = "alpha";
+            require(shell.open_tab(its).is_ok(), "its tab");
+            const auto hear = [&] { shell.sync_from_engine(latest, sync::LinkPhase::Connected, 0, 0.0, {}); };
+            hear();
+            // The person reads above the end: the pages that come are the conversation, nothing new in it.
+            shell.transcript_for_session(4244).set_scroll_y(0.0f);
+            require(!shell.transcript_for_session(4244).has_unread_tail(), "nothing is new");
+            bool up_reaches_older = false, commanded = false;
+            const auto before = reader.entries_decoded(4244);
+            std::size_t at_first = reader.transcript(4244)->entries->size(), pages = 0;
+            for (int i = 0; i < 400 && reader.transcript(4244)->entries->size() < 3000; ++i) {
+                pump_later(1);
+                hear();
+                // Up in the prompt reaches what has come, before all of it has.
+                if (latest.history_first(4244) > 1 && latest.history_first(4244) < 2000)
+                    up_reaches_older = up_reaches_older || shell.prompt_history(4244).size() > 9;
+                // A command given meanwhile is newer than whatever comes in front.
+                if (up_reaches_older && !commanded) {
+                    shell.remember_slash_submission(4244, shell.prompt_history_position(4244), "/now");
+                    commanded = true;
+                }
+                if (const auto now = reader.transcript(4244)->entries->size(); now != at_first) {
+                    at_first = now;
+                    ++pages;
+                }
+            }
+            require(reader.transcript(4244)->entries->size() == 3000 && pages > 5, "it came in pages");
+            require(reader.entries_decoded(4244) - before < 3000, "and each entry was decoded once");
+            hear();
+            const auto& own = shell.transcript_for_session(4244).committed_entries();
+            require(own.size() == 3000 && own.front().text == "line 0" && own[1500].text.rfind("line 1500", 0) == 0, "the shell has it all, in order");
+            require(shell.prompt_history(4244).size() == 30 && up_reaches_older, "and the person's own prompts, as they came");
+            require(shell.prompt_history(4244).front() == "/now", "the command after all of them");
+            require(!shell.transcript_for_session(4244).has_unread_tail(), "and nothing is marked new for it");
+            // Each page once, and all of it once more when the last is there.
+            require(shell.entries_decoded(4244) >= 3000 && shell.entries_decoded(4244) <= 6000, "with no whole read at each page");
+            in.transcript_entries.push_back(in.transcript_entries.back());
+            in.transcript_entries.back().text = "one more";
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one more is said");
+            const auto said_before = reader.entries_decoded(4244);
+            pump_later(4);
+            const auto after = reader.transcript(4244);
+            require(after && after->entries->size() == 3001 && after->entries->back().text == "one more" &&
+                        after->entries->front().text.rfind("line 0", 0) == 0, "it is there");
+            require(reader.entries_decoded(4244) - said_before == 1, "and it alone was decoded");
+            require(reader.entries_compared(4244) == 0, "and none of the others looked at");
+            const auto shell_before = shell.entries_decoded(4244);
+            hear();
+            require(own.size() == 3001 && own.back().text == "one more" && shell.entries_decoded(4244) - shell_before == 1, "nor by the shell");
+            // One changed in the middle is seen, and what stands around it stands.
+            in.transcript_entries[1200].text = "said otherwise";
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one is changed");
+            pump_later(4);
+            hear();
+            require((*reader.transcript(4244)->entries)[1200].text == "said otherwise" && own[1200].text == "said otherwise" &&
+                        own.size() == 3001 && own[1199].text.rfind("line 1199", 0) == 0, "both have it as it is now");
+            // Another prompt after the command, and then the newest page alone again with the older ones after it, as when the
+            // link was lost: the command stands where it was given.
+            in.transcript_entries.push_back(in.transcript_entries.back());
+            in.transcript_entries.back().kind = sync::SyncedTranscriptKind::Person;
+            in.transcript_entries.back().text = "after the command";
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a prompt is said");
+            pump_later(4);
+            hear();
+            const auto in_order = [&] {
+                const auto all = shell.prompt_history(4244);
+                return all.size() == 31 && all[0] == "after the command" && all[1] == "/now";
+            };
+            require(in_order(), "the command before the prompt after it");
+            require(latest.send_hello(/*force_resync=*/true).is_ok(), "all of it again");
+            pump_later(4);
+            hear();
+            latest.want_history(4244);
+            for (int i = 0; i < 400 && latest.history_first(4244) != 1; ++i) {
+                pump_later(1);
+                hear();
+            }
+            pump_later(2);
+            hear();
+            require(latest.history_first(4244) == 1 && own.size() == 3002, "it is all there again");
+            require(in_order(), "and the command is where it was");
+            // One is changed while another that has just come cannot be read: once that one can, the change is seen too.
+            in.transcript_entries[1300].text = "said otherwise too";
+            in.transcript_entries.push_back(in.transcript_entries.back());
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one changed and one more");
+            const auto entry_key = sync::transcript_entry_key(4244, 3003);
+            const auto good_entry = server.store().get(sync::kKindSessionTranscriptEntry, entry_key);
+            require(good_entry.has_value(), "the new one");
+            const auto put_entry = [&](const store::Bytes& bytes) {
+                require(server.store().transact([&](store::Transaction& tx) {
+                    return tx.put(std::string(sync::kKindSessionTranscriptEntry), entry_key, bytes);
+                }).is_ok(), "the new one is written");
+                pump_later(4);
+                hear();
+            };
+            put_entry(store::Bytes{0});
+            require(own.size() == 3002 && own[1300].text.rfind("line 1300", 0) == 0, "what cannot be read changes nothing");
+            put_entry(good_entry->value);
+            require(own.size() == 3003 && own[1300].text == "said otherwise too", "and then both are there");
         }
         require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
                 "and a record's version");
@@ -699,6 +834,41 @@ void test_live_edits(const char* repo_root) {
     require(std::equal(good.begin(), good.begin() + 74 * kW * 4, rgba.begin()) &&
                 desktop.window().starlark_last_error().empty(),
             "mended, the line is gone");
+
+    // Reduce Motion, from the system to the pixels: the selected tab breathes, stands, and breathes again. The system is
+    // asked once a second, not at each frame.
+    const auto header_at = [&](double now) {
+        g_now = now;
+        draw();
+        return std::vector<std::uint8_t>(rgba.begin(), rgba.begin() + 55 * kW * 4);
+    };
+    const auto asked = g_asked;
+    require(header_at(100.25) != header_at(100.75), "the selected tab breathes");
+    require(g_asked == asked + 1, "and one second asks the system once");
+    g_comfort.reduced_motion = true;
+    const auto still = header_at(102.0);
+    require(still == header_at(102.5) && still == header_at(103.7), "under Reduce Motion the header stands still");
+    require(!desktop.window().window_host()->wants_frame(g_now), "and asks for no frame");
+    g_comfort.reduced_motion = false;
+    require(header_at(105.25) != header_at(105.75), "it is heard while the window runs");
+
+    // On battery, with ten seconds set: the tab breathes until ten seconds after the last key, and again at the next.
+    layer(R"({"transcript_style":{"battery_animation_idle_seconds":10}})");     // the tab's, the prompt's and the cards'
+    g_comfort.saving_power = true;
+    const auto key_at = [&](double now) {
+        g_now = now;
+        nexus::core::interface::Input key;
+        key.kind = nexus::core::interface::InputKind::key_down;
+        key.key_sym = 0xFFE1u;      // Shift alone: it does nothing else
+        desktop.window().route_input(key);
+    };
+    key_at(110.0);
+    require(header_at(112.25) != header_at(112.75), "it breathes for a while after a key");
+    const auto rested = header_at(121.25);
+    require(rested == header_at(121.75) && !desktop.window().window_host()->wants_frame(g_now), "and then stands still");
+    key_at(130.0);
+    require(header_at(131.25) != header_at(131.75), "until the next key");
+    g_comfort.saving_power = false;
     g_now = 0.0;
 }
 

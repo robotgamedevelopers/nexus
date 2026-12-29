@@ -2,8 +2,10 @@
 #include "app/engine/committed_definition.h"
 
 #include "app/drivers/registry_definition.h"
+#include "app/wall/wall.h"
 #include "core/platform/platform.h"
 
+#include <algorithm>
 #include <sstream>
 #include <utility>
 
@@ -40,11 +42,33 @@ std::string find_on_path(const std::string& name) {
 
 std::string find_git_program() {
 #if !defined(_WIN32)
-    if (std::string found = find_on_path("git"); !found.empty()) return found;
-    for (const char* p : {"/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"}) {
-        if (::access(p, X_OK) == 0) return p;
-    }
+    std::string path;
+    (void)core::platform::environment_value("PATH", path);
+#if defined(__APPLE__)
+    const auto& reach = wall::darwin_system_roots();
+#else
+    const auto& reach = wall::linux_system_roots();
 #endif
+    return git_of(path, reach, [](const std::string& p) { return ::access(p.c_str(), X_OK) == 0; });
+#else
+    return {};
+#endif
+}
+
+std::string git_of(const std::string& path, const std::vector<std::string>& reach,
+                   const std::function<bool(const std::string&)>& runs) {
+    std::vector<std::string> dirs = {"/opt/homebrew/bin", "/usr/local/bin"};
+    std::istringstream in(path);
+    for (std::string dir; std::getline(in, dir, ':');) {
+        if (dir != "/usr/bin") dirs.push_back(dir);
+    }
+    dirs.emplace_back("/usr/bin");
+    for (const std::string& dir : dirs) {
+        const bool within = std::any_of(reach.begin(), reach.end(), [&](const std::string& root) {
+            return dir == root || dir.compare(0, root.size() + 1, root + "/") == 0;
+        });
+        if (within && dir.find("/..") == std::string::npos && runs(dir + "/git")) return dir + "/git";
+    }
     return {};
 }
 
@@ -157,6 +181,7 @@ std::optional<CommittedLoadView> CommittedDefinitionLoader::view(const std::stri
     v.phase = it->second.phase;
     v.runs = it->second.runs;
     v.in_flight = it->second.in_flight;
+    v.pronouns = it->second.def.pronouns;
     return v;
 }
 

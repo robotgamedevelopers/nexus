@@ -26,6 +26,7 @@ Step(r) ==
       [] r.op = "board_post"    -> BoardPost(r.note)
       [] r.op = "board_take"    -> BoardTake(r.ai, r.note)
       [] r.op = "close_tab"     -> CloseTab(r.tab)
+      [] r.op = "restore_tab"   -> Restore(r.tab)
       [] r.op = "migrate_legacy" -> MigrateLegacy
       [] r.op = "crash"         -> Crash
       [] r.op = "set_aside"     -> \E m \in r.msgs : SetAside(m)

@@ -180,6 +180,27 @@ static int check_command_recovery(const std::string& path) {
     return 0;
 }
 
+// A write that fails after it replaced the file (its directory cannot be opened to be synced) has written it.
+int check_replaced_but_unsynced(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    CHECK(fs::create_directory(dir));
+    ComposerCheckpoint checkpoint((dir / "unsynced.bin").string());
+    ComposerCheckpoint::Snapshot first;
+    first.drafts[3].text = "first";
+    checkpoint.save(first);
+    CHECK(checkpoint.flush().ok());
+    fs::permissions(dir, fs::perms::owner_write | fs::perms::owner_exec);
+    first.drafts[3].text = "second";
+    first.commands = {5, 4};
+    checkpoint.save(first);
+    const auto status = checkpoint.flush();
+    fs::permissions(dir, fs::perms::owner_all);
+    CHECK(status.ok() && checkpoint.persisted_commands().last_sequence == 5 && !checkpoint.failing());
+    ComposerCheckpoint::Snapshot read;
+    CHECK(ComposerCheckpoint((dir / "unsynced.bin").string()).load(read).ok() && read.drafts.at(3).text == "second");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const auto dir = std::filesystem::path(argv[1]) /
@@ -195,6 +216,7 @@ int main(int argc, char** argv) {
     const auto path = (dir / "composers.bin").string();
     CHECK(check_legacy_drafts((dir / "legacy.bin").string()) == 0);
     CHECK(check_command_recovery((dir / "pending.bin").string()) == 0);
+    CHECK(check_replaced_but_unsynced(dir / "unsynced") == 0);
 
     const pid_t child = fork();
     CHECK(child >= 0);

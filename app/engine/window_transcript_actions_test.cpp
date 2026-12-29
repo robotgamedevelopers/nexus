@@ -91,6 +91,24 @@ void quotes() {
     r.edits.hand_over("c2", engine::WindowClip{std::string(40000, 'x'), {}, nullptr, {}, {}, {}, nullptr});
     (void)r.does(R"({"do":"quote","clip":"c2"})");
     check(draft.text.size() == 32 * 1024, "a prompt holds 32 KiB");
+    const auto session = [&] {
+        r.shell.prompt_notes().settle(draft.text);
+        return r.shell.prompt_notes().cut();
+    };
+    const auto cut = session();
+    check(cut && cut->session == 10 && cut->given > 40000 && cut->given - cut->omitted == 32 * 1024 - std::string("Hi\n\n> words\n\n").size(),
+          "what was left out is told");
+    check(r.shell.transcript_control().what == "bottom", "and the conversation goes to its end, where that stands");
+    const std::string full = draft.text;
+    draft.text += "x";
+    check(!session(), "until the draft changes");
+    draft.text = full;
+    check(!session(), "for good");
+    check(r.does(R"({"do":"image_not_copied","image":"/a/b.png"})") && r.shell.prompt_notes().image(10) == "/a/b.png" &&
+              r.shell.prompt_notes().image(11).empty(), "an image that was not copied is its session's");
+    r.shell.own_prompt_sent(10);
+    check(r.shell.prompt_notes().image(10).empty(), "until the person sends");
+    check(window::cut_to_room("ab\xc3\xa9", 3) == "ab" && window::cut_to_room("ab", 0).empty(), "a cut falls before a character");
     const auto bytes = std::make_shared<const std::string>(std::string("\x89PNG\r\n\x1a\n", 8) + "x");
     r.edits.hand_over("c3", engine::WindowClip{"[Image]", {}, bytes, "image/png", "/a/b.png", "b", nullptr});
     check(r.does(R"({"do":"quote","clip":"c3"})") && draft.quoted_images.size() == 1 &&

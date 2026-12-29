@@ -159,6 +159,8 @@ public:
     // Texts parsed so far: likewise.
     std::uint64_t parses() const { return parses_.parses(); }
     PictureLoads& pictures() { return loads_; }
+    // The picture of an image a person sent, its load kept as long as the window keeps the image.
+    PictureLoads::Handle sent_picture(Frame& f, const std::shared_ptr<const std::string>& bytes);
 
 private:
     struct Draw;     // one message being declared (reply.cpp, reply_table.cpp)
@@ -198,6 +200,8 @@ private:
     std::string pressed_link_;
     PrVec2 pressed_at_{};
     PictureLoads loads_;
+    struct SentHeld { std::shared_ptr<const std::string> bytes; PictureLoads::Handle picture; };
+    std::map<const std::string*, SentHeld> sent_;
     std::map<std::string, Held> images_;
     std::uint64_t shapings_ = 0;
     std::uint64_t serial_ = 0, theme_ = 0;

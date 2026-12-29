@@ -11,13 +11,16 @@
 #include "app/drivers/sessions.h"
 #include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
+#include "app/engine/tab_layout.h"
 #include "app/engine/ai_facts.h"
+#include "app/engine/session_facts.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
 #include "app/engine/script_commit.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/attention_facts.h"
+#include "app/engine/picker_facts.h"
 #include "app/engine/client_channel.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
@@ -25,8 +28,13 @@
 #include "app/engine/git_grant.h"
 #include "app/engine/project_shell.h"
 #include "app/engine/roster_settings.h"
+#include "app/engine/window_comfort.h"
+#include "app/engine/hide_mode_file.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_layer.h"
+#include "app/engine/window_door.h"
+#include "app/engine/window_terminals.h"
 #include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_overlay.h"
@@ -39,9 +47,13 @@
 #include "app/starlark/starlark.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"
+#include "app/sync/link_heard.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/window_claims.h"
 #include "app/sync/transcript_log.h"
+#include "app/terminals/terminal_link.h"
+#include "app/terminals/terminal_screen.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -164,6 +176,8 @@ struct EngineConfig {
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
     std::time_t (*window_date_override)() = nullptr;
+    // Reduce Motion and the machine's power, asked about once a second; null: neither is ever said (a test, the server).
+    WindowComfort (*window_comfort)() = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
     // Empty: no grants. Nothing is implied for any seat name.
     std::vector<std::pair<std::string, std::string>> initial_grants;
@@ -176,6 +190,9 @@ struct EngineConfig {
     // the same client_id and epoch into both windows, so the second one's seqs would be answered
     // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
+    // The window's server on another machine, as ssh takes its host, and what ssh runs there (remote_link.h
+    // use_configured_server). Empty: core's own server child. A window handover is good for the same host alone.
+    std::string server_host, server_command;
     // Scoped to one local L6 installation and configured by the window runner.
     std::string composer_checkpoint_path;
     // Installed by the host for a trusted window. Never infer authority from a client id.
@@ -190,6 +207,9 @@ struct EngineConfig {
     // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
     // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
     OpenUrl open_url;
+    // True once after an address open_url took could not be opened after all (no browser): the overlay, which hid to give
+    // the browser the screen, shows again.
+    std::function<bool()> url_not_opened;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -200,6 +220,11 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
+    // The server's terminals' emulator (app/terminals/terminal_screen.h), given by the application module's server side
+    // when the build has it (engine/engine_entry.cpp). Null: a terminal says this build has none.
+    terminals::ScreenFactory terminal_screens;
+    // A test's shells in place of real ones.
+    std::function<std::unique_ptr<terminals::TerminalHost>()> terminal_host_override;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -260,6 +285,7 @@ struct ConfiguredRoster {
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
+    AccountTexts account_texts;      // every account of accounts.json, by name
     std::vector<std::string> account_providers;
     std::vector<bool> account_api_billed; // accounts.json "billing": "api" (the usage book keeps no windows for it)
     std::vector<std::string> registry_accounts; // every account accounts.json names (the usage book keeps no other)
@@ -271,6 +297,7 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    std::vector<migration::V1Account> account_records;     // accounts.json, whole
     // The configured email of each account that has one: a Claude account with an email signs in with the renewed
     // login (claude_token.h), one without with its long-lived token.
     std::map<std::string, std::string> account_emails;
@@ -412,6 +439,9 @@ public:
     AttentionFacts& attention() noexcept { return *attention_; }
     // What is known of each AI and its accounts (app/engine/ai_facts.h).
     AiFacts& ai_facts() noexcept { return *ai_facts_; }
+    // The person's /update: `ask` marks every harness due, for the next driver of each to check (v1 Hub::
+    // onHarnessUpdate). With none set, /update says that this server updates no harness.
+    void on_harness_update(std::function<store::Status()> ask) { harness_update_ = std::move(ask); }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -463,6 +493,17 @@ public:
     // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
     std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
+    // A window on another machine, over a link of its own (app/engine/window_door.h), beside core's own window: the same
+    // records, commands, images, files, secrets and terminals. `window` names it from here on; the transport outlives detach_window.
+    [[nodiscard]] core::platform::Status attach_window(sync::ChannelTransport& transport, std::uint64_t& window);
+    void detach_window(std::uint64_t window);
+    const std::string& state_dir() const noexcept { return cfg_.state_dir; }
+    // One window's sync, 0 the start_sync_channel one's; null when it has gone.
+    sync::ServerSync* window_sync(std::uint64_t window) noexcept;
+    // The server's terminals (engine/terminals_engine.cpp): reads and sends what is due on the link's own channel,
+    // never waiting; and a descriptor that is readable while a shell has something new (-1: none runs).
+    void tick_terminals();
+    [[nodiscard]] int terminals_ready_fd() const;
     std::size_t tick_bus();
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
     [[nodiscard]] bool drivers_at_work() const;
@@ -563,7 +604,8 @@ public:
     // The loop's idle wait: with seat endpoints open, one poll over them, `loop_connection` and the async wakeup
     // handle (SeatEndpointManager::wait_for_io); else the async wakeup alone. True when there is work to do.
     bool wait_for_seat_or_async_wakeup(int timeout_ms,
-                                       core::platform::native_handle loop_connection = core::platform::invalid_handle);
+                                       core::platform::native_handle loop_connection = core::platform::invalid_handle,
+                                       const std::vector<std::intptr_t>& windows = {});
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     // save_handover is the drain's one decision (swap row 3.10, as v1.0.80's drain, src/server/drain.h; it asks
@@ -601,22 +643,53 @@ private:
     void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
-    sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
+    sync::ServerSync::BlobResolution resolve_window_blob(std::uint64_t window, const std::string& blob_id);
     // An attachment the window sent whole: placed in its session's working directory off the loop
     // (app/engine/attachment_engine.cpp).
-    sync::ServerSync::UploadDecision receive_window_upload(sync::ServerSync::Upload upload);
+    sync::ServerSync::UploadDecision receive_window_upload(std::uint64_t window, sync::ServerSync::Upload upload);
     bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
     bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
+    sync::PromptFate prompt_fate(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,
                                        const sync::PromptDispatchOutcome* result);
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
+    std::string session_name_answer(const std::string& sid) const;
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // A typed /model or /effort (`op`) by the models the session's harness offers (scripts/views/setting_commands.star);
+    // nullopt while none are known.
+    std::optional<drivers::Status> typed_setting(const std::string& sid, const std::string& op,
+                                                 const std::vector<std::string>& args);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
     std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
+    // /goal as typed, and the goals nexus keeps itself sent again when due (session_goal_person.cpp). `set`: a goal was set.
+    drivers::Status goal_command(const std::string& sid, const std::string& text, std::uint64_t now_ms, bool& set);
+    void remind_goals(std::uint64_t now_ms);
+    // The commands nexus answers itself, by the route's op (server_commands.cpp).
+    static bool answers_command(std::string_view op);
+    drivers::Status answer_command(const std::string& sid, std::string_view op, std::uint64_t now_ms);
+    // A session closed and loaded, and its account (session_life.cpp).
+    std::string unsent_heading();
+    sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
+    drivers::Status load_session(const std::string& sid);
+    drivers::Status close_session(const std::string& sid);
+    drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
+                                   std::uint64_t now_ms);
+    // At open: a close the server went in the middle of is finished, and a session whose account its AI no longer has,
+    // or that nothing here can run, goes to its AI's own.
+    drivers::Status settle_closed_sessions();
+    void settle_accounts();
+    drivers::Status finish_close(const std::string& sid, std::uint64_t id);
+    bool account_linked(const std::string& ai, const std::string& account) const;
+    std::string state_path(const std::string& below) const;
+    // How a session of the AI runs on the account; nullopt when nothing here runs its provider's harness.
+    std::optional<drivers::SessionSnapshot::NextAccount> account_launch(const std::string& ai,
+                                                                        const std::string& account) const;
+    store::Status make_session_like(const std::string& ai, const std::string& sid);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    bool person_starts_ai(const std::string& sid, std::uint64_t now_ms);
     // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
     void note_roster_aside(const std::vector<std::string>& notices);
     void announce_roster_aside();
@@ -630,6 +703,7 @@ private:
                                        const std::string& ai, const std::string& failure);
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
+    bool prompts_from_before_ = true;  // until the first recovery: what is being handed over is another server's
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
     // (script_commit.h).
@@ -746,8 +820,27 @@ private:
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<AiFacts> ai_facts_;
+    std::function<store::Status()> harness_update_;
+    std::map<std::string, std::string> pronouns_;      // by AI, from its startup definition; for /info
     std::unique_ptr<AttentionFacts> attention_;
+    std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    // What every window's sync is given: the kinds it may see, and who answers its commands, blobs and files.
+    std::unique_ptr<sync::ServerSync> make_window_sync(std::uint64_t window, sync::ChannelTransport& transport,
+                                                       sync::ServerOptions options);
+    struct AttachedWindow {
+        std::unique_ptr<sync::ServerSync> sync;
+        std::unique_ptr<terminals::TerminalServerLink> terminals;
+        std::uint64_t connection = 0;
+    };
+    std::map<std::uint64_t, AttachedWindow> windows_;   // attach_window's, by name
+    std::uint64_t next_window_ = 1;
+    std::string window_name_key_;   // what names a window's commands where every window reads (ServerOptions::public_name)
+    // A window whose id another says is ended: its link finds no sync at its next turn (window_door.cpp).
+    sync::WindowClaims claims_{[this](std::uint64_t window) { detach_window(window); }};
+    std::unique_ptr<terminals::TerminalServerLink> open_terminals(sync::ChannelTransport& transport);
+    std::unique_ptr<terminals::TerminalCentre> terminals_;
+    std::unique_ptr<terminals::TerminalServerLink> terminal_link_;
     std::optional<std::string> sync_error_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
@@ -822,6 +915,9 @@ private:
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
     std::vector<std::string> roster_account_names_;
+    std::vector<migration::V1Account> roster_account_records_;
+    std::map<std::string, std::string> driver_binaries_;    // driver-launch.json: a provider's program
+    AccountTexts account_texts_;
     std::map<std::string, std::string> roster_cairns_;  // by the AI's name in lower case: the "cairns" ais.json gives it
     void set_roster_cairns(const ConfiguredRoster& roster);
     // Where a helper that holds a credential of the server's runs: a directory no seat writes.
@@ -839,9 +935,9 @@ private:
     void open_claude_renewals();
     [[nodiscard]] std::shared_ptr<std::atomic<int>> claude_sign_ins_saving() const;
     void open_login_reach();
-    // A person's look at an account's usage (claude_usage.h, vendor_usage.h). usage_waits: /usage in `sid`; true when it is answered
-    // once the lookup ends.
-    bool usage_waits(const std::string& sid, std::uint64_t now_ms);
+    // A person's look at an account's usage (claude_usage.h, vendor_usage.h). usage_asked: /usage in `sid`,
+    // answered at once; usage_over writes that card again.
+    drivers::Status usage_asked(const std::string& sid);
     void begin_claude_usage(const std::string& account, std::uint64_t now_ms);
     void begin_vendor_usage(const std::string& sid, std::uint64_t now_ms);  // Codex's and Antigravity's (vendor_usage_engine.cpp)
     void run_vendor_usage(const std::string& sid, std::shared_ptr<struct VendorLookup> lookup);
@@ -849,7 +945,6 @@ private:
     void log_usage(const std::string& account, const std::string& text) const;
     void usage_after_renewal(const std::string& account);
     void usage_over(const std::string& account, std::optional<std::uint64_t> reset_s);
-    void answer_usage(const std::vector<std::string>& sessions);
     [[nodiscard]] std::function<std::string(const std::string&)> session_account() const;
     void tick_claude_renewals(std::uint64_t now_ms);
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
@@ -872,6 +967,9 @@ class WindowSounds;
 // Whether a login file of `harness` lies in `home` (sign_in_engine.cpp).
 [[nodiscard]] bool login_there(const std::string& home, drivers::Harness harness);
 class TabOrder;
+class TextScale;
+class TabLayoutFile;
+class TerminalsFile;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -907,15 +1005,27 @@ public:
     void send_draft(bool after_files = false);
     void take_queue();
     void clear_prompt();
+    void clear_draft();
     void prompt_notice(const std::string& text);
+    // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
+    void enter_command(const std::string& text, double now_sec);
+    void command_ran(bool remember);
+    // /secrets: the names of the vault of the AI in front, an entry of it, or the card that asks for one's value.
+    bool open_vault(const std::string& action, const std::string& name);
+    // An act on a session that was not done, said in the conversation it was asked in, in the game's words.
+    void act_refused(std::uint64_t session_id, const std::string& command, const std::string& why);
+    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
     // The session's sending bubbles, oldest first, the one whose files are still going last.
     [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
+    [[nodiscard]] std::vector<std::string> shown_sending() const { return sending_bubbles(shown_session()); }
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
     WindowOverlay& overlay() noexcept { return overlay_; }
+    // What opens a web address for this window; the overlay gives the browser the screen.
+    const OpenUrl& open_url() const noexcept { return cfg_.open_url; }
     // Core's word of the overlay: its sound plays. False for a channel that is something else.
     bool overlay_heard(const core::interface::Channel& channel);
     // What the window asks of the program it is a child of (/restart window, /quit), oldest first, for its host to send.
@@ -938,15 +1048,26 @@ public:
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
                                                      std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
+    // A new session of the AI in front, like the one in view, shown once it is there and opened with the game's prompt
+    // (Command-N; /new with `name`) (session_life.cpp).
+    [[nodiscard]] sync::Status new_session(const std::string& name = {});
+    // The session in view closed at once, nothing asked; its AI's last one is cleared (/close).
+    [[nodiscard]] sync::Status close_shown_session();
+    // An archived session of an AI's, open again and shown in the tab in front (session_life.cpp).
+    [[nodiscard]] sync::Status load_session(std::uint64_t session_id);
     // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
     [[nodiscard]] sync::Status send_session_action(const char* command, std::uint64_t session_id,
                                                    const std::string& text = {});
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+    // This window's end of the server's terminals; null without a server.
+    terminals::TerminalWindowLink* window_terminals() noexcept { return terminal_link_.get(); }
     // Where the screen's camera housing lies over the window, logical px from its top left, y down; all 0 for none. For
     // each frame tick, before its frame is drawn (core's FrameTick, once it carries it).
     void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
+    // The settings the window goes by (app/engine/window_layer.h); {} before the scripts are there.
+    const std::string& window_layer();
     // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
     WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
@@ -957,8 +1078,24 @@ public:
     void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
     // The server's wire and this window's cannot be read by each other: the window says which end to update, and asks no more.
     bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
-    void link_again();      // there is a new link: the window's sync says hello on it
+    void link_again();      // there is a new link: the window's sync and its terminals say hello on it
+    void sync_again();      // the sync's part of it
     void route_input(const core::interface::Input& input);
+
+    // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only
+    // there. The caller's, and read and written by each frame until set again.
+    void set_frame_target(WindowHost::Target* target) noexcept { frame_target_ = target; }
+    // How the pointer looks over the window, as of the last frame or input (core::interface::cursor).
+    std::uint32_t cursor() const { return window_host_ ? window_host_->output().cursor : 0u; }
+    // Another number whenever what is typed goes somewhere else (window_host.h).
+    std::uint32_t text_epoch() const { return window_host_ ? window_host_->text_epoch() : 0u; }
+    // Whether what is typed goes into a secret, in the Prax window's card or the hand-drawn one. Not under the lock.
+    bool secret_input() const {
+        return shell_.client_lock().draws_content() &&
+               ((window_host_ && window_host_->output().secret) || shell_.secret_dialog_covers());
+    }
+    // Whether the window can draw into a surface with the GPU.
+    bool draws_on_gpu() const { return window_host_ && window_host_->draws_on_gpu(); }
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
     [[nodiscard]] core::platform::Status render_surface_rgba(
@@ -980,27 +1117,76 @@ public:
     // only once its checkpoint holds it (tick_window_sync, allow_checkpointed_commands), so a test that submits
     // and then pumps a fixed number of rounds waits on this instead of on how fast those rounds run.
     [[nodiscard]] core::platform::Status flush_composer_checkpoint_for_test() { return flush_composer_checkpoint(); }
+    // Test hook: what the window has said of its own file, a line each, whatever has taken a line's place since.
+    [[nodiscard]] const std::string& notices_said_for_test() const noexcept { return notices_said_; }
 
 private:
     void checkpoint_roster_selection();
     std::string sound_scope() const;
+    std::string server_identity() const;
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
+    bool start_from_checkpoint(ComposerCheckpoint& checkpoint, sync::WindowSync* synchronizer, bool start);
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    std::set<std::uint64_t> entered_for_him_;   // commands on their way that a pick entered (enter_command)
+    bool entering_for_him_ = false;             // while one is entered
+    // session_life.cpp
+    void show_loaded_session(std::uint64_t tab_id);
+    void apply_new_session_results();
+    std::string opening_prompt();
+    std::string new_session_failed(const std::string& why);
+    struct NewSession {
+        std::uint64_t tab_id;
+        std::uint64_t asked_from;   // where a failure is said
+        std::uint64_t command_seq;
+        std::string request;        // the server's name for it, once it has answered
+        // Its page is in view from the press, as a session with a number of the window's own, and what the person enters
+        // there waits for the session (v1 src/sync/mirror.h awaitNewShown, src/frame_host.cpp sendAfterCreate).
+        std::uint64_t page = 0;
+        bool on_page = true;        // false: closed or left before it came
+        bool closed = false;        // closed: archived when it comes
+        std::uint64_t made = 0;
+        struct Entered {
+            std::string text;                           // a prompt or a command; or the act's text
+            std::optional<std::size_t> slash_position;
+            bool for_him = false;
+            std::string act;                            // sync::kCmdSession...
+            std::optional<window::DraftState> files;    // a message with images, as it stood in the prompt
+            bool interrupt = false;
+        };
+        std::vector<Entered> entered;
+    };
+    std::vector<NewSession> new_sessions_;
+    std::uint64_t pages_ = 0;
+    NewSession* new_page(std::uint64_t session_id);     // the page in view that has this number
+    const NewSession* new_page(std::uint64_t session_id) const { return const_cast<UnifiedWindowEngine*>(this)->new_page(session_id); }
+    void give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const;
+    void leave_new_page(NewSession& made, const char* end);      // what was entered there is the person's again, where they came from
+    void fill_new_session(NewSession& made);    // it is made and listed: all of it goes there
+    void wire_session_archive();
+    struct LoadingSession {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+    };
+    std::optional<LoadingSession> loading_;     // asked for, shown once the server has opened it
     // session_actions.cpp
     void apply_session_action_results();
     struct SentAction {
         std::uint64_t session_id;
         std::string command;
+        std::uint64_t asked_in = 0;   // where a refusal is said: the session itself, but for a load the one then shown
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_tabs();
     void sync_dashboard_tabs();
     std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
+    WindowComfort window_comfort_;
+    std::optional<double> window_comfort_at_;   // when it was asked, on the window's clock
     bool dispatch_view_capability(
         const std::string& cap,
         const std::string& args_json,
@@ -1011,6 +1197,7 @@ private:
     bool open_ = false;
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
+    WindowLayer window_layer_;
     std::unique_ptr<WindowSounds> sounds_;
     std::vector<client_channel::Request> client_requests_;
     WindowOverlay overlay_;
@@ -1020,22 +1207,32 @@ private:
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
     sync::CommandCheckpointRange checkpoint_commands_;
-    bool checkpoint_blocked_ = false;
+    void gate_commands();
+    void say_window_notices();
+    bool commands_unkept_ = false;     // commands go without the file, until it can be written (gate_commands)
+    bool said_not_kept_ = false;
+    std::string notices_said_;
+    std::vector<std::pair<std::string, std::string>> window_notices_;   // unsent_words.star's function, and its arguments
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
     // prompt_keys.cpp
-    std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     std::string prompt_key_name(const std::string& chord);
+    void read_prompt_chords();
+    // A key of the prompt's that depends on its draft: its history, and its newest image. Whether it was one here.
+    bool prompt_edit_key(const core::interface::Input& input);
     bool send_prompt(std::uint64_t session_id, std::string text, std::optional<std::size_t> slash_position);
     void settle_sent_prompts();
     void cancel_uploads();                   // the shown session's AI was stopped: what is still going is never sent
     std::map<std::uint64_t, window::DraftState> kept_drafts() const;
-    std::map<std::string, std::string> prompt_chords_;       // chord to the game's name for it
+    std::map<std::string, std::string> prompt_chords_, prompt_edit_chords_;     // chord to the game's name for it
+    std::set<std::string> prompt_repeats_;                   // those of the second a held key goes on with
     std::optional<std::pair<std::uint64_t, std::uint64_t>> prompt_chords_seen_;   // the scripts and layer they are of
     struct DraftUploadFile {
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
+        std::shared_ptr<const std::string> shown;   // the same bytes, as the message's picture has them
+        std::uint32_t width_px = 0, height_px = 0;
     };
     struct DraftUpload {
         std::uint64_t order = 0;     // when it was pressed (composer.h pressed_after)
@@ -1054,8 +1251,11 @@ private:
         std::string text;
         std::optional<std::size_t> position;    // where it was typed, for the prompt's history
         std::optional<DraftUpload> upload;      // a goal's own files
+        bool entered_for_him = false;           // a pick's, not typed
+        std::uint64_t pressed = 0;              // which press of the window's: they go in that order, over all sessions
     };
     std::map<std::uint64_t, std::deque<AfterUpload>> after_uploads_;
+    std::uint64_t after_upload_presses_ = 0;
     std::uint64_t next_attachment_number_ = 0;
     // attachment_send.cpp
     bool begin_draft_send_with_images(std::uint64_t session_id, bool interrupt);
@@ -1073,18 +1273,34 @@ private:
     std::unique_ptr<sync::WindowSync> win_sync_;
     bool link_heard_ = false;     // this window has had its server's state
     bool link_was_lost_ = false;  // what tick_window_sync last told secrets_
+    sync::LinkHeard last_heard_;  // and when it last said anything
+    sync::LinkHeard::Reading link_now_;   // as this frame found it: what the pips and follow_link read
     sync::Status link_status_;    // the last tick's
     std::optional<std::string> link_error_;
     sync::ChannelTransport* sync_transport_ = nullptr;
-    std::uint64_t sync_link_id_ = 0;    // the connection the window's sync is on
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
+    void open_vault_dialog(const std::string& request);
+    bool shown_vault_ = false;      // one of the vault's pages that takes no typing is the shell's card
     std::string shown_secret_;      // the ask the dialog holds, empty for none
+    std::uint64_t sync_link_id_ = 0;                     // its connection when win_sync_ last spoke on it
+    std::uint64_t terminals_link_id_ = 0;                // and when terminal_link_ did
+    std::unique_ptr<terminals::TerminalWindowLink> terminal_link_;
+    std::unique_ptr<WindowTerminals> terminal_tabs_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<TextScale> text_scale_;                // beside the selection
+    std::unique_ptr<TerminalsFile> terminals_file_;
+    bool terminals_handed_over_ = false;
+    void save_terminals();
+    void load_terminals(bool select);
+    std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
+    KeptDashboard kept_dashboard_;
+    bool order_handed_tabs_ = false;                       // a strip an older window handed over is put in the server's order
+    std::unique_ptr<HideModeFile> hide_mode_file_;         // beside the selection too
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;
@@ -1100,6 +1316,7 @@ private:
     std::uint32_t canvas_rgba_ = 0x13161bffu;
     WindowHost::Context window_host_context(std::uint64_t frame_seq);
     std::unique_ptr<WindowHost> window_host_;
+    WindowHost::Target* frame_target_ = nullptr;
     std::string window_host_error_;       // why the last frame was not the Prax window's, empty when it was
     std::uint64_t script_changes_ = 0;    // one more each time the scripts in force change
     std::uint64_t input_frame_seq_ = 0;   // the last frame's sequence: input is stamped with its injected time

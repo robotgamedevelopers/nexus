@@ -76,7 +76,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     env.conn = default_async_conn_;
     env.wall = wall;
     env.harness_root = root.string();
-    for (const char* name : {"USER", "LOGNAME"}) {
+    for (const char* name : {"USER", "LOGNAME", "PATH"}) {
         if (const auto it = driver_env.find(name); it != driver_env.end()) env.user.insert(*it);
     }
     for (const auto& [provider, program] : binaries) {

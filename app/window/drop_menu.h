@@ -61,8 +61,17 @@ public:
         }
         return Notice::None;
     }
-    // The window has one open under the offered tab, though none is: what it was told was lost.
-    void believed_open() { told_ = offer_.tab; }
+    // Whether the window has one open under the offered tab, as each new tree says. It has one though none is: what it was
+    // told was lost, and it is told again. It had this one, and has it no more: it was closed there, by hand while the
+    // painter's frames failed, so it closes here, with nothing to tell.
+    void believed(bool has_one) {
+        if (has_one && !open()) told_ = offer_.tab;
+        if (!has_one && believed_ && open() && tab_ == offer_.tab && told_ == tab_) {
+            (void)dismiss();
+            told_.clear();
+        }
+        believed_ = has_one;
+    }
 
     void set_wrap(bool wrap) { gesture_.set_wrap(wrap); }
     void set_threshold(float px, float bias) { gesture_.set_threshold(px, bias); }
@@ -181,6 +190,7 @@ private:
     std::string tab_;                    // the tab the menu dropped from, while it shows
     std::vector<std::string> rows_;
     bool tab_key_ = false;
+    bool believed_ = false;              // what the last tree said
     std::string told_;                   // the tab the window was last told a menu is open under
 };
 
