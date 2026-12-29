@@ -111,7 +111,13 @@ Restart ==
     /\ cutoff' = FALSE
     /\ UNCHANGED <<turn, wait, told, cut, held, shown, stopped, dead, stops, exits>>
 
-Next == Say \/ Done \/ Stop \/ Exit \/ Restart \/ \E x \in {"p"} \cup Commands : Give(x)
+\* nexus starts what waits by itself, the "go on" of a cut turn ahead of it (run_recovery, start_owed_work).
+GoesOn ==
+    /\ turn = "none" /\ ~stopped /\ (cutoff \/ q # <<>>)
+    /\ Drain(IF cutoff THEN <<"go">> \o q ELSE q, "none", FALSE, owed)
+    /\ UNCHANGED <<held, shown, stopped, dead, stops, exits>>
+
+Next == Say \/ Done \/ Stop \/ Exit \/ Restart \/ GoesOn \/ \E x \in {"p"} \cup Commands : Give(x)
 
 \* What the person can give one turn is not bounded; this bounds the check.
 Small == Len(wait) <= 3 /\ Len(q) <= 4
