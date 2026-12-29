@@ -806,6 +806,36 @@ void muse_distinguishes_overlapping_child_results(bool cancelled_first) {
     CHECK(r.ai_text() == "FRESH-ANSWER|");
 }
 
+void muse_repeated_result_cannot_admit_a_cancelled_wake() {
+    Rig r(Harness::Muse);
+    const std::string result = R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","controlStatus":"resultReady","turnId":"t1","result":{"summary":"ALREADY-HEARD"}}}})";
+    r.person("start the first child");
+    r.takes("t1");
+    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","controlStatus":"running","turnId":"t1"}}})");
+    r.ends("t1");
+    r.out(result);
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+    r.begins("first-result");
+    CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    r.says("first-result", "FIRST-ANSWER");
+    r.ends("first-result");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "FIRST-ANSWER|");
+
+    r.person("start the child to stop");
+    r.takes("t2");
+    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c2","kind":"subagent","controlStatus":"running","turnId":"t2"}}})");
+    r.ends("t2");
+    CHECK(r.snap().child_count == 1 && r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c2","kind":"subagent","controlStatus":"resultReady","turnId":"t2","result":{"summary":"CANCELLED-RESULT"}}}})");
+    r.out(result);  // Muse repeats the first child's result after its native turn was already adopted.
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+    const auto interrupts = r.count("turn/interrupt");
+    r.begins("cancelled-result");
+    CHECK(r.snap().open_turn == 0 && r.count("turn/interrupt") == interrupts + 1);
+    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "cancelled-result");
+}
+
 // Stopped by the person: a turn the harness begins itself is interrupted and shows nothing (v1 driver.ts stopOwn).
 void a_stopped_ais_own_turn_is_interrupted(Harness h) {
     Rig r(h);
@@ -862,6 +892,7 @@ int main(int argc, char** argv) {
     RUN(muse_interrupts_a_stopped_result());
     RUN(muse_distinguishes_overlapping_child_results(true));
     RUN(muse_distinguishes_overlapping_child_results(false));
+    RUN(muse_repeated_result_cannot_admit_a_cancelled_wake());
     RUN(codex_results_open_a_wake());
     RUN(codex_results_go_ahead_of_a_prompt());
     RUN(results_the_ai_waited_for_open_nothing());
