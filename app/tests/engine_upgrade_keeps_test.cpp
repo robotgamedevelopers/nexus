@@ -757,8 +757,19 @@ void case_title(const char* repo_root) {
     const std::string alpha_sid = sid_of(alpha);
     desktop.type_and_submit(alpha, "Title turn.");
     enqueue_completion(host1, "alpha", "answer.", "Title answer.");
-    require(settle(desktop, server, [&] { return turn_settled(desktop, server, alpha, 2); }),
-            "the turn settled");
+    // The read is submitted on the tick the turn ends. The next pump takes its completion in, so the hold is this tick:
+    // the job, or its completion, is still there, and the drain is asked before that pump.
+    auto title_read_open = [&] {
+        for (const auto& job : server.async_jobs().snapshot_jobs()) {
+            if (job.session_id == alpha_sid && job.tool_name == "claude_session_title" && job.replies_delivered == 0)
+                return true;
+        }
+        return false;
+    };
+    require(settle(desktop, server, [&] {
+                return snap(server, alpha_sid).open_turn == 0 && title_read_open();
+            }),
+            "a title read is held open");
     require(server.has_active_async_work(), "a title read is held open");
     const auto done = drain_at_quiet_point(desktop, server, clock, payload);
     require(done.ok() && !payload.empty(), "the drain ends the idle drivers at the first ask");
