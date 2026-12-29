@@ -517,16 +517,11 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
         auto& behind = after_uploads_[sid];
         std::move(waiting.mapped().begin(), waiting.mapped().end(), std::back_inserter(behind));
     }
+    // Then the session's own words are in its prompt again, in sight, with what was typed on the page after them.
     auto& draft = shell_.draft_for_session(sid);
-    join_draft(draft, std::move(page), pressed_now());
-    if (!composer::unsent(draft)) {
-        draft = std::move(own);
-    } else if (composer::unsent(own)) {
-        // The page's words stay in the prompt, and Up brings the old ones back (clear_draft). Its files are not lost either.
-        if (const auto old = composer::take(own); !composer::blank(old))
-            shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), old);
-        join_draft(draft, std::move(own), pressed_now());
-    }
+    join_draft(own, std::move(draft), pressed_now());
+    join_draft(own, std::move(page), pressed_now());
+    draft = std::move(own);
     std::vector<std::uint64_t> sessions = *shell_.tab_sessions(made.tab_id);
     sessions.erase(std::remove(sessions.begin(), sessions.end(), made.page), sessions.end());
     (void)shell_.set_tab_sessions(made.tab_id, std::move(sessions));

@@ -443,6 +443,8 @@ void pressed_before_it_is_made(const char* root) {
 // The same from the pick of an archived session on, until it is open again (v1.0.80 src/sync/mirror.h awaitLoadShown).
 void pressed_while_it_loads(const char* root) {
     Rig r(root);
+    r.config.composer_checkpoint_path = (r.state.path / "composers").string();
+    r.reopen();
     const auto first = r.shown();
     const auto second = r.another();
     r.desktop->type_and_submit(r.desktop->tab("alpha"), "one");
@@ -468,17 +470,19 @@ void pressed_while_it_loads(const char* root) {
     const auto& said = r.snap(second).transcript;
     require(std::count_if(said.begin(), said.end(), [](const auto& e) { return e.text.find("for the loaded one") != std::string::npos; }) == 1, "once");
     require(r.prompts.back().find("notes.txt") != std::string::npos && r.prompts.back().find("old words") == std::string::npos, "with its file, and without what stood in its prompt");
-    const auto up = r.desktop->shell().prompt_history(second);
-    require(std::find(up.begin(), up.end(), "old words") != up.end(), "which Up brings back");
-    require(r.draft(second).text == "still typed" && r.draft(first).text == "kept here", "each prompt has its own words");
+    const std::string both = "old words\nstill typed";
+    require(r.draft(second).text == both && r.draft(first).text == "kept here", "each prompt has its own words, in sight");
     require(r.snap(first).transcript.empty() && r.snap(first).queue.empty(), "nothing reached the old one");
+
+    r.reopen();
+    require(r.draft(second).text == both && r.draft(first).text == "kept here", "and after a quit");
 
     // With nothing entered on its page it has its own words again.
     r.act(sync::kCmdSessionClose, second);
     require(r.desktop->pump_until([&] { return r.shown() == first && archived() == 1; }), "archived");
     require(r.desktop->window().load_session(second).is_ok(), "picked");
     require(r.desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
-    require(r.desktop->pump_until([&] { return r.shown() == second; }) && r.draft(second).text == "still typed", "as they were");
+    require(r.desktop->pump_until([&] { return r.shown() == second; }) && r.draft(second).text == both, "as they were");
 
     // Closed on its page: back at the press, and archived again when it comes.
     r.act(sync::kCmdSessionClose, second);
@@ -507,6 +511,41 @@ void pressed_while_it_loads(const char* root) {
     require(r.draft(first).text == "kept here" && r.draft(first).held_text == "for nobody", "its words are held");
     require(r.desktop->shell().problem_lines().of(first).find("The session was not loaded") != std::string::npos, "and it is said");
     require(r.prompts.size() == given, "nothing is sent");
+}
+
+// The window is started again before the load has gone: what was put on the page is with the session once it opens.
+void restarted_while_it_loads(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    const auto second = r.another();
+    r.act(sync::kCmdSessionClose, second);
+    require(r.desktop->pump_until([&] { return r.shown() == first && !r.is_open(second); }), "archived");
+    r.answer = true;
+    r.desktop->link().set_outage(true);
+    require(r.desktop->window().load_session(second).is_ok(), "picked");
+    window::QuotedImageRef notes;
+    notes.path = "notes.txt";
+    notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+    r.desktop->shell().draft_for_session(r.shown()).quoted_images = {notes};
+    r.type("look at this");
+    std::vector<std::uint8_t> bytes;
+    require(r.desktop->window().save_handover(bytes).ok(), "it is handed over");
+    r.desktop.reset();
+    require(!r.server->drivers().session(std::to_string(first))->closed && r.snap(second).closed, "the server has heard nothing");
+    r.desktop = std::make_unique<Desktop>(*r.server, r.config, &bytes);
+    require(r.desktop->pump_until([&] { return r.is_open(second); }), "it opens");
+    r.desktop->pump();
+    require(r.draft(second).text == "look at this" && r.draft(second).quoted_images.size() == 1, "with what was put there");
+    require(r.draft(first).text.empty() && r.draft(first).quoted_images.empty(), "and none of it in the other");
+    require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, second, 0).is_ok(), "shown");
+    r.press(kEnter);
+    r.press(kEnter);
+    const auto given = [&] {
+        return std::count_if(r.prompts.begin(), r.prompts.end(), [](const auto& line) { return line.find("notes.txt") != std::string::npos; });
+    };
+    require(r.desktop->pump_until([&] { return given() == 1; }, 400), "it goes");
+    r.desktop->pump(20);
+    require(given() == 1 && r.draft(second).quoted_images.empty(), "once");
 }
 
 // On that page too a message takes the files that are ready; one that still loads stays, and goes with the prompt to the
@@ -710,6 +749,7 @@ int main(int argc, char** argv) {
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
         pressed_while_it_loads(argv[1]);
+        restarted_while_it_loads(argv[1]);
         a_file_on_its_page(argv[1]);
         files_of_a_closed_session(argv[1]);
         typed_new_and_close(argv[1]);
