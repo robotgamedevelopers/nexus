@@ -137,7 +137,7 @@ void first_traffic(st::Store& store, std::uint64_t threshold, std::size_t prime_
             "default Store rotated or failed before its expected snapshot-sized threshold");
 }
 
-// Build almost the full proposed journal cheaply before switching to 16 KiB timed commits.
+// Build almost the full journal at the selected threshold cheaply before switching to 16 KiB timed commits.
 // Rewriting one bounded record makes real, replayable journal traffic without enlarging the live set.
 void prime_log(st::Store& store, std::uint64_t threshold, std::size_t prime_size, st::Rng& rng) {
     const auto start = Clock::now();
@@ -298,12 +298,11 @@ std::uint64_t byte_argument(std::string_view text) {
 int main(int argc, char** argv) {
     try {
         if (argc < 2 || argc > 4) {
-            std::cerr << "usage: app_store_compaction_bench NEW_DIRECTORY [auto|snapshot] [SNAPSHOT_TARGET_BYTES]\n";
+            std::cerr << "usage: app_store_compaction_bench NEW_DIRECTORY [auto] [SNAPSHOT_TARGET_BYTES]\n";
             return 2;
         }
-        const std::string_view mode = argc >= 3 ? argv[2] : "auto";
-        require(mode == "snapshot" || mode == "auto",
-                "mode must be auto or snapshot");
+        require(argc < 3 || std::string_view(argv[2]) == "auto",
+                "this benchmark measures Store's automatic compaction policy");
         const auto target = argc == 4 ? byte_argument(argv[3]) : kDefaultSnapshot;
         const fs::path dir = fs::absolute(argv[1]);
         require(fs::create_directory(dir), "provide a new directory with an existing parent");
@@ -329,24 +328,24 @@ int main(int argc, char** argv) {
 
         st::OpenOptions run_options;
         run_options.create_if_missing = false;
-        const auto threshold = std::max<std::uint64_t>(run_options.auto_compact_bytes, fs::file_size(dir / "snapshot"));
-        if (mode == "snapshot") run_options.auto_compact_bytes = threshold;
-        std::cout << "mode=" << mode << " requested_snapshot_bytes=" << target
+        const auto snapshot_bytes = fs::file_size(dir / "snapshot");
+        const auto threshold = run_options.auto_compact_threshold(snapshot_bytes);
+        std::cout << "mode=auto requested_snapshot_bytes=" << target
+                  << " measured_snapshot_bytes=" << snapshot_bytes
                   << " configured_minimum_bytes=" << run_options.auto_compact_bytes
+                  << " adaptive_snapshot_cap_bytes=" << st::OpenOptions::kAutoCompactSnapshotCap
                   << " expected_trigger_bytes=" << threshold << '\n';
         open_store(*disk, dir, run_options, store, "reopen_seed");
-        if (mode == "auto") first_traffic(*store, threshold, prime_size, rng);
-        {
-            prime_log(*store, threshold, prime_size, rng);
-            observe_disk("before_near_threshold_reopen", dir, *store);
-            const auto saved_seq = store->seq();
-            const auto saved_log = store->log_bytes();
-            close_store(store);
-            const auto report = open_store(*disk, dir, run_options, store, "reopen_near_threshold");
-            require(store->seq() == saved_seq && store->log_bytes() == saved_log &&
-                    report.replayed_batches == saved_seq - report.snapshot_seq,
-                    "near-threshold reopen lost log bytes or sequence");
-        }
+        first_traffic(*store, threshold, prime_size, rng);
+        prime_log(*store, threshold, prime_size, rng);
+        observe_disk("before_near_threshold_reopen", dir, *store);
+        const auto saved_seq = store->seq();
+        const auto saved_log = store->log_bytes();
+        close_store(store);
+        const auto report = open_store(*disk, dir, run_options, store, "reopen_near_threshold");
+        require(store->seq() == saved_seq && store->log_bytes() == saved_log &&
+                report.replayed_batches == saved_seq - report.snapshot_seq,
+                "near-threshold reopen lost log bytes or sequence");
         const auto compact_seq = run_timed(*store, dir, threshold, rng);
         observe_disk("after_compaction_and_tail", dir, *store);
         const auto final_seq = store->seq();

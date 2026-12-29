@@ -114,15 +114,18 @@ struct RecoveryReport {
 };
 
 struct OpenOptions {
+    static constexpr std::uint64_t kAutoCompactSnapshotCap = 256u * 1024u * 1024u;
+
     SchemaManifest manifest;
     std::size_t max_history_entries = 10000;
     std::size_t max_history_bytes = 16u * 1024u * 1024u;
-    // Minimum journal size for automatic compaction. The last snapshot may raise it. Zero disables it.
+    // Minimum journal size for automatic compaction. Zero disables it.
     std::uint64_t auto_compact_bytes = 4u * 1024u * 1024u;
-    // The effective trigger may be higher than the configured minimum.
+    // Limit the snapshot contribution, while honoring any explicit larger minimum.
     std::uint64_t auto_compact_threshold(std::uint64_t snapshot_bytes) const noexcept {
         if (auto_compact_bytes == 0) return 0;
-        return snapshot_bytes > auto_compact_bytes ? snapshot_bytes : auto_compact_bytes;
+        const auto adaptive = snapshot_bytes < kAutoCompactSnapshotCap ? snapshot_bytes : kAutoCompactSnapshotCap;
+        return adaptive > auto_compact_bytes ? adaptive : auto_compact_bytes;
     }
     bool create_if_missing = true;
     bool read_only = false;
