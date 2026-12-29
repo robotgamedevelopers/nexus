@@ -233,6 +233,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
         else qo["is_wake"] = q.is_wake;
         if (q.shown) qo["shown"] = true;
         if (q.bus_shown) qo["bus_shown"] = serialize_string_list(*q.bus_shown);
+        if (q.command) qo["command"] = true;
         if (q.give != 0) qo["give"] = JsonValue(q.give);
         if (q.timer_only) qo["timer_only"] = true;
         if (q.replay_order != 0) qo["replay_order"] = JsonValue(q.replay_order);
@@ -256,6 +257,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
             held["turn"] = JsonValue(s.open_turn);
             held["text"] = s.deferred_person_prompt->text;
             held["shown"] = true;
+            if (s.deferred_person_prompt->command) held["command"] = true;
             if (s.deferred_person_prompt->resumes_stopped_session) held["resumes_stopped_session"] = true;
             o["deferred_person_prompt"] = JsonValue(std::move(held));
         } else if (s.deferred_bus_prompt) {
@@ -461,6 +463,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                    held && held->get_u64("turn") == out.open_turn && held->get_bool("shown").value_or(false)) {
             if (auto text = held->get_str("text"); text && !text->empty()) {
                 out.deferred_person_prompt = SessionSnapshot::QueuedPrompt{std::move(*text), false, false, true};
+                out.deferred_person_prompt->command = held->get_bool("command").value_or(false);
                 out.deferred_person_prompt->restored_opener = true;
                 out.deferred_person_prompt->resumes_stopped_session = held->get_bool("resumes_stopped_session").value_or(false);
             }
@@ -509,6 +512,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 qp.is_peer = item.get_bool("is_peer").value_or(true);
                 qp.is_wake = item.get_bool("is_wake").value_or(false);
                 qp.shown = item.get_bool("shown").value_or(false);
+                qp.command = item.get_bool("command").value_or(false);
                 qp.give = item.get_u64("give").value_or(0);
                 qp.timer_only = item.get_bool("timer_only").value_or(false);
                 qp.replay_order = item.get_u64("replay_order").value_or(0);
@@ -2992,6 +2996,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         SessionSnapshot::QueuedPrompt waits{std::move(scrubbed), is_peer, is_wake};
         if (queued != nullptr) {
             waits.shown = queued->shown;
+            waits.command = queued->command;
             waits.restored_opener = queued->restored_opener;
             waits.bus_shown = queued->bus_shown;
             waits.resumes_stopped_session = queued->resumes_stopped_session;
@@ -3198,6 +3203,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         }
     } else if ((prompt_waits || model_waits) && person_prompt) {
         rt.snap.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
+        rt.snap.deferred_person_prompt->command = queued && queued->command;
         rt.snap.deferred_person_prompt->restored_opener = true;
         rt.snap.deferred_person_prompt->resumes_stopped_session = queued && queued->resumes_stopped_session;
         if (!queued_prompt_fits(rt, rt.snap.deferred_person_prompt->text, false)) {

@@ -75,6 +75,37 @@ struct Bench {
     }
 };
 
+void test_deferred_command_survives_recovery_and_a_second_open() {
+    Bench b;
+    SessionSnapshot s;
+    s.config.session_id = "7";
+    s.config.ai_name = "emma";
+    s.config.harness = Harness::Mock;
+    s.config.binary = "/bin/fixture";
+    s.open_turn = 1;
+    s.next_turn = 2;
+    s.durable_live = true;
+    const std::string text = "/goal finish the report";
+    s.transcript.push_back({Item::Kind::UserPrompt, 1, text, false});
+    auto& held = s.deferred_person_prompt.emplace();
+    held.text = text;
+    held.shown = true;
+    held.command = true;
+    // Identical words typed as ordinary text must not become a command.
+    s.queue.emplace_back().text = text;
+    CHECK(SessionRecords(*b.store).commit(s).is_ok());
+    for (int pass = 0; pass < 2; ++pass) {
+        b.reopen_store();
+        b.manage();
+        const auto* restored = b.mgr->session("7");
+        CHECK(restored && !restored->deferred_person_prompt && restored->queue.size() == 2);
+        const auto& first = restored->queue.front();
+        CHECK(first.command && first.shown && first.text == text && first.give == 0);
+        CHECK(!restored->queue.back().command && restored->queue.back().text == text);
+        CHECK(b.items().size() == 1 && !b.items()[0].peer && b.items()[0].text == text);
+    }
+}
+
 void test_a_change_writes_what_changed() {
     Bench b;
     std::vector<Item> many;
@@ -412,6 +443,7 @@ void test_the_list() {
 }  // namespace
 
 int main() {
+    test_deferred_command_survives_recovery_and_a_second_open();
     test_the_list();
     test_a_change_writes_what_changed();
     test_an_old_store_opens_and_is_moved_over();

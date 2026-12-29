@@ -144,6 +144,8 @@ struct SessionSnapshot {
         // What the transcript shows of it when its turn opens (submit_prompt's bus_shown). Not given: the prompt
         // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
         std::optional<std::vector<std::string>> bus_shown{};
+        // The harness must receive a goal command alone, without a prompt prefix.
+        bool command = false;
         std::uint64_t give = 0;
         // A bus delivery that carries only timed notes follows timer settlement, even when it uses the peer route.
         bool timer_only = false;
