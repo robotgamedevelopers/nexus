@@ -1494,6 +1494,78 @@ void test_auto_compaction_rechecks_after_watch() {
     mem.set_step_observer({});
 }
 
+void test_disk_headroom_refusal_keeps_the_store_writable() {
+    class LimitedFs final : public MemFs {
+        class LimitedLog final : public AppendFile {
+        public:
+            LimitedLog(std::unique_ptr<AppendFile> log, const std::uint64_t& available)
+                : log_(std::move(log)), available_(available) {}
+            Status size(std::uint64_t& bytes) const override { return log_->size(bytes); }
+            Status append(ByteSpan data) override { return log_->append(data); }
+            Status sync() override { return log_->sync(); }
+            Status check_disk_headroom(std::uint64_t data, std::uint64_t scratch) const override {
+                if (available_ >= data && available_ - data >= scratch) return Status::ok();
+                return Status::refused("Not enough free disk space. Free space and retry.");
+            }
+        private:
+            std::unique_ptr<AppendFile> log_;
+            const std::uint64_t& available_;
+        };
+    public:
+        Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
+                           std::uint64_t* size_out) override {
+            std::unique_ptr<AppendFile> log;
+            Status opened = MemFs::open_append(path, log, size_out);
+            if (opened.is_ok()) out = std::make_unique<LimitedLog>(std::move(log), available);
+            return opened;
+        }
+        std::uint64_t available = 1024 * 1024;
+    } fs;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 1;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const Bytes prior(512, 'a');
+    CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "a", prior); }).is_ok());
+    Bytes snapshot, floor, log, got;
+    CHECK(fs.read_whole("headroom/snapshot", snapshot).is_ok());
+    CHECK(fs.read_whole("headroom/log.floor", floor).is_ok());
+    CHECK(fs.read_whole("headroom/log", log).is_ok());
+    CHECK(log.empty() && store->seq() == 1);
+
+    int watches = 0;
+    store->watch({}, [&](const WatchBatch&) { ++watches; });
+    const Bytes value(snapshot.size(), 'b');
+    const auto put = [&](Transaction& tx) { return tx.put("k", "b", value); };
+    fs.available = 0;
+    std::uint64_t ack = 19;
+    const auto denied = store->transact(put, &ack);
+    CHECK(denied.code() == Status::Code::Refused && denied.message().find("free disk space") != std::string::npos);
+    CHECK(!store->failed() && !store->outcome_uncertain() && store->seq() == 1 && ack == 19 && watches == 0);
+    CHECK(!store->get("k", "b"));
+    CHECK(fs.read_whole("headroom/log", got).is_ok() && got == log);
+    CHECK(fs.read_whole("headroom/log.floor", got).is_ok() && got == floor);
+
+    // The batch fits, but the post-commit snapshot must contain both large records.
+    fs.available = value.size() + 128;
+    CHECK(store->transact(put, &ack).is_ok());
+    CHECK(!store->failed() && ack == 2 && watches == 1 && store->log_bytes() > snapshot.size());
+    CHECK(fs.read_whole("headroom/snapshot", got).is_ok() && got == snapshot);
+    CHECK(store->compact().code() == Status::Code::Refused);
+    CHECK(fs.read_whole("headroom/snapshot.tmp", got).code() == Status::Code::NotFound);
+    CHECK(store->close().is_ok());
+    store.reset();
+
+    fs.available = 1024 * 1024;
+    CHECK(Store::open(fs, "headroom", opts, store).is_ok());
+    const auto old = store->get("k", "a");
+    const auto replayed = store->get("k", "b");
+    CHECK(store->seq() == 2 && old && old->value == prior && replayed && replayed->value == value);
+    CHECK(store->compact().is_ok() && store->log_bytes() == 0);
+    CHECK(store->transact([](Transaction& tx) { return tx.put("k", "c", bytes_of("after pressure")); }, &ack).is_ok());
+    CHECK(ack == 3);
+}
+
 void test_snapshot_compaction_and_crashes() {
     MemFs mem;
     OpenOptions opts;
@@ -2575,6 +2647,7 @@ int main(int argc, char** argv) {
         test_auto_compaction_waits_for_the_snapshot_size();
         test_auto_compaction_default_and_disabled();
         test_auto_compaction_rechecks_after_watch();
+        test_disk_headroom_refusal_keeps_the_store_writable();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
         test_filtered_watch_after_history_refills();

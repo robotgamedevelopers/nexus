@@ -19,6 +19,8 @@ public:
     virtual ~AppendFile() = default;
     // Check the current length of the file this handle still names.
     virtual Status size(std::uint64_t& bytes) const = 0;
+    // Advisory capacity check on the held file's filesystem. Refuse known shortages before writing.
+    virtual Status check_disk_headroom(std::uint64_t, std::uint64_t) const { return Status::ok(); }
     virtual Status append(ByteSpan data) = 0;
     virtual Status sync() = 0;
 };
