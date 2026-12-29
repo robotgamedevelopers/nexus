@@ -5,6 +5,7 @@
 // likes, so each refusal here is one a window can no longer turn into a read.
 #include "app/engine/reply_image.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
