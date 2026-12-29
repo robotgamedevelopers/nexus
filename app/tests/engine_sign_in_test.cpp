@@ -839,7 +839,7 @@ void a_closed_tabs_home_gets_no_login(const std::string& root) {
             r.pages.clear();
             return in(own) || in(shared);
         }, "the login");
-        require(in(own) == !closed && in(shared) == closed, closed ? "not in the closed tab's home but the account's" : "in the open tab's home");
+        require(!in(own) && in(shared), "in the home of the account and of the AI it was asked for, whatever a tab says of its own");
     }
 }
 
