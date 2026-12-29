@@ -2398,6 +2398,13 @@ proto::ChildAgents HarnessAdapter::make_child_agents_msg(bool wake_required) con
     msg.count = static_cast<std::uint32_t>(live_children());
     msg.labels = active_child_labels();
     msg.wake_required = wake_required;
+    if (!claude_commands_.empty()) {
+        // As active_child_labels: the same children, in the same order.
+        for (const auto& id : child_order_) {
+            if (msg.programs.size() >= msg.labels.size()) break;
+            if (active_children_.count(id) != 0 && !muse_spawns_.is_stalled(id)) msg.programs.push_back(claude_commands_.count(id) != 0);
+        }
+    }
     const auto runs = active_child_runs();
     bool any_m = false;
     bool any_e = false;
