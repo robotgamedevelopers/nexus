@@ -447,11 +447,12 @@ std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() c
     }
     for (const auto& [sid, waiting] : after_uploads_)
         for (const auto& next : waiting) take_back_waiting(drafts[sid], next);
-    // A window that starts again knows of no page: what was entered there is kept where the person came from.
+    // A window that starts again knows of no page: what was entered there is kept where the person came from, or in the
+    // session that is loaded.
     for (const auto& made : new_sessions_) {
         auto page = drafts.extract(made.page);
-        if (made.on_page && made.asked_from != 0)
-            give_back_page(made, drafts[made.asked_from], page.empty() ? window::DraftState{} : std::move(page.mapped()));
+        if (const auto home = made.loads ? made.made : made.asked_from; made.on_page && home != 0)
+            give_back_page(made, drafts[home], page.empty() ? window::DraftState{} : std::move(page.mapped()));
     }
     for (auto& [sid, draft] : drafts) window::leave_out_files(draft, false);
     return drafts;

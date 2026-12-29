@@ -72,5 +72,13 @@ foreach(seed RANGE 1 5)
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/morning2624/morning.py" "$<TARGET_FILE:app_morning>"
              "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus-engine>" ${seed})
     set_tests_properties(app_morning_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 180)
+    # An archived session picked in the morning, and typed to (winter.inc, paired.inc).
+    foreach(mode IN ITEMS held bare live settled twice stale later running listed again change)
+        add_test(NAME app_morning_${mode}_${seed} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/morning2624/morning.py" "$<TARGET_FILE:app_morning>"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus-engine>" ${seed})
+        set_tests_properties(app_morning_${mode}_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 180
+                             ENVIRONMENT "MORNING_ARCHIVE=${mode}")
+    endforeach()
 endforeach()
 target_include_directories(app_morning PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/days")

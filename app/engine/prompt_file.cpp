@@ -247,7 +247,8 @@ void UnifiedWindowEngine::each_attached(
     const std::function<void(std::uint64_t, const std::vector<window::QuotedImageRef>&)>& with) const {
     const auto home = [&](std::uint64_t session) {
         const auto* page = new_page(session);
-        return page != nullptr && page->asked_from != 0 ? page->asked_from : session;
+        const auto keeps = page == nullptr ? 0 : page->loads ? page->made : page->asked_from;
+        return keeps != 0 ? keeps : session;
     };
     for (const auto& [session, draft] : shell_.composer_drafts())
         if (!draft.quoted_images.empty()) with(home(session), draft.quoted_images);
