@@ -15,7 +15,8 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS Accounts, First, Tabs, MaxSeen,
           Fault   \* "none", or a planted defect: "shared": one home for every account; "kill": the driver that leaves an
-                  \* account is killed at once; "copy": a switch copies the login it leaves to where it goes
+                  \* account is killed at once; "copy": a switch copies the login it leaves to where it goes; "atonce": the
+                  \* next driver starts while the one before it still ends
 
 VARIABLES
     acct,     \* the account each tab is on
@@ -45,7 +46,7 @@ SignIn(a) ==
 
 \* A prompt: a driver starts in the home of the tab's account, once the one before it has gone.
 Prompt(t) ==
-    /\ run[t] # "turn" /\ (run[t] = "none" => old[t] = "no")
+    /\ run[t] # "turn" /\ (run[t] = "none" => old[t] = "no" \/ Fault = "atonce")
     /\ files[Home(acct[t])] # None
     /\ run' = [run EXCEPT ![t] = "turn"] /\ UNCHANGED <<acct, old, files, seen, mem>>
 
@@ -106,6 +107,8 @@ NeverLost == \A a \in Accounts : seen[a] > 0 =>
     \/ \E h \in Homes : files[h] = [a |-> a, n |-> seen[a]]
 \* No account's login lies in two homes, and none in another account's.
 OneHome == \A h \in Homes : files[h] # None => files[h].a = h
+\* No driver starts on a login that another of the tab's own holds the next of.
+NotUsedTwice == \A t \in Tabs : run[t] # "none" /\ old[t] = acct[t] => mem[acct[t]] # t
 \* Every driver works on the login of the account its tab is on.
 OwnLogin == \A t \in Tabs : run[t] # "none" => files[Home(acct[t])].a = acct[t]
 =============================================================================

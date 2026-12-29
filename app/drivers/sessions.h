@@ -895,6 +895,7 @@ private:
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
+        bool left_account = false;  // its last driver was asked to end for another account (end_for_account_change)
         std::uint32_t closing_polls = 0;
         // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
         // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
@@ -1095,6 +1096,7 @@ private:
     // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
     // KILL: driver_ending.h), so that one storing a login it has just renewed is not cut: that token is good once.
     void end_for_account_change(Runtime& rt);
+    bool account_driver_ends(const Runtime& rt) const { return rt.left_account && old_driver_ending(rt.snap.config.session_id); }
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp

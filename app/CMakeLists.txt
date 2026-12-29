@@ -1356,6 +1356,12 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
 
         if(NOT WIN32)  # the login copy is POSIX only
+            # The homes and logins of an AI's accounts (engine/models/AccountHomes.tla).
+            add_executable(app_engine_account_homes_walk tests/account_homes_walk.cpp)
+            target_link_libraries(app_engine_account_homes_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_account_homes_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_definitions(app_engine_account_homes_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_account_homes_walk PRIVATE ${app_warnings})
             add_executable(app_engine_login_seed_walk tests/engine_login_seed_walk.cpp)
             target_link_libraries(app_engine_login_seed_walk PRIVATE nexus_app_engine)
             target_include_directories(app_engine_login_seed_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -1973,6 +1979,21 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY Matches
                        WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 10889 STEPS 180
                        FAULTY partial-shift)
+
+            # Each of an AI's accounts has a home of its own: no login is lost, none is in two homes or used by two.
+            engine_tlc(app_engine_tlc_account_homes AccountHomes AccountHomes.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_shared AccountHomes witnesses/WAccountHomesShared.cfg invariant PROPERTY OwnLogin NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_kill AccountHomes witnesses/WAccountHomesKill.cfg invariant PROPERTY NeverLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_copy AccountHomes witnesses/WAccountHomesCopy.cfg invariant PROPERTY OneHome NODEADLOCK)
+            engine_tlc(app_engine_tlc_account_homes_at_once AccountHomes witnesses/WAccountHomesAtOnce.cfg invariant PROPERTY NotUsedTwice NODEADLOCK)
+            if(NOT WIN32)
+                foreach(seed 1 2 3 4)
+                    engine_tlc(app_engine_tlc_account_homes_trace_${seed} AccountHomesTrace AccountHomesTrace.cfg pass
+                               WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED ${seed} STEPS 150)
+                endforeach()
+                engine_tlc(app_engine_tlc_account_homes_trace_bad AccountHomesTrace AccountHomesTrace.cfg invariant PROPERTY Matches
+                           WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED 1 STEPS 150 FAULTY stay)
+            endif()
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
