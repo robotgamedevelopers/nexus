@@ -33,6 +33,7 @@
 
 #include "../../bus/muted.h"
 #include "../../bus/types.h"
+#include "../../drivers/fresh_summary.h"
 #include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
 #include "../../sync/prompt_outbox.h"
@@ -240,7 +241,7 @@ void sessions_end_to_end() {
     check(a.account_pinned, "a session v1 had on the account the person named stays on it at a limit");
     check(a.transcript.size() == 6, "alder's transcript has its six entries");
     if (a.transcript.size() == 6) {
-        const K kinds[] = {K::UserPrompt, K::AiText, K::Notice, K::Notice, K::UserPrompt, K::AiText};
+        const K kinds[] = {K::UserPrompt, K::AiText, K::Tool, K::Notice, K::Bus, K::AiText};
         const std::uint64_t turns[] = {1, 1, 1, 1, 2, 2};
         const std::uint64_t times[] = {1000, 2000, 2500, 3000, 4000, 5000};
         for (std::size_t i = 0; i < 6; ++i) {
@@ -249,7 +250,7 @@ void sessions_end_to_end() {
             check(a.transcript[i].at_ms == kT0 + times[i], "entry " + std::to_string(i) + " keeps its time");
         }
         check(a.transcript[4].peer && a.transcript[4].text == fixture_bus_entry().text,
-              "birch's message is a peer prompt, as v1 showed it");
+              "birch's message is another AI's, as v1 showed it");
         check(!a.transcript[0].peer && a.transcript[0].text == "Plan the garden.", "the person's prompt is carried");
     }
     check(a.next_turn == 3, "the next turn follows the last one");
@@ -352,6 +353,72 @@ void sessions_end_to_end() {
     check(import(v1, t.path + "/v2-again", rep2).ok(), "a second import into a new directory succeeds");
     const KindTally* tally2 = tally_of(rep2, "sessions");
     check(tally && tally2 && tally->sha256 == tally2->sha256, "two imports of the same v1 agree");
+}
+
+// Each kind of entry v1 writes, with each mark, is that in v2: as v2's own server writes one (DriverSessionManager: open_turn's and
+// steer_open_turn's Bus entries, the tool's line, the notices).
+void every_kind_of_entry() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st1 = fixture_store_whole();
+    add_every_entry(st1, 4);
+    make_v1_whole(v1, st1);
+    ImportReport rep;
+    const Status st = import(v1, to, rep);
+    check(st.ok(), "it imports: " + st.message);
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> s2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, s2).is_ok(), "the v2 store opens");
+    if (!s2) return;
+    const auto snap = drivers::whole_session_record(*s2, "4");
+    drivers::SessionSnapshot s;
+    check(snap && drivers::decode_session_record(store::ByteSpan(snap->value), s).is_ok(), "the session decodes");
+    using Item = drivers::SessionSnapshot::TranscriptItem;
+    using K = Item::Kind;
+    struct Want {
+        K kind;
+        std::uint64_t turn;
+        std::string text;
+        const char* marks = "";
+        std::uint32_t detail = 0, email = 0;
+    };
+    const std::vector<Want> want = {
+        {K::UserPrompt, 1, "Look at the gate."},
+        {K::AiText, 1, "It has two"},
+        {K::Bus, 1, "nexus/birch\nThe hinge\n\nLook at it."},
+        {K::AiText, 1, " hinges, one loose.", "continues"},
+        {K::Tool, 1, "Read gate.txt"},
+        {K::Notice, 1, "The model is model-b.", "answer"},
+        {K::Notice, 1, "The tool failed.\nexit 1: no such file", "", 17},
+        {K::Notice, 1, "casey@example.com is at its limit: acct-north goes on.", "", 0, 17},
+        {K::Notice, 1, "The context was compacted.", "compaction"},
+        {K::Notice, 1, "A mark past its end."},
+        {K::UserPrompt, 2, "And the shed?"},
+        {K::Bus, 2, "nexus/birch\nThe roof\n\nLook at it."},
+        {K::AiText, 2, "The shed is dry."},
+        {K::Bus, 3, "nexus/birch\nThe fence\n\nLook at it.", "peer"},
+        {K::Tool, 3, "Read fence.txt", "peer"},
+        {K::AiText, 3, "Tell casey the fence is done?", "peer"},
+        {K::Notice, 3, "Of a kind v1 does not know."},
+    };
+    check(s.transcript.size() == want.size(), "all since the /clear: " + std::to_string(s.transcript.size()));
+    for (std::size_t i = 0; i < want.size() && i < s.transcript.size(); ++i) {
+        const Item& it = s.transcript[i];
+        const Want& w = want[i];
+        const std::string marks = std::string(it.peer ? "peer" : "") + (it.continues ? "continues" : "") + (it.answer ? "answer" : "") +
+                                  (it.compaction ? "compaction" : "");
+        check(it.kind == w.kind && it.turn == w.turn && it.text == w.text && marks == w.marks && it.detail_start == w.detail &&
+                  it.account_email_end == w.email && (it.at_ms != 0) == (i + 1 != want.size()),
+              "entry " + std::to_string(i) + " (" + w.text + "): turn " + std::to_string(it.turn) + ", " + marks);
+    }
+    check(s.next_turn == 5, "the next turn is v1's");
+    // What a fresh conversation is told: the messages are another AI's, and no word of theirs is the person's.
+    const std::string told = drivers::fresh_session_summary("alder", {s.transcript.begin(), s.transcript.end()}, "Go on.", false, false);
+    check(told.find("The person: Look at the gate.") != std::string::npos && told.find("Message bus: nexus/birch") != std::string::npos &&
+              told.find("Tool activity: Read gate.txt") != std::string::npos && told.find("The person: nexus/") == std::string::npos,
+          "the summary says who said what: " + told);
 }
 
 void server_id() {
@@ -870,6 +937,7 @@ int main() {
     entry_time_codec();
     instances();
     sessions_end_to_end();
+    every_kind_of_entry();
     server_id();
     no_epoch_mints();
     no_store();

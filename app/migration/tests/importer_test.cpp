@@ -857,7 +857,7 @@ public:
     StoreUnlisted(nexus::app::store::Fs& inner, std::string to) : ShimFs(inner), to_(std::move(to)) {}
     nexus::app::store::Status list(const std::string& dir, std::vector<std::string>& names) override {
         const auto st = inner().list(dir, names);
-        if (dir == to_) std::erase(names, "store");
+        if (dir == to_) names.erase(std::remove(names.begin(), names.end(), std::string("store")), names.end());
         return st;
     }
 

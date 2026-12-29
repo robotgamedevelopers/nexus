@@ -13,10 +13,13 @@
 //                           Hub::deliverBus sends its mail) keeps its account while ais.json lists it for the AI, and
 //                           else takes the one ais.json gives it, with its harness: what the engine starts that AI's
 //                           driver on (engine.cpp provision_primary_drivers).
-//   the transcript          each entry with its time (at_ms): the person's (0) is a prompt that opens a turn; a bus
-//                           message (5) is a peer prompt that opens a turn, its text as v1 showed it; the AI's (1) is
-//                           its text; a notice (2), a tool line (3) and any kind v1 did not know are notices (v1 shows
-//                           an unknown kind as a notice, src/server/durable.cpp).
+//   the transcript          each entry as what it is, with its time (at_ms) and its marks (peer, answer, continues,
+//                           compaction, where its detail and an account's email end): the person's (0) is a prompt that
+//                           opens a turn; another AI's message (5) is a Bus entry, its text as v1 showed it (the sender's
+//                           line, then the message), which opens a turn unless it came into one; the AI's (1), a
+//                           notice (2) and a tool line (3) are that in the turn. Any kind v1 did not know is a notice, as v1
+//                           shows it (src/server/durable.cpp). What a message's AI was given of it (bus_prompt) v2
+//                           keeps with the bus's record of the message (importer_bus_messages.cpp), not here.
 //   v1's server id          made from v1's notes epoch; a v1 with no epoch gets a minted one, reported as a notice
 //                           (importer_v1_state.h).
 //   what v1 still owes      v1's open turn (its number and the continuation prompt), the prompts waiting for its
@@ -89,31 +92,56 @@ const store::SchemaVersion kPendingSchema{1, 1, 1};
 
 using Item = drivers::SessionSnapshot::TranscriptItem;
 
+// Whether the message at `i` was taken into the turn that ran: the AI's words after it go on the block it cut, or they are no
+// peer talk though it came in the person's turn (v1 src/sync/sessions.h SessionEntry continues, peer).
+bool came_into_turn(const std::vector<V1Entry>& entries, std::size_t i, bool persons_turn) {
+    if (persons_turn && !entries[i].peer) return true;
+    for (std::size_t n = i + 1; n < entries.size() && entries[n].kind != 0; ++n) {
+        if (entries[n].kind == 1) return entries[n].continues;
+    }
+    return false;
+}
+
 // v1's transcript as the v2 driver keeps one, since the last /clear, with each entry's time; `turns` is the last turn it
 // opened.
 std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64_t& turns) {
     std::vector<Item> out;
     out.reserve(entries.size());
     turns = 0;
+    bool persons_turn = false;
     for (std::size_t i = v1_context_start(entries); i < entries.size(); ++i) {
         const V1Entry& e = entries[i];
         Item it;
         it.text = e.text;
         it.peer = e.peer;
         it.at_ms = e.at_ms;
+        it.answer = e.answer;
+        it.continues = e.continues;
+        it.compaction = e.compaction;
+        // A mark past the text's end marks nothing (v1 src/server/durable.cpp).
+        if (e.detail_start <= it.text.size()) it.detail_start = e.detail_start;
+        if (e.account_email_end <= it.text.size()) it.account_email_end = e.account_email_end;
         switch (e.kind) {
             case 0:
                 it.kind = Item::Kind::UserPrompt;
                 it.peer = false;
                 it.turn = ++turns;
+                persons_turn = true;
                 break;
             case 5:
-                it.kind = Item::Kind::UserPrompt;
-                it.peer = true;
-                it.turn = ++turns;
+                it.kind = Item::Kind::Bus;
+                if (turns == 0 || !came_into_turn(entries, i, persons_turn)) {
+                    ++turns;
+                    persons_turn = false;
+                }
+                it.turn = turns;
                 break;
             case 1:
                 it.kind = Item::Kind::AiText;
+                it.turn = turns;
+                break;
+            case 3:
+                it.kind = Item::Kind::Tool;
                 it.turn = turns;
                 break;
             default:

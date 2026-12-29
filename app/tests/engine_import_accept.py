@@ -76,26 +76,25 @@ def crc32c(data, crc=0):
 
 
 def entry(frame):
+    """(kind, text, what the AI was given of a message, when, its marks): src/store/store.cpp get_entry."""
     r = Reader(frame)
     kind, _closed, text = r.u8(), r.u8(), r.str()
-    prompt, at = b"", 0
-    if kind == 2:
-        for take in (r.u32, r.u32, r.u8, r.u8):
-            if not r.done():
-                take()
-    elif kind == 5 and not r.done():
-        prompt = r.str()
-        if not r.done():
-            r.u8()
-    elif kind == 1:
-        for _ in range(2):
-            if not r.done():
-                r.u8()
-    elif kind == 3 and not r.done():
-        r.u8()
+    prompt, at, marks = b"", 0, dict.fromkeys(("peer", "answer", "continues", "compaction", "detail", "email"), 0)
+    tail = {1: (("continues", r.u8), ("peer", r.u8)), 2: (("email", r.u32), ("detail", r.u32), ("answer", r.u8), ("compaction", r.u8)),
+            3: (("peer", r.u8),), 5: (("prompt", r.str), ("peer", r.u8))}
+    for name, take in tail.get(kind, ()):
+        if r.done():
+            break
+        if name == "prompt":
+            prompt = take()
+        else:
+            marks[name] = take()
     if (kind <= 3 or kind == 5) and not r.done():
         at = r.u64()
-    return kind, text, prompt, at
+    return kind, text, prompt, at, marks
+
+
+UNMARKED = dict.fromkeys(("peer", "answer", "continues", "compaction", "detail", "email"), 0)
 
 
 class Driver:
@@ -121,6 +120,7 @@ class Info:
     def __init__(self):
         self.closed, self.goal, self.goal_next, self.auto, self.clean = False, b"", 0, False, False
         self.harness_name, self.prompt_name, self.archived, self.kept = b"", b"", 0, False
+        self.name = b""  # the person's own
 
 
 def tags(r, d):
@@ -149,7 +149,7 @@ def tags(r, d):
             for _ in range(r.u32()):
                 r.u32()
         elif tag == 0xA9:
-            _name, i.harness_name, i.prompt_name = r.str(), r.str(), r.str()
+            i.name, i.harness_name, i.prompt_name = r.str(), r.str(), r.str()
         elif tag == 0xAA:
             d.mail = [r.str() for _ in range(r.u32())]
         elif tag == 0xAC:
@@ -176,7 +176,7 @@ def shown(entries):
 class Session:
     def __init__(self):
         self.entries, self.queue, self.driver, self.ai, self.info = [], [], Driver(), b"", Info()
-        self.harness = self.instance = self.account = b""
+        self.harness = self.instance = self.account = self.model = self.effort = b""
 
 
 def framed(r, what, newest):
@@ -255,7 +255,7 @@ def store(v1):
         for _ in range(r.u32()):
             f, s = Reader(r.str()), Session()
             sid = f.u64()
-            s.ai, s.harness, s.account, _model, _effort = (f.str() for _ in range(5))
+            s.ai, s.harness, s.account, s.model, s.effort = (f.str() for _ in range(5))
             s.entries = [entry(f.str()) for _ in range(f.u32())]
             s.queue = [f.str() for _ in range(f.u32())]
             s.driver = driver(f)
@@ -294,7 +294,7 @@ def store(v1):
             elif kind == 4:
                 s.queue.pop(0)
             elif kind == 5:
-                s.ai, s.harness, s.account, _model, _effort = (f.str() for _ in range(5))
+                s.ai, s.harness, s.account, s.model, s.effort = (f.str() for _ in range(5))
                 s.instance = f.str()
                 clean, s.info = s.info.clean, tags(f, Driver())
                 s.info.clean = not s.info.closed and (s.info.clean if made else clean)
@@ -306,7 +306,8 @@ def store(v1):
 
 
 def notes(v1):
-    """(wakes as [id, due, every], notes as [id, text, taken by, files as (name, size)])"""
+    """(wakes as [id, due, every, start, session, author, to, posted, subject, body, key], notes as [id, text, taken by, files as (name,
+    size), author, to, posted, taken at])"""
     text, wakes, board = read(os.path.join(v1, "notes", "notes")), [], []
     if text is None:
         return wakes, board
@@ -327,17 +328,17 @@ def notes(v1):
             field()
         elif kind == b"wake":
             f = [field() for _ in range(8)]
-            wakes.append([f[0], int(f[4]), 0])
+            wakes.append([f[0], int(f[4]), 0, 0, 0, f[1], f[2], int(f[3]), f[5], f[6], f[7]])
         elif kind == b"wake-session":
-            field(), field()
+            field()
+            wakes[-1][4] = int(field())
         elif kind == b"wake-every":
             field()
-            wakes[-1][2] = int(field())
-            field()
+            wakes[-1][2], wakes[-1][3] = int(field()), int(field())
         elif kind == b"note":
             f = [field() for _ in range(7)]
             files = [(field(), int(field())) for _ in range(int(field()))]
-            board.append([f[0], f[4], f[5], files])
+            board.append([f[0], f[4], f[5], files, f[1], f[2], int(f[3]), int(f[6])])
         else:
             raise ValueError("notes/notes has a record of an unknown kind")
     return wakes, board
@@ -746,6 +747,41 @@ def tabs(v1, sessions):
         print("tabs none")
 
 
+# What v1 says to an AI that is given a message again (src/server/supervisor.cpp replayPrompt), and the server's own prompts, before
+# which nothing is put.
+AGAIN = (b"\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first given in, so you may already have "
+         b"read it and acted on it. Check what you did before you act on it again, above all before anything that goes outside nexus.)")
+SERVERS_OWN = (b"The session was interrupted. Please continue", b"Switched to another account. Please continue")
+HARNESSES = ("claude", "codex", "grok", "antigravity", "muse", "mock")
+
+
+def settings_of(v1, sessions, applied):
+    """A line for each session: its AI, whether it is put away, and what its driver is started on at v1's next start (src/sync/hub.cpp
+    3463-3495: an open one whose account its AI no longer has goes to the one the roster gives, the main one with its harness too)."""
+    roster, accounts = rosters(v1)
+    provider = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}
+    known = {a["name"].encode(): a for a in roster.get("ais", roster.get("friends", []))}
+    main, out = {}, []
+    for sid in sorted(sessions):
+        s = sessions[sid]
+        ai, account = known.get(s.ai), s.account.decode()
+        was = s.harness.decode() if s.harness.decode() in HARNESSES else "mock"
+        harness = was
+        if roster and not s.info.closed:
+            mine = on_default(ai, s) and main.setdefault(s.ai, sid) == sid
+            harness = provider.get(account, "")
+            if ai and not (account in ai.get("accounts", []) and harness in HARNESSES):
+                given = ai.get("default") or (ai.get("accounts") or [""])[0]
+                if provider.get(given) in HARNESSES and (mine or provider[given] == s.harness.decode()):
+                    account, harness = given, provider[given]
+            harness = harness if harness in HARNESSES else was
+        model, effort = (s.model, s.effort) if harness == was else (b"", b"")
+        out.append(b"%d %s %d %s %s %d %d\n" % (sid, s.ai, s.info.closed, harness.encode(),
+                                              b" ".join(sha(x).encode() for x in (account.encode(), model, effort, s.info.name)), not s.info.auto,
+                                              applied.get(b"nexus:stopped:" + s.ai, 0) % 2))
+    return out
+
+
 def homes(v1, sessions):
     """What the import at the switch brings of v1's homes and memories, by v1's own rules for going on."""
     roster, accounts = rosters(v1)
@@ -825,8 +861,8 @@ def main():
         if s.harness not in (b"claude", b"codex", b"grok", b"antigravity", b"muse", b"mock"):
             s.info.kept = s.info.kept or not s.info.closed
             s.info.closed = True  # nothing of v2's can go on with it: archived
-    letter = {0: b"P", 5: b"B", 1: b"A"}
-    kinds = {b"P": 0, b"B": 0, b"A": 0, b"N": 0}
+    # What v2 is to have of each entry: what it is, its marks, its time and its words. A kind v1 does not know it shows as a notice.
+    letter, kinds = {0: b"P", 1: b"A", 3: b"T", 5: b"B"}, dict.fromkeys((b"P", b"A", b"N", b"T", b"B"), 0)
     print("sessions", len(sessions), "next", following)
     for sid in sorted(sessions):
         h, timed = hashlib.sha256(), 0
@@ -836,16 +872,19 @@ def main():
         if s.info.closed and s.info.kept and unsent:
             # What v1 writes into an archived session when it is opened again (src/sync/hub.cpp loadSession).
             seen = seen + [(4, "Not sent: these prompts were waiting when this session was archived; send again any you still want:".encode()
-                            + b"".join(b"\n\xe2\x80\xa2 " + p for p in unsent), b"", s.info.archived)]
-        for kind, text, _prompt, at in seen:
+                            + b"".join(b"\n\xe2\x80\xa2 " + p for p in unsent), b"", s.info.archived, UNMARKED)]
+        for kind, text, _prompt, at, marks in seen:
             text = beginning(text)
             k = letter.get(kind, b"N")
             kinds[k] += 1
             timed += at != 0
-            h.update(b"%s %d %d\n%s" % (k, at, len(text), text))
+            detail, email = (marks[m] if marks[m] <= len(text) else 0 for m in ("detail", "email"))  # past its end it marks nothing
+            h.update(b"%s %d %d%d%d%d %d %d %d\n%s" % (k, at, marks["peer"] == 1, marks["answer"] == 1, marks["continues"] == 1,
+                                                      marks["compaction"] == 1, detail, email, len(text), text))
         print("session", sid, "entries", len(seen), "timed", timed, "sha256", h.hexdigest())
     tabs(v1, sessions)
-    print("entries person", kinds[b"P"], "bus", kinds[b"B"], "ai", kinds[b"A"], "other", kinds[b"N"])
+    print("entries person", kinds[b"P"], "ai", kinds[b"A"], "notice", kinds[b"N"], "tool", kinds[b"T"], "bus", kinds[b"B"])
+    print("settings", len(sessions), "sha256", sha(b"".join(sorted(settings_of(v1, sessions, applied)))))
 
     duty = {}
     for ai, n, (what, since, until, note), _count in kept(applied, b"nexus:duty:", 4):
@@ -864,7 +903,7 @@ def main():
             return [], s.driver.waiting
         d, prompts = s.driver, {message(e[2])[0]: e[2] for e in reversed(s.entries[shown(s.entries):])
                                 if e[0] == 5 and message(e[2])}
-        return [prompts[m] for m in dict.fromkeys(d.mail) if d.turn and m in prompts
+        return [prompts[m] + AGAIN for m in dict.fromkeys(d.mail) if d.turn and m in prompts
                 and applied.get(b"nexus:mail:%d:%s" % (sid, m))
                 and b"nexus:mail-returned:%s:%d:" % (m, sid) not in returned
                 and not any(w.startswith(prompts[m] + b"\n\n(From nexus: ") for w in d.waiting)], d.waiting
@@ -879,10 +918,11 @@ def main():
 
     # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).
     copies, lines, stage = {}, [], {"delivered": 0, "returned": 0, "held": 0}
+    order = ["delivered", "returned", "held"]
     for sid in sorted(sessions):
         s = sessions[sid]
         start, back = shown(s.entries), kept_back(sid, s)
-        for n, (kind, _text, prompt, _at) in enumerate(s.entries):
+        for n, (kind, text, prompt, at_ms, _marks) in enumerate(s.entries):
             found = message(prompt) if kind == 5 and prompt else None
             if found is None:
                 continue
@@ -899,15 +939,23 @@ def main():
                 became = "returned"
             if became == "delivered" and any(w.startswith(prompt) for w in back):
                 became = "held"
-            copies.setdefault(mid if native else (mid, len(copies)), {}).setdefault(sid, (became, mid))
+            given = next((w for p in (prompt, prompt + AGAIN) for w in back if w == p), prompt) if became == "held" else prompt
+            here = copies.setdefault(mid if native else (mid, len(copies)), {})
+            if became not in order:
+                continue
+            sender, _, words = text.partition(b"\n")
+            sender = prompt.split(b"\n", 1)[0].rsplit(b" (id ", 1)[0]
+            sender = sender[len(b"Nexus message from "):] if native else sender[len(b"Message from "):-len(b" on the message bus")]
+            one = (order.index(became), n, mid, b"%s %d %s %s" % (sha(sender).encode(), 0 if became == "held" else at_ms, sha(words).encode(),
+                                                                   sha(given).encode()))
+            here[sid] = min(here.get(sid, one), one)
     for held in copies.values():
         # One session's is the message's record: one that was given it, else one it came back from, else one it waits for.
-        order = ["delivered", "returned", "held"]
-        ranked = sorted((order.index(became), sid, mid) for sid, (became, mid) in held.items() if became in order)
-        for n, (rank, sid, mid) in enumerate(ranked):
+        ranked = sorted((rank, sid, mid, what) for sid, (rank, _n, mid, what) in held.items())
+        for n, (rank, sid, mid, what) in enumerate(ranked):
             if n == 0 or order[rank] == "held":
                 stage[order[rank]] += 1
-                lines.append(b"%s %d%s\n" % (mid, sid, b" held" if order[rank] == "held" else b""))
+                lines.append(b"%s %d %s %s\n" % (mid, sid, order[rank].encode(), what))
     print("messages", len(lines), "delivered", stage["delivered"], "returned", stage["returned"], "held",
           stage["held"], "sha256", sha(b"".join(sorted(lines))))
 
@@ -922,8 +970,8 @@ def main():
         while w[2] and b"%s@%d" % (w[0], w[1]) in sent:
             w[1] += w[2]
     lines, files, size = [], 0, 0
-    for nid, text, taken, attached in board:
-        lines.append(b"%s %d %s\n" % (nid, taken != b"", sha(text).encode()))
+    for nid, text, taken, attached, author, to, posted, taken_at in board:
+        came = []
         for name, n in attached:
             data = read(os.path.join(os.fsencode(v1), b"notes", b"files", nid, name))
             if data is None and taken:
@@ -933,15 +981,21 @@ def main():
                 continue
             files, size = files + 1, size + n
             lines.append(b"%s/%s %d %s\n" % (nid, name, n, sha(data).encode()))
+            came.append(name + b"\n")
+        lines.append(b"%s %s %s %d %s %d %s %s\n" % (nid, sha(author).encode(), sha(to).encode(), posted, sha(taken).encode(), taken_at,
+                                                    sha(text).encode(), sha(b"".join(came)).encode()))
     print("notes", len(board), "taken", sum(b[2] != b"" for b in board), "files", files, "bytes", size, "sha256",
           sha(b"".join(sorted(lines))))
     print("wakes", len(wakes), "repeating", sum(w[2] != 0 for w in wakes), "sha256",
-          sha(b"".join(sorted(b"%s %d %d\n" % tuple(w) for w in wakes))))
+          sha(b"".join(sorted(b"%s %d %d %d %d %d %s\n" % (*w[:5], w[7], b" ".join(sha(w[i]).encode() for i in (5, 6, 8, 9, 10))) for w in wakes))))
     # What v1 would still do for each open session at its next start (src/server/drivers.cpp startSession).
-    owing = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}
+    owing, lines = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}, []
     for sid, s in sessions.items():
         d, (again, rest) = s.driver, waits(sid, s)
-        waiting = len(again) + len(rest) - len(kept_back(sid, s))
+        first = 1 if again and rest and rest[0] in SERVERS_OWN else 0
+        back = set(kept_back(sid, s))
+        prompts = [w for w in rest[:first] + again + rest[first:] if w not in back]
+        waiting = len(prompts)
         goes_on = d.goes_on
         if s.info.closed or not (d.turn or d.working or goes_on or waiting or s.queue):
             continue
@@ -950,9 +1004,13 @@ def main():
         owing["waiting"] += waiting
         owing["queued"] += len(s.queue)
         owing["working"] += d.working
-    print("owed", *(x for pair in owing.items() for x in pair))
-    ais = {s.ai for s in sessions.values()}
-    print("stopped", sum(applied.get(b"nexus:stopped:" + ai, 0) % 2 for ai in ais))
+        lines.append(b"%d %d %d %d %s waiting%s queued%s\n" % (sid, d.turn, d.working, bool(d.goal_turn and goes_on), sha(goes_on).encode(),
+                                                             b"".join(b" " + sha(p).encode() for p in prompts),
+                                                             b"".join(b" " + sha(p).encode() for p in s.queue)))
+    print("owed", *(x for pair in owing.items() for x in pair), "sha256", sha(b"".join(sorted(lines))))
+    ais = {s.ai for s in sessions.values()} | set(listed)
+    halted = {ai.lower() for ai in ais if applied.get(b"nexus:stopped:" + ai, 0) % 2}
+    print("stopped", len(halted), "sha256", sha(b"".join(sorted(ai + b"\n" for ai in halted))))
     of = lambda text: sha(text).encode()
     # The bus folds a name's case: of two that differ in it alone, the roster's counts.
     names = {a["name"].encode() for a in json.loads(read(os.path.join(v1, "nexus-config", "ais.json")) or b"{}").get("ais", [])}
@@ -979,8 +1037,8 @@ def main():
         has = [bool(i.goal or left), bool(i.harness_name or i.prompt_name), i.archived != 0, i.auto, i.clean]
         sums = [a + b for a, b in zip(sums, has)]
         if any(has):
-            lines.append(b"%d %s %d %s %s %s %d\n" % (sid, of(i.goal), i.goal_next, of(left), of(i.harness_name),
-                                                      of(i.prompt_name), i.archived))
+            lines.append(b"%d %s %d %s %s %s %d %d %d\n" % (sid, of(i.goal), i.goal_next, of(left), of(i.harness_name),
+                                                            of(i.prompt_name), i.archived, i.auto, i.clean))
     print("session_facts goals", sums[0], "names", sums[1], "archived", sums[2], "automatic", sums[3], "clean", sums[4],
           "sha256", sha(b"".join(sorted(lines))))
     lines = [key[len(b"nexus:notify:"):] + b"\n" for key, count in applied.items()

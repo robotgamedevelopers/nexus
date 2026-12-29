@@ -561,7 +561,7 @@ private:
                 // that the message is in the transcript once, where the AI got it.
                 const std::string shown = m.from_ai + "\n" + (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
                 const auto entry = std::find_if(snap.transcript.rbegin(), snap.transcript.rend(), [&](const auto& x) {
-                    return x.kind == drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt && x.peer &&
+                    return x.kind == drivers::SessionSnapshot::TranscriptItem::Kind::Bus &&
                            (x.text == shown || x.text == "nexus/" + shown);
                 });
                 if (entry != snap.transcript.rend()) snap.transcript.erase(std::next(entry).base());

@@ -368,6 +368,51 @@ inline V1StoreState fixture_store_whole() {
     return st;
 }
 
+// A conversation of alder's with every kind of entry v1 writes and every mark one can have, after a /clear: a message that came into the
+// person's turn and cut the AI's words, one into it before the AI spoke, and one that opened a turn of its own.
+inline constexpr const char* kCameInId = "nx-2-a0000000000000000000000000000001";
+inline constexpr const char* kCameEarlyId = "nx-2-a0000000000000000000000000000002";
+inline constexpr const char* kOpenedId = "nx-2-a0000000000000000000000000000003";
+inline void add_every_entry(V1StoreState& st, std::uint64_t id) {
+    V1Session& s = st.sessions[id];
+    s.id = id;
+    s.info = st.sessions[1].info;
+    s.info.name = "every kind";
+    s.info.goal.clear();
+    st.next_session = std::max(st.next_session, id + 1);
+    std::uint64_t at = kT0 + 10'000'000;
+    const auto put = [&](std::uint8_t kind, std::string text) -> V1Entry& {
+        s.transcript.push_back(fixture_entry(kind, std::move(text), at += 1000));
+        return s.transcript.back();
+    };
+    const auto bus = [&](const char* mail, const std::string& subject, bool peer) {
+        V1Entry& e = put(5, "nexus/birch\n" + subject + "\n\nLook at it.");
+        e.bus_prompt = fixture_bus_prompt("birch", mail, "2026-09-21T16:00:00Z", subject, "Look at it.");
+        e.peer = peer;
+        st.raw_applied["nexus:mail:" + std::to_string(id) + ":" + mail] = 1;
+    };
+    put(0, "Before the clear.");
+    put(4, "Context cleared.");
+    put(0, "Look at the gate.");
+    put(1, "It has two");
+    bus(kCameInId, "The hinge", false);
+    put(1, " hinges, one loose.").continues = true;
+    put(3, "Read gate.txt");
+    put(2, "The model is model-b.").answer = true;
+    put(2, "The tool failed.\nexit 1: no such file").detail_start = 17;
+    put(2, "casey@example.com is at its limit: acct-north goes on.").account_email_end = 17;
+    put(2, "The context was compacted.").compaction = true;
+    put(2, "A mark past its end.").detail_start = 4000;
+    put(0, "And the shed?");
+    bus(kCameEarlyId, "The roof", false);
+    put(1, "The shed is dry.");
+    bus(kOpenedId, "The fence", true);
+    put(3, "Read fence.txt").peer = true;
+    put(1, "Tell casey the fence is done?").peer = true;
+    put(7, "Of a kind v1 does not know.").at_ms = 0;
+    s.driver.next_turn = 5;
+}
+
 inline void make_v1_whole(const std::string& v1, const V1StoreState& st = fixture_store_whole()) {
     make_v1_from(v1, st);
     fixture_put(v1 + "/credits", "acct-north\t" + std::to_string(kFixtureCreditsBackS) + "\n");

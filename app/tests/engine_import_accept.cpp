@@ -274,26 +274,40 @@ int counts(const std::string& dir, bool quick = false) {
         sessions[std::stoull(r.key)] = std::move(s);
     }
     std::printf("sessions %zu next %llu\n", sessions.size(), ull(meta.next_session_id));
-    std::size_t person = 0, peer = 0, ai = 0, other = 0;
+    std::size_t kinds[5] = {};
     for (const auto& [id, s] : sessions) {
         std::string all;
         std::size_t timed = 0;
         for (const auto& it : s.transcript) {
-            using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
-            char k = 'N';
-            if (it.kind == Kind::UserPrompt) k = it.peer ? 'B' : 'P';
-            if (it.kind == Kind::AiText) k = 'A';
-            ++(k == 'P' ? person : k == 'B' ? peer : k == 'A' ? ai : other);
+            // Each entry whole: what it is, its marks, its time and its words, as the counter has v1's.
+            const std::size_t k = static_cast<std::size_t>(it.kind);
+            if (k >= std::size(kinds)) return fail("an entry of a kind this does not know");
+            ++kinds[k];
             if (it.at_ms != 0) ++timed;
-            all += std::string(1, k) + " " + std::to_string(it.at_ms) + " " + std::to_string(it.text.size()) + "\n" + it.text;
+            all += std::string(1, "PANTB"[k]) + " " + std::to_string(it.at_ms) + " " + (it.peer ? "1" : "0") + (it.answer ? "1" : "0") +
+                   (it.continues ? "1" : "0") + (it.compaction ? "1" : "0") + " " + std::to_string(it.detail_start) + " " +
+                   std::to_string(it.account_email_end) + " " + std::to_string(it.text.size()) + "\n" + it.text;
         }
         std::printf("session %llu entries %zu timed %zu sha256 %s\n", ull(id), s.transcript.size(), timed,
                     mig::sha256_hex_str(all).c_str());
     }
     print_tabs(dir, meta);
-    std::printf("entries person %zu bus %zu ai %zu other %zu\n", person, peer, ai, other);
+    std::printf("entries person %zu ai %zu notice %zu tool %zu bus %zu\n", kinds[0], kinds[1], kinds[2], kinds[3], kinds[4]);
 
     std::vector<std::string> lines, ended;
+    const auto sha = [](const std::string& text) { return mig::sha256_hex_str(text); };
+    std::map<std::uint64_t, const bus::SessionEndpoint*> endpoint;
+    for (const auto& s : meta.sessions) endpoint[s.id] = &s;
+    for (const auto& [id, s] : sessions) {
+        const auto at = endpoint.find(id);
+        if (at == endpoint.end()) return fail("a session the bus does not know");
+        lines.push_back(std::to_string(id) + " " + s.config.ai_name + " " + (at->second->archived ? "1" : "0") + " " +
+                        std::string(drivers::harness_name(s.config.harness)) + " " + sha(s.config.account) + " " + sha(s.config.model) + " " +
+                        sha(s.config.effort) + " " + sha(at->second->slug) + " " + (s.account_pinned ? "1" : "0") + " " +
+                        (s.stopped_by_person ? "1" : "0") + "\n");
+    }
+    std::printf("settings %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
+    lines.clear();
     for (const auto& r : st->list(mig::kV1GatedEndedWorkKind)) {
         drivers::EndedWorkNotice n;
         if (!mig::decode_ended_work(store::ByteSpan(r.value), n)) return fail("a notice does not read");
@@ -309,7 +323,9 @@ int counts(const std::string& dir, bool quick = false) {
             ++(gated ? held : m.stage == bus::MessageStage::Returned ? returned : delivered);
             // Another tab's copy has an id of its own: the message's is in its prompt.
             const std::string id = !m.upstream_id.empty() ? m.upstream_id : mig::v1_native_id(m.prompt);
-            lines.push_back(id + " " + std::to_string(m.to_session) + (gated ? " held\n" : "\n"));
+            const std::string shown = m.subject.empty() ? m.body : m.subject + "\n\n" + m.body;
+            lines.push_back(id + " " + std::to_string(m.to_session) + (gated ? " held " : m.stage == bus::MessageStage::Returned ? " returned " : " delivered ") +
+                            sha(m.from_ai) + " " + std::to_string(m.delivered_at_ms) + " " + sha(shown) + " " + sha(m.prompt) + "\n");
         }
     }
     std::printf("messages %zu delivered %zu returned %zu held %zu sha256 %s\n", lines.size(), delivered, returned, held,
@@ -323,7 +339,10 @@ int counts(const std::string& dir, bool quick = false) {
         if (!bus::decode_board_note(text_of(r.value), n).ok) return fail("a note does not decode");
         ++notes;
         if (!n.taken_by.empty()) ++taken;
-        lines.push_back(n.id + (n.taken_by.empty() ? " 0 " : " 1 ") + mig::sha256_hex_str(n.text) + "\n");
+        std::string named;
+        for (const auto& f : n.files) named += f.name + "\n";
+        lines.push_back(n.id + " " + sha(n.author_ai) + " " + sha(n.to_ai) + " " + std::to_string(n.posted_at_ms) + " " + sha(n.taken_by) + " " +
+                        std::to_string(n.taken_at_ms) + " " + sha(n.text) + " " + sha(named) + "\n");
     }
     for (const auto& r : st->list("bus.board_attachment")) {
         store::SchemaVersion v;
@@ -346,11 +365,14 @@ int counts(const std::string& dir, bool quick = false) {
             bus::ScheduledWake w;
             if (!bus::decode_wake(text_of(r.value), w).ok) return fail("a wake does not decode");
             if (w.every_ms != 0) ++repeating;
-            lines.push_back(w.id + " " + std::to_string(w.due_at_ms) + " " + std::to_string(w.every_ms) + "\n");
+            lines.push_back(w.id + " " + std::to_string(w.due_at_ms) + " " + std::to_string(w.every_ms) + " " + std::to_string(w.start_at_ms) + " " +
+                            std::to_string(w.author_session) + " " + std::to_string(w.posted_at_ms) + " " + sha(w.author_ai) + " " +
+                            sha(w.to_raw) + " " + sha(w.subject) + " " + sha(w.body) + " " + sha(w.key) + "\n");
         }
     }
     std::printf("wakes %zu repeating %zu sha256 %s\n", lines.size(), repeating, sorted_sha(lines).c_str());
 
+    lines.clear();
     std::uint64_t owing = 0, open = 0, waiting = 0, queued = 0, working = 0;
     for (const auto& r : st->list(mig::kV1PendingKind)) {
         store::SchemaVersion v;
@@ -362,11 +384,20 @@ int counts(const std::string& dir, bool quick = false) {
         waiting += n;
         const std::uint64_t q = view.u64(3 + static_cast<std::size_t>(n)).value_or(0);
         queued += q;
-        working += view.u64(4 + static_cast<std::size_t>(n + q)).value_or(0);
+        const std::uint64_t at_work = view.u64(4 + static_cast<std::size_t>(n + q)).value_or(0);
+        working += at_work;
+        std::string line = r.key + " " + std::to_string(view.u64(0).value_or(0)) + " " + std::to_string(at_work) + " " +
+                           std::to_string(view.u64(5 + static_cast<std::size_t>(n + q)).value_or(0)) + " " + sha(view.str(1).value_or("")) + " waiting";
+        for (std::uint64_t i = 0; i < n; ++i) line += " " + sha(view.str(3 + static_cast<std::size_t>(i)).value_or(""));
+        line += " queued";
+        for (std::uint64_t i = 0; i < q; ++i) line += " " + sha(view.str(4 + static_cast<std::size_t>(n + i)).value_or(""));
+        lines.push_back(line + "\n");
     }
-    std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu\n", ull(owing), ull(open),
-                ull(waiting), ull(queued), ull(working));
-    std::printf("stopped %zu\n", meta.stopped.size());
+    std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu sha256 %s\n", ull(owing), ull(open),
+                ull(waiting), ull(queued), ull(working), sorted_sha(lines).c_str());
+    lines.clear();
+    for (const auto& [name, since] : meta.stopped) lines.push_back(name + "\n");
+    std::printf("stopped %zu sha256 %s\n", meta.stopped.size(), sorted_sha(lines).c_str());
 
     lines.clear();
     std::size_t off = 0;
@@ -405,7 +436,8 @@ int counts(const std::string& dir, bool quick = false) {
         automatic += static_cast<std::size_t>(n(7));
         clean += static_cast<std::size_t>(n(8));
         lines.push_back(r.key + " " + mig::sha256_hex_str(s(0)) + " " + std::to_string(n(1)) + " " + mig::sha256_hex_str(s(3)) +
-                        " " + mig::sha256_hex_str(s(4)) + " " + mig::sha256_hex_str(s(5)) + " " + std::to_string(n(6)) + "\n");
+                        " " + mig::sha256_hex_str(s(4)) + " " + mig::sha256_hex_str(s(5)) + " " + std::to_string(n(6)) + " " +
+                        std::to_string(n(7)) + " " + std::to_string(n(8)) + "\n");
     }
     std::printf("session_facts goals %zu names %zu archived %zu automatic %zu clean %zu sha256 %s\n", goals, names, archived,
                 automatic, clean, sorted_sha(lines).c_str());
@@ -664,6 +696,7 @@ int main(int argc, char** argv) {
         alder.insert(alder.begin(), {mig::testing::fixture_entry(0, "Forget the fence.", mig::testing::kT0 + 50), mail,
                                      mig::testing::fixture_entry(4, "Context cleared.", mig::testing::kT0 + 200)});
         st.raw_applied["nexus:held:1:" + held] = 1;
+        mig::testing::add_every_entry(st, 4);
         mig::testing::make_v1_whole(v1, st);
         mig::testing::make_v1_given(v1);
         const std::string given = slurp(v1 + "/drivers");
