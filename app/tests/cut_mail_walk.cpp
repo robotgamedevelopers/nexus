@@ -144,7 +144,10 @@ struct World {
         if (!drivers::DriverSessionManager::open(*st, host, "srv-cut-mail", "/nx/home", mgr, faults,
                                                   clock.now_ms(), replays_opener).is_ok()) return false;
         mgr->set_wall_wrapper([](const drivers::SessionConfig&, const drivers::HarnessLaunchOptions&,
-                                 std::vector<std::string>&, std::vector<int>&) { return drivers::Status::ok(); });
+                                 std::vector<std::string>& argv, std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return drivers::Status::ok();
+        });
         mgr->set_admin_authority([](const std::string&) { return true; });
         sink = std::make_unique<WalkSink>(*mgr, clock);
         bus::BusOptions opts;
