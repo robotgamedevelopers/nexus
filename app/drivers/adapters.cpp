@@ -2099,7 +2099,8 @@ bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64
     // An adopted Codex turn names itself. If a prompt crossed it, only the
     // turn/start answer tells us which turn took that prompt.
     if (harness_ == Harness::Codex)
-        return !codex_joining_ && open_turn == reply_turn_ && !codex_turn_id_.empty();
+        return !codex_joining_ && open_turn == reply_turn_ && !codex_turn_id_.empty() &&
+               (codex_turn_id_ == codex_reply_turn_id_ || own_turn_ids_.count(codex_turn_id_) != 0);
     // Muse takes one into the turn it names, so not before its answer named it (v1 muse_turn's steering, 2932).
     if (harness_ == Harness::Muse && turn_active_ && muse_reply_turn_id_.empty()) return false;
     if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return true;
@@ -3512,9 +3513,12 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
 
     take_turn_start_answer(doc, active_turn);
+    // The request ID owns the answer, even when a steer failure sounds like a prompt failure.
+    const auto agy_steer = harness_ == Harness::Antigravity ? extract_steer_id_from_doc(doc) : std::nullopt;
+    if (agy_steer && in_flight_steers_.count(*agy_steer) == 0) return Status::ok();
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
-        if (cause.rfind("The driver failed the turn: ", 0) == 0) {
+        if (!agy_steer && cause.rfind("The driver failed the turn: ", 0) == 0) {
             // An exception's message may mention quota or rate limits. It is still a driver failure.
             if (active_turn != 0 && doc.get_u64("id") == p0_req_id_) {
                 proto::Error error;
@@ -3539,9 +3543,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             }
         }
         if (harness_ == Harness::Antigravity) {
-            if (const auto steer_id = extract_steer_id_from_doc(doc)) {
-                // An answer from an earlier turn cannot finish this one.
-                if (in_flight_steers_.erase(*steer_id) == 0) return Status::ok();
+            if (const auto steer_id = agy_steer) {
+                in_flight_steers_.erase(*steer_id);
                 const bool silent_ok = is_silent_turn_error_obj(*error_obj) &&
                                        (tools_used_ || person_steers_.count(*steer_id) == 0);
                 if (silent_ok) {
@@ -3771,7 +3774,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
             if (harness_ == Harness::Antigravity) {
-                const auto steer_id = extract_steer_id_from_doc(doc);
+                const auto steer_id = agy_steer;
                 const auto num_id = doc.get_u64("id");
                 if (steer_id.has_value()) {
                     // v1 driver.py:472-493: a steer's answer is never counted; only the prompt's result is.
