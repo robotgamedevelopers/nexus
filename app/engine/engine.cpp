@@ -2754,8 +2754,9 @@ Status UnifiedServerEngine::open_components(
         }
         return out;
     };
-    // Where nexus_secrets exec and a play find a secret: the calling AI's own seat, then the server's. An AI's own seat
-    // that cannot be read is an error, not a seat without the name.
+    // Where nexus_secrets exec and a play find a secret: the calling AI's own seat, then the server's. For the admin that is
+    // v1's order (tools/secrets/store_exec.go): its store's values are in the admin's seat, where the import puts them
+    // (app/migration/importer_secrets.cpp). An own seat that cannot be read is an error, not a seat without the name.
     const auto own_then_server = [this](const std::string& ai, std::string_view name, vault::SecretBytes& out) {
         vault::PqIdentity own;
         auto st = vault_->load_local_identity(ai, own);
@@ -3277,8 +3278,7 @@ Status UnifiedServerEngine::open_components(
             why = "walled runner not open";
             return false;
         }
-        // nexus_secrets exec, as v1's (tools/secrets/store_exec.go): the calling AI's own vault, then the server's seat, never
-        // another AI's.
+        // nexus_secrets exec: the calling AI's own seat, then the server's, never another AI's.
         const bool exec = plan.tool == "nexus_secrets";
         const BrokerSecretLookup lookup = [this, exec, own_then_server, ai = caller.ai_name](
                                               std::string_view name, vault::SecretBytes& out, std::string& lwhy) {
