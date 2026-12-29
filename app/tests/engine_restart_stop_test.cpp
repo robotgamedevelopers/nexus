@@ -1235,8 +1235,8 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     CHECK(box.count_from(0, person) == 1 && box.count_from(0, body) == 1 && box.count_from(0, later) == 1);
 }
 
-// A self-wake opens the turn. Later peer mail can be replayed, but cannot stand in for that interrupted opening.
-void test_a_cut_turns_wake_is_not_given_again() {
+// A self-wake opens the turn, alone or with peer mail. The mail cannot stand in for the interrupted wake.
+void test_a_cut_turns_wake_is_not_given_again(bool mixed_opener) {
     store::MemFs mem;
     Box box("cutwake", false, &mem);
     if (!box.open_engine()) { CHECK(false); return; }
@@ -1252,15 +1252,42 @@ void test_a_cut_turns_wake_is_not_given_again() {
     wake.subject = "later";
     wake.body = "OWN-WAKE";
     wake.in = "5m";
-    CHECK(box.eng->bus().schedule(wake).status.ok);
+    const auto scheduled = box.eng->bus().schedule(wake);
+    CHECK(scheduled.status.ok);
+    const auto send_peer_mail = [&] {
+        return mid_of(box.eng->handle_rpc("ivy",
+            R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-INTO-THE-WAKE"})"));
+    };
+    std::string mail;
+    if (mixed_opener) {
+        CHECK(box.eng->bus().set_duty("wren", bus::Duty::Off).ok);
+        mail = send_peer_mail();
+    }
     box.clock.advance(6 * 60 * 1000);
     box.settle();
+    if (mixed_opener) {
+        CHECK(box.count_from(0, "OWN-WAKE") == 0 && box.count_from(0, "MAIL-INTO-THE-WAKE") == 0);
+        CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+        box.settle();
+    }
     const auto turn = box.eng->drivers().session(a)->open_turn;
     CHECK(box.count_from(0, "OWN-WAKE") == 1 && turn != 0);
-    CHECK(box.eng->drivers().session(a)->turn_gives.empty());
-
-    const auto mail = mid_of(box.eng->handle_rpc("ivy",
-        R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-INTO-THE-WAKE"})"));
+    if (mixed_opener) {
+        const auto opening = box.eng->drivers().session(a)->opening_give;
+        const auto state = box.eng->bus().snapshot();
+        const auto timer_id = scheduled.id + "@" + std::to_string(scheduled.due_at_ms);
+        CHECK(opening != 0 && std::count_if(state.messages.begin(), state.messages.end(), [&](const auto& row) {
+            return (row.id == timer_id || row.id == mail) && row.attempt == opening &&
+                   row.stage == bus::MessageStage::Delivered;
+        }) == 2);
+        CHECK(std::any_of(box.host.writes().begin(), box.host.writes().end(), [&](const auto& line) {
+            return line.find("MAIL-INTO-THE-WAKE") != std::string::npos &&
+                   line.find("OWN-WAKE") < line.find("MAIL-INTO-THE-WAKE");
+        }));
+    } else {
+        CHECK(box.eng->drivers().session(a)->turn_gives.empty());
+        mail = send_peer_mail();
+    }
     CHECK(!mail.empty());
     box.settle();
     CHECK(box.eng->drivers().session(a)->open_turn == turn);
@@ -1277,6 +1304,7 @@ void test_a_cut_turns_wake_is_not_given_again() {
     CHECK(box.eng->bus().delivery_status("ivy", mail).find("nexus gives it again") != std::string::npos);
     const auto from = box.host.writes().size();
     box.settle();
+    CHECK(box.count_from(from, "MAIL-INTO-THE-WAKE") == 0);
     const auto recovery = box.eng->drivers().session(a)->open_turn;
     if (recovery != 0) box.done(recovery);
     box.settle();
@@ -1878,7 +1906,8 @@ int main() {
     test_muse_deferred_peer_write_recovers_only_when_unwritten();
     test_idle_muse_exit_before_model_answer_keeps_the_peer_opener();
     test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts();
-    test_a_cut_turns_wake_is_not_given_again();
+    test_a_cut_turns_wake_is_not_given_again(false);
+    test_a_cut_turns_wake_is_not_given_again(true);
     test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::PersonStop);
     test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::DriverExit);
     test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::ServerPowerCuts);
