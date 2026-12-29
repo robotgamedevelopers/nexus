@@ -4899,10 +4899,14 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             } else if (muse_spawns_.call_seen(method, *item)) {
                 events_out.push_back(make_child_agents_msg());
             } else {
-                // A failed sub-agent tool call answered target_missing: Muse no longer knows the child (v1
-                // spawn_slots.disowned). It leaves the shown holders for gone: hidden, still counted.
+                // A failed sub-agent tool call answered target_missing on the root's own session: Muse no longer
+                // knows the child (v1 spawn_slots.disowned; v1 reads only the root session's notifications:
+                // backends.py muse_turn/muse_idle skip any other sessionId). A child session's failed call names
+                // none of the root's children, so it disowns nothing. The child leaves the shown holders for
+                // gone: hidden from the labels and from the count.
                 std::string disowned;
-                if (muse_disowned_child(method, *item, &disowned)) {
+                if (session && !vendor_sid_.empty() && *session == vendor_sid_ &&
+                    muse_disowned_child(method, *item, &disowned)) {
                     const auto held = muse_child_items_.find(disowned);
                     if (held != muse_child_items_.end() && muse_spawns_.disown(held->second)) {
                         (void)record_child_end(held->second);

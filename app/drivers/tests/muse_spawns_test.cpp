@@ -110,14 +110,16 @@ struct Session {
 
     // A failed non-spawn sub-agent tool call naming the child's subagent id, answered target_missing (v1's disowned
     // shape: kind toolCall, a subagent_* tool but subagent_spawn, failed, args holding the subagent_id).
-    void disowned(const std::string& name, const std::string& reason = "target_missing") {
+    void disowned(const std::string& name, const std::string& reason = "target_missing",
+                  const std::string& session = "s") {
         const std::string args =
             R"({"command_id":"status-)" + name + R"(","subagent_id":)" + js("subagent-" + name) + "}";
-        feed(notify("item/completed",
-                    R"({"itemId":)" + js("call-status-" + name) +
-                        R"(,"kind":"toolCall","tool":"subagent_status",)" R"("callId":)" +
-                        js("call_status_" + name) + R"(,"status":"failed","args":)" + js(args) +
-                        R"(,"failureReason":)" + js(reason) + "}"));
+        feed(std::string(R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":")") + session +
+             R"(","item":)" +
+             R"({"itemId":)" + js("call-status-" + name) +
+                 R"(,"kind":"toolCall","tool":"subagent_status",)" R"("callId":)" +
+                 js("call_status_" + name) + R"(,"status":"failed","args":)" + js(args) +
+                 R"(,"failureReason":)" + js(reason) + "}}" + "}"));
     }
 
     // The spawn's call, its item admitted, and the call's failure: the item is never updated again.
@@ -612,6 +614,23 @@ void test_a_normal_end_frees_its_slot() {
     CHECK(s.spawns().gone().empty());
 }
 
+void test_a_child_sessions_failed_call_disowns_nothing() {
+    // v1 reads only the root session's notifications (backends.py muse_turn/muse_idle skip any other sessionId): a
+    // failed sub-agent tool call on a child session names none of the root's children, so the root's child stays
+    // counted and shown.
+    Session s;
+    s.begin();
+    s.child("a", "running", "item/started");
+    s.disowned("a", "target_missing", "child-session");
+    CHECK(s.count == 1 && s.spawns().gone().empty());
+    CHECK((s.labels == std::vector<std::string>{"main/a/1"}));
+    CHECK((s.adapter.active_child_ids() == std::vector<std::string>{"item-a"}));
+    // The same answer on the root's own session disowns it.
+    s.disowned("a");
+    CHECK(s.count == 0 && (s.spawns().gone() == Names{"item-a"}));
+    CHECK(s.labels.empty());
+}
+
 void test_a_disown_of_nothing_counted_changes_nothing() {
     // models/SpawnSlots.tla Disown needs held: a target_missing for a call the driver never counted, or for a child
     // whose end already freed it, moves nothing to gone.
@@ -689,6 +708,7 @@ int main() {
     test_a_disowned_childs_end_frees_nothing();
     test_gone_survives_the_turns_end();
     test_a_normal_end_frees_its_slot();
+    test_a_child_sessions_failed_call_disowns_nothing();
     test_a_disown_of_nothing_counted_changes_nothing();
     test_only_a_failed_non_spawn_call_saying_target_missing_disowns();
     test_only_a_failed_spawn_carries_the_conflict();
