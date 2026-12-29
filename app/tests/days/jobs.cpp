@@ -84,7 +84,7 @@ void fixture(const fs::path &p, const S &text) {
 
 void exercise(const S &repo, const S &scene) {
     Scratch scratch("day-job");
-    day_config(scratch.path);
+    day_config(scratch.path, true);
     fixture(scratch.path / "nexus-config/nova-registry.json", R"({"dsn":"postgres://reader@db.fixture.test/fleet"})");
     const auto home = scratch.path / "login-home";
     fixture(home / ".ssh/nova-fleet.known_hosts", "bench1 ssh-ed25519 AAAAfixture\n");
