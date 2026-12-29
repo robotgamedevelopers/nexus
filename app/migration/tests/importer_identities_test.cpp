@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <stdlib.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 using namespace nexus::app::migration;

@@ -3133,10 +3133,12 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
     if (s.open_turn == 0 || s.open_turn_is_wake || s.stopped_by_person) return;  // a wake has no prompt for the new one
     // What was written into the turn, and what was not yet, behind the prompt that opened it (give_back.h).
     rt.adapter->withdraw_untaken_steers();
-    (void)give_back_steers(s, false, rt.adapter->take_untaken_steers(), std::move(s.pending_steers));
+    (void)give_back_steers(s, false, rt.adapter->take_untaken_steers(), std::move(s.pending_steers),
+                           harness_holds_goals(s.config.harness));
     s.pending_steers.clear();
     s.in_flight_steers.clear();
     s.queue.push_front({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
+    s.queue.front().command = rt.settings.command_turn == s.open_turn;
     s.open_turn = 0;
     s.open_turn_is_peer = false;
     s.return_carried = false;  // one it was given is owed still
