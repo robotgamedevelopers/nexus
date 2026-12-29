@@ -79,6 +79,9 @@ struct NoTokenEndpoint final : TokenEndpoint {
         return none;
     }
 };
+struct NoUsageEndpoint final : UsageEndpoint {
+    Answer usage(const vault::SecretBytes&, const std::atomic<bool>&) override { return {0, {}, kNoProvider}; }
+};
 struct NoCloudCodeEndpoint final : CloudCodeEndpoint {
     Answer post(const std::string&, const vault::SecretBytes&, const std::string&, std::uint64_t,
                 const std::atomic<bool>&) override { return {0, {}, kNoProvider}; }

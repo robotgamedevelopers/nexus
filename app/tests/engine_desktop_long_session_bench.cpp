@@ -64,7 +64,7 @@ void run(const char* repo_root) {
         }
         snap.next_turn = kEntries / 2 + 1;
         drivers::SessionRecords records(*held);
-        require(held->transact([&](store::Transaction& tx) { return records.put_whole(tx, snap); }).is_ok(), "30 MB are kept");
+        require(records.commit(snap).is_ok(), "30 MB are kept");
     }
 
     auto at = Clock::now();
