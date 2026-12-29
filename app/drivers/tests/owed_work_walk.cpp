@@ -156,6 +156,21 @@ int main(int argc, char** argv) {
             if (!tick()) return refused_step("poll");
         }
 
+        // No children were visible at stop or Done. A late first report on
+        // the still-stopped session starts its own ten seconds of grace.
+        if (!r.mgr->submit_prompt("s", "late child", nullptr, false, now).is_ok()) return refused_step("person");
+        record("person");
+        if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+        record("stop");
+        done.turn = r.snap().open_turn;
+        done.outcome = proto::Outcome::Stopped;
+        if (!r.say(done, now)) return refused_step("end");
+        record("end");
+        if (!tick()) return refused_step("poll");
+        if (!r.say(proto::ChildAgents{1, {"late"}, false, {}, {}}, now)) return refused_step("kids");
+        record("kids");
+        if (!tick() || !tick()) return refused_step("poll");
+
         // A final zero report releases the hold even with the session stopped.
         if (!r.mgr->submit_prompt("s", "short child", nullptr, false, now).is_ok()) return refused_step("person");
         record("person");

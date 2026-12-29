@@ -286,9 +286,15 @@ Crash ==
                      t == IF s.done THEN Gone(Forgot(s)) ELSE FailedStart(Gone(Forgot(s)))
                  IN Drain([Owe(t, goes) EXCEPT !.err = TRUE, !.down = cut \/ s.kids, !.lost = s.lost \/ goes], TRUE)
 
-Kids == s.alive /\ ~s.ending /\
-        s' = [Forgot(s) EXCEPT !.kids = ~s.kids, !.stoppedKids = ~s.kids /\ (s.stopping \/ s.stopped),
-                               !.childWait = FALSE, !.stopLeft = IF s.stopping THEN s.stopLeft ELSE 0]
+\* A first positive report can arrive after Done. If the session is still
+\* stopped the children get a deadline from that report. While the stopped
+\* turn is open its existing deadline covers them instead.
+Kids ==
+    /\ s.alive /\ ~s.ending
+    /\ LET late == ~s.kids /\ s.turn = "none" /\ s.stopped
+       IN s' = [Forgot(s) EXCEPT !.kids = ~s.kids, !.stoppedKids = ~s.kids /\ (s.stopping \/ s.stopped),
+                                  !.childWait = late,
+                                  !.stopLeft = IF s.stopping THEN s.stopLeft ELSE IF late THEN StopWait ELSE 0]
 
 \* A new turn adds a child before the previous group finishes. The count
 \* remains positive, but the group now includes work the person did not stop.
