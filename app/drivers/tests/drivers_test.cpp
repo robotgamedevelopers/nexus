@@ -3454,6 +3454,17 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(fs, "r243", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
+    // The session's model is told on the live session (session_settings.cpp): answer the tell, so the held
+    // prompt goes and the streamed text lands in growing_text as it did before the tell existed.
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue req;
+        if (!parse_json(line, req).is_ok() || !req.is_object()) return {};
+        const auto method = req.get_str("method").value_or("");
+        if (method != "session/set_model" && method != "session/set_config_option") return {};
+        const auto id = req.get_u64("id");
+        if (!id) return {};
+        return {R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":{}})"};
+    });
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(open_test_mgr(*store, host, "g-r243", tmp.path.string(), mgr).is_ok());
 
