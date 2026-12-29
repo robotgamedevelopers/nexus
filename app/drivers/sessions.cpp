@@ -4800,6 +4800,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     if (const auto* ca = std::get_if<proto::ChildAgents>(&msg)) {
         // Strictly separate from open_turn: child_count can be > 0 while open_turn == 0!
         const std::uint32_t prev_count = rt.snap.child_count;
+        const bool cancelled = rt.snap.stopped_children;
         rt.snap.child_count = ca->count;
         // Done and the last child report are independent. A sibling prompt can
         // lift the session stop before either one arrives.
@@ -4816,7 +4817,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (rt.snap.open_turn != 0 && ca->count > 0 && !rt.snap.turn_errored) {
             if (Status ms = mark_turn_answered(rt, now_ms); !ms.is_ok()) return ms;
         }
-        if (ca->wake_required && prev_count > 0 && ca->count == 0 && rt.snap.open_turn == 0) {
+        if (ca->wake_required && !cancelled && prev_count > 0 && ca->count == 0 && rt.snap.open_turn == 0) {
             // The driver's wake, said with its count (v1's drivers write `wake` here: drivers/claude/src/driver.ts
             // 1716-1730, drivers/rpc/nexus_rpc/driver.py 2199-2207), with v1's words for it when there is no summary.
             if (faults_.strand_child_wake) {
