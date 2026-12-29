@@ -10,12 +10,12 @@
 \* (Restart) starts after the driver closed every sub-agent (muse_sweep), so a refused AI's slots are all free then.
 \*
 \* A holder Muse no longer knows (a sub-agent tool call naming it answered target_missing: Disown, spawn_slots.disowned)
-\* leaves held: it runs nothing, and the readout no longer shows it live (an AI's 27 children read accepted for 11 hours
-\* on 2026-12-08). Whether Muse still counts it against Cap is Muse's: a refusal may come while it is gone (Refuse
-\* counts gone), and a spawn may be admitted as if it were not (Spawn does not). No free-slot line is owed for it, as
-\* no slot is known to have freed. gone is the children Muse disowned on this host (a new host's sweep closes them),
-\* kept by the model; DisownedNotHeld says none of them is held (KeptSpec, the driver before this, held them:
-\* WSpawnSlotsKept).
+\* leaves held: it runs nothing, and v1 drops it from both readouts, the count and the labels
+\* (drivers/rpc/nexus_rpc/backends.py MuseAgents.update, spawn_slots.py SpawnSlots.update; drivers/rpc/test_driver.py
+\* test_muse_counts_no_child_it_answers_target_missing_for). No free-slot line is owed for it, as no slot is known to
+\* have freed. gone is the children Muse disowned on this host (a new host's sweep closes them), kept by the model but
+\* counted nowhere, by Spawn or by Refuse, as v1's code counts it nowhere; DisownedNotHeld says none of them is held
+\* (KeptSpec, the driver before this, held them: WSpawnSlotsKept).
 \*
 \* The code's state is held, refused (a refusal the AI has not been told is over) and notice (the free-slot line owed to
 \* the next turn); inTurn is whether a turn runs. waiting and owed are what the AI is owed, kept by the model alone:
@@ -51,7 +51,7 @@ Spawn(k) ==
 \* Muse refuses the AI's spawn, root_capacity_exhausted: the driver steers the readout into the turn. A line owed
 \* before is moot: the AI has just learned the slots are full again.
 Refuse ==
-    /\ steps < MaxSteps /\ inTurn /\ Used + Cardinality(gone) >= Cap
+    /\ steps < MaxSteps /\ inTurn /\ Used >= Cap
     /\ refused' = TRUE /\ notice' = FALSE /\ waiting' = TRUE /\ owed' = FALSE /\ steps' = steps + 1
     /\ UNCHANGED <<held, inTurn, gone>>
 

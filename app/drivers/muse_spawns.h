@@ -95,11 +95,11 @@ public:
     bool child_seen(const std::string& id, std::string_view path, bool first, bool started, std::string_view status);
     // A sub-agent item the adapter no longer counts. Returns whether it was stalled.
     bool child_gone(const std::string& id);
-    // A child Muse disowned (muse_disowned_child): it leaves the counted holders for gone: hidden, still counted
-    // (models/SpawnSlots.tla Disown; v1 spawn_slots.disowned). Returns whether it was counted; a child never counted
-    // is no holder, so nothing is owed for it. A live sighting (child_seen) holds it again, as v1 re-adds a holder on
-    // any non-ended item; only a new host clears gone (a new tracker; the boot sweep closed every child, as v1's
-    // Restart after muse_sweep).
+    // A child Muse disowned (muse_disowned_child): it leaves the counted holders for gone: hidden from the labels
+    // and from the count (models/SpawnSlots.tla Disown; v1 spawn_slots.disowned drops it from both readouts).
+    // Returns whether it was counted; a child never counted is no holder, so nothing is owed for it. A live sighting
+    // (child_seen) holds it again, as v1 re-adds a holder on any non-ended item; only a new host clears gone (a new
+    // tracker; the boot sweep closed every child, as v1's Restart after muse_sweep).
     bool disown(const std::string& id);
     bool is_gone(const std::string& id) const { return gone_.count(id) != 0; }
     // Any item that is no sub-agent's: a subagent_spawn tool call's start or answer. Returns whether the stalled set
@@ -133,7 +133,7 @@ private:
     std::map<std::string, std::string> status_;  // a counted item: its controlStatus as last read
     std::set<std::string> waiting_;              // counted items whose status is accepted or starting
     std::set<std::string> stalled_;              // counted items a failed call stalled
-    std::set<std::string> gone_;                 // disowned items: hidden, still counted (never shown, never freed)
+    std::set<std::string> gone_;                 // disowned items: hidden, counted nowhere (never shown; an end frees nothing)
     std::map<std::string, Call> calls_;          // open subagent_spawn calls, by item id
     std::set<std::string> tied_;                 // open calls whose failure stalls nothing
     std::map<std::string, long> owing_;          // task name: its calls answered less its items seen, when not 0

@@ -2393,9 +2393,12 @@ std::string HarnessAdapter::active_mcp_title() const {
 
 std::size_t HarnessAdapter::live_children() const {
     // A child a failed Muse spawn plainly made is stalled: still known here, and no running child (muse_spawns.h).
-    // A child Muse disowned stays counted until a new host (models/SpawnSlots.tla Refuse counts gone; v1
-    // spawn_slots.disowned): hidden from the labels, held in the count no end frees.
-    std::size_t live = active_children_.size() + muse_spawns_.gone().size();
+    // A child Muse disowned (a failed non-spawn sub-agent tool call answered target_missing) runs nothing: v1 drops
+    // it from both readouts, the count and the labels (drivers/rpc/nexus_rpc/backends.py MuseAgents.update,
+    // spawn_slots.py SpawnSlots.update; drivers/rpc/test_driver.py
+    // test_muse_counts_no_child_it_answers_target_missing_for). Its label left with record_child_end; a later end
+    // frees nothing, as it already left.
+    std::size_t live = active_children_.size();
     for (const auto& id : muse_spawns_.stalled()) live -= active_children_.count(id);
     return live;
 }

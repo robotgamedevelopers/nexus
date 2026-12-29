@@ -556,37 +556,39 @@ void test_a_failed_shell_command_that_prints_the_words_does_nothing() {
     CHECK(s.spawns().stuck() == MuseSpawns::Stuck::No);
 }
 
-void test_a_disowned_child_leaves_the_labels_but_stays_counted() {
-    // models/SpawnSlots.tla Disown, with Refuse counting gone: the child Muse no longer knows leaves the shown
-    // holders, but its slot stays taken, so at cap no replacement is admitted on its disappearance.
+void test_a_disowned_child_leaves_the_count_and_the_labels() {
+    // models/SpawnSlots.tla Disown; v1 backends.py MuseAgents.update and spawn_slots.py SpawnSlots.update (v1
+    // test_muse_counts_no_child_it_answers_target_missing_for): the child Muse no longer knows leaves the shown
+    // holders and the count, so its slot is free for a replacement.
     Session s;
     s.begin();
     s.child("a", "running", "item/started");
     s.child("b", "running", "item/started");
     CHECK(s.count == 2);
     s.disowned("b");
-    CHECK(s.count == 2);  // gone stays counted
+    CHECK(s.count == 1);  // gone is counted nowhere
     CHECK((s.labels == std::vector<std::string>{"main/a/1"}));  // hidden from the readout
     CHECK((s.spawns().gone() == Names{"item-b"}));
     CHECK((s.adapter.active_child_ids() == std::vector<std::string>{"item-a"}));
 }
 
 void test_a_disowned_childs_end_frees_nothing() {
-    // v1 spawn_slots.update + models/SpawnSlots.tla Free (which needs held): an end of a child no longer held frees
-    // no slot and raises no free line: gone is freed by no end, only by a new host.
+    // v1 spawn_slots.update + models/SpawnSlots.tla Free (which needs held): the disown already left the count, so
+    // an end of a child no longer held frees no slot and raises no free line: gone is freed by no end, only by a
+    // new host.
     Session s;
     s.begin();
     s.child("a", "running", "item/started");
     s.disowned("a");
-    CHECK(s.count == 1);
+    CHECK(s.count == 0);
     s.child("a", "resultReady");
-    CHECK(s.count == 1 && (s.spawns().gone() == Names{"item-a"}));
+    CHECK(s.count == 0 && (s.spawns().gone() == Names{"item-a"}));
     CHECK(s.labels.empty());
 }
 
 void test_gone_survives_the_turns_end() {
     // models/SpawnSlots.tla Finish leaves held and gone: a turn's end releases no gone child; a new holder beside it
-    // still sees its slot taken.
+    // takes the only slot in use.
     Session s;
     s.begin();
     s.child("a", "running", "item/started");
@@ -594,7 +596,7 @@ void test_gone_survives_the_turns_end() {
     s.turn_ends();
     CHECK(s.spawns().gone() == Names{"item-a"});
     s.child("b", "running", "item/started");
-    CHECK(s.count == 2);  // the gone child still takes its slot beside the new holder
+    CHECK(s.count == 1);  // the gone child takes no slot beside the new holder
     CHECK((s.labels == std::vector<std::string>{"main/b/1"}));
 }
 
@@ -642,7 +644,7 @@ void test_only_a_failed_non_spawn_call_saying_target_missing_disowns() {
                   R"(,"visibleOutput":)" + js("target_missing") + "}"));
     CHECK(s.count == 1 && s.spawns().gone().empty());  // an answer that did not fail says nothing
     s.disowned("a", "wrap target_missing words");  // a reason's word is enough, as in v1
-    CHECK(s.count == 1 && (s.spawns().gone() == Names{"item-a"}));
+    CHECK(s.count == 0 && (s.spawns().gone() == Names{"item-a"}));
 }
 
 void test_the_faults_the_walk_plants() {
@@ -683,7 +685,7 @@ int main() {
     test_open_calls_hold_only_their_own_items_and_drop_at_turn_end();
     test_only_a_failed_call_ends_and_only_the_item_it_plainly_made();
     test_a_stalled_child_that_ends_leaves_nothing();
-    test_a_disowned_child_leaves_the_labels_but_stays_counted();
+    test_a_disowned_child_leaves_the_count_and_the_labels();
     test_a_disowned_childs_end_frees_nothing();
     test_gone_survives_the_turns_end();
     test_a_normal_end_frees_its_slot();
