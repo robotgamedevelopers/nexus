@@ -48,7 +48,7 @@ void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms
     if (graceful) (void)rt.proc->close_stdin();
     else (void)rt.proc->terminate(false);
     reaping_.push_back(ReapingDriver{rt.snap.config.session_id, std::move(rt.proc), now_ms, std::move(jobs),
-                                      std::move(known), now_ms, std::nullopt, {}});
+                                      std::move(known), now_ms, std::nullopt, false, false, {}});
     if (graceful) reaping_.back().ending.emplace(now_ms);
 }
 
