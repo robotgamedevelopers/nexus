@@ -9,7 +9,7 @@
     <key>CFBundleIconFile</key>
     <string>nexus</string>
     <key>CFBundleIdentifier</key>
-    <string>com.mas-bandwidth.nexus.v2</string>
+    <string>${MACOSX_BUNDLE_GUI_IDENTIFIER}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -20,6 +20,8 @@
     <string>2.0.0</string>
     <key>CFBundleVersion</key>
     <string>200</string>
+    <key>LSUIElement</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
