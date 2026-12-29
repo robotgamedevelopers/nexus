@@ -495,6 +495,20 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
     CHECK(dropped.size() == 14);
 
+    // Every server's directory is as the first one's: its key's folder and its private places never, what an AI is given
+    // there yes.
+    for (const char* in : {"/.nexus-v2", "/.nexus-v2/vault", "/.nexus-v2/store/x", "/.nexus-v2/mcp/emma", "/.nexus-v2/ais/emma",
+                           "/.nexus-v2-vault-wrap", "/.nexus-v2-vault-wrap/0123.key", "/.Nexus-V2/vault"}) {
+        const bool kept_it = !wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).empty();
+        if (kept_it) std::fprintf(stderr, "own directories: the floor lets %s through\n", in);
+        CHECK(!kept_it);
+    }
+    for (const char* in : {"/.nexus-v2/harness/claude/emma", "/.nexus-v2/work/emma", "/.nexus-v2/tmp/emma",
+                           "/.nexus-v2/ais/emma/memory", "/.nexus-v2/builds/one", "/.nexus-v2/drivers/git-ways/emma.home",
+                           "/.nexus-v2/push-guard/git-hooks"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).size() == 1);
+    }
+
     // The push guard's hooks, which every walled git reads (app/engine/git_grant.h).
     for (const char* in : {"/.nexus/push-guard", "/.nexus/server/push-guard/git-hooks", "/.nexus/studio-recovery/push-guard"}) {
         CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).size() == 1);
@@ -2445,6 +2459,7 @@ int main(int argc, char** argv) {
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/tmp");
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.claude");
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.config/claude");
+        for (const char* sub : {"tmp", ".claude", ".config/claude"}) fs::create_directories(mroot / ".nexus-v2/harness/claude/emma" / sub);
         fs::create_directories(mroot / ".nexus/harness/claude/emma/tmp");
         fs::create_directories(mroot / ".nexus/harness/claude/emma/.claude");
         fs::create_directories(mroot / ".nexus/harness/claude/emma/.config/claude");
@@ -2618,7 +2633,7 @@ int main(int argc, char** argv) {
         //    emits Seatbelt file-write-unlink + ACCTDENY on macOS, and keeps $HOME + $HOME/.config read-only
         //    under Landlock on Linux while granting handled_fs only to fixed safe harness subdirs.
         {
-            for (const fs::path& valid_oa : {mroot / ".nexus/server/harness/claude/emma",
+            for (const fs::path& valid_oa : {mroot / ".nexus/server/harness/claude/emma", mroot / ".nexus-v2/harness/claude/emma",
                                              mroot / ".nexus/harness/claude/emma"}) {
                 std::error_code ec;
                 fs::create_directories(valid_oa / "Library/Caches", ec);
@@ -2969,6 +2984,58 @@ int main(int argc, char** argv) {
                 s_ow.extra_write_dirs = {other_harn.string()};
                 CHECK(!build_plan(s_ow, mac).ok());
                 CHECK(!build_plan(s_ow, lin).ok());
+            }
+
+            // The same in another server's state under the home, and in the running server's own, wherever it is: another
+            // AI's places are not granted, nor its programs to write; this AI's own are.
+            for (const fs::path& state : {mroot / ".nexus-v2", mroot / "elsewhere/state"}) {
+                const auto planned = [&](const char* in, bool write) {
+                    std::error_code dec;
+                    fs::create_directories(state / in, dec);
+                    WallPolicySpec s = make_base_spec();
+                    s.state_dir = (mroot / "elsewhere/state").string();
+                    s.own_harness_home = (state / "harness/claude/emma").string();
+                    (write ? s.extra_write_dirs : s.extra_read_dirs) = std::vector<std::string>{(state / in).string()};
+                    return build_plan(s, mac).ok() && build_plan(s, lin).ok();
+                };
+                fs::create_directories(state / "harness/claude/emma");
+                for (const char* in : {"harness/claude/other", "harness/codex/other", "harness-accounts/claude/other/two",
+                                       "harness-accounts/claude/emma/not-named", "work/other", "tmp/other", "mcp/other",
+                                       "ais/other/memory", "accounts/shared"}) {
+                    for (const bool write : {false, true}) {
+                        const bool ok = planned(in, write);
+                        if (ok) std::fprintf(stderr, "own directories: a plan grants %s\n", (state / in).c_str());
+                        CHECK(!ok);
+                    }
+                }
+                for (const char* in : {"builds/one", "harness-binaries/x", "drivers/x"}) {
+                    const bool ok = planned(in, true);
+                    if (ok) std::fprintf(stderr, "own directories: a plan lets %s be written\n", (state / in).c_str());
+                    CHECK(!ok && planned(in, false));
+                }
+                for (const char* in : {"harness/claude/emma", "work/emma", "tmp/emma", "ais/emma/memory"}) CHECK(planned(in, true));
+                // The home of a further account of this AI's, when it is the one the start names; never another AI's.
+                for (const char* ai : {"emma", "other"}) {
+                    const fs::path account = state / "harness-accounts/claude" / ai / "two";
+                    fs::create_directories(account);
+                    WallPolicySpec s = make_base_spec();
+                    s.state_dir = (mroot / "elsewhere/state").string();
+                    s.own_harness_home = s.own_account_home = account.string();
+                    s.extra_write_dirs = {account.string()};
+                    const bool ok = build_plan(s, mac).ok() && build_plan(s, lin).ok();
+                    if (ok != (std::string(ai) == "emma")) std::fprintf(stderr, "own directories: %s: %d\n", account.c_str(), ok);
+                    CHECK(ok == (std::string(ai) == "emma"));
+                }
+            }
+            for (const char* wrap : {".nexus-v2-vault-wrap", "elsewhere/state-vault-wrap"}) {
+                fs::create_directories(mroot / wrap);
+                WallPolicySpec s = make_base_spec();
+                s.state_dir = (mroot / "elsewhere/state").string();
+                s.extra_read_dirs = {(mroot / wrap).string()};
+                CHECK(!build_plan(s, mac).ok() && !build_plan(s, lin).ok());
+                s.extra_read_dirs.clear();
+                s.own_account_home = (mroot / wrap / "x").string();
+                CHECK(!build_plan(s, mac).ok() && !build_plan(s, lin).ok());
             }
         }
 

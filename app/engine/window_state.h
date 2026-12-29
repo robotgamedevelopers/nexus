@@ -81,7 +81,7 @@ std::string session(const WindowStateInput& in);    // the selected tab's sessio
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);
-std::string prompt(const WindowStateInput& in);     // {"empty", "focused", "held", "sending", "queued", "images"}
+std::string prompt(const WindowStateInput& in);     // {"empty", "focused", "held", "sending", "queued", "images", "failures"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ..., "sessions": [{"id", "name", "look", "shown"}]}: the selected AI tab's live
                                                     // sessions, newest first; look: "grey" | "pulse" | "red" | "outline"
 // The open picker (scripts/views/window_pickers.star), {} for none: {"kind", "value": the lit row, "" for the one it opens

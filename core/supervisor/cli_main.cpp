@@ -89,6 +89,8 @@ int run_app_host(int argc, char** argv) {
         std::fprintf(stdout, "REFUSED %s\n", why.c_str());
         std::fflush(stdout);
     }
+    // A detached paste reader may still be in this library after the window returns.
+    lib.keep_loaded();
     return rc;
 }
 

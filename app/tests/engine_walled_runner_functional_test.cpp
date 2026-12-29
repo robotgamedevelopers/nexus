@@ -965,6 +965,25 @@ void run_functional_suite() {
                 CHECK_F(!walls.wrap_seat_argv(direct, argv, env, fds).ok());
                 close_all(fds);
             }
+            // Nor does one open the kept-out place it is in, when that lies in a directory the run may write.
+            const fs::path second = base / "desk_second";
+            for (const fs::path& in : {project, second}) {
+                const fs::path kept = in / "kept", tool = kept / "tool";
+                fs::create_directories(tool, ec);
+                engine::SeatWallRequest direct;
+                direct.seat_name = "emma";
+                direct.account_home = agy.string();
+                direct.rw_paths = {project.string(), second.string()};
+                direct.keep_out = {kept.string()};
+                direct.server_ro_paths = {tool.string()};
+                std::vector<std::string> argv = {"/bin/echo", "no"}, env = {"PATH=/usr/bin:/bin"};
+                std::vector<int> fds;
+                const auto st = walls.wrap_seat_argv(direct, argv, env, fds);
+                close_all(fds);
+                if (st.ok()) std::fprintf(stderr, "9 a server's folder opens %s\n", kept.c_str());
+                CHECK_F(!st.ok());
+                fs::remove_all(kept, ec);
+            }
         }
     }
 }

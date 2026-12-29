@@ -39,6 +39,11 @@ enum class ChannelOp : std::uint8_t { open = 1, data, close };
 // withdrawn: work outlasted the drain's deadline, nothing was cut, and the build serves on (swap row 3.10, as v1.0.80
 // src/server/drain.h). A supervisor gives up the swap that asked rather than ask again.
 inline constexpr char kDrainWithdrawn[] = "drain withdrawn";
+// The window tells core on this channel (data, one byte: 1 or 0) that it has what the next window would not be given (more of
+// the person's files than a handover takes, a secret he is typing), and when it no longer has. Until then core asks neither side for a drain, and a swap waits: it is refused as busy
+// with kWindowHolds, for however long that is. A core that does not know the channel swaps as before.
+inline constexpr char kWindowHoldsChannel[] = "nexus.window.holds";
+inline constexpr char kWindowHolds[] = "the window holds what a swap would lose";
 enum class ProcessOp : std::uint8_t { spawn = 1, hold, lend, stop };
 enum class ProcessNoticeOp : std::uint8_t { spawned = 1, held, lent, stopped, exited, failed };
 enum class SurfaceKind : std::uint8_t { iosurface = 1, dma_buf, shm, dxgi };
