@@ -5087,7 +5087,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
 
         std::uint64_t t2 = 0;
         CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).is_ok());
-        CHECK(t2 == 2 && mgr->session("s-ul0")->open_turn == 2);
+        // What the limit cut is the check, and the prompt goes behind it (28 December 2026).
+        CHECK(t2 == 0 && mgr->session("s-ul0")->open_turn == 2 && mgr->session("s-ul0")->queue.size() == 1);
         CHECK(mgr->session("s-ul0")->credits.out());   // sent, not answered: still out
     }
 

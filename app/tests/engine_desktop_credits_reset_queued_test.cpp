@@ -147,7 +147,7 @@ void test_credits_reset_auto_wake_with_queued_prompt_and_reopen(const char* repo
         const auto* mid_status = desktop.shell().session_status_for(alpha_id);
         require(mid_drv && mid_drv->open_turn == 0 &&
                     mid_drv->credits.out() && mid_drv->driver_down && mid_drv->queue.size() == 2u &&
-                    mid_drv->queue.front().text == kTurn2Prompt &&
+                    mid_drv->queue.back().text == kTurn2Prompt &&
                     mid_status && mid_status->credits_out && mid_status->driver_down &&
                     turn1_sends == 1u && wake_sends == 0u && turn2_sends == 0u &&
                     count_pending_outbox_rows(server.store()) == 0u,
