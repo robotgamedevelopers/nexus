@@ -2744,13 +2744,13 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
             // First write succeeds inside the transaction...
             auto s1 = tx.put("cmds", "partial-" + std::to_string(cmd.cmd_seq), bytes_of("should-rollback"));
             if (!s1.is_ok()) return s1;
-            // ...the second exceeds max_payload_for_test while `fail` is set: the whole tx aborts.
+            // Both puts stage successfully. While `fail` is set, the whole batch is refused before append.
             store_ns::Bytes second = fail ? store_ns::Bytes(8192, static_cast<std::uint8_t>('x')) : bytes_of("ok");
             auto s2 = tx.put("cmds", "second-" + std::to_string(cmd.cmd_seq), second);
             if (!s2.is_ok()) return s2;
-            r.accepted = true;
+            r.accepted = cmd.name != "explicit-refusal";
             r.code = 0;
-            r.payload = bytes_of("committed");
+            r.payload = bytes_of(r.accepted ? "committed" : "handler refused");
             return store_ns::Status::ok();
         };
     };
@@ -2778,6 +2778,7 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
         CHECK(acks.size() == 1);
         CHECK(acks[0].cmd_seq == 1 && !acks[0].accepted);
         CHECK(acks[0].code == static_cast<std::uint32_t>(sync_ns::Code::Failed));
+        CHECK(str_of(acks[0].payload).find("journal transaction payload (") == 0);
         CHECK(win.pending_command_count() == 0);
     }
 
@@ -2823,6 +2824,7 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
         CHECK(acks.size() == 1);
         CHECK(acks[0].cmd_seq == 5 && !acks[0].accepted);
         CHECK(acks[0].code == static_cast<std::uint32_t>(sync_ns::Code::Failed));
+        CHECK(str_of(acks[0].payload).find("journal transaction payload (") == 0);
     }
     CHECK(win.send_command("op", bytes_of("six"), &seq).is_ok());
     CHECK(seq == 6);
@@ -2831,6 +2833,14 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
         auto acks = win.take_command_results();
         CHECK(acks.size() == 1 && acks[0].cmd_seq == 6 && acks[0].accepted);
     }
+
+    fail = true;
+    CHECK(win.send_command("explicit-refusal", {}, &seq).is_ok() && seq == 7);
+    pump(*srv, win);
+    const auto acks = win.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 7 && !acks[0].accepted);
+    CHECK(str_of(acks[0].payload) == "handler refused");
+    CHECK(!store->get("cmds", "partial-7"));
     srv->stop();
 }
 
