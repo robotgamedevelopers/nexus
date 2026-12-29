@@ -11,6 +11,7 @@
 //   - A harness's conversation is the account's that began it (v1 supervisor.cpp:2183-2209): on another account the harness
 //     starts afresh, and its first prompt is preceded by the conversation's newest entries. Logged, and shown nowhere.
 //     Another harness starts on its own default model and effort besides.
+#include "fresh_summary.h"
 #include "sessions.h"
 
 #include "json.h"
@@ -63,6 +64,7 @@ std::string summary_of(const SessionSnapshot& snap) {
     if (!any) return {};
     std::vector<std::string> parts;
     std::size_t left = kSummaryBytes;
+    bool has_bus = false;
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
         // By its kind first: a tool's line, or another AI's message taken into the person's turn, is not the person's word.
         const std::string who = it->kind == Item::Kind::AiText   ? "You: "
@@ -72,11 +74,11 @@ std::string summary_of(const SessionSnapshot& snap) {
                                 : it->peer                       ? "Message bus: "
                                                                  : "The person: ";
         if (left <= who.size() + 1) break;
+        has_bus = has_bus || who == "Message bus: ";
         parts.push_back(who + tail_of(summary_lines(it->text), left - who.size() - 1) + "\n");
         left -= parts.back().size();
     }
-    std::string text = "[nexus: this conversation with " + snap.config.ai_name +
-                       " continues in a fresh harness session. Its newest entries so far, oldest first:]\n";
+    std::string text = summary_heading(snap.config.ai_name, has_bus);
     for (auto it = parts.rbegin(); it != parts.rend(); ++it) text += *it;
     return text + "[nexus: the prompt follows.]\n\n";
 }
