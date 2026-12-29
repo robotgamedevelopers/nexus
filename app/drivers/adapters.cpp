@@ -1850,7 +1850,6 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     p0_req_id_ = p0_req_id;
     grok_stop_said_ = false;
     agy_reply_.turn_opened();
-    agy_cut_.clear();
     grok_refusal_.reset();
     grok_completion_refusal_.reset();
     if (harness_ == Harness::Claude || harness_ == Harness::Grok) {
@@ -4029,9 +4028,6 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
                     agy_last_prompt_end_ = *num_id;
                     ahead_ = false;
-                    // v1 waits for the messages it was given meanwhile, and then fails the turn for it (backends.py:2718,
-                    // 2738: steered_end before the prompt's own stopReason).
-                    if (*stop_reason != "end_turn" && *stop_reason != "cancelled") agy_cut_ = *stop_reason;
                     if (!in_flight_steers_.empty()) {
                         (void)seal_text_block(active_turn, events_out);
                         prompt_generating_ = true;
@@ -4060,7 +4056,6 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
             active_mcp_calls_.clear();
-            if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty() && *stop_reason != "cancelled") stop_reason = cut;
             if (*stop_reason != "end_turn" && *stop_reason != "cancelled") {
                 // Cut by a token or request limit, or refused: what was said stands, and the turn is no success (v1
                 // backends.py:2738-2739).
