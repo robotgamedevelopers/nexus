@@ -318,6 +318,9 @@ struct ConfiguredRoster {
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
+// One lazy snapshot per driver recovery pass. The store and clock must outlive that pass.
+drivers::DriverSessionManager::ReplaysOpeningGive opening_replay_probe(store::Store& records, bus::Clock& clock);
+
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:
@@ -1072,7 +1075,8 @@ public:
     void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
     // The server's wire and this window's cannot be read by each other: the window says which end to update, and asks no more.
     bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
-    void link_again();      // there is a new link: the window's sync says hello on it
+    void link_again();      // there is a new link: the window's sync and its terminals say hello on it
+    void sync_again();      // the sync's part of it
     void route_input(const core::interface::Input& input);
     // A paste or a drop, files then an image then text (prompt_file.h). `image` is closed when its read ends.
     void take_clipboard(const core::interface::Input& input, core::platform::Handle image);

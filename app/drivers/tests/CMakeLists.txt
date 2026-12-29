@@ -56,11 +56,15 @@ target_compile_options(app_drivers_muse_host_walk PRIVATE ${app_drivers_test_war
 
 # Codex, Grok and Muse: messages steered into a turn that may be over, and the turns Codex and Muse begin themselves
 # (harness_own_turn.cpp): their trace walks (models/HarnessSteersTrace.tla, HarnessOwnTurnTrace.tla).
-foreach(walk harness_steers harness_own_turn)
+foreach(walk harness_steers harness_own_turn muse_result)
     add_executable(app_drivers_${walk}_walk ${walk}_walk.cpp)
     target_link_libraries(app_drivers_${walk}_walk PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_${walk}_walk PRIVATE ${app_drivers_test_warnings})
 endforeach()
+
+add_executable(app_drivers_deferred_person_walk deferred_person_walk.cpp)
+target_link_libraries(app_drivers_deferred_person_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_deferred_person_walk PRIVATE ${app_drivers_test_warnings})
 
 # The person's empty Enter with prompts queued: its trace walk (models/AppTakeQueueTrace.tla).
 add_executable(app_drivers_driver_ending_walk driver_ending_walk.cpp)
@@ -473,6 +477,9 @@ if(APP_DRIVERS_TESTS)
         exactly_one_waiting_prompt_after_sign_in
         sign_in_with_nothing_waiting_starts_nothing
         cut_turn_gets_one_go_on_after_sign_in
+        cold_start_keeps_a_turn_cut_by_login_refusal
+        stop_cancels_pending_login_recovery
+        late_login_failure_does_not_revive_stopped_turn
         waiting_prompt_settles_the_go_on
         output_never_lifts_the_account_hold
         restart_forgets_the_hold

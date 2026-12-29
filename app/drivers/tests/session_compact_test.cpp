@@ -50,6 +50,7 @@ struct Rig {
         cfg.harness = Harness::Claude;
         cfg.account = "work";
         cfg.binary = "/bin/claude";
+        cfg.project_dir = "/srv/proj";
         cfg.account_home = "/srv/harness/claude/ada";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
@@ -123,8 +124,11 @@ void test_twice_and_before_any_turn() {
     CHECK(r.compact() == Compacted::Done);
     CHECK(!r.snap().summary_owed);                   // nothing was said yet
     r.send("blue");
+    r.say(kInit);
     r.say(kResult);
+    CHECK(!r.snap().vendor_session_id.empty() && !r.snap().vendor_session_dir.empty());
     CHECK(r.compact() == Compacted::Done);
+    CHECK(r.snap().vendor_session_id.empty() && r.snap().vendor_session_dir.empty());    // the conversation, and where it was
     const std::string owed = r.snap().summary_text;
     CHECK(r.compact() == Compacted::Done);
     CHECK(r.snap().summary_text == owed);                   // not a summary of a summary

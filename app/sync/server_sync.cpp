@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <algorithm>
+#include <string_view>
 #include <charconv>
 #include <cstdio>
 #include <optional>
@@ -1285,6 +1286,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         // Single atomic transaction: command effect + per-(client_id, client_epoch) durable dedup record.
         ClientSession next_cs = client;
         std::vector<std::pair<std::string, std::uint64_t>> dropped;
+        bool staged_success = false;
         store::Status tx_st = store_.transact([&](store::Transaction& tx) -> store::Status {
             res = CommandResult{};
             res.cmd_seq = cmd.cmd_seq;
@@ -1300,6 +1302,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             }
             next_cs = client;
             append_ack(next_cs, res);
+            staged_success = res.accepted;
             return write_dedup_unlocked(tx, next_cs, dropped);
         });
         if (tx_st.is_ok()) {
@@ -1318,6 +1321,16 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             // would refuse every later command OutOfOrder. Retrying is the caller's choice: it
             // sends a new command. The Failed ack is recorded durably so a resend after a lost
             // ack, even across a restart, gets this same answer and never runs the command.
+            // The handler staged a success, possibly a binary receipt. A refused batch never published it.
+            if (staged_success && tx_st.code() == store::Status::Code::Refused) {
+                const auto& why = tx_st.message();
+                if (why.empty()) {
+                    constexpr std::string_view fallback = "The store refused the command. Nothing was saved.";
+                    res.payload.assign(fallback.begin(), fallback.end());
+                } else {
+                    res.payload.clear();  // use the store's reason below
+                }
+            }
             res.accepted = false;
             res.code = static_cast<std::uint32_t>(Code::Failed);
             if (res.payload.empty() && !tx_st.message().empty()) {

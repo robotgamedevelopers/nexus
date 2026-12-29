@@ -34,6 +34,14 @@ public:
     Change on_notification(const std::string& root, std::string_view method, const JsonValue& params, bool root_item_stale);
 
     const std::vector<std::pair<std::string, std::string>>& results() const { return results_; }
+    bool result_stopped(const std::string& id) const {
+        const auto it = known_.find(id);
+        return it != known_.end() && it->second.stopped;
+    }
+    void stop_results() {
+        results_.clear();
+        for (auto& entry : known_) entry.second.stopped = true;
+    }
     void results_given() { results_.clear(); }
     // The wake's summary, one line an agent, and the results in full as the AI is given them (codex_prompt,
     // backends.py:1823-1829).
@@ -46,6 +54,7 @@ private:
     // What the reports of an agent said of it, kept past its end: a new turn on its thread says none of it.
     struct Known {
         std::string path, model, effort;
+        bool stopped = false;
     };
     std::set<std::string> family_;
     std::map<std::string, Known> known_;

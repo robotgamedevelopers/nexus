@@ -38,7 +38,6 @@
 #include "app/engine/sign_in_runner.h"
 #include "app/signin/login_run.h"
 #include "app/engine/store_health.h"
-#include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
@@ -82,6 +81,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <random>
 #include <thread>
 #include <utility>
@@ -1763,6 +1763,45 @@ UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg)
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
+drivers::DriverSessionManager::ReplaysOpeningGive opening_replay_probe(store::Store& records, bus::Clock& clock) {
+    // Replay replaces the recovery prompt only if it will restore the whole opening batch.
+    struct OpeningReplay {
+        bool complete = true;
+        bool needs_unwritten = false;
+    };
+    using Index = std::map<std::uint64_t, OpeningReplay>;
+    return [&records, &clock, opening_replays = std::optional<Index>{}](std::uint64_t attempt, bool unwritten) mutable {
+        if (!opening_replays) {
+            opening_replays.emplace();
+            A2StoreBusBackend backend(records);
+            bus::BuiltinSecretScanner scanner;
+            bus::NullWakeSink sink;
+            bus::BusOptions opts;
+            opts.strict_quarantine = false;
+            bus::BusEngine reader(backend, clock, scanner, sink, opts);
+            bus::BusState state;
+            if (reader.snapshot_checked(state).ok) {
+                for (const auto& message : state.messages) {
+                    if (message.attempt == 0) continue;
+                    auto& replay = (*opening_replays)[message.attempt];
+                    const auto* origin = bus::find_session(state, message.origin_session);
+                    const auto* recipient = bus::find_ai(state, message.to_ai);
+                    const bool recoverable = message.stage == bus::MessageStage::Delivered ||
+                                             message.stage == bus::MessageStage::TakenPending;
+                    const bool self_wake = message.from_timer &&
+                                           bus::ascii_lower(message.from_ai) == bus::ascii_lower(message.to_ai);
+                    replay.complete = replay.complete && recoverable && origin && !origin->archived &&
+                                      recipient && !recipient->removed && !self_wake;
+                    replay.needs_unwritten = replay.needs_unwritten || message.from_timer;
+                }
+            }
+        }
+        const auto replay = opening_replays->find(attempt);
+        return replay != opening_replays->end() && replay->second.complete &&
+               (!replay->second.needs_unwritten || unwritten);
+    };
+}
+
 Status UnifiedServerEngine::open(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
     if (open_) return Status{};
@@ -2117,38 +2156,7 @@ Status UnifiedServerEngine::open_components(
         [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
             if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
         }));
-    // A turn record can outlive its mail or hold only a timer and an older UNKNOWN notice. Check the bus's
-    // durable mail before the manager decides whether this exact opening can be replayed during startup.
-    std::optional<std::set<std::uint64_t>> replayable_openings;
-    std::set<std::uint64_t> unwritten_wake_openings;
-    const auto replays_opening_give = [&](std::uint64_t attempt, bool unwritten) {
-        if (!replayable_openings) {
-            replayable_openings.emplace();
-            A2StoreBusBackend backend(*store_);
-            bus::BuiltinSecretScanner scanner;
-            bus::NullWakeSink sink;
-            bus::BusOptions opts;
-            opts.strict_quarantine = false;
-            bus::BusEngine reader(backend, *bus_clock_, scanner, sink, opts);
-            bus::BusState state;
-            if (reader.snapshot_checked(state).ok) {
-                for (const auto& message : state.messages) {
-                    if (message.attempt == 0 ||
-                        (message.stage != bus::MessageStage::Delivered &&
-                         message.stage != bus::MessageStage::TakenPending)) continue;
-                    const auto* origin = bus::find_session(state, message.origin_session);
-                    const auto* recipient = bus::find_ai(state, message.to_ai);
-                    if (origin && !origin->archived && recipient && !recipient->removed) {
-                        if (!message.from_timer) replayable_openings->insert(message.attempt);
-                        else if (bus::ascii_lower(message.from_ai) != bus::ascii_lower(message.to_ai))
-                            unwritten_wake_openings.insert(message.attempt);
-                    }
-                }
-            }
-        }
-        return replayable_openings->count(attempt) != 0 ||
-               (unwritten && unwritten_wake_openings.count(attempt) != 0);
-    };
+    const auto replays_opening_give = opening_replay_probe(*store_, *bus_clock_);
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
             *store_, *driver_proc_host_, server_guid_, driver_home,
@@ -8154,10 +8162,14 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
 }
 
 void UnifiedWindowEngine::link_again() {
+    sync_again();
+    if (terminal_link_) terminal_link_->link_up();
+}
+
+void UnifiedWindowEngine::sync_again() {
     link_error_.reset();
     if (win_sync_) win_sync_->on_link_reconnected();
     if (secrets_) secrets_->link_lost();    // half a frame of the old link is never joined to the new one's
-    if (terminal_link_) terminal_link_->link_up();
 }
 
 // A command goes once the file has it, so that the next window knows its number and whether it was answered. Where the
@@ -8230,15 +8242,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     gate_commands();
     say_window_notices();
     if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
-        // The link came back as a new connection: what the old one had not answered is asked again.
+        // The link came back as a new connection: what the old one had not answered is asked again. The terminals have
+        // seen it above.
         sync_link_id_ = link;
-        win_sync_->on_link_reconnected();
-        // Half a frame of the old link is never joined to the new one's, here as there.
-        if (secrets_) secrets_->link_lost();
-    }
-    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
-        sync_link_id_ = link;       // a new connection: what the old one had not answered is asked again
-        link_again();
+        sync_again();
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).

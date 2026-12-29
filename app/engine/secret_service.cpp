@@ -188,7 +188,7 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     h.session = [this](signin::SessionId id) -> std::optional<signin::HubSession> {
         const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
         if (s == nullptr) return std::nullopt;
-        return signin::HubSession{s->config.ai_name, s->config.account, false};
+        return signin::HubSession{s->config.ai_name, s->shown_account(), false};    // the one its tab shows
     };
     h.home_taken_by = [this](signin::SessionId id, const signin::HubAccount& account) {
         const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
@@ -307,11 +307,12 @@ void SecretService::detach(std::uint64_t window) {
 std::string SecretService::vault_page(const signin::PrivateAction& action, signin::SecretValue& reply) {
     const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_name(action.session)) : nullptr;
     if (!keeper_) return signin::kNoVault;
-    if (s == nullptr || s->config.ai_name.empty() || s->config.account.empty() || s->config.ai_name != action.ai ||
-        s->config.account != action.account) {
+    // By the account the tab shows: one chosen waits for the turn's end, and the window says that one.
+    if (s == nullptr || s->config.ai_name.empty() || s->shown_account().empty() || s->config.ai_name != action.ai ||
+        s->shown_account() != action.account) {
         return signin::act_refusal::kSessionChanged;
     }
-    const std::string ai = s->config.ai_name, account = s->config.account;
+    const std::string ai = s->config.ai_name, account = s->shown_account();
     constexpr const char* kFailed = "vault-failed";
     if (action.kind == signin::PrivateActionKind::VaultNames) {
         std::vector<std::string> names;
@@ -341,7 +342,7 @@ void SecretService::sign_in_asked(const std::string& session_id) {
     const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
     const auto id = number_of(session_id);
     if (s == nullptr || !id) return;
-    const std::string account = s->config.account;
+    const std::string account = s->shown_account();
     if (!account.empty()) {
         ask_again(account);
         if (const auto flow = hub_->sign_ins().flowOf(account)) asked_for_[account] = flow->first;

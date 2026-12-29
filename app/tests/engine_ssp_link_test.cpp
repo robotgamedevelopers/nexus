@@ -221,6 +221,11 @@ void spoilt(const char* repo_root) {
         until([&] { return bridge.connection_id() != before; }, "the server lets go of the link");
         add(machine);
     }
+    // A link that comes back under another id has nothing of the old one's faults.
+    window.link_failed("of the old link");
+    bridge.set_connection_id(bridge.connection_id() + 1);
+    (void)window.tick_window_sync();
+    require(!window.take_link_error(), "the old link's fault is not the new one's");
     require(session.write_channel(control, "shutdown", 8).ok(), "the end");
     until([&] { return ended >= 0; }, "the server ends when it is asked");
     require(ended == 0, "and not before");

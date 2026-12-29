@@ -146,6 +146,12 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
                        !rt.snap.stopped_by_person && !rt.snap.await_person && !change.go_on.empty();
     const std::string before = cfg.account;
     if (Status as = apply_next_account(rt, now_ms); !as.is_ok()) return as;
+    // As the server opens the account may be out until a time ahead: what waits goes at that reset, or behind the person's
+    // next prompt (v1 supervisor.cpp:205-220).
+    if (change.at_open && cfg.account != before && !rt.proc && rt.snap.credits.held_out(now_ms)) {
+        rt.snap.driver_down = true;
+        if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    }
     if (go_on && cfg.account != before && !rt.snap.driver_down) {
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(change.go_on), false, true});
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
@@ -254,12 +260,14 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     next.child_labels.clear();
     next.child_models.clear();
     next.child_efforts.clear();
+    next.stopped_children = false;
     next.driver_alive = false;
     // As clear_session_context: what is owed of ended work goes with it, and so does the mark of the driver about to end.
     if (next.ended.turn != 0) next.ended.resend(2);
     next.durable_live = rt.proc != nullptr;
     next.last_driver_pid = 0;
     next.vendor_session_id.clear();
+    next.vendor_session_dir.clear();
     if (next.goal_next_ms == 0) next.goal.clear();      // held by the harness's own conversation, which ends; nexus's own goes on
     next.goal_clear_owed = false;
     // Compacted again before a turn, the whole conversation is still here to tell.
@@ -346,8 +354,8 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         mail.replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
         leave(std::move(mail));
     }
-    if (auto person = std::exchange(rt.deferred_person_prompt, std::nullopt)) leave(std::move(*person));
-    if (auto timer = std::exchange(rt.deferred_timer_prompt, std::nullopt)) leave(std::move(*timer));
+    if (auto person = std::exchange(snap.deferred_person_prompt, std::nullopt)) leave(std::move(*person));
+    if (auto bus = std::exchange(snap.deferred_bus_prompt, std::nullopt)) leave(std::move(*bus));
     for (auto& steer : snap.pending_steers) {
         SessionSnapshot::QueuedPrompt left{std::move(steer.text), !steer.person, false, false, std::move(steer.bus_shown)};
         left.give = steer.give;

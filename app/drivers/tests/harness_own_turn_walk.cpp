@@ -3,6 +3,7 @@
 // code's own state after the step.
 // Usage: walk <seed> <steps> <out.tla> [--faulty-<fault>]. Faults, in what the code is given to read: unread, the
 // harness's word that it begins a turn itself; noend, the end of a Codex agent's turn.
+// The lostcancel fault removes one observed cancellation from the trace only.
 #include "rpc_rig.h"
 
 #include <cstdio>
@@ -19,7 +20,7 @@ struct Record {
     std::string op, open;
     bool unsent = false, end_waits = false, stopped = false, hold = false, mine_in = false, own_runs = false;
     std::size_t queued = 0, agents = 0;
-    std::set<int> held, shown, gave;
+    std::set<int> held, shown, gave, cancelled;
 };
 
 std::set<int> numbers_after(const std::string& word, const std::string& text) {
@@ -42,7 +43,7 @@ int main(int argc, char** argv) {
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const std::string faulty = argc > 4 ? std::string(argv[4]).substr(sizeof("--faulty-") - 1) : "";
-    if (!faulty.empty() && faulty != "unread" && faulty != "noend") return 2;
+    if (!faulty.empty() && faulty != "lostcancel" && faulty != "unread" && faulty != "noend") return 2;
     rpc_rig::Dice dice(seed);
     const bool codex = seed % 2 == 1;
     rpc_rig::Rig r(codex ? Harness::Codex : Harness::Muse, "harness-own-turn-walk");
@@ -58,6 +59,7 @@ int main(int argc, char** argv) {
     std::uint64_t stopped_turn = 0;  // the turn open at the last stop
     std::size_t begun = 0;  // of r.starts, the prompts the harness has begun or refused
     std::vector<Record> trace;
+    bool mutated = false;
     const auto record = [&](const char* op) {
         const SessionSnapshot& s = r.snap();
         const HarnessAdapter& a = r.adapter();
@@ -78,6 +80,19 @@ int main(int argc, char** argv) {
         rec.held = numbers_after("OWN-", held);
         rec.shown = numbers_after("OWN-", r.ai_text());
         rec.gave = numbers_after("RESULT-", given);
+        if (codex) {
+            // Each agent has one assignment. Stop also marks old threads, but
+            // their results already given to a prompt stay in the conversation.
+            const auto snapshot = a.snapshot_turn_context();
+            for (int id = 1; id <= ended + agents; ++id) {
+                if (!rec.gave.count(id) && snapshot.codex_agents.result_stopped("agent-" + std::to_string(id)))
+                    rec.cancelled.insert(id);
+            }
+        }
+        if (faulty == "lostcancel" && !mutated && !rec.cancelled.empty()) {
+            rec.cancelled.erase(rec.cancelled.begin());
+            mutated = true;
+        }
         trace.push_back(std::move(rec));
     };
 
@@ -175,6 +190,7 @@ int main(int argc, char** argv) {
         if (op) record(op);
     }
 
+    if (faulty == "lostcancel" && !mutated) return 1;
     std::ofstream f(argv[3]);
     f << "---------------------- MODULE HarnessOwnTurnTraceData ----------------------\n"
          "\\* Written by app/drivers/tests/harness_own_turn_walk.cpp, for HarnessOwnTurnTrace.tla.\n"
@@ -188,7 +204,8 @@ int main(int argc, char** argv) {
           << ", endWaits |-> " << rpc_rig::tla(t.end_waits) << ", stopped |-> " << rpc_rig::tla(t.stopped)
           << ", hold |-> " << rpc_rig::tla(t.hold) << ", mineIn |-> " << rpc_rig::tla(t.mine_in) << ", ownRuns |-> "
           << rpc_rig::tla(t.own_runs) << ", queued |-> " << t.queued << ", agents |-> " << t.agents << ", held |-> "
-          << set_tla(t.held) << ", shown |-> " << set_tla(t.shown) << ", gave |-> " << set_tla(t.gave) << "]"
+          << set_tla(t.held) << ", shown |-> " << set_tla(t.shown) << ", gave |-> " << set_tla(t.gave)
+          << ", cancelled |-> " << set_tla(t.cancelled) << "]"
           << (i + 1 < trace.size() ? ",\n" : "\n");
         ++kinds[t.op + (t.held.empty() ? "" : "+held") + (t.unsent ? "+unsent" : "") + (t.end_waits ? "+endwaits" : "")];
     }
