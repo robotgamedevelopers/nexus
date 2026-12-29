@@ -74,12 +74,15 @@ for tool in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"):
     invalid[tool] = dict(action="help" if tool != "nexus_go_cache_clean" else "dry-run", timeoutSeconds=-1)
     errors[tool] = "timeoutSeconds is a whole number of seconds, 1 or more"
 expected_fail = dict(nexus_ssh="fixture is not a fleet machine", nexus_board="No board action ran.",
-                     nexus_mail="no Mox mailbox", nexus_discord="no Discord bot credential", nexus_bsky="no Bluesky credential")
+                     nexus_mail="no Mox mailbox for ai-" + seat, nexus_discord="no Discord bot credential for ai-" + seat,
+                     nexus_bsky="no Bluesky credential for ai-" + seat, nexus_github="GH_TOKEN")
 facts = dict(nexus_health="Tools: up (this call came over them).", nexus_bus_send="nx-", nexus_bus_status="Waiting 0",
              nexus_own="Nothing is in flight.", nexus_duty="Your presence: on duty.", nexus_tools="nexus tools:",
              nexus_secrets="(no configured secret names)", nexus_source="Source:",
              nexus_rough_edge="You have reported no rough edges.", nexus_asked="No round has been asked yet.",
-             nexus_version="server: ", nexus_ui="effective")
+             nexus_version="server: ", nexus_ui="effective", nexus_child_batch="Supported depth:",
+             nexus_sprint="Source:", nexus_registry="Source:", nexus_cairn="Source:", nexus_roadmap="Source:",
+             nexus_fleet="Exit 0", nexus_sandbox="Exit 0", nexus_go_cache_clean="Exit 0")
 
 
 def strings(obj):
@@ -122,13 +125,17 @@ def compare(state, requests):
         else:
             fact = expected_fail.get(name, facts.get(name, ""))
             check(key, bool(text) and err == (name in expected_fail) and fact in text, repr(text[:120]))
+            if name == "nexus_version":
+                check("client/version", "client: " in text and "version not reported" not in text, repr(text[:155]))
             if name in ("project_shell", "nexus_source"):
                 check(key + "/prose", words in text, repr(text[:126]))
 
 
 def notices(state):
+    received = (state / "recipient").read_text()
+    check("tool/mail", sum("TOOL_BODY" in line for line in received.splitlines()) == 1)
     prev = ""
-    for stage in "reply note timer peer batch compact account restart goal later child ended".split():
+    for stage in "reply note timer repeat peer batch compact account restart goal later child ended".split():
         view = (state / ("view-" + stage)).read_text()
         wire = (state / ("wire-" + stage)).read_text()
         frames = [json.loads(s.split(" ", 6)[6]) for s in wire[len(prev):].splitlines() if s.startswith("TURN ")]
@@ -140,11 +147,16 @@ def notices(state):
             check("reply/prose", words in view, repr(view[-120:]))
         elif stage == "note":
             check("note/prose", words in lines)
-        elif stage in ("timer", "peer", "batch"):
+        elif stage in ("timer", "repeat", "peer", "batch"):
             check(stage + "/prose", lines.count(plain) == (3 if stage == "batch" else 1))
             if stage == "timer":
                 check(stage, "Note from ai-" + seat + ", set for " in lines and "DAY_TIMER" in lines)
+            elif stage == "repeat":
+                check(stage, "Timer from ai-" + seat + ", due " in lines and
+                      "repeating every 5m (key notes; set " in lines and
+                      "which cancel takes to stop it)" in lines and "DAY_REPEAT" in lines)
             elif stage == "peer":
+                print("HEADER", seat, repr(lines[lines.find("Nexus message from "):][:195]))
                 for part in ["Nexus message from ai-" + peer + " (id ", "Sent: ", "Reply address: nexus-ai-" + peer,
                              "What ai-" + peer + " wrote is between the two lines", "DAY_PEER"]:
                     check(stage + "/" + part, part in lines)
@@ -158,13 +170,14 @@ def notices(state):
         elif stage == "compact":
             check(stage, "The person compacted this conversation at " in lines)
         elif stage == "account":
-            check(stage, "alt" + seat in view and "AFTER_account" in lines)
+            check(stage, "AFTER_account" in lines and "Switched to another account. Please continue" in lines)
+            print("SWITCH", seat, repr(lines[-310:]))
         elif stage == "restart":
             check(stage, "ready for your next prompt" in view and "AFTER_restart" in lines)
         elif stage == "goal":
             check(stage, "DAY_GOAL" in lines)
         elif stage == "later":
-            check("goal/reminder", lines.count("DAY_GOAL") == int(seat in ("muse", "antigravity")))
+            check("goal/reminder", sum("DAY_GOAL" in frame for frame in fields) == int(seat in ("muse", "antigravity")))
         elif stage == "ended":
             check(stage, "of your harness:" in lines and "outcome unknown" in lines)
 
