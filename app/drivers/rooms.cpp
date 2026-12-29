@@ -492,13 +492,13 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room) {
 }
 
 Status write_start_room(Harness harness, std::string_view account_home, std::string_view project_dir,
-                        bool project_tools, std::string_view standing_instructions, std::string_view tab_room) {
+                        bool project_tools, std::string_view standing_instructions, std::string_view tab_room,
+                        const std::optional<std::vector<std::string>>& grok_efforts) {
     if (account_home.empty()) return Status::ok();
     switch (harness) {
         case Harness::Grok:
-            // No account catalog reaches a start yet (ModelCatalogStore keeps none per account for Grok): the typed
-            // workers already written stay, as v1 keeps them when it has no catalog.
-            return write_grok_profiles(account_home, project_tools, std::nullopt);
+            return write_grok_profiles(account_home, project_tools,
+                                       grok_efforts ? std::optional(grok_worker_types(*grok_efforts)) : std::nullopt);
         case Harness::Antigravity: {
             AntigravityStartRoom room;
             room.account_home = std::string(account_home);

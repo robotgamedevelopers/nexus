@@ -92,6 +92,7 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
                                     ? static_cast<std::int64_t>(-1)
                                     : static_cast<std::int64_t>(snap->config.max_subagents);
         if (snap->meter.has_value()) health.meter = meter_of(*snap->meter);
+        if (const auto* batch = drivers_->grok_batch_runner(caller.session_id)) health.batch = batch->state().health_line();
     }
     // The bus's line is its own answer to `pending`, as in v1 (health.ts: the pending query). A child has no mail.
     if (bus_ && bus_clock_) {

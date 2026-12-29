@@ -380,7 +380,7 @@ std::set<std::string> McpServer::served_names(const CallerContext& caller) const
     std::set<std::string> names;
     if (config_.project_shell != nullptr && config_.project_shell->serves(caller)) names.insert(kProjectShell);
     for (const ToolSpec& tool : tools_) names.insert(tool.name);
-    if (can_use_child_batch(caller)) names.insert(child_batch_tool_spec().name);
+    if (can_use_child_batch(caller)) names.insert({child_batch_tool_spec().name, std::string(kBoardHelp)});
     return names;
 }
 
@@ -672,6 +672,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         if (can_use_child_batch(caller)) {
             static const ToolSpec batch_spec = child_batch_tool_spec();
             append(batch_spec);
+            append(board_help_tool_spec());
         }
         JsonValue res = JsonValue::make_object();
         res.set("tools", std::move(arr));
@@ -770,6 +771,15 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         if (sets_vault) config_.ask_vault_secret(caller, name, std::move(answer));
         else config_.ask_secret(caller, ask, std::move(answer));
         return {};
+    }
+
+    if (tool_name == kBoardHelp && can_use_child_batch(caller)) {
+        BrokerInfraResult help;
+        help.text = "No board action ran. Use nexus_project__nexus_bus_status with action board, board all, board post, "
+                    "board read, board save or board take.";
+        help.capability = "child.batch";
+        help.domain = caller.access_domain();
+        return make_tool_response(id, tool_name, help, caller, start_ms);
     }
 
     if (tool_name == "nexus_child_batch") {
