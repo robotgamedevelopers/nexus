@@ -2,7 +2,7 @@
 // shows, what a stop leaves owed, and the text of a kept goal sent again. The codex answers are 0.167.2's shapes
 // (drivers/rpc/fixtures). Mock processes only: no real time, sockets or network.
 #include "sessions.h"
-#include "sync/prompt_outbox.h"
+#include "sync/session_called.h"
 
 #include "bus_given.h"
 
@@ -32,6 +32,12 @@ int g_checks = 0;
             std::abort();                                                           \
         }                                                                           \
     } while (0)
+
+std::string called_name(const st::Store& store) {
+    nexus::app::sync::CalledNames names;
+    CHECK(nexus::app::sync::load_called_names(store, "1", names));
+    return nexus::app::sync::called_label(names);
+}
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
 constexpr std::uint64_t kEvery = 300'000;
@@ -681,9 +687,9 @@ void test_a_wake_that_waits_is_told_once() {
 void test_a_goal_does_not_name_the_session() {
     Rig r(Harness::Mock);
     r.goal("win");
-    CHECK(nexus::app::sync::read_session_name(*r.store, "1").empty());
+    CHECK(called_name(*r.store).empty());
     r.send("Hello there");
-    CHECK(nexus::app::sync::read_session_name(*r.store, "1") == "Hello there");
+    CHECK(called_name(*r.store) == "Hello there");
 }
 
 void test_a_stored_line_names_the_session_before_this_prompt() {
@@ -693,15 +699,15 @@ void test_a_stored_line_names_the_session_before_this_prompt() {
         return tx.erase(nexus::app::sync::kKindSessionCalled, "1");
     }).is_ok());
     r.send("Water it");
-    CHECK(nexus::app::sync::read_session_name(*r.store, "1") == "Plant the tree");
+    CHECK(called_name(*r.store) == "Plant the tree");
 }
 
 void test_a_slash_line_does_not_name_the_session() {
     Rig r(Harness::Mock);
     r.send("/goal climb the hill");
-    CHECK(nexus::app::sync::read_session_name(*r.store, "1").empty());
+    CHECK(called_name(*r.store).empty());
     r.send("Hello there");
-    CHECK(nexus::app::sync::read_session_name(*r.store, "1") == "Hello there");
+    CHECK(called_name(*r.store) == "Hello there");
 }
 
 void test_a_harness_name_is_scrubbed() {
@@ -710,7 +716,7 @@ void test_a_harness_name_is_scrubbed() {
     proto::HarnessName named;
     named.text = "sk-ant-api03-fictionalSecretToken9988776655";
     r.say(proto::encode_driver_message(named));
-    const auto name = nexus::app::sync::read_session_name(*r.store, "1");
+    const auto name = called_name(*r.store);
     CHECK(name.find("sk-ant") == std::string::npos);
     CHECK(name.find("REDACTED") != std::string::npos);
 }
