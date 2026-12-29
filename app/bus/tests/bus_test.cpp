@@ -1131,6 +1131,19 @@ void test_return_summary_as_v1() {
     check(text == head + "It has been 5 hours since your last turn here.\nWhat you left running:\n- and 1 more you declared, named in "
                          "an earlier summary and unchanged since; nexus_own list names every one\nYour presence: on duty.\n\n", "a gap");
     check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "said once");
+    // What changed changes back while the prompt that has the summary waits: what it named stays named.
+    bus.set_left_running_fn([](const std::string&) { return std::vector<std::string>{"own-3: a run", "own-9: a long one"}; });
+    account = "east";
+    text = bus.return_summary(r1);
+    check(text.find("\n- own-9: a long one\n- and 1 more you declared") != std::string::npos, "the new one is named");
+    account = "south";
+    check(bus.return_summary(r1).empty() && bus.return_summary_given(r1, text).ok, "nothing to say any more, but it was said");
+    account = "east";
+    text = bus.return_summary(r1);
+    check(text.find("own-9") == std::string::npos && text.find("\n- and 2 more you declared") != std::string::npos, "named once");
+    account = "south";
+    check(bus.return_summary_given(r1, text).ok, "given");
+    bus.set_left_running_fn([&](const std::string&) { return running; });
     // The prompt has the summary with its secrets out, and has asked and named all the same.
     bus.set_redactor([](std::string_view in) {
         std::string out(in);

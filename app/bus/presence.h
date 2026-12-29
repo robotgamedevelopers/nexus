@@ -106,6 +106,9 @@ private:
     std::set<std::string> stuck_said_;
 };
 
+// What such a message says besides when a restart cut the turn it was given in: that nexus gives it again. "" for any other.
+std::string again_line(const BusMessage& m);
+
 // What a message not yet given says of itself to its sender (nexus_bus_status delivery, and the ledger).
 std::string delivery_line(const BusState& state, const BusMessage& m);
 

@@ -97,6 +97,10 @@ NEXUS_TEST_NOINLINE void operator delete(void* p) noexcept {
     unsigned char* raw = static_cast<unsigned char*>(p) - kHeader;
     if (g_scan.load(std::memory_order_relaxed)) {
         scan_block(static_cast<unsigned char*>(p), *reinterpret_cast<std::size_t*>(raw));
+    } else {
+        // The fixture's own copies go: a block of the run can lie where one was, and hold it still beyond what it wrote.
+        volatile unsigned char* gone = static_cast<unsigned char*>(p);
+        for (std::size_t i = *reinterpret_cast<std::size_t*>(raw); i > 0; --i) gone[i - 1] = 0;
     }
     std::free(raw);
 }

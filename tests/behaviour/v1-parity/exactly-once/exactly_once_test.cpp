@@ -109,8 +109,6 @@ const std::map<std::string, std::string> kExpectedFail = {
     {"1-crash-before-given",
      "a crash after the driver's record and before its write cannot be told from one after the write (bus_given.h): bo is "
      "told of the message at once, as one it may have had, and it is not given again; v1 gives it again, marked"},
-    {"1-steer-unwritten-then-crash",
-     "a steer accepted but not yet written is DELIVERED at once and is not in the driver's record: a crash loses it"},
     {"4-done-other-turn", "a done for a turn not open is ignored; v1 abandons the open turn and ends the driver"},
 };
 

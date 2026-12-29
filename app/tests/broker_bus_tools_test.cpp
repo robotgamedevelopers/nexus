@@ -276,6 +276,33 @@ void test_pending_open_turn() {
     CHECK(has(text, "  Lunch  (held in the driver, 1m)\n"));
 }
 
+// A message that a restart puts back says so to its sender wherever its line is read, after the person's stop (v1
+// Hub::busDelivery, src/sync/hub.cpp:2337-2342); one given since says it no more.
+void test_a_message_given_again_says_so() {
+    bus::BusState st;
+    bus::BusMessage m;
+    m.from_ai = "fern";
+    m.to_ai = "iris";
+    m.sent_at_ms = 1'796'000'000'000ull;
+    m.stage = bus::MessageStage::Queued;
+    const std::string again = " A restart of nexus cut the turn it was written in, so iris may not have read it; nexus gives it again.";
+    const auto ends = [](const std::string& line, const std::string& with) {
+        return line.size() >= with.size() && line.compare(line.size() - with.size(), with.size(), with) == 0;
+    };
+    const std::string queued = broker::v1_stage_line(st, m);
+    CHECK(!has(queued, "A restart of nexus"));
+    m.given_again = true;
+    CHECK(broker::v1_stage_line(st, m) == queued + again);
+    st.stopped["iris"] = 1;
+    const std::string stopped = broker::v1_stage_line(st, m);
+    CHECK(stopped.find(" STOPPED: ") < stopped.find(again) && ends(stopped, again));
+    m.stage = bus::MessageStage::Held;
+    m.hold_reason = "iris is off duty.";
+    CHECK(ends(broker::v1_stage_line(st, m), "nexus holds it. iris is off duty." + again));
+    m.stage = bus::MessageStage::Delivered;
+    CHECK(!has(broker::v1_stage_line(st, m), "A restart of nexus"));
+}
+
 void test_native_bus_tools() {
     World world;
     broker::BusDutyHost host(world.engine, world.clock);
@@ -518,6 +545,7 @@ void test_native_send_stays_off_the_bridge_label() {
 
 int main() {
     test_bridge_only_schema_and_missing_bus();
+    test_a_message_given_again_says_so();
     test_native_bus_tools();
     test_pending_open_turn();
     test_native_send_stays_off_the_bridge_label();
