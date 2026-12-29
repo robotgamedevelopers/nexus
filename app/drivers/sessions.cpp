@@ -5990,6 +5990,9 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         // First, for it reads the levels in a setting's answer, which settings_answered takes (model_catalog.cpp).
         if (catalog_answered(rt, ln, now_ms)) continue;
         {
+            // A Grok or Antigravity setting's answer holds the new model's levels (model_catalog.cpp), and
+            // settings_answered takes the line: the catalog reads it first (settings x window).
+            if (catalog_answered(rt, ln, now_ms)) continue;
             bool taken = false;
             if (Status ss = settings_answered(rt, ln, now_ms, taken); !ss.is_ok()) return ss;
             if (taken) continue;
@@ -6976,6 +6979,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             }
             if (taken) return Status::ok();
         }
+        // A Grok or Antigravity setting's answer holds the new model's levels (model_catalog.cpp), and
+        // settings_answered takes the line: the catalog reads it first (settings x window).
         if (catalog_answered(rt, line, now_ms)) return Status::ok();
         {
             bool taken = false;
