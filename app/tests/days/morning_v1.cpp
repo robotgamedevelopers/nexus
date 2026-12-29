@@ -11,7 +11,7 @@ int main(int argc, char **argv) {
     auto fs = make_posix_fs();
     MemFs copy;
     std::unique_ptr<Store> store;
-    const auto status = std::string(argv[2]) == "back" ? Store::open(*fs, argv[1], {}, store)
+    const auto status = std::string(argv[2]) != "inspect" ? Store::open(*fs, argv[1], {}, store)
                                                        : Store::inspect(*fs, argv[1], copy, store);
     if (!status.is_ok()) {
         std::cerr << "V1 ERROR " << status.message() << '\n';
@@ -25,7 +25,8 @@ int main(int argc, char **argv) {
         const auto &i = session->info;
         // src/sync/tab_sessions.cpp sessionLabel. Every specimen has one of the first two.
         const auto &title = i.name.empty() ? i.harness_name : i.name;
-        if (title.empty()) return 1;
+        if (title != (id <= 5 ? "Garden " : id <= 10 ? "Field " : "Winter ") + std::to_string(id))
+            return 1;
         std::cout << id << " " << title << "|" << i.ai_name << "|" << i.account << "|" << i.model << "|" << i.effort
                   << "|" << i.goal << "|" << i.archived << "|" << session->transcript.size() << '\n';
         closed += i.archived;

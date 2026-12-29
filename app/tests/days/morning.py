@@ -29,12 +29,26 @@ def run(binary, repo, engine, seed):
 
         invoke(binary, repo, root, seed, "make")
         old = os.environ.get("MORNING_V1_READER")
-        original = image(v1), image(client)
         if old:
+            # A real writer takes its gate (v1.0.80 src/store/posix_fs.cpp:297–301)
+            # on the first open. Start from a store the writer has actually used.
+            made = invoke(old, v1 / "store", "start")
             rows = invoke(old, v1 / "store", "inspect")
+            if made != rows:
+                raise RuntimeError("writer and reader disagree before switch")
             print("V1 BEFORE", seed, len(rows.splitlines()), "rows", rows.splitlines()[0], flush=True)
         attachment = next((root / "projects").glob("*/incoming/morning/beans.txt"))
         saved = attachment.read_bytes()
+        original = image(v1), image(client)
+
+        def unchanged(when):
+            current = image(v1), image(client)
+            for scope, before, after in zip(("v1", "client"), original, current):
+                diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+                print("ROLLBACK", seed, when, scope, len(before), "changed", diff, flush=True)
+            if original != current or attachment.read_bytes() != saved:
+                raise RuntimeError("v1 source or queued file changed " + when)
+
         args = ["--from", v1, "--to", v2]
         try:
             report = invoke(engine, "import", *args, "--home", home, "--client", client)
@@ -63,16 +77,12 @@ def run(binary, repo, engine, seed):
             if codes != [0, 0]:
                 raise RuntimeError(f"seed {seed} launches {codes}")
         finally:
+            unchanged("before-back")
             if old:
                 if invoke(old, v1 / "store", "back") != rows:
                     raise RuntimeError("v1 reads different sessions after rollback")
                 print("V1 BACK", seed, "15/15 rows unchanged", flush=True)
-            current = image(v1), image(client)
-            for scope, before, after in zip(("v1", "client"), original, current):
-                diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
-                print("ROLLBACK", seed, scope, len(before), "changed", diff, flush=True)
-            if original != current or attachment.read_bytes() != saved:
-                raise RuntimeError("v1 source or queued file changed")
+                unchanged("after-back")
 
 
 if __name__ == "__main__":

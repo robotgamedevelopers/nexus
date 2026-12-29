@@ -2,6 +2,7 @@
 #include "app/migration/tests/importer_homes_fixture.h"
 #include "app/migration/importer_gate.h"
 #include "app/sync/picker_info.h"
+#include "app/sync/ai_info.h"
 #include "app/engine/ui_layer_store.h"
 
 namespace old = migration::testing;
@@ -45,7 +46,8 @@ static int make_old_day(unsigned seed) {
             unsigned sid = i + 1 + row * 5;
             if (!row) {
                 S said = history_key(sid);
-                old::HomeSeat home{ai.c_str(), seat.c_str(), sid, old::kHomeSeats[i + (i != 0)].id, said.c_str()};
+                constexpr unsigned home_index[] = {0, 2, 4, 3, 5};
+                old::HomeSeat home{ai.c_str(), seat.c_str(), sid, old::kHomeSeats[home_index[i]].id, said.c_str()};
                 old::put_home_session(v1, home, dir, "main", st);
             }
             auto &s = st.sessions[sid];

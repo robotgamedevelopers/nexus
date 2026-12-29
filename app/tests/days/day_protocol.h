@@ -94,10 +94,17 @@ struct DayMock {
             const auto *request = json.get("request");
             if (request && request->get_str("subtype") == "initialize") {
                 using J = nexus::app::drivers::JsonValue;
+#ifdef MORNING
+                const J::Object options{{"models", J::Array{J::Object{{"value", "sonnet"}, {"resolvedModel", "claude-sonnet-4-6"},
+                                                              {"supportedEffortLevels", J::Array{"low", "high"}}},
+                                                      J::Object{{"value", "opus"}, {"resolvedModel", "claude-opus-4-6"}}}}};
+#else
+                const J::Object options{};
+#endif
                 return {J(J::Object{{"type", "control_response"},
                                     {"response", J::Object{{"subtype", "success"},
                                                            {"request_id", json.get_str("request_id").value_or("")},
-                                                           {"response", J::Object{}}}}})
+                                                           {"response", options}}}})
                             .dump(),
                         J(J::Object{{"type", "system"},
                                     {"subtype", "init"},

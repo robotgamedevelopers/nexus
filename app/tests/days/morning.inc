@@ -2,7 +2,9 @@
     namespace ci = nexus::core::interface;
     auto &shell = win->shell();
     const S stage = after ? "again" : "first";
+    unsigned observations = 0;
     auto expect = [&](bool ok, const S &topic, const S &actual = {}) {
+        ++observations;
         if (!ok) ++errors;
         std::cerr << (ok ? "OK " : "BAD ") << seed << " " << stage << " " << topic << " [" << actual << "]" << std::endl;
     };
@@ -31,6 +33,14 @@
         require(win->window().flush_composer_checkpoint_for_test().ok(), "command saved");
         win->pump();
     };
+    auto account_names = [&] {
+        Lines names;
+        for (const auto &ai : sync::read_replicated_ai_infos(*win->window_sync()))
+            if (ai.ai == "ai-codex")
+                for (const auto &account : ai.accounts) names.push_back(account.name);
+        return names;
+    };
+    const Lines linked{"acct-codex", "acct-codex-2", "acct-codex-3", "acct-codex-4", "acct-codex-5"};
     advance(1000);
     expect(server.import_held() == !after, "hold");
     if (!after) expect(win->selected_session() == 2, "selected", std::to_string(win->selected_session()));
@@ -74,10 +84,15 @@
     if (!after) {
         win->select(win->tab("ai-codex"));
         win->pump();
+        command("/account");
+        std::cerr << "TRACE held accounts " << account_names().size() << " picker="
+                  << (shell.picker() ? shell.picker()->kind : "none") << std::endl;
+        key(0xff1b);
+        win->pump();
         command("/load");
         const auto *menu = shell.picker();
         std::cerr << "TRACE held load " << (menu ? menu->kind + " " + menu->rows.substr(0, 200) : "none") << std::endl;
-        expect(menu && menu->kind == "load" && menu->rows.find("Winter 12") != S::npos, "held_load");
+        expect(menu && menu->kind == "load" && menu->rows.find("\"12\"") != S::npos, "held_load");
         key(0xff1b);
         win->pump();
         write_fixture(state / engine::kImportGoFile, "");
@@ -104,7 +119,11 @@
         }
         win->select(win->tab("ai-claude"));
         win->pump();
+#if defined(__APPLE__)
+        key('f', ci::mod::super);
+#else
         key('f', ci::mod::alt);
+#endif
         win->pump();
         type(history_key(1));
         win->pump();
@@ -112,17 +131,28 @@
         expect(find.find_open && find.total == 1, "search", find.query + " " + std::to_string(find.total));
         key(0xff1b);
         win->pump();
+        const auto usage_before = win->window_sync()->command_checkpoint_range().last_sequence;
         command("/usage");
+        expect(win->window_sync()->acked_command_watermark() > usage_before, "usage_ack");
         expect(shell.draft_for_session(1).text.empty() && idle("claude") && !writes("claude", "/usage"), "usage");
         command("/name July harvest");
         check("claude", "rename", [&]{ return name(1) == "July harvest"; });
+        command("/model");
+        auto models = sync::read_replicated_model_catalog(*win->window_sync(), "claude", "acct-claude");
+        expect(shell.picker() && shell.picker()->kind == "model" && models &&
+               std::any_of(models->models.begin(), models->models.end(), [](const auto &m) { return m.id == "sonnet"; }),
+               "model_picker", models ? std::to_string(models->models.size()) : "absent");
+        key(0xff1b);
+        win->pump();
         win->select(win->tab("ai-codex"));
         win->pump();
-        for (const S pick : {"account", "load", "model"}) {
+        for (const S pick : {"account", "load"}) {
             command("/" + pick);
             auto *picker = shell.picker();
             std::cerr << "PICK " << pick << " " << (picker ? picker->kind + " " + picker->value + " " + picker->rows.substr(0, 230) : "none") << std::endl;
             expect(picker && picker->kind == pick, "picker_" + pick);
+            if (pick == "account")
+                expect(account_names() == linked, "account_list", std::to_string(account_names().size()));
             if (picker && pick == "load")
                 std::cerr << "TRACE archive " << picker->value << " rows=" <<
                     sync::read_replicated_archived_sessions(*win->window_sync(), "ai-codex").size() << std::endl;
@@ -165,10 +195,11 @@
         once(seat, "HELLO_MORNING_" + seat);
         expect(idle(seat), seat + "_settled");
     }
+    expect(account_names() == linked, "all_accounts", std::to_string(account_names().size()));
     expect(draft() == half && !writes("muse", half), "draft_still_unsent", draft());
     require(win->window().flush_composer_checkpoint_for_test().ok(), "parked draft");
     win.reset();
     server.stop();
-    std::cerr << "MORNING " << seed << " " << stage << " errors=" << errors << std::endl;
+    std::cerr << "MORNING " << seed << " " << stage << " observations=" << observations << " errors=" << errors << std::endl;
     return errors ? 1 : 0;
 }
