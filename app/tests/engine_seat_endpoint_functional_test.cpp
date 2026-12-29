@@ -1446,7 +1446,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
         ::close(out[1]);
         const auto t0 = std::chrono::steady_clock::now();
-        for (int i = 0; i < 100 && seps->passed_closing("51", false) == 0u; ++i) eng.pump_seat_endpoints();
+        // The close is on a thread of its own, which a full machine may not have started yet.
+        const auto closing_by = t0 + std::chrono::seconds(5);
+        while (seps->passed_closing("51", false) == 0u && std::chrono::steady_clock::now() < closing_by) eng.pump_seat_endpoints();
         CHECK(!reset_within(p, 1000));
         if (seps->passed_closing("51", false) != 1u) {
             std::fprintf(stderr, "closing %zu, reset %d\n", seps->passed_closing("51", false), reset_within(p, 0) ? 1 : 0);
