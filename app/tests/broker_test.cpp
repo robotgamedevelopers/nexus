@@ -1262,6 +1262,10 @@ void test_secrets_exec_env_cwd_and_audit() {
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.directory.raw_secrets_for_tests["UNREQUESTED_SECRET"] = "never-inject-this-999";
+#if !defined(_WIN32)
+    const std::string temps = base + "/.nexus-v2/tmp/";  // as the server keeps them, in its own state
+    cfg.directory.resolve_ai_temp_dir = [temps](const CallerContext& caller) { return temps + caller.ai_name; };
+#endif
     cfg.process_runner = &runner;
     cfg.inherited_env = {
         "PATH=/usr/bin:/bin",
@@ -1322,6 +1326,19 @@ void test_secrets_exec_env_cwd_and_audit() {
                                                program + "\",\"ok\"]}"),
                             is_err);
     };
+    // Its own temporary directory, which is in the server's state; not another AI's beside it, nor the state's own.
+    std::filesystem::create_directories(temps + "emma/work");
+    std::filesystem::create_directories(temps + "stella");
+    for (const std::string& cwd : {temps + "emma", temps + "emma/work"}) {
+        const std::string words = exec(false, cwd, "/bin/echo");
+        if (is_err) std::fprintf(stderr, "exec in its own temporary directory: %s\n", words.c_str());
+        CHECK(!is_err);
+    }
+    runner.specs.clear();
+    for (const std::string& cwd : {temps + "stella", base + "/.nexus-v2/tmp"}) {
+        (void)exec(false, cwd, "/bin/echo");
+        CHECK(is_err && runner.specs.empty());
+    }
     for (const bool by_child : {false, true}) {
         for (const std::string& cwd : {std::string("/"), std::string("/etc"), link_escape, child_dir, base + "/work/../work"}) {
             const std::string words = exec(by_child, cwd, "/bin/echo");
@@ -1352,6 +1369,13 @@ void test_secrets_exec_env_cwd_and_audit() {
         CHECK_OK(nexus::core::platform::durable_make_directory(other));
         CHECK(validate_secrets_exec_target("/bin/sh", own, {own}, out_cwd, why) && !out_cwd.empty());
         CHECK(!validate_secrets_exec_target("/bin/sh", other, {own}, out_cwd, why) && out_cwd.empty());
+        // Every server's own directory, and its key's folder, is as the credential directories are.
+        for (const char* name : {".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"}) {
+            const std::string at = base + "/" + name;
+            CHECK_OK(nexus::core::platform::durable_make_directory(at));
+            CHECK(!validate_secrets_exec_target("/bin/sh", at, {own}, out_cwd, why) && out_cwd.empty());
+            CHECK(!validate_secrets_exec_target("/bin/sh", at, {base}, out_cwd, why) && out_cwd.empty());
+        }
         // A project that is a whole home does not open the credential directory in it.
         CHECK(!validate_secrets_exec_target("/bin/sh", child_dir, {base}, out_cwd, why) && out_cwd.empty());
     }
@@ -2213,6 +2237,13 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     CHECK(why.find("floor") != std::string::npos);
     CHECK(!validate_ssh_copy_local_path(work + "/emma/vaultx/vault/g", false, roots, t, why));
     CHECK(!validate_ssh_copy_local_path(work + "/emma/x/.NEXUS/g", false, roots, t, why));
+    for (const char* own : {".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"}) {
+        CHECK(!validate_ssh_copy_local_path(work + "/emma/x/" + own + "/g", false, roots, t, why));
+        fs::create_directories(base + "/server/" + own);
+        write_file(base + "/server/" + own + "/f.txt", "f\n");
+        CHECK(!validate_ssh_copy_local_path(base + "/server/" + own + "/f.txt", true,
+                                            {SshCopyRoot{base + "/server/" + own, true, true}}, t, why));
+    }
     CHECK(!validate_ssh_copy_local_path(work + "/emma/.config/nova-secrets/g", false, roots, t, why));
     CHECK(!validate_ssh_copy_local_path(work + "/emma/.SSH/authorized_keys", false, roots, t, why));
 

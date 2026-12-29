@@ -368,6 +368,8 @@ void held(const std::string& repo_root, bool works) {
     server.close();
 }
 
+double held_seconds = 100;      // the time of the frames and the input in enter_signs_in
+
 // The provider refused the login: Enter in the tab signs in, and what is typed stays. A code that was not enough is said,
 // the ready sound comes with the login, and an account beside another that is signed in is asked for by its email.
 void enter_signs_in(const std::string& repo_root, const std::string& provider, bool email) {
@@ -392,6 +394,10 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider, b
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
+    config.frame_time_override = [](std::uint64_t) {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(held_seconds)));
+    };
     std::vector<std::string> pages;
     config.open_url = [&](const std::string& url) {
         pages.push_back(url);
@@ -456,6 +462,13 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider, b
     require(desktop.pump_until([&] { return secrets.facts_json().find("\"holder\":\"none\"") != std::string::npos; }), "offered anew");
     require((secrets.facts_json().find("code-not-finished") != std::string::npos) == !claude, "a code that was not enough is said");
     require(heard.empty() || heard.back() != window::sound_event::kAccountSignedIn, "no sound for that");
+    if (!claude) {
+        // The code's card went without a key of his: what he types on is dropped until he can have seen it.
+        key(desktop.window(), 13);
+        for (int i = 0; i < 5; ++i) desktop.pump();
+        require(pages.size() == 1, "an Enter as the card goes is not pressed in the tab");
+        held_seconds += 1.5;
+    }
     key(desktop.window(), 13);
     require(desktop.pump_until([&] { return pages.size() == 2; }), "Enter opens a fresh page");
     require(pages[1] == address, "as it came");

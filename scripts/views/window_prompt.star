@@ -315,32 +315,43 @@ def prompt_node(state, layer = {}, scale = 1):
     }
 
 def tray(state, layer = {}, scale = 1):
-    """The images that go with the next message, the newest of them, in the order they came; none when there is none."""
-    count = state.get("prompt", {}).get("images", 0)
-    if not count:
+    """The images that go with the next message, the newest of them, in the order they came; none when there is none.
+    A failed chip keeps its stamp, and its reason is a line under the row."""
+    prompt_state = state.get("prompt", {})
+    count = prompt_state.get("images", 0)
+    failures = prompt_state.get("failures", [])
+    if not count and not failures:
         return []
     config = client_config(layer)
-    ui, prompt = config["ui_style"], config["prompt_style"]
-    size = ui["attachment_stamp_size"] * scale
-    room = ui["footer_padding"] * scale
-    first = max(0, count - max(1, int(ui["attachment_stamp_stack"])))
-    stamps = [{
-        "kind": "stamp",
-        "key": "stamp." + str(i),
-        "session": state["session"]["id"],
-        "index": i,
-        "size": size,
-        "radius": min(config["transcript_style"]["radius"] * scale, size * IMAGE_CORNER_SHARE),
-        "fill": prompt["fill"],
-        "outline_ink": prompt["border"],
-        "outline_width": ui["output_border_width"] * scale,
-    } for i in range(first, count)]
-    if first:
-        stamps.append({"kind": "label", "key": "stamps_more", "text": say(config, "attachment_more", count = first),
-                       "role": "meta", "ink": config["transcript_style"]["status_ink"], "wrap": "auto", "preserve": True})
-    # On the prompt's left edge, one room from the conversation above and from the prompt below.
-    return [{"kind": "row", "key": "tray", "flex": "fixed", "align": "center", "wrap": True, "gap": room,
-             "width_percent": prompt["width"], "margin_bottom": room, "children": stamps}]
+    nodes = []
+    if count:
+        ui, prompt = config["ui_style"], config["prompt_style"]
+        size = ui["attachment_stamp_size"] * scale
+        room = ui["footer_padding"] * scale
+        first = max(0, count - max(1, int(ui["attachment_stamp_stack"])))
+        stamps = [{
+            "kind": "stamp",
+            "key": "stamp." + str(i),
+            "session": state["session"]["id"],
+            "index": i,
+            "size": size,
+            "radius": min(config["transcript_style"]["radius"] * scale, size * IMAGE_CORNER_SHARE),
+            "fill": prompt["fill"],
+            "outline_ink": prompt["border"],
+            "outline_width": ui["output_border_width"] * scale,
+        } for i in range(first, count)]
+        if first:
+            stamps.append({"kind": "label", "key": "stamps_more", "text": say(config, "attachment_more", count = first),
+                           "role": "meta", "ink": config["transcript_style"]["status_ink"], "wrap": "auto", "preserve": True})
+        # On the prompt's left edge, one room from the conversation above and from the prompt below.
+        nodes.append({"kind": "row", "key": "tray", "flex": "fixed", "align": "center", "wrap": True, "gap": room,
+                      "width_percent": prompt["width"], "margin_bottom": room, "children": stamps})
+    ink = config.get("ui_colors", {}).get("credits_outline", "#ea3d38")
+    for i, reason in enumerate(failures):
+        nodes.append({"kind": "label", "key": "attachment_failed." + str(i),
+                      "text": say(config, "attachment_failed", reason = reason), "role": "meta", "ink": ink,
+                      "wrap": "auto", "preserve": True})
+    return nodes
 
 def view(state, layer = {}):
     """The foot of the window: the prompt, centred, with its room above and below, and over it what goes with it."""
@@ -437,6 +448,13 @@ def test_the_tray():
         fail("the newest four, and how many more: " + str([n["key"] for n in row["children"]]))
     if len(view(_STATE)[0]["children"]) != 1:
         fail("no image, no row")
+    failed = dict(_STATE, prompt = {"images": 1, "failures": ["gone"]})
+    children = view(failed)[0]["children"]
+    said = [n for n in children if str(n.get("key", "")).startswith("attachment_failed")]
+    if len(said) != 1 or said[0]["text"] != "Attachment failed: gone":
+        fail("a failed chip says why: " + str(said))
+    if [n["key"] for n in children[0]["children"]] != ["stamp.0"]:
+        fail("the failed chip stays in the row")
 
 def test_edit_chords():
     said = edit_chords({"ui_keys": {"history_previous": "Command+K", "remove_attachment": ""}, "ui_flags": {"prompt_history_repeat": False}})

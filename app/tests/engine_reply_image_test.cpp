@@ -5,6 +5,7 @@
 // likes, so each refusal here is one a window can no longer turn into a read.
 #include "app/engine/reply_image.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -212,7 +213,23 @@ int main() {
     refused(at_home, home + "/.ssh/key.png", "denied", home + "/.ssh");
     refused(at_home, home + "/.nexus/server/x.png", "denied", home + "/.nexus");
     refused(at_home, home + "/Library/x.png", "denied", home + "/Library");
+    for (const char* own : {"/.nexus-v2", "/.nexus-vault-wrap", "/.nexus-v2-vault-wrap"}) {
+        write(home + own + "/x.png", png);
+        refused(at_home, home + own + "/x.png", "denied", home + own);
+    }
     shown(at_home, home + "/pictures/ok.png");
+    {   // A project the server keeps in its own state is the AI's; the state beside it is not, nor the key's folder.
+        const std::string state = home + "/.nexus-v2", mine = state + "/work/ada";
+        write(mine + "/own.png", png);
+        ReplyImageScope in_state;
+        in_state.roots = {mine};
+        in_state.denied = home_login_folders(home, state, mine);
+        shown(in_state, mine + "/own.png");
+        const auto custom = home_login_folders(home, "/srv/nexus", home + "/work");
+        for (const std::string& own : {std::string("/srv/nexus"), std::string("/srv/nexus-vault-wrap"), state}) {
+            CHECK(std::find(custom.begin(), custom.end(), own) != custom.end());
+        }
+    }
 
     // Not an image by its bytes, or past a bound.
     refused(scope, root + "/working/text.png", "not-image");

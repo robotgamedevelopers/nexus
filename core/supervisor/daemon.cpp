@@ -204,7 +204,10 @@ void Daemon::take_queued_swap(std::int64_t now) {
         }
         note("queued swap", s);
         const bool withdrawn = s.code == platform::Code::busy && s.what.find(interface::kDrainWithdrawn) != std::string::npos;
-        if (s.code == platform::Code::busy && !withdrawn && queue_refused_since_ms_ < 0) queue_refused_since_ms_ = now;
+        // A window that holds the person's files is waited for as long as it does: he sends them, or takes them away.
+        const bool window_holds = s.code == platform::Code::busy && s.what.find(interface::kWindowHolds) != std::string::npos;
+        if (window_holds) queue_refused_since_ms_ = -1;
+        else if (s.code == platform::Code::busy && !withdrawn && queue_refused_since_ms_ < 0) queue_refused_since_ms_ = now;
         const bool waited_out = s.code == platform::Code::busy && queue_refused_since_ms_ >= 0 &&
                                 now - queue_refused_since_ms_ >= kDrainWaitMs;
         if (withdrawn || waited_out) {

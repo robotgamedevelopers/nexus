@@ -550,6 +550,19 @@ void a_card_shows_at_once_and_is_written_again() {
         r.ask_usage();
         CHECK(r.look() == 1 && r.shown().size() == 3 && r.shown()[1] == old);     // not by a later one either
     }
+    {   // Refused, with figures a turn brought meanwhile: known before, or not.
+        for (const bool known : {true, false}) {
+            Rig r(true, record_of(1, kStart));
+            if (known) with_old(r);
+            r.usage.script.response = fake::ok_response("{}", "500 Internal Server Error");
+            r.ask_usage();
+            (void)r.eng->tick_bus();
+            CHECK(r.eng->drivers().usage_looked_up("work", 55, -1, -1, r.clock.now).is_ok());
+            CHECK(r.jobs() == 1);
+            const std::string turns = "**Usage**\nWeekly 55% used";
+            CHECK((r.shown() == (known ? Shown{old, turns} : Shown{turns})));
+        }
+    }
     {   // However late it comes.
         Rig r(true, record_of(1, kStart));
         with_old(r);
@@ -1042,7 +1055,7 @@ void a_lookups_end_writes_the_cards_asked_on_it() {
     at = "b";
     CHECK(ends("b") == "7:3 " && ends("a") == "7:1 8:2 " && ends("a").empty() && ends("b").empty());
     asks.shows("a", "7", 4);
-    CHECK(ends("a", false).empty() && ends("a").empty());    // nothing read: nothing changes, then or later
+    CHECK(ends("a", false) == "7:4 " && ends("a").empty());  // nothing read: with what is known, once
     at = "a";
     asks.shows("a", "7", 0);
     asks.shows("a", "7", 0);

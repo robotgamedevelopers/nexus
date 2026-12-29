@@ -113,6 +113,7 @@ public:
     ItemPlace place_of(std::size_t i) const override { return items_[i].place; }
     std::uint64_t session() const override { return session_; }
     std::uint64_t generation() const override { return 1; }
+    std::uint64_t places() const override { return 1; }
     std::size_t entry_count() const override { return entries_->size(); }
     const sync::SyncedTranscriptEntry& entry(std::size_t i) const override { return (*entries_)[i]; }
     bool is_ai(std::size_t i) const override { return entry(i).kind == sync::SyncedTranscriptKind::Ai; }

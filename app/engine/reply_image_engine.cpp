@@ -63,13 +63,9 @@ sync::ServerSync::BlobResolution UnifiedServerEngine::resolve_window_blob(std::u
 
     ReplyImageScope scope;
     scope.roots.push_back(config.project_dir);
-    scope.denied = home_login_folders(login_home());
+    scope.denied = home_login_folders(login_home(), cfg_.state_dir, config.project_dir);
     for (const auto& keep_out : config.keep_out) scope.denied.push_back(keep_out);
     if (!config.account_home.empty()) scope.denied.push_back(config.account_home);
-    // The server's own state, unless the project is inside it (a project under state/work holds nothing of it).
-    if (!cfg_.state_dir.empty() && !strictly_under(config.project_dir, cfg_.state_dir)) {
-        scope.denied.push_back(cfg_.state_dir);
-    }
     // Another AI's directory inside this one is that AI's, not this session's.
     for (const std::string& other : drivers_->session_ids()) {
         const drivers::SessionSnapshot* o = drivers_->session(other);

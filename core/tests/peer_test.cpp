@@ -2,6 +2,7 @@
 // application, started by the peer as `app server|window <root> <what>`.
 //   flood    the window sends more than core will ever hold, faster than the server reads: the server goes on, its
 //            heartbeats are answered, and it has all of it
+//   holds    the window holds files that a swap would lose: a swap asks neither side for a drain until it says it is over
 //   unread   the server sends more than core will ever hold to a window that reads nothing: core's loop goes on, and it
 //            is the window that is given up
 //   saves, nothing, silent    the window ends, and core stops the pair while the server is well: one that says it saves a
@@ -29,6 +30,61 @@ constexpr int kPieces = 1536;   // 96 MiB: peer.cpp's kMostUnsent is 64
 
 std::int64_t ms_since(Clock::time_point from) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count();
+}
+
+// The two sides of `holds`. Before its ready the window says that it holds; and that it does no longer once <root>/sent
+// is there. Each answers a drain with its own name, and the server writes down that it was asked.
+int holder(const std::string& name, const std::string& root) {
+    const bool server = name == "server";
+    platform::Handle conn(platform::standard_handle(0));
+    std::printf("IFACE\n");
+    std::fflush(stdout);
+    interface::Session session(interface::Role::application);
+    interface::Hello hello;
+    hello.side = server ? interface::Side::server : interface::Side::window;
+    hello.major = interface::kInterfaceMajor;
+    hello.minor = interface::kInterfaceMinor;
+    hello.schema_build = interface::schema_build();
+    hello.current_state_epoch = 1;
+    if (!session.client_handshake(conn, hello).ok()) return 1;
+    const auto say = [&](std::uint8_t holds) {
+        interface::Message m;
+        m.kind = interface::MessageKind::channel;
+        m.channel = {interface::ChannelOp::data, 3, interface::kWindowHoldsChannel, {}, {holds}};
+        return session.send(conn, m).ok();
+    };
+    if (!server && !say(1)) return 1;
+    interface::Message ready;
+    ready.kind = interface::MessageKind::ready;
+    ready.ready = {hello.side, "ready"};
+    if (!session.send(conn, ready).ok()) return 1;
+    bool holds = !server;
+    std::uint64_t round = 0;
+    for (;;) {
+        if (holds && std::filesystem::exists(root + "/sent")) {
+            holds = false;
+            if (!say(0)) return 1;
+        }
+        interface::Message m;
+        bool there = false;
+        if (!session.poll_recv(conn, m, there).ok()) return 0;
+        if (!there) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        interface::Message out;
+        if (m.kind == interface::MessageKind::heartbeat) {
+            out.kind = interface::MessageKind::heartbeat;
+            out.heartbeat = {hello.side, ++round};
+        } else if (m.kind == interface::MessageKind::channel && m.channel.name == "nexus.runtime.drain") {
+            if (server) std::ofstream(root + "/asked") << "yes";
+            out.kind = interface::MessageKind::handover;
+            out.handover = {hello.side, 1, {name.begin(), name.end()}};
+        } else {
+            continue;
+        }
+        if (!session.send(conn, out).ok()) return 0;
+    }
 }
 
 int application(const std::string& name, const std::string& root, const std::string& what) {
@@ -102,6 +158,43 @@ int application(const std::string& name, const std::string& root, const std::str
             if (++got == kPieces) std::ofstream(root + "/all") << "read";
         }
     }
+}
+
+void run_holds() {
+    std::printf("-- holds\n");
+    const auto root = std::filesystem::absolute("peer_test_root");
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    window::Presenter presenter;
+    supervisor::ProcessPeer peer(root.string(), presenter, boot::system_clock(), 100);
+    CHECK_OK(peer.start_pair(1, "holds", "", {}));
+    const auto began = Clock::now();
+    int ready = 0;
+    while (ready < 2 && ms_since(began) < 20000) {
+        std::vector<supervisor::AppEvent> events;
+        peer.poll_events(events);
+        for (const auto& e : events) ready += e.kind == supervisor::AppEvent::Kind::ready ? 1 : 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(ready == 2);
+    std::vector<std::uint8_t> server, window;
+    const auto held = [](const platform::Status& s) {
+        return s.code == platform::Code::busy && s.what.find(interface::kWindowHolds) != std::string::npos;
+    };
+    CHECK(held(peer.request_pair_handover(1, server, window)));
+    CHECK(!std::filesystem::exists(root / "asked") && peer.pair_alive(1));
+    std::ofstream(root / "sent") << "yes";
+    platform::Status given{platform::Code::busy, 0, ""};
+    while (!given.ok() && ms_since(began) < 20000) {
+        std::vector<supervisor::AppEvent> events;
+        peer.poll_events(events);
+        given = peer.request_pair_handover(1, server, window);
+        CHECK(given.ok() || held(given));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK_OK(given);
+    CHECK(std::string(server.begin(), server.end()) == "server" && std::string(window.begin(), window.end()) == "window");
+    CHECK_OK(peer.stop_pair(1));
 }
 
 void run(const std::string& what) {
@@ -189,7 +282,9 @@ void a_window_never_starts(const std::string& what) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 5 && std::string(argv[1]) == "app" && std::string(argv[4]) == "holds") return holder(argv[2], argv[3]);
     if (argc >= 5 && std::string(argv[1]) == "app") return application(argv[2], argv[3], argv[4]);
+    run_holds();
     run("flood");
     run("unread");
     for (const char* what : {"saves", "nothing", "silent"}) a_window_fails(what);

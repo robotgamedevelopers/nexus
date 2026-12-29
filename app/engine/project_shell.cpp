@@ -1,4 +1,5 @@
 #include "app/engine/project_shell.h"
+#include "app/wall/nexus_dirs.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -46,9 +47,9 @@ bool under(const std::string& path, const std::string& root) {
 
 bool overlaps(const std::string& a, const std::string& b) { return under(a, b) || under(b, a); }
 
-// The login's private state (v1 PROTECTED): never opened to a shell as a toolchain, nor anything holding it.
-constexpr const char* kProtected[] = {".nexus", ".ssh",  ".config", ".codex",       ".claude",
-                                      ".gemini", ".grok", ".aws",    ".local/share", "Library"};
+// The login's private state (v1 PROTECTED), beside Nexus's own (wall::nexus_dirs): never opened to a shell as a toolchain, nor anything holding it.
+constexpr const char* kProtected[] = {".ssh",  ".config", ".codex",       ".claude", ".gemini",
+                                      ".grok", ".aws",    ".local/share", "Library"};
 
 bool conversation_id(const std::string& s) {
     static constexpr std::size_t kDashes[] = {8, 13, 18, 23};
@@ -297,7 +298,7 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
     // server's: such a one is left out, not a reason to refuse the command.
     std::vector<std::string> kept_out = seat.sibling_homes;
     kept_out.insert(kept_out.end(), seat.keep_out.begin(), seat.keep_out.end());
-    kept_out.push_back(state);
+    for (std::string& dir : wall::nexus_dirs(home, state)) kept_out.push_back(std::move(dir));
     if (!seat.account_home.empty()) kept_out.push_back(seat.account_home);
     for (const char* name : {"NEXUS_CORE_HOME", "NEXUS_VAULT_WRAP_DIR"}) {
         std::string value;
