@@ -570,6 +570,16 @@ public:
     using LiveSession = std::function<bool(const std::string& session_id)>;
     void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
 
+    // The return summary the person's prompt opens a turn with ("" for none), as v1 Supervisor::Config::returnSummary; and
+    // that the turn's record is stored with it, or that there was none to give. A turn of another AI's message has its own
+    // from the bus. Never the person's transcript's.
+    using ReturnSummary = std::function<std::string(const std::string& session_id)>;
+    using ReturnGiven = std::function<void(const std::string& session_id)>;
+    void set_return_summary(ReturnSummary fn, ReturnGiven given) {
+        return_summary_ = std::move(fn);
+        return_given_ = std::move(given);
+    }
+
     // Whether the person has this AI stopped, as the bus holds it for the whole AI. Unset: each session's own mark is
     // all there is. What a restart left owed is not started while it says so.
     using AiStopped = std::function<bool(const std::string& ai_name)>;
@@ -1424,6 +1434,7 @@ private:
         "outcome is uncertain. Do not repeat completed work.]\n\n";
     struct TurnWords {
         bool ended_work = false, returned = false, summary = false, unfinished = false;
+        std::string away;  // the return summary (set_return_summary), empty for none
     };
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
     HarnessLaunchOptions launch_options(const SessionConfig& config, const std::string& resume, bool admin) const;
@@ -1650,6 +1661,8 @@ private:
     std::vector<std::string> walled_codex_sdk_reach_;
     LiveSession live_session_;
     AiStopped ai_stopped_;
+    ReturnSummary return_summary_;
+    ReturnGiven return_given_;
     std::vector<ReapingDriver> reaping_;
     std::vector<JobSweep> job_sweeps_;
     std::uint64_t jobs_looked_ms_ = 0;

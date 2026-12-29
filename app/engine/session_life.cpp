@@ -118,6 +118,7 @@ drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
         // Closing an AI's last session is its blank slate: the AI is stopped, as by /stop, and has a fresh session.
         const auto stopped = bus_->stop_by_person(bus::ascii_lower(ai));
         if (!stopped.ok) return drivers::Status::failed(stopped.message);
+        drop_declarations(ai);
         if (const auto made = make_session_like(ai, sid); !made.is_ok()) return drivers::Status::failed(made.message());
     }
     const std::uint64_t next = heir();
