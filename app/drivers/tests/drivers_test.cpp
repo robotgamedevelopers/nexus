@@ -3544,11 +3544,30 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->poll_session("agy-silent", 0, 1000).is_ok());
     CHECK(mgr->session("agy-silent")->open_turn == 0);
 
+    // The failed turn ended its host (take_host_spent): reap the exit, then the wake boots a fresh driver. The
+    // rig answers the fresh boot's open with its own id, whatever the next request ids are.
+    host.set_reply_handler([](std::string_view line) {
+        JsonValue v;
+        if (!parse_json(line, v).is_ok() || !v.get("id")) return std::vector<std::string>{};
+        const std::string method = v.get_str("method").value_or("");
+        const std::string id = v.get("id")->dump();
+        if (method == "initialize") {
+            return std::vector<std::string>{std::string(R"({"jsonrpc":"2.0","id":)") + id + R"(,"result":{}})"};
+        }
+        if (method == "session/load") {
+            return std::vector<std::string>{std::string(R"({"jsonrpc":"2.0","id":)") + id +
+                                            R"(,"result":{"sessionId":"agy-silent-root"}})"};
+        }
+        return std::vector<std::string>{};
+    });
+    CHECK(mgr->poll_session("agy-silent", 0, 1500).is_ok());
     // 2. Automated wake turn with empty model output MUST translate to clean Ok completion + preserve usage!
     CHECK(mgr->send_automated_wake("agy-silent", "Sub-agents finished.", 2000).is_ok());
+    CHECK(mgr->poll_session("agy-silent", 0, 2001).is_ok());
+    CHECK(mgr->poll_session("agy-silent", 0, 2002).is_ok());
     CHECK(mgr->session("agy-silent")->open_turn != 0);
     host.enqueue_stdout_all(
-        R"({"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"model output must contain either output text or tool calls","data":{"usage":{"inputTokens":3100,"outputTokens":0,"cachedReadTokens":2900}}}})");
+        R"({"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"model output must contain either output text or tool calls","data":{"usage":{"inputTokens":3100,"outputTokens":0,"cachedReadTokens":2900}}}})");
     CHECK(mgr->poll_session("agy-silent", 0, 2100).is_ok());
     CHECK(mgr->session("agy-silent")->open_turn == 0);
     CHECK(!mgr->session("agy-silent")->driver_down);
@@ -3563,7 +3582,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
         "[nexus: status note]\n\nNexus message from rowan (id 42)\n\nFYI landed.",
         nullptr, /*is_peer=*/false).is_ok());
     host.enqueue_stdout_all(
-        R"({"jsonrpc":"2.0","id":5,"error":{"code":-32603,"message":"model output must contain either output text or tool calls"}})");
+        R"({"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"model output must contain either output text or tool calls"}})");
     CHECK(mgr->poll_session("agy-silent", 0, 3000).is_ok());
     CHECK(mgr->session("agy-silent")->open_turn == 0);
     CHECK(!mgr->session("agy-silent")->driver_down);
@@ -3578,7 +3597,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-bus-1","status":"completed"}}})");
     host.enqueue_stdout_all(
-        R"({"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"model output must contain either output text or tool calls"}})");
+        R"({"jsonrpc":"2.0","id":8,"error":{"code":-32603,"message":"model output must contain either output text or tool calls"}})");
     CHECK(mgr->poll_session("agy-silent", 0, 4000).is_ok());
     CHECK(mgr->session("agy-silent")->open_turn == 0);
     CHECK(!mgr->session("agy-silent")->driver_down);
@@ -3594,7 +3613,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"   "}}}})");
     host.enqueue_stdout_all(
-        R"({"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}})");
+        R"({"jsonrpc":"2.0","id":9,"result":{"stopReason":"end_turn"}})");
     CHECK(mgr->poll_session("agy-silent", 0, 5100).is_ok());
     const auto& tr = mgr->session("agy-silent")->transcript;
     CHECK(tr.size() >= 3);
