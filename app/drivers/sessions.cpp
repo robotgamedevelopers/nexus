@@ -7158,7 +7158,19 @@ Status DriverSessionManager::usage_looked_up(const std::string& account, int wee
     if (!models.empty()) {
         if (Status s = usage_book_.replace_models(account, true, models, now_ms); !s.is_ok()) return s;
     }
-    return usage_book_.flush();
+    if (Status s = usage_book_.flush(); !s.is_ok()) return s;
+    // Room in what was read brings the account's credits back, for every session on it (v1 Hub::usageLooked's verdict,
+    // src/sync/hub.cpp:4044-4059, and src/server/server.cpp:2656-2660). Fable's own week is no matter of the account's. A
+    // reading that is used up holds nothing: only a turn's own limit does (v1 src/sync/credit_checks.h).
+    const auto read = [](int percent) { return percent >= 0 && percent <= 100; };
+    const bool windows = read(weekly) || read(short_window);
+    const bool models_out = !models.empty() && std::all_of(models.begin(), models.end(), [](const auto& m) { return m.used_percent >= 100; });
+    const bool used = weekly == 100 || short_window == 100 || (!windows && models_out);
+    if ((!windows && models.empty()) || (used && !beyond)) return Status::ok();
+    refused_ms_.erase(account);
+    Status released = Status::ok();
+    (void)clear_account_credits(account, now_ms, &released);
+    return released;
 }
 
 Status DriverSessionManager::seal_growing_text(const std::string& session_id) {

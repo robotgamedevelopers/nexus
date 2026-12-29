@@ -736,6 +736,46 @@ void answer_leaves_a_siblings_stated_wait() {
     V1(r.bus_delivers("ada", "from di", kT0 + 61));
 }
 
+// v1: sync/hub.cpp:4033-4059 (usageLooked: the verdict), server.cpp:2656-2660 (accountCreditsAvailable on Available), and
+// sync/credit_checks.h (one that is out holds nothing by itself).
+// v1 test: tests/sync/credit_checks_test.cpp:351-399 and 439-451.
+void usage_with_room_lifts_the_account() {
+    using Models = std::vector<proto::Quota>;
+    const auto model = [](unsigned used) {
+        proto::Quota q;
+        q.minutes = 300;
+        q.used_percent = used;
+        q.model = "gemini-4-carbon";
+        return q;
+    };
+    struct Case { int week, fable, hours; bool beyond; Models models; bool lifts; };
+    const Case cases[] = {
+        {40, 100, 12, false, {}, true},     // Fable alone used up is no limit of the account's
+        {40, -1, 100, false, {}, false},   {100, -1, 30, false, {}, false}, {-1, -1, -1, false, {}, false},
+        {-1, 100, -1, false, {}, false},   {100, -1, 100, true, {}, true},    // it runs on past what is included
+        {-1, -1, -1, false, {model(100)}, false}, {-1, -1, -1, false, {model(100), model(20)}, true},
+    };
+    for (const Case& c : cases) {
+        Rig r;
+        r.add("ada");
+        r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+        r.add("bo", "other");
+        SETUP(r.held("ada", kT0 + 2) && r.times("work") == 1);
+        V1(r.mgr->usage_looked_up("acct", c.week, c.fable, c.hours, ms(kT0 + 3), c.beyond, c.models).is_ok());
+        V1(r.snap("ada").credits.out() == !c.lifts);
+        V1(r.held("ada", kT0 + 4) == !c.lifts);
+        // What the limit cut goes on at once, and only then.
+        r.poll("ada", kT0 + 4);
+        V1((r.snap("ada").open_turn != 0) == c.lifts);
+        V1(r.times("work") == (c.lifts ? 2u : 1u));
+    }
+    // With no limit hit, a reading that is used up holds nobody.
+    Rig r;
+    r.add("ada");
+    V1(r.mgr->usage_looked_up("acct", 100, -1, 100, ms(kT0)).is_ok());
+    V1(!r.held("ada", kT0 + 1) && !r.snap("ada").credits.out());
+}
+
 // ---- Fallback credits, down drivers and the admin start. ----
 
 // v1: hub.cpp:5490-5506 (accountHasFallbackCredits is read only by zeroQuotaWindow), credits.h:88-112 (the hold reads
@@ -896,6 +936,7 @@ const Case kCases[] = {
     {"no_reset_person_prompt_goes", no_reset_person_prompt_goes},
     {"answer_on_account_lifts_sibling", answer_on_account_lifts_sibling},
     {"answer_leaves_a_siblings_stated_wait", answer_leaves_a_siblings_stated_wait},
+    {"usage_with_room_lifts_the_account", usage_with_room_lifts_the_account},
     {"quota_reading_never_lifts_out", quota_reading_never_lifts_out},
     {"quota_at_100_is_not_out", quota_at_100_is_not_out},
     {"codex_snapshot_one_window_out_stays_out", codex_snapshot_one_window_out_stays_out},
