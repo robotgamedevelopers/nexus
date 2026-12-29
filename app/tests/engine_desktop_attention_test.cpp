@@ -3,6 +3,7 @@
 // reads what the server holds it to view, and a window whose link ends views nothing.
 #include "desktop_test_harness.h"
 #include "app/sync/attention_record.h"
+#include "app/sync/session_action.h"
 
 #include <fstream>
 #include <iostream>
