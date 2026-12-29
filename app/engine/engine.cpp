@@ -1072,8 +1072,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
             std::vector<std::string> notes;
             if (i < roster.settings.size()) {
-                apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
-                config.limited = roster_limited(roster.settings[i], roster.subscriptions, config.account);
+                apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
+                config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
                 const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
                 if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
                 if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
@@ -2733,9 +2733,6 @@ Status UnifiedServerEngine::open_components(
     }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
     if (!cfg_.state_dir.empty()) {
-        // Once v1 is stopped and imported, the grants and the fleet's configuration are this directory's own; until then
-        // v1's are read where they are (broker::default_tool_grants_path).
-        if (migration::state_dir_owns_grants(cfg_.state_dir)) bcfg.directory.server_dir = cfg_.state_dir;
         const std::string broker_dir = cfg_.state_dir + "/broker";
         const std::string gh_empty = broker_dir + "/gh-empty";
         {
@@ -3620,8 +3617,8 @@ void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const
     if (const Status st = git_grant_->open(); !st.ok()) {
         std::fprintf(stderr, "nexus engine: no walled AI's git reaches a git host: %s\n", st.what.c_str());
     }
-    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, drivers::GitSettings& out) {
-        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out)
+    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, bool look, drivers::GitSettings& out) {
+        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out, look)
                                                     : Status{};
         return st.ok() ? drivers::Status::ok() : drivers::Status::refused(st.what);
     });

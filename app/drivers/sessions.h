@@ -338,7 +338,7 @@ public:
                                                 std::vector<std::string>&, std::vector<int>&,
                                                 std::map<std::string, std::string>&)>;
     // What each start's git is given (GitSettings); not ok: the driver does not start.
-    using GitSettingsSource = std::function<Status(const SessionConfig&, bool admin, GitSettings&)>;
+    using GitSettingsSource = std::function<Status(const SessionConfig&, bool admin, bool look, GitSettings&)>;  // look: nothing is made
     void set_git_settings_source(GitSettingsSource fn) { git_settings_source_ = std::move(fn); }
     void set_wall_wrapper(WallWrapper fn) {
         wall_wrapper_ = std::move(fn);

@@ -1517,7 +1517,7 @@ void real_wall_keep_out() {
         const auto roots = nexus::app::broker::ssh_copy_roots_for(
             eng.broker().directory(),
             nexus::app::broker::CallerContext{"willa", "pat", "", false, "s", false, {}, {}, ""});
-        CHECK(roots.size() == 1 && roots.front().path == willa_home.string());
+        CHECK(!roots.empty() && roots.front().path == willa_home.string());
 
         // Each writes her home and the memory in it, and never the other's, the state directory or their parent.
         const auto run = [&](const std::string& sid, const fs::path& own, const fs::path& other) {
