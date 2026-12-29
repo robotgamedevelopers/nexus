@@ -162,7 +162,8 @@ struct SessionSnapshot {
         std::uint64_t replay_order = 0;
         bool resumes_stopped_session = false;
         bool restored_opener = false;  // mail steered into this person's deferred turn follows its opening prompt
-        // The request of a turn that a limit ended (limit_moves.cpp): the AI goes on with it where it was cut.
+        // The request of a turn that a limit ended (limit_moves.cpp): the AI goes on with it where it was cut. One of the
+        // harness's own, or nexus's word to go on, says so by itself.
         bool unfinished = false;
     };
     std::deque<QueuedPrompt> queue;

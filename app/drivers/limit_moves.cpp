@@ -34,7 +34,7 @@ void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64
             if (!request) request = SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true};
         }
         request->shown = true;
-        request->unfinished = !request->is_wake && !request->command;
+        request->unfinished = true;
         snap.queue.push_front(std::move(*request));
         snap.wake_pending = !snap.held_wake.empty();    // the request is what goes on at the reset
     }

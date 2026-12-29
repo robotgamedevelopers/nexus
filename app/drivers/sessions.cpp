@@ -3191,7 +3191,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // An own turn of the harness is written nothing, and a command nothing beside itself.
     const bool alone = adopt || command;
     TurnWords with{rt.snap.ended.owed() && !alone, rt.snap.return_owed > 0 && !alone, rt.snap.summary_owed && !alone,
-                   queued != nullptr && queued->unfinished};
+                   queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command};
     std::string full_prompt = command ? prompt : turn_prompt(rt, prompt, is_peer, entered, with);
     // A command is read as one only when it is the whole of the prompt: the instructions wait for the next.
     const bool instructions_wait = command && std::exchange(rt.snap.instructions_owed, false);
@@ -3567,7 +3567,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // credits or not (v1 supervisor.cpp:867). Out with no reset time holds nothing: what goes is the check.
         // Nor does it wait behind what the hold keeps: in v1 a held message or wake is never in the line the
         // person's prompt joins (supervisor.cpp:867, 1489-1497), so the first of the person's prompts goes now.
-        bool persons = !rt.snap.queue.front().is_peer && !rt.snap.queue.front().is_wake;
+        // What a limit cut is let go on as the check, whoever's it was (limit_moves.cpp).
+        bool persons = rt.snap.queue.front().unfinished || (!rt.snap.queue.front().is_peer && !rt.snap.queue.front().is_wake);
         // await_person is not a stop: the person may open, mail from another AI may not.
         if (rt.snap.await_person && !persons) return Status::ok();
         if (!persons && !rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness,
