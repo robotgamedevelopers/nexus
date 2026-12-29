@@ -1220,6 +1220,29 @@ void test_acp_late_answer_after_give_up_is_ignored() {
     CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; the rest runs on the second
 }
 
+// A batch that must be written at once (another AI's message beside the AI's own timer) is split when a setting has to be
+// answered first, after that setting was told: with no turn open its wait has its 45 s all the same.
+void test_acp_setting_told_for_a_split_batch_gives_up() {
+    Rig r(Harness::Grok);
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    const BusGive both{1, 7, true, 0, false, true};
+    CHECK(r.mgr->submit_bus_prompt("1", "mail-and-timer", both).message() == DriverSessionManager::kSplitBeforeQueue);
+    CHECK(r.count("session/set_config_option") == 1 && r.snap().open_turn == 0 && r.mgr->driver_not_ready("1"));
+    r.now += 44'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.mgr->driver_not_ready("1"));
+    r.now += 2'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(!r.mgr->driver_not_ready("1") && r.snap().config.model.empty());
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") != std::string::npos);
+    r.never_answer_settings = false;
+    open_acp_turn(r, "two");
+    end_acp_turn(r);
+}
+
 // Changed twice, the last wins: one set carries the last choice, judged once, ahead of the prompt.
 void test_acp_two_changes_last_wins() {
     Rig r(Harness::Grok);
@@ -1637,6 +1660,7 @@ int main(int argc, char** argv) {
     test_acp_never_answered_setting_sent_after_groks_own_turn_gives_up();
     test_acp_setting_waits_out_groks_own_turn();
     test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn();
+    test_acp_setting_told_for_a_split_batch_gives_up();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();
