@@ -1289,7 +1289,9 @@ void test_plain_words_stay_and_secrets_go() {
     const auto reply = [&](const std::string& text) {
         std::uint64_t turn = 0;
         const std::size_t before = eng.drivers().session("s-plain")->transcript.size();
-        CHECK(eng.drivers().submit_prompt("s-plain", "go", &turn, false).is_ok() && turn != 0);
+        const auto asked = eng.drivers().submit_prompt("s-plain", "go", &turn, false);
+        if (!asked.is_ok() || turn == 0) std::fprintf(stderr, "no turn: %s\n", asked.message().c_str());
+        CHECK(asked.is_ok() && turn != 0);
         for (std::size_t at = 0; at < text.size(); at += 7) {
             drv::proto::Text tx;
             tx.turn = turn;
