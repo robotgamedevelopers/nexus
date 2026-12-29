@@ -5192,7 +5192,8 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             {
                 std::uint64_t turn = 0;
                 CHECK(mgr->submit_prompt(cfg.session_id, "person-goes", &turn, false, 1000ULL).is_ok());
-                CHECK(turn != 0 && mgr->session(cfg.session_id)->open_turn == turn);
+                // What the limit cut opens first, and this waits behind it (28 December 2026).
+                CHECK(turn == 0 && mgr->session(cfg.session_id)->open_turn == 2);
                 CHECK(mgr->session(cfg.session_id)->credits.out());
                 CHECK(!mgr->session(cfg.session_id)->credits.can_auto_send(1000ULL, Harness::Mock, false));
             }
