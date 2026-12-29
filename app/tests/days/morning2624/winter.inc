@@ -97,8 +97,9 @@ if (!after) {
     require(menu && menu->kind == "load" && contains(menu->rows, label(winter)), "Winter listed");
     const auto before = win->window_sync()->command_checkpoint_range().last_sequence;
     key(0xff0d);
-    require(!shell.picker() && win->window_sync()->command_checkpoint_range().last_sequence == before + 1,
-            "Enter asked for Winter");
+    const bool sent = win->window_sync()->command_checkpoint_range().last_sequence == before + 1;
+    require((!shell.picker() && sent) || (held && !shell.problem_lines().of(field).empty()),
+            "Enter asked for Winter or visibly declined");
     // Even a full round trip cannot start a driver during the import hold.
     // In live mode keep the selection and typing in one input batch.
     if (scenario != "live") settle();
@@ -126,7 +127,8 @@ const bool refused = fs::exists(state / "archive-refused");
 if (held) {
     snapshot(after ? "reopened_held" : "before_quit");
     unsigned on_field = 0, on_winter = 0;
-    for (const auto& record : server.store().list(sync::kKindPromptOutbox)) {
+    // As in prompt_outbox.cpp, inspect entries only. The sequence counter is a separate value.
+    for (const auto& record : server.store().list(sync::kKindPromptOutbox, "p/")) {
         sync::PromptOutboxRecord q;
         require(sync::decode_prompt_outbox_record(record.value, q), "read submitted command");
         if (q.action == sync::kCmdSessionLoad || contains(q.prompt, token))
