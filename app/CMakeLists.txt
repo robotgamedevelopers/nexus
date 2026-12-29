@@ -1943,6 +1943,7 @@ if(NEXUS_UNIFIED_ENGINE)
 
         foreach(name
                 parity_item05b_account_switch_notice
+                parity_item11_walled_sandbox
                 parity_item14a_reserve_config_tools
                 parity_item14b_bus_start_restart
                 parity_item21_secrets_daily)
@@ -1964,6 +1965,9 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
             set_tests_properties(app_${name}_test PROPERTIES LABELS functional TIMEOUT 120)
         endforeach()
+        if(APPLE AND TARGET nexus_app_helpers)
+            add_dependencies(app_parity_item11_walled_sandbox_test nexus_app_helpers)
+        endif()
 
         add_executable(app_engine_seat_endpoint_functional_test tests/engine_seat_endpoint_functional_test.cpp)
         target_link_libraries(app_engine_seat_endpoint_functional_test PRIVATE nexus_app_engine)
