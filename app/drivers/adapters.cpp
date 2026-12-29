@@ -1692,12 +1692,19 @@ void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
 void HarnessAdapter::set_parent_model_effort(std::string model, std::string effort) {
     parent_model_ = std::move(model);
     parent_effort_ = std::move(effort);
+    if (harness_ == Harness::Grok || harness_ == Harness::Antigravity) {
+        // The session's own reported model and effort are the session's to keep: the effort is judged by what the
+        // session runs (session_settings.cpp), and wiping them here accepts anything and kills the alpha-family rule.
+        return;
+    }
+    // The other harnesses bind the session to the parent's choice: a stale session model would shadow it through
+    // effective_parent_model's prefix rule and label sub-agents wrongly ("muse-x" after "muse-x-fast").
     if (!parent_model_.empty()) session_model_.clear();
     if (!parent_effort_.empty()) session_effort_.clear();
 }
 
 void HarnessAdapter::apply_catalog_for_agents(const HarnessCatalog& cat) {
-    if (cat.harness == Harness::Antigravity) {
+    if (cat.harness == Harness::Antigravity || cat.harness == Harness::Grok) {
         if (!cat.models.empty()) offered_models_.clear();
         for (const auto& m : cat.models) {
             offered_models_.push_back(m.id);
@@ -1892,6 +1899,36 @@ bool HarnessAdapter::refresh_agy_transcript_run(const std::string& cid) {
     return updated;
 }
 
+std::optional<HarnessAdapter::AcpOption> HarnessAdapter::acp_model_option() const {
+    if (acp_model_id_.empty()) return std::nullopt;
+    return AcpOption{acp_model_id_, offered_models_, session_model_};
+}
+
+std::optional<HarnessAdapter::AcpOption> HarnessAdapter::acp_effort_option() const {
+    if (acp_effort_id_.empty()) return std::nullopt;
+    std::vector<std::string> offered;
+    if (const auto it = model_efforts_.find(session_model_); it != model_efforts_.end()) offered = it->second;
+    return AcpOption{acp_effort_id_, offered, session_effort_};
+}
+
+std::string HarnessAdapter::encode_acp_set_config(std::uint64_t req_id, std::string_view vendor_sid,
+                                                   std::string_view config_id, std::string_view value) const {
+    JsonValue::Object p;
+    p["sessionId"] = std::string(vendor_sid);
+    p["configId"] = std::string(config_id);
+    p["value"] = std::string(value);
+    return build_jsonrpc_req(req_id, "session/set_config_option", JsonValue(std::move(p)));
+}
+
+std::string HarnessAdapter::encode_acp_set_model(std::uint64_t req_id, std::string_view vendor_sid,
+                                                 std::string_view model) const {
+    // v1's fallback when the session lists no model option (backends.py acp_select).
+    JsonValue::Object p;
+    p["sessionId"] = std::string(vendor_sid);
+    p["modelId"] = std::string(model);
+    return build_jsonrpc_req(req_id, "session/set_model", JsonValue(std::move(p)));
+}
+
 void HarnessAdapter::apply_acp_config_options(const JsonValue& configs_arr) {
     HarnessCatalog cat;
     JsonValue::Object fake;
@@ -1900,11 +1937,13 @@ void HarnessAdapter::apply_acp_config_options(const JsonValue& configs_arr) {
         apply_catalog_for_agents(cat);
     }
     if (const JsonValue* mc = find_acp_config(configs_arr, "model", "model", "model")) {
+        if (auto mid = mc->get_str("id"); mid && !mid->empty()) acp_model_id_ = *mid;
         if (auto cv = mc->get_str("currentValue"); cv && !cv->empty()) {
             session_model_ = *cv;
         }
     }
     if (const JsonValue* ec = find_acp_config(configs_arr, "thought_level", "reasoning_effort", "effort")) {
+        if (auto eid = ec->get_str("id"); eid && !eid->empty()) acp_effort_id_ = *eid;
         if (auto cv = ec->get_str("currentValue"); cv && !cv->empty()) {
             session_effort_ = *cv;
         }
@@ -4044,12 +4083,12 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         }
-        if (harness_ == Harness::Antigravity) {
+        if (harness_ == Harness::Antigravity || harness_ == Harness::Grok) {
             if (const JsonValue* cfgs = result->get("configOptions"); cfgs && cfgs->as_array()) {
                 apply_acp_config_options(*cfgs);
             } else if (result->get("models")) {
                 HarnessCatalog cat;
-                if (parse_acp_catalog(Harness::Antigravity, *result, now_ms, cat).is_ok()) {
+                if (parse_acp_catalog(harness_, *result, now_ms, cat).is_ok()) {
                     apply_catalog_for_agents(cat);
                 }
             }
@@ -4608,7 +4647,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 if (!tid.empty() && tid.find(':') == std::string::npos) {
                     prompt_generating_ = true;
                     saw_prompt_reply_ = false;
-                    if (st == "completed" || st == "failed" || st == "cancelled" || st == "rejected") {
+                    if (st == "completed" || st == "failed" || st == "cancelled" || st == "canceled" || st == "rejected") {
                         parent_tools_.erase(tid);
                     } else {
                         parent_tools_.insert(tid);
@@ -4684,7 +4723,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 (void)seal_text_block(active_turn, events_out);
             }
             const auto st = upd->get_str("status").value_or("");
-            if ((st == "completed" || st == "failed") && !tid.empty()) {
+            if ((st == "completed" || st == "failed" || st == "cancelled" || st == "canceled") && !tid.empty()) {
                 active_mcp_calls_.erase(tid);
                 if (!handled_agy_subagent && agy_spawned_ids_.count(tid) == 0 && record_child_end(tid)) {
                     // Antigravity never wakes its AI: it keeps the prompt open while its sub-agents run (v1 backends.py:3134,

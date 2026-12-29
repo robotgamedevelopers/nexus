@@ -1,6 +1,6 @@
 ----------------------- MODULE AppDeferredPersonTrace -----------------------
 EXTENDS Naturals, Sequences, AppDeferredPersonTraceData
-VARIABLES phase, disk, shown, owner, i
+VARIABLES phase, disk, shown, owner, down, i
 M == INSTANCE AppDeferredPerson WITH Fault <- "none"
 
 \* A ready driver starts directly at the model's intent boundary. The other
@@ -8,16 +8,20 @@ M == INSTANCE AppDeferredPerson WITH Fault <- "none"
 Path == CASE Scenario = 1 -> <<"intent", "cold", "cold">>
           [] Scenario = 2 -> <<"hold", "cold", "cold">>
           [] Scenario = 3 -> <<"hold", "intent", "write", "cold", "cold">>
+          [] Scenario = 4 -> <<"hold", "cold", "cold">>
 
+\* Scenario 4 is the ACP wait: the prompt is held for the setting's answer
+\* while Grok answers nothing, then the server loses power twice.
 Init ==
     /\ i = 1
-    /\ owner = "muse"
+    /\ down = FALSE
+    /\ owner = IF Scenario = 4 THEN "acp" ELSE "muse"
     /\ IF Scenario = 1
        THEN /\ phase = "intent" /\ disk = M!Empty /\ shown = 1
        ELSE M!Init
 
 Next ==
-    IF i = Len(Path) THEN UNCHANGED <<i, phase, disk, shown, owner>>
+    IF i = Len(Path) THEN UNCHANGED <<i, phase, disk, shown, owner, down>>
     ELSE /\ i' = i + 1
          /\ CASE Path[i+1] = "intent" -> M!Intent
               [] Path[i+1] = "write" -> M!Write /\ phase' = "sent"

@@ -6,6 +6,7 @@
 #include "json.h"
 #include "muse_answers.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -45,6 +46,25 @@ std::string delta(const std::string& text) {
            text + R"("}}})";
 }
 
+// The configOptions an ACP session lists, v1's shapes: Grok's ids are model/reasoning_effort
+// (drivers/rpc/fixtures/grok-1.0.92-goal.json), Antigravity's model/effort (drivers_test.cpp:4367).
+std::string acp_config_options(Harness harness, const std::string& model, const std::string& effort,
+                               bool with_model = true, const std::string& effort_values = "") {
+    const std::string effort_id = harness == Harness::Antigravity ? "effort" : "reasoning_effort";
+    const std::string models = harness == Harness::Antigravity
+        ? R"([{"name":"Gemini 4 Carbon","value":"gemini-4-carbon"},{"name":"Gemini 4 Hydrogen","value":"gemini-4-hydrogen"}])"
+        : R"([{"name":"Grok 4.7","value":"grok-4.7"},{"name":"Grok 4.7 Fast","value":"grok-4.7-build-fast"}])";
+    const std::string levels = effort_values.empty()
+        ? R"([{"name":"Low","value":"low"},{"name":"Medium","value":"medium"},{"name":"High","value":"high"}])"
+        : effort_values;
+    const std::string model_entry =
+        R"([{"category":"model","currentValue":")" + model + R"(","id":"model","name":"Model","options":)" +
+        models + R"(,"type":"select"},)";
+    return (with_model ? model_entry : std::string("[")) +
+           R"({"category":"thought_level","currentValue":")" + effort + R"(","id":")" + effort_id +
+           R"(","name":"Reasoning Effort","options":)" + levels + R"(,"type":"select"}])";
+}
+
 struct Rig {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -52,8 +72,30 @@ struct Rig {
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
     std::uint64_t now = 1000;
+    // What this rig's ACP session lists and answers (fault 2): its current model and effort, by the ids above.
+    std::string acp_model = "grok-4.7";
+    std::string acp_effort = "high";
+    bool refuse_acp_set = false;
+    bool hold_open = false;              // the session/new|load answer is withheld: the session loads
+    bool never_answer_settings = false;  // session/set_config_option and session/set_model go unanswered
+    bool never_answer_billing = false;   // _x.ai/billing goes unanswered: the account check fails the turn first
+    bool refuse_billing = false;         // _x.ai/billing reports an unsupported plan: the refused check fails the turn
+    bool omit_acp_model = false;         // the session lists no model option: the model goes by session/set_model
+    // A different effort level list per model: with narrow_fast_efforts the fast model offers only low.
+    bool narrow_fast_efforts = false;
+    std::string effort_levels_for(const std::string& model) const {
+        if (narrow_fast_efforts && model == "grok-4.7-build-fast") return R"([{"name":"Low","value":"low"}])";
+        return "";
+    }
+    std::string open_answer(const std::string& id, Harness harness) const {
+        return R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1","configOptions":)" +
+               acp_config_options(harness, acp_model, acp_effort, !omit_acp_model,
+                                  effort_levels_for(acp_model)) +
+               R"(}})";
+    }
 
     explicit Rig(Harness harness = Harness::Claude) {
+        if (harness == Harness::Antigravity) acp_model = "gemini-4-carbon";
         host.set_reply_handler([this, harness](std::string_view line) {
             lines.emplace_back(line);
             if (harness == Harness::Muse) return muse_answers::at_start(line, "s-1");
@@ -63,8 +105,43 @@ struct Rig {
             const std::string id = std::to_string(*v.get_u64("id"));
             const auto method = v.get_str("method").value_or("");
             if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
-            if (method == "session/new" || method == "session/start")
+            if (method == "session/new" || method == "session/load" || method == "session/start") {
+                if (hold_open) return std::vector<std::string>{};
+                if (harness == Harness::Grok || harness == Harness::Antigravity)
+                    return std::vector<std::string>{open_answer(id, harness)};
                 return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})"};
+            }
+            if (method == "session/set_config_option" &&
+                (harness == Harness::Grok || harness == Harness::Antigravity)) {
+                if (never_answer_settings) return std::vector<std::string>{};
+                if (refuse_acp_set)
+                    return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                    R"(,"error":{"code":-32602,"message":"unknown value"}})"};
+                const JsonValue* params = v.get("params");
+                const std::string cid = params ? params->get_str("configId").value_or("") : "";
+                const std::string value = params ? params->get_str("value").value_or("") : "";
+                if (cid == "model") acp_model = value;
+                if (cid == "reasoning_effort" || cid == "effort") acp_effort = value;
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"configOptions":)" +
+                                                acp_config_options(harness, acp_model, acp_effort, !omit_acp_model,
+                                                                   effort_levels_for(acp_model)) +
+                                                R"(}})"};
+            }
+            // Grok reads its billing once the session is answered (adapters.cpp): a paid tier signs the
+            // account in, so only the setting under test stays silent. Billing silent instead is
+            // never_answer_billing: the account check, not the setting, fails the turn.
+            if (method == "_x.ai/billing" && harness == Harness::Grok) {
+                if (never_answer_billing) return std::vector<std::string>{};
+                if (refuse_billing)
+                    return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                    R"(,"result":{"subscription_tier":"Expired"}})"};
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                R"(,"result":{"subscription_tier":"SuperGrok Heavy"}})"};
+            }
+            if (method == "session/set_model") {
+                if (never_answer_settings) return std::vector<std::string>{};
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
+            }
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
@@ -594,6 +671,715 @@ void test_muse_is_told_as_v1_tells_it() {
     CHECK(r.count("session/setModel") == 1 && r.count(R"("reasoningEffort":"high")") == 1);
 }
 
+// Fault 2's turn helpers: opening and ending an ACP turn, v1's prompt answer shape (grok_batch_test.cpp fake_grok).
+void open_acp_turn(Rig& r, const std::string& text) {
+    // The prompt waits for the setting's answers (session_settings.cpp): it leaves only once nothing is unanswered.
+    const auto before = r.lines.size();
+    r.send(text);
+    for (int i = 0; i < 40; ++i) {
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        if (r.snap().open_turn == 0) continue;
+        for (std::size_t k = before; k < r.lines.size(); ++k) {
+            if (r.lines[k].find("\"session/prompt\"") != std::string::npos) return;
+        }
+    }
+    CHECK(false);  // the prompt never left: still held for an answer, or the turn failed
+}
+
+void end_acp_turn(Rig& r) {
+    std::uint64_t pid = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/prompt" && d.get_u64("id")) pid = *d.get_u64("id");
+    }
+    CHECK(pid != 0);
+    r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid) + R"(,"result":{"stopReason":"end_turn"}})");
+    CHECK(r.snap().open_turn == 0);
+}
+
+// /model for Grok reaches the session the way v1 selects it (drivers/rpc/nexus_rpc/backends.py acp_select): a
+// session/set_config_option naming the listed option's id and the harness's session, ahead of the prompt that needs
+// it, saying nothing in the conversation.
+void test_grok_model_reaches_the_session_as_v1_selects_it() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    open_acp_turn(r, "one");
+    std::size_t set_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = 0; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"model\"") != std::string::npos &&
+            r.lines[i].find("grok-4.7-build-fast") != std::string::npos)
+            set_at = std::min(set_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(set_at < r.lines.size());
+    CHECK(prompt_at < r.lines.size());
+    CHECK(set_at < prompt_at);
+    CHECK(r.lines[set_at].find("\"sessionId\":\"s-1\"") != std::string::npos);
+    CHECK(r.shown() == "P:one|");
+}
+
+// /model and /effort for Antigravity each reach the session through the options it lists (model, effort).
+void test_antigravity_model_and_effort_reach_the_session_as_v1_selects_them() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.mgr->set_model_or_effort("1", true, "gemini-4-hydrogen").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    open_acp_turn(r, "one");
+    std::size_t model_at = r.lines.size(), effort_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = 0; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"model\"") != std::string::npos &&
+            r.lines[i].find("gemini-4-hydrogen") != std::string::npos)
+            model_at = std::min(model_at, i);
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"effort\"") != std::string::npos &&
+            r.lines[i].find("\"medium\"") != std::string::npos)
+            effort_at = std::min(effort_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(model_at < r.lines.size());
+    CHECK(effort_at < r.lines.size());
+    CHECK(prompt_at < r.lines.size());
+    CHECK(model_at < prompt_at);
+    CHECK(effort_at < prompt_at);
+    CHECK(r.shown() == "P:one|");
+}
+
+// An effort the session does not offer goes back, saying v1's refusal (acp_select's "offers ... not ...").
+void test_acp_effort_the_session_does_not_offer_goes_back() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.mgr->set_model_or_effort("1", false, "ultra").is_ok());
+    open_acp_turn(r, "one");
+    CHECK(r.snap().config.effort.empty());
+    CHECK(r.count("\"session/set_config_option\"") == 0);
+    CHECK(r.shown().find("offers low, medium, high effort for this model, not ultra") != std::string::npos);
+}
+
+// An effort the session does not offer, while the one in use is one it still offers: the choice goes back to
+// the effort in use, in v1's words, and nothing is told.
+void test_acp_unlisted_effort_goes_back_to_the_effort_in_use() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.snap().config.effort == "medium");
+    CHECK(r.mgr->set_model_or_effort("1", false, "ultra").is_ok());
+    const auto mark = r.lines.size();
+    open_acp_turn(r, "two");
+    CHECK(r.snap().config.effort == "medium");  // back to the effort in use, which is still offered
+    bool told_ultra = false;
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("ultra") != std::string::npos) told_ultra = true;
+    }
+    CHECK(!told_ultra);
+    CHECK(r.shown().find("offers low, medium, high effort for this model, not ultra") != std::string::npos);
+    end_acp_turn(r);
+}
+
+// A choice made between turns is told on the live session before the next prompt: the fresh driver of the
+// first turn ran the default, and the choice is still un-told when the turn opens.
+void test_acp_change_between_turns_is_told() {
+    Rig r(Harness::Grok);
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.count("\"session/set_config_option\"") == 0);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    const auto mark = r.lines.size();
+    open_acp_turn(r, "two");
+    std::size_t model_at = r.lines.size(), effort_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"model\"") != std::string::npos &&
+            r.lines[i].find("grok-4.7-build-fast") != std::string::npos)
+            model_at = std::min(model_at, i);
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"reasoning_effort\"") != std::string::npos &&
+            r.lines[i].find("\"medium\"") != std::string::npos)
+            effort_at = std::min(effort_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(model_at < r.lines.size());
+    CHECK(effort_at < r.lines.size());
+    CHECK(prompt_at < r.lines.size());
+    CHECK(model_at < effort_at && effort_at < prompt_at);
+    CHECK(r.shown() == "P:one|P:two|");
+    end_acp_turn(r);
+}
+
+// A resumed session tells the choice again: the fresh driver starts knowing nothing in use (finding 1), on the
+// conversation it loads.
+void test_acp_resumed_session_is_told() {
+    Rig r(Harness::Grok);
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.mgr.reset();
+    r.reopen();
+    const auto mark = r.lines.size();
+    open_acp_turn(r, "two");
+    std::size_t load_at = r.lines.size(), set_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/load\"") != std::string::npos) load_at = std::min(load_at, i);
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("grok-4.7-build-fast") != std::string::npos)
+            set_at = std::min(set_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(load_at < r.lines.size());
+    CHECK(set_at < r.lines.size());
+    CHECK(prompt_at < r.lines.size());
+    CHECK(load_at < set_at && set_at < prompt_at);
+    CHECK(r.shown() == "P:one|P:two|");
+    end_acp_turn(r);
+}
+
+// A setting changed while the saved conversation loads is not told until the session is open (finding 3): the
+// effort is judged by the options once they arrive, not by none.
+void test_acp_change_during_load_waits_for_options() {
+    Rig r(Harness::Grok);
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    r.mgr.reset();
+    r.reopen();
+    r.hold_open = true;
+    r.send("two");
+    for (int i = 0; i < 4; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    for (int i = 0; i < 4; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/set_config_option\"") == 0);
+    CHECK(r.count("\"session/set_model\"") == 0);
+    // The load answers: the model goes first, the effort judged by its answer, then the prompt.
+    r.hold_open = false;
+    std::uint64_t load_id = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/load" && d.get_u64("id")) load_id = *d.get_u64("id");
+    }
+    CHECK(load_id != 0);
+    const auto mark = r.lines.size();
+    r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(load_id) + R"(,"result":{"sessionId":"s-1","configOptions":)" +
+          acp_config_options(Harness::Grok, r.acp_model, r.acp_effort) + R"(}})");
+    // The queued prompt opens, and its prompt leaves once the model and then the effort answer.
+    for (int i = 0; i < 40; ++i) {
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        if (r.snap().open_turn == 0) continue;
+        bool prompt = false;
+        for (std::size_t k = mark; k < r.lines.size(); ++k) {
+            if (r.lines[k].find("\"session/prompt\"") != std::string::npos) prompt = true;
+        }
+        if (prompt) break;
+    }
+    std::size_t set_at = r.lines.size(), effort_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("grok-4.7-build-fast") != std::string::npos)
+            set_at = std::min(set_at, i);
+        if (r.lines[i].find("\"reasoning_effort\"") != std::string::npos &&
+            r.lines[i].find("\"medium\"") != std::string::npos)
+            effort_at = std::min(effort_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(set_at < prompt_at);
+    CHECK(effort_at < r.lines.size() && effort_at < prompt_at);
+    CHECK(r.snap().config.effort == "medium");
+    CHECK(r.shown() == "P:one|P:two|");
+}
+
+// The harness never answers: at 45 s the choice goes back and the unbegun turn fails (finding 2's limit).
+void test_acp_unanswered_setting_gives_up() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the answer
+    r.now += 46'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") !=
+          std::string::npos);
+    // The prompt the setting held waits again instead of being lost: the failed turn gives it back with its
+    // owner, shown already, and recovery is owed on the driver the timeout marked down.
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "one" && r.snap().queue.front().shown);
+    CHECK(!r.snap().queue.front().is_peer && !r.snap().queue.front().is_wake);
+    CHECK(r.snap().driver_down);
+    // Recovery runs it on a fresh driver, with nothing left to tell.
+    r.now += 5'000;
+    const auto prompts = r.count("\"session/prompt\"");
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == prompts; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    bool one_left = false;
+    for (const auto& l : r.lines) {
+        if (l.find("\"session/prompt\"") != std::string::npos && l.find("one") != std::string::npos)
+            one_left = true;
+    }
+    CHECK(one_left);
+    end_acp_turn(r);
+    // The entry shown at the first open, not again: exactly one P:one beside the refusal notice.
+    std::size_t ones = 0, at = 0;
+    while ((at = r.shown().find("P:one", at)) != std::string::npos) {
+        ++ones;
+        ++at;
+    }
+    CHECK(ones == 1);
+}
+
+// The billing answer never comes either: the account check, not the setting, fails the unbegun turn, and the
+// unanswered setting goes back all the same (sessions.cpp: the failed-turn path reverts what was never confirmed).
+void test_acp_unanswered_setting_goes_back_when_the_account_check_fails() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    r.never_answer_billing = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the answer
+    r.now += 46'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
+}
+
+// Billing refused while the prompt waits for the setting: begun_turn is 0, so the refused check's Error names
+// no turn, yet with a turn open it is that turn's failure (sessions.cpp) — the unanswered setting goes back, no
+// prompt is ever written, and the driver ends on its failed check.
+void test_acp_refused_billing_during_the_wait_ends_the_driver() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    r.refuse_billing = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    for (int i = 0; i < 12 && r.snap().open_turn != 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // v1 checks billing before it sends anything
+    CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+    CHECK(r.snap().driver_down);                  // the driver ended on its failed check
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
+}
+
+// A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
+// nothing, and the choice stays back; the next turn still opens and runs.
+void test_acp_late_answer_after_give_up_is_ignored() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    std::uint64_t set_id = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/set_config_option" && d.get_u64("id"))
+            set_id = *d.get_u64("id");
+    }
+    CHECK(set_id != 0);
+    r.now += 46'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().config.model.empty());
+    r.never_answer_settings = false;
+    r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(set_id) + R"(,"result":{"configOptions":)" +
+          acp_config_options(Harness::Grok, "grok-4.7-build-fast", r.acp_effort) + R"(}})");
+    CHECK(r.snap().config.model.empty());  // the choice stays back: the late answer matches nothing
+    CHECK(r.snap().open_turn == 0);
+    // The timed-out prompt waits again ahead, so "two" joins behind it and "one" runs first.
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "one");
+    r.now += 5'000;
+    open_acp_turn(r, "two");
+    std::string first_prompt;
+    for (const auto& l : r.lines) {
+        if (l.find("\"session/prompt\"") == std::string::npos) continue;
+        first_prompt = l;
+        break;
+    }
+    CHECK(first_prompt.find("one") != std::string::npos);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two");
+    // Ending "one"'s recovered turn opens "two" behind it in the same poll.
+    {
+        std::uint64_t pid = 0;
+        for (const auto& l : r.lines) {
+            JsonValue d;
+            if (!parse_json(l, d).is_ok()) continue;
+            if (d.get_str("method").value_or("") == "session/prompt" && d.get_u64("id")) pid = *d.get_u64("id");
+        }
+        CHECK(pid != 0);
+        r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid) + R"(,"result":{"stopReason":"end_turn"}})");
+    }
+    for (int i = 0; i < 12 && r.snap().open_turn != 0 && r.count("\"session/prompt\"") == 1; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == 2);  // "two" left right behind "one"
+    CHECK(r.snap().open_turn == 3 && r.snap().queue.empty());  // one failed, one recovered, now two
+    CHECK(r.shown().find("P:one|") != std::string::npos && r.shown().find("P:two|") != std::string::npos);
+    end_acp_turn(r);
+    CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; the rest runs on the second
+}
+
+// Changed twice, the last wins: one set carries the last choice, judged once, ahead of the prompt.
+void test_acp_two_changes_last_wins() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7").is_ok());
+    const auto mark = r.lines.size();
+    open_acp_turn(r, "one");
+    std::size_t fast_at = r.lines.size(), plain_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"value\":\"grok-4.7-build-fast\"") != std::string::npos)
+            fast_at = std::min(fast_at, i);
+        if (r.lines[i].find("\"value\":\"grok-4.7\"") != std::string::npos) plain_at = std::min(plain_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(fast_at == r.lines.size());
+    CHECK(plain_at < prompt_at);
+    CHECK(r.shown() == "P:one|");
+    end_acp_turn(r);
+}
+
+// /stop during the wait: the prompt is dropped and no cancel is sent; the 45 s limit ends the turn still unbegun.
+void test_acp_stop_during_the_wait_drops_the_prompt() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(r.count("\"session/cancel\"") == 0);  // nothing runs to stop
+    r.now += 46'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.count("\"session/cancel\"") == 0);
+    CHECK(r.snap().queue.empty());
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") !=
+          std::string::npos);
+}
+
+// /clear during the wait: everything about the wait goes with the old driver; the prompt never leaves.
+void test_acp_clear_during_the_wait_drops_everything() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->clear_session_context("1").is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().queue.empty());
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.snap().config.model == "grok-4.7-build-fast");  // the choice stays; the wait does not
+    r.now += 46'000;
+    for (int i = 0; i < 12; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().queue.empty());
+    CHECK(r.count("\"session/prompt\"") == 0);  // still never written, past the 45 s limit
+    CHECK(r.snap().config.model == "grok-4.7-build-fast");  // the choice stays still
+}
+
+// The driver dies during the wait: another AI's message waits again, its entry shown already, exactly once:
+// the deferred prompt keeps it, and the in-memory text is not kept beside it.
+void test_acp_peer_message_waits_out_driver_death() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->submit_prompt("1", "peer-one", nullptr, true, ++r.now).is_ok());
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "peer-one");
+    CHECK(r.snap().queue.front().is_peer);
+    CHECK(r.snap().queue.front().shown);
+}
+
+// A change made while the first is unanswered: the second model waits for the next turn, while the new effort is
+// picked up at the first model's answer and told before the held prompt.
+void test_acp_change_during_the_wait_waits_for_the_next_turn() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 40; ++i) {
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        if (r.snap().open_turn == 1 && r.count("\"session/prompt\"") == 0) break;
+    }
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // the first model is still unanswered
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    const auto mark = r.lines.size();
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 0; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    std::size_t effort_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"reasoning_effort\"") != std::string::npos &&
+            r.lines[i].find("\"medium\"") != std::string::npos)
+            effort_at = std::min(effort_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+        CHECK(r.lines[i].find("\"value\":\"grok-4.7\"") == std::string::npos);  // the second model waits
+    }
+    CHECK(effort_at < prompt_at);  // the new effort went at the first model's answer
+    CHECK(prompt_at < r.lines.size());
+    CHECK(r.shown() == "P:one|");
+    end_acp_turn(r);
+    const auto mark2 = r.lines.size();
+    open_acp_turn(r, "two");
+    std::size_t model_at = r.lines.size();
+    prompt_at = r.lines.size();
+    for (std::size_t i = mark2; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"value\":\"grok-4.7\"") != std::string::npos)
+            model_at = std::min(model_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(model_at < prompt_at);  // ... and the second model is told on the next turn
+    CHECK(r.shown() == "P:one|P:two|");
+    end_acp_turn(r);
+}
+
+// The effort is judged by the new model's own levels and sent again after every model change (finding 4): the
+// same effort, still chosen, reaches the session again once the new model answers.
+void test_acp_effort_is_resent_after_a_model_change() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7").is_ok());
+    const auto mark = r.lines.size();
+    open_acp_turn(r, "two");
+    std::size_t effort_sets = 0;
+    std::size_t prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"reasoning_effort\"") != std::string::npos &&
+            r.lines[i].find("\"medium\"") != std::string::npos)
+            ++effort_sets;
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(effort_sets == 1);
+    CHECK(prompt_at < r.lines.size());
+    CHECK(r.shown() == "P:one|P:two|");
+    end_acp_turn(r);
+}
+
+// A different effort level list per model (finding 4): judged by the new model's answer, the unlisted effort goes
+// back to the one in use, in v1's words.
+void test_acp_unlisted_effort_under_the_new_model_goes_back() {
+    Rig r(Harness::Grok);
+    r.narrow_fast_efforts = true;
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    open_acp_turn(r, "two");
+    CHECK(r.snap().config.effort.empty());
+    CHECK(r.count("\"reasoning_effort\"") == 0);
+    CHECK(r.shown().find("This ACP session offers low effort for grok-4.7-build-fast, not medium.") !=
+          std::string::npos);
+}
+
+// The model goes by session/set_model when the session lists no model option (finding 2's fallback), ahead of the
+// prompt that needs it.
+void test_acp_model_fallback_set_model_is_told() {
+    Rig r(Harness::Grok);
+    r.omit_acp_model = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    const auto mark = r.lines.size();
+    open_acp_turn(r, "one");
+    std::size_t set_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_model\"") != std::string::npos &&
+            r.lines[i].find("grok-4.7-build-fast") != std::string::npos)
+            set_at = std::min(set_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(set_at < r.lines.size());
+    CHECK(prompt_at < r.lines.size());
+    CHECK(set_at < prompt_at);
+    CHECK(r.shown() == "P:one|");
+    end_acp_turn(r);
+}
+
+// Refused by the harness: the session says so and uses the one before, as Claude's refusal does.
+void test_acp_refused_model_goes_back() {
+    Rig r(Harness::Grok);
+    r.refuse_acp_set = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    open_acp_turn(r, "one");
+    CHECK(r.snap().config.model.empty());
+    CHECK(r.shown().find("did not take the model grok-4.7-build-fast") != std::string::npos);
+}
+
+// Back to the default, which v1 never tells an ACP session (acp_select sends only what the turn names): the idle
+// driver ends, and the next one starts on the harness's defaults, in the same conversation.
+void test_acp_back_to_the_default_is_a_fresh_driver() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.host.spawned_specs().size() == 1);
+    CHECK(r.count("grok-4.7-build-fast") == 1);
+    CHECK(r.mgr->set_model_or_effort("1", true, "").is_ok());
+    open_acp_turn(r, "two");
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.count("grok-4.7-build-fast") == 1);
+    CHECK(r.shown() == "P:one|P:two|");
+}
+
+
+// The ACP wait stores the person's prompt as deferred, like Stella's deferred prompts: a cut loses nothing,
+// and the write is not marked done before the driver takes a byte.
+void test_acp_waiting_person_prompt_is_deferred_and_survives_a_cut() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.snap().deferred_write_turn == 0);    // not marked written: a crash must not lose it
+    CHECK(r.snap().deferred_person_prompt && r.snap().deferred_person_prompt->text == "one");
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    CHECK(st::Store::open(r.mem, "take", st::OpenOptions{}, r.store).is_ok());
+    r.reopen();
+    CHECK(!r.snap().stopped_by_person && r.snap().open_turn == 0);
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "one" && r.snap().queue.front().shown);
+    CHECK(!r.snap().queue.front().is_peer && !r.snap().queue.front().is_wake);
+    CHECK(r.shown() == "P:one|");
+    // It runs once on the next driver. The resumed session is told again, so let the answer through.
+    r.never_answer_settings = false;
+    r.now += 5'000;
+    const auto prompts = r.count("\"session/prompt\"");
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == prompts; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == prompts + 1);
+    CHECK(r.shown() == "P:one|");
+    end_acp_turn(r);
+}
+
+// A peer's words waiting on the setting survive a cut or a driver death exactly once.
+void test_acp_waiting_peer_mail_is_kept_once() {
+    for (const bool power_cut : {true, false}) {
+        Rig r(Harness::Grok);
+        r.never_answer_settings = true;
+        CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+        CHECK(r.mgr->submit_prompt("1", "peer-one", nullptr, true, ++r.now).is_ok());
+        for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i)
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.snap().open_turn == 1);
+        CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+        if (power_cut) {
+            r.mem.kill();
+            r.mgr.reset();
+            r.store.reset();
+            r.mem.clean_reboot();
+            CHECK(st::Store::open(r.mem, "take", st::OpenOptions{}, r.store).is_ok());
+            r.reopen();
+        } else {
+            r.host.exit_all(1);
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        }
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 1);
+        CHECK(r.snap().queue.front().text == "peer-one" && r.snap().queue.front().shown);
+        CHECK(r.snap().queue.front().is_peer);
+    }
+}
+
+// The setting's last answer releases the waiting prompt at once, as the Muse model's does: on the other read
+// path a consumed line returns before the end-of-poll push, so without this the prompt sits until a later line.
+void test_acp_answer_releases_the_waiting_prompt_at_once() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    std::uint64_t set_id = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/set_config_option" && d.get_u64("id"))
+            set_id = *d.get_u64("id");
+    }
+    CHECK(set_id != 0);
+    proto::LineReader lr(proto::kMaxLineBytes);
+    CHECK(r.mgr
+              ->feed_raw_chunk("1", lr,
+                               R"({"jsonrpc":"2.0","id":)" + std::to_string(set_id) + R"(,"result":{}})" + "\n",
+                               ++r.now)
+              .is_ok());
+    CHECK(r.count("\"session/prompt\"") == 1);  // released at once, not at a later line
+    end_acp_turn(r);
+    CHECK(r.shown() == "P:one|");
+}
+
+// A handover cannot take the driver while the opener waits: the prompt it holds would be lost.
+void test_acp_handover_waits_for_the_setting_answer() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    HandoverProcessState held;
+    CHECK(r.mgr->detach_session_for_handover("1", held).code() == st::Status::Code::Refused);
+}
+
+// A steer cannot pass the waiting prompt: it stays pending while the setting is unanswered.
+void test_acp_steer_waits_for_the_setting_answer() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->steer_open_turn("1", "later", true, nullptr, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == 0);  // still held: the steer queues behind it
+    CHECK(r.count("interject") == 0);             // and nothing of the steer reached the driver
+    CHECK(r.snap().pending_steers.size() == 1);
+}
+
+// The driver is not ready while the opener waits: its session/setModel or set_config_option is still owed.
+void test_acp_driver_not_ready_during_the_wait() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->driver_not_ready("1"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -621,6 +1407,33 @@ int main(int argc, char** argv) {
     test_a_failed_commit_stops_nothing();
     test_settings_say_nothing();
     test_muse_is_told_as_v1_tells_it();
+    test_grok_model_reaches_the_session_as_v1_selects_it();
+    test_antigravity_model_and_effort_reach_the_session_as_v1_selects_them();
+    test_acp_effort_the_session_does_not_offer_goes_back();
+    test_acp_unlisted_effort_goes_back_to_the_effort_in_use();
+    test_acp_refused_model_goes_back();
+    test_acp_back_to_the_default_is_a_fresh_driver();
+    test_acp_change_between_turns_is_told();
+    test_acp_resumed_session_is_told();
+    test_acp_change_during_load_waits_for_options();
+    test_acp_unanswered_setting_gives_up();
+    test_acp_unanswered_setting_goes_back_when_the_account_check_fails();
+    test_acp_refused_billing_during_the_wait_ends_the_driver();
+    test_acp_late_answer_after_give_up_is_ignored();
+    test_acp_two_changes_last_wins();
+    test_acp_stop_during_the_wait_drops_the_prompt();
+    test_acp_clear_during_the_wait_drops_everything();
+    test_acp_peer_message_waits_out_driver_death();
+    test_acp_change_during_the_wait_waits_for_the_next_turn();
+    test_acp_effort_is_resent_after_a_model_change();
+    test_acp_unlisted_effort_under_the_new_model_goes_back();
+    test_acp_model_fallback_set_model_is_told();
+    test_acp_waiting_person_prompt_is_deferred_and_survives_a_cut();
+    test_acp_waiting_peer_mail_is_kept_once();
+    test_acp_answer_releases_the_waiting_prompt_at_once();
+    test_acp_handover_waits_for_the_setting_answer();
+    test_acp_steer_waits_for_the_setting_answer();
+    test_acp_driver_not_ready_during_the_wait();
     std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
     return 0;
 }
