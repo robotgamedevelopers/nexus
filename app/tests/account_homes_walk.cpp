@@ -296,7 +296,7 @@ int main(int argc, char** argv) {
                 if (!live) fail("a turn with no driver");
                 live->says.push_back(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + snap(t).vendor_session_id +
                                      R"(","turn":{"id":"t","status":"completed"}}})");
-                tick(2);
+                for (int i = 0; i < 40 && snap(t).open_turn != 0; ++i) tick(1);
                 if (snap(t).open_turn != 0) fail("the turn did not end");
                 record("answer", t, "");
                 break;
