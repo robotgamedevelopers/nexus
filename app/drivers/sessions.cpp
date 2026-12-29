@@ -4053,10 +4053,12 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
-        if (!er->turn && rt.snap.open_turn != 0) {
+        if (!er->turn && rt.snap.open_turn != 0 && !rt.adapter->account_check_failed()) {
             // Row 2.10, as v1 (src/server/supervisor.cpp:1371-1373): an error that names no turn is the driver's
             // notice, never the open turn's end; only an error naming the open turn fails it. A missing login is still
-            // the account's: held for sign-in.
+            // the account's: held for sign-in. A failed account check is not a notice: while the prompt waits for
+            // the setting begun_turn is 0, so the check's Error names no turn, yet with a turn open it is that
+            // turn's failure — below the unanswered setting goes back and the driver ends.
             if (er->code == proto::ErrorCode::NoCredential) {
                 hold_for_sign_in(rt, 0, now_ms);
             } else if (er->code == proto::ErrorCode::UsageLimit && !turn_stopping(rt)) {

@@ -144,6 +144,8 @@ public:
     proto::Error account_check_unanswered(std::optional<std::uint64_t> turn);
     // Whether a check failed since the last call: its driver is ended (sign_in.cpp end_unchecked_driver).
     bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
+    // Whether a check has failed, unconsumed: a turn-less error with a turn open is that turn's failure.
+    bool account_check_failed() const { return account_check_failed_; }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
