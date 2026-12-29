@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -130,7 +131,13 @@ struct QuotedImageRef {
     QuotedFileState file_state = QuotedFileState::Ready;
     std::string file_error{};
     std::uint64_t file_load = 0;
+    // A paste or drop file. Pictures leave this empty and keep original_bytes.
+    std::shared_ptr<const std::vector<std::uint8_t>> file_bytes;
 };
+
+inline const std::vector<std::uint8_t>& quoted_bytes(const QuotedImageRef& image) {
+    return image.file_bytes ? *image.file_bytes : image.original_bytes;
+}
 
 // A message that was sent and came back to the prompt: how much of what is held there is its.
 struct ReturnedMessage {

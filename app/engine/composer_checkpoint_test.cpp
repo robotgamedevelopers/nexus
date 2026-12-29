@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <memory>
+#include <vector>
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -249,6 +251,39 @@ static int check_unready_left_out(const std::string& path) {
     return 0;
 }
 
+
+// A file's bytes are left out of the checkpoint, with no left-out line, and a picture is still written.
+static int check_file_bytes_stay_out(const std::string& path) {
+    window::DraftState draft;
+    draft.text = "keep";
+    window::QuotedImageRef picture;
+    picture.path = "pic.png";
+    picture.original_bytes = {9};
+    window::QuotedImageRef file;
+    file.path = "notes.txt";
+    file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(std::vector<std::uint8_t>{1, 2, 3});
+    draft.quoted_images = {picture, file};
+    const auto saved = window::draft_as_saved(draft);
+    CHECK(saved.draft.text == "keep");
+    CHECK(saved.left_out.empty());
+    CHECK(saved.draft.quoted_images.size() == 1);
+    CHECK(saved.draft.quoted_images[0].path == "pic.png");
+    CHECK(saved.draft.quoted_images[0].original_bytes == (std::vector<std::uint8_t>{9}));
+    ComposerCheckpoint checkpoint(path);
+    ComposerCheckpoint::Drafts drafts;
+    drafts.emplace(11, draft);
+    checkpoint.save({std::move(drafts), {}, {}});
+    CHECK(checkpoint.flush().ok());
+    ComposerCheckpoint::Snapshot loaded;
+    CHECK(checkpoint.load(loaded).ok());
+    const auto& back = loaded.drafts.at(11);
+    CHECK(back.text == "keep");
+    CHECK(back.quoted_images.size() == 1);
+    CHECK(back.quoted_images[0].original_bytes == (std::vector<std::uint8_t>{9}));
+    CHECK(!back.quoted_images[0].file_bytes);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const auto dir = std::filesystem::path(argv[1]) /
@@ -266,6 +301,7 @@ int main(int argc, char** argv) {
     CHECK(check_command_recovery((dir / "pending.bin").string()) == 0);
     CHECK(check_replaced_but_unsynced(dir / "unsynced") == 0);
     CHECK(check_unready_left_out((dir / "unready.bin").string()) == 0);
+    CHECK(check_file_bytes_stay_out((dir / "file-bytes.bin").string()) == 0);
 
     const pid_t child = fork();
     CHECK(child >= 0);

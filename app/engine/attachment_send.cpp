@@ -69,6 +69,7 @@ std::string UnifiedWindowEngine::view_words(const char* module, const char* fn, 
 
 // The bytes of a quoted image, empty while the window does not hold them.
 std::vector<std::uint8_t> UnifiedWindowEngine::image_bytes(const window::QuotedImageRef& image) const {
+    if (image.file_bytes) return *image.file_bytes;
     if (!image.original_bytes.empty() || image.blob_id.empty() || !win_sync_) return image.original_bytes;
     const auto held = win_sync_->get_blob(image.blob_id);
     return held ? std::vector<std::uint8_t>(held->begin(), held->end()) : std::vector<std::uint8_t>{};
@@ -82,6 +83,11 @@ std::string UnifiedWindowEngine::image_not_loaded(const window::DraftState& draf
             image.file_state == window::QuotedFileState::Loading)
             continue;
         // An empty file is ready. A picture whose bytes are still a blob is not.
+        if (image.file_bytes) {
+            if (image.file_bytes->empty() && !image.blob_id.empty())
+                return image_file_name(image, *image.file_bytes);
+            continue;
+        }
         const auto bytes = image_bytes(image);
         if (bytes.empty() && !image.blob_id.empty()) return image_file_name(image, bytes);
     }
@@ -115,6 +121,13 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
         if (image.file_state == window::QuotedFileState::Failed ||
             image.file_state == window::QuotedFileState::Loading)
             continue;
+        if (image.file_bytes) {
+            if (!image.file_bytes->empty()) continue;
+            const std::string name = image_file_name(image, *image.file_bytes);
+            shell_.problem_lines().say(
+                sid, attachment_words("attachment_not_loaded_text", "[" + jl::json_escape(name) + "]"));
+            return std::nullopt;
+        }
         const auto bytes = image_bytes(image);
         if (bytes.empty()) {
             const std::string name = image_file_name(image, bytes);
@@ -130,7 +143,8 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
     auto consider = [&](window::QuotedImageRef& image) {
         const bool ready = image.file_state != window::QuotedFileState::Failed &&
                            image.file_state != window::QuotedFileState::Loading &&
-                           (image.blob_id.empty() || !image_bytes(image).empty());
+                           (image.blob_id.empty() ||
+                            !(image.file_bytes ? image.file_bytes->empty() : image_bytes(image).empty()));
         if (ready) going.push_back(std::move(image));
         else staying.push_back(std::move(image));
         return ready;
@@ -167,13 +181,14 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
 
     std::string markers;
     for (const auto& image : going) {
-        auto bytes = image_bytes(image);
-        const std::string name = image_file_name(image, bytes);
         DraftUploadFile file;
+        if (image.file_bytes) file.held = image.file_bytes;
+        else file.bytes = image_bytes(image);
+        const auto& raw = file.payload();
+        const std::string name = image_file_name(image, raw);
         file.name = name;
-        file.marker = "[" + (name == window::kPastedName ? std::string("Pasted") : name) + " (" + std::to_string(bytes.size()) + " bytes) #" +
+        file.marker = "[" + (name == window::kPastedName ? std::string("Pasted") : name) + " (" + std::to_string(raw.size()) + " bytes) #" +
                       std::to_string(++next_attachment_number_) + "]";
-        file.bytes = std::move(bytes);
         markers += file.marker + "\n";
         upload.files.push_back(std::move(file));
     }
@@ -203,7 +218,7 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
         return sent;
     }
     const auto& first = upload.files.front();
-    if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
+    if (!win_sync_->send_upload(std::to_string(sid), first.name, first.payload(), &upload.upload_id).is_ok()) {
         const std::string name = first.name;
         take_back_upload(sid, std::move(upload));
         shell_.problem_lines().say(
@@ -214,8 +229,9 @@ bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
     // Its bubble shows each image from its first frame, by its marker, so the message does not change shape when the
     // server's own entry takes its place (v1 keepSentPicture).
     for (auto& file : upload.files) {
-        const auto extent = window::inspect_image_header(file.bytes);
-        file.shown = std::make_shared<const std::string>(file.bytes.begin(), file.bytes.end());
+        const auto& raw = file.payload();
+        const auto extent = window::inspect_image_header(raw);
+        file.shown = std::make_shared<const std::string>(raw.begin(), raw.end());
         file.width_px = extent.width_px;
         file.height_px = extent.height_px;
         shell_.sent_pictures().keep(sid, file.marker, file.shown, file.width_px, file.height_px, true);
@@ -297,7 +313,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
         shell_.sent_pictures().keep(sid, answer->text, file.shown, file.width_px, file.height_px);
         if (++up.next < up.files.size()) {
             const auto& next = up.files[up.next];
-            if (!win_sync_->send_upload(std::to_string(sid), next.name, next.bytes, &up.upload_id).is_ok()) {
+            if (!win_sync_->send_upload(std::to_string(sid), next.name, next.payload(), &up.upload_id).is_ok()) {
                 shell_.problem_lines().say(
                     sid, attachment_words("attachment_upload_failed_text",
                                           "[" + jl::json_escape(next.name) + "," +

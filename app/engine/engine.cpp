@@ -7158,7 +7158,7 @@ Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer
     w.u32(static_cast<std::uint32_t>(unanswered.size()));
     for (const auto& sent : unanswered) {
         std::size_t bytes = 0;
-        for (const auto& image : sent.images) bytes += image.original_bytes.size();
+        for (const auto& image : sent.images) bytes += window::quoted_bytes(image).size();
         const bool fits = bytes <= kSentImageBytes - image_bytes;
         w.u64(sent.session);
         w.u64(sent.id);

@@ -28,6 +28,8 @@ inline SavedDraft draft_as_saved(const DraftState& in) {
     std::size_t seen = 0;
     auto keep = [&](const QuotedImageRef& image) {
         if (image.file_state == QuotedFileState::Ready) {
+            // A file's bytes stay in the live draft. Writing them would drop the text once they no longer fit.
+            if (image.file_bytes) return false;
             saved.draft.quoted_images.push_back(image);
             return true;
         }

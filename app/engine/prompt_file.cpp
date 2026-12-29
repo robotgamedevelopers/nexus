@@ -370,11 +370,12 @@ std::uint64_t UnifiedWindowEngine::bytes_staged_without_reserve() const {
     std::uint64_t total = 0;
     for (const auto& draft : shell_.composer_drafts()) {
         for (const auto& image : draft.second.quoted_images) {
-            if (image.file_state == window::QuotedFileState::Ready) total += image.original_bytes.size();
+            if (image.file_state == window::QuotedFileState::Ready)
+                total += image.file_bytes ? image.file_bytes->size() : image.original_bytes.size();
         }
     }
     for (const auto& upload : draft_uploads_) {
-        for (const auto& file : upload.second.files) total += file.bytes.size();
+        for (const auto& file : upload.second.files) total += file.payload().size();
     }
     return total;
 }
@@ -448,8 +449,9 @@ void UnifiedWindowEngine::apply_prompt_file_read(PromptFileNote note) {
             prompt_file_note(note.session, note.error);
         } else {
             image.file_state = window::QuotedFileState::Ready;
-            image.original_bytes = std::move(note.bytes);
-            image.header = window::inspect_image_header(image.original_bytes);
+            image.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(note.bytes));
+            image.original_bytes.clear();
+            image.header = window::inspect_image_header(*image.file_bytes);
             image.file_error.clear();
             image.file_load = 0;
         }

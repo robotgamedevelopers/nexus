@@ -1007,6 +1007,8 @@ private:
         std::string marker;
         std::string name;
         std::vector<std::uint8_t> bytes;
+        std::shared_ptr<const std::vector<std::uint8_t>> held;   // a file's bytes, shared with the chip
+        const std::vector<std::uint8_t>& payload() const { return held ? *held : bytes; }
         std::shared_ptr<const std::string> shown;   // the same bytes, as the message's picture has them
         std::uint32_t width_px = 0, height_px = 0;
     };

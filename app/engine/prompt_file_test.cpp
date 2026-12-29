@@ -58,6 +58,10 @@ std::string bytes_of(const std::vector<std::uint8_t>& bytes) {
     return std::string(bytes.begin(), bytes.end());
 }
 
+const std::vector<std::uint8_t>& chip_bytes(const nexus::app::window::QuotedImageRef& image) {
+    return image.file_bytes ? *image.file_bytes : image.original_bytes;
+}
+
 std::string file_bytes(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -266,7 +270,7 @@ void draft_takes_a_file(const char* repo_root) {
     engine.finish_prompt_files(file_read_at);
     CHECK(draft.text == "keep");
     const auto* dropped_good = find_chip(draft.quoted_images, "nexus-pf-good.txt");
-    CHECK(dropped_good != nullptr && bytes_of(dropped_good->original_bytes) == "tiny-file");
+    CHECK(dropped_good != nullptr && bytes_of(chip_bytes(*dropped_good)) == "tiny-file");
     const auto* dropped_missing = find_chip(draft.quoted_images, "nexus-pf-missing.txt");
     CHECK(dropped_missing != nullptr && dropped_missing->original_bytes.empty());
     CHECK(fs::exists(good));
@@ -286,7 +290,7 @@ void draft_takes_a_file(const char* repo_root) {
     CHECK(draft.quoted_images.size() == 1);
     if (draft.quoted_images.size() == 1) {
         CHECK(draft.quoted_images[0].path == "nexus-pf-good.txt");
-        CHECK(bytes_of(draft.quoted_images[0].original_bytes) == "tiny-file");
+        CHECK(bytes_of(chip_bytes(draft.quoted_images[0])) == "tiny-file");
     }
     CHECK(fs::exists(good));
     CHECK(file_bytes(good) == "tiny-file");
@@ -400,8 +404,8 @@ void two_files_attach_at_finish(const char* repo_root, ae::AnimationClock::Clock
     engine.finish_prompt_files(at);
     first = find_chip(draft.quoted_images, "nexus-pf-one.txt");
     second = find_chip(draft.quoted_images, "nexus-pf-two.txt");
-    CHECK(first != nullptr && bytes_of(first->original_bytes) == "alpha");
-    CHECK(second != nullptr && bytes_of(second->original_bytes) == "beta");
+    CHECK(first != nullptr && bytes_of(chip_bytes(*first)) == "alpha");
+    CHECK(second != nullptr && bytes_of(chip_bytes(*second)) == "beta");
     CHECK(draft.quoted_images.size() == 2);
     CHECK(draft.text == "keep");
     CHECK(shell.problem_lines().of(101).empty());
@@ -445,7 +449,7 @@ void gone_too_large_and_one_good(const char* repo_root, ae::AnimationClock::Cloc
     const auto* good_chip = find_chip(draft.quoted_images, "nexus-pf-good.txt");
     const auto* big_chip = find_chip(draft.quoted_images, "nexus-pf-big.bin");
     const auto* gone_chip = find_chip(draft.quoted_images, "nexus-pf-gone.txt");
-    CHECK(good_chip != nullptr && bytes_of(good_chip->original_bytes) == "good-bytes");
+    CHECK(good_chip != nullptr && bytes_of(chip_bytes(*good_chip)) == "good-bytes");
     CHECK(big_chip != nullptr && big_chip->original_bytes.empty());
     CHECK(gone_chip != nullptr && gone_chip->original_bytes.empty());
     const std::string said = shell.problem_lines().of(101);
@@ -519,7 +523,7 @@ void drop_source_ends_before_finish(const char* repo_root, ae::AnimationClock::C
 
     engine.finish_prompt_files(at);
     const auto* chip = find_chip(draft.quoted_images, "nexus-pf-kept.txt");
-    CHECK(chip != nullptr && bytes_of(chip->original_bytes) == "kept-bytes");
+    CHECK(chip != nullptr && bytes_of(chip_bytes(*chip)) == "kept-bytes");
     CHECK(draft.text == "keep");
     CHECK(engine.shell().problem_lines().of(101).empty());
 }
@@ -725,7 +729,7 @@ void unknown_size_is_reserved_by_the_job(const char* repo_root, ae::AnimationClo
     for (int i = 0; i < 10; ++i) {
         const auto* chip = find_chip(draft.quoted_images, names[static_cast<std::size_t>(i)]);
         CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready);
-        CHECK(chip != nullptr && bytes_of(chip->original_bytes) == "n" + std::to_string(i));
+        CHECK(chip != nullptr && bytes_of(chip_bytes(*chip)) == "n" + std::to_string(i));
         CHECK(file_bytes(paths[static_cast<std::size_t>(i)]) == "n" + std::to_string(i));
     }
     CHECK(draft.text == "keep");
@@ -880,7 +884,7 @@ void symlink_is_read(const char* repo_root, ae::AnimationClock::Clock::time_poin
     engine.finish_prompt_files(at);
     const auto* chip = find_chip(draft.quoted_images, "nexus-pf-link.txt");
     CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready);
-    CHECK(chip != nullptr && bytes_of(chip->original_bytes) == "link-bytes");
+    CHECK(chip != nullptr && bytes_of(chip_bytes(*chip)) == "link-bytes");
 #endif
 }
 
@@ -1000,7 +1004,7 @@ void readers_run_while_chips_change(const char* repo_root, ae::AnimationClock::C
         for (int i : {0, 1, 2, 3, 4, 6}) {
             const auto* chip = find_chip(draft.quoted_images, names[static_cast<std::size_t>(i)]);
             CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready);
-            CHECK(chip != nullptr && bytes_of(chip->original_bytes) == "r" + std::to_string(i));
+            CHECK(chip != nullptr && bytes_of(chip_bytes(*chip)) == "r" + std::to_string(i));
         }
         first_pool = engine.prompt_file_readers();
     }
