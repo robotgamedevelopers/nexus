@@ -196,7 +196,7 @@ int main(int argc, char** argv) {
             if (!r.say(end, now)) return refused_step("end");
             record("end");
             if (r.snap().open_turn != 0 || !r.snap().queue.empty()) return refused_step("end");
-    }
+        }
     }
 
     const auto total_steps = trace.size() + steps;
