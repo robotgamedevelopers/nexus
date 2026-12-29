@@ -1026,6 +1026,7 @@ private:
     std::uint64_t staged_attachment_bytes() const;
     std::uint64_t bytes_staged_without_reserve() const;
     void queue_prompt_file(PromptFileJob job);
+    void fail_prompt_file_job(const PromptFileJob& job);
     bool prompt_files_are_manual() const;
     bool prompt_file_still_loading(std::uint64_t session, std::uint64_t load) const;
     void admit_prompt_file(PromptFileNote note, bool read_now);

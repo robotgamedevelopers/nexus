@@ -404,13 +404,21 @@ std::shared_ptr<PromptFilePool> UnifiedWindowEngine::prompt_file_readers() {
     return prompt_file_pool_;
 }
 
+void UnifiedWindowEngine::fail_prompt_file_job(const PromptFileJob& job) {
+    PromptFileNote note;
+    note.load = job.load;
+    note.session = job.session;
+    note.error = could_not_read(job.name.empty() ? std::string("A file") : job.name);
+    apply_prompt_file_read(std::move(note));
+}
+
 void UnifiedWindowEngine::queue_prompt_file(PromptFileJob job) {
     auto& slot = prompt_file_slot();
     if (prompt_files_are_manual()) {
         slot.queued.push_back(std::move(job));
         return;
     }
-    prompt_file_readers()->enqueue(std::move(job));
+    if (!prompt_file_readers()->enqueue(job)) fail_prompt_file_job(job);
 }
 
 bool UnifiedWindowEngine::prompt_file_still_loading(std::uint64_t session, std::uint64_t load) const {
@@ -480,7 +488,11 @@ void UnifiedWindowEngine::admit_prompt_file(PromptFileNote note, bool read_now) 
         apply_prompt_file_read(read_prompt_file(std::move(note.job)));
         return;
     }
-    prompt_file_readers()->enqueue(std::move(note.job));
+    if (prompt_files_are_manual()) {
+        prompt_files_->queued.push_back(std::move(note.job));
+        return;
+    }
+    if (!prompt_file_readers()->enqueue(note.job)) fail_prompt_file_job(note.job);
 }
 
 void UnifiedWindowEngine::drop_loading_prompt_files() {
@@ -561,16 +573,21 @@ void UnifiedWindowEngine::finish_prompt_files(AnimationClock::Clock::time_point 
     }
     if (!prompt_file_pool_) return;
     auto pool = prompt_file_pool_;
-    std::unique_lock<std::mutex> hold(pool->mu);
     for (;;) {
-        hold.unlock();
         apply_prompt_file_inbox();
-        hold.lock();
-        if (pool->queue.empty() && pool->busy == 0 && pool->notes.empty()) break;
-        if (pool->live == 0 && pool->busy == 0 && pool->notes.empty()) break;
-        pool->cv.wait(hold, [&] {
-            return !pool->notes.empty() || pool->live == 0 || (pool->queue.empty() && pool->busy == 0);
-        });
+        bool idle = false;
+        bool pending = false;
+        {
+            std::lock_guard<std::mutex> hold(pool->mu);
+            const bool quiet = pool->notes.empty() && pool->busy == 0;
+            idle = quiet && (pool->queue.empty() || pool->live == 0);
+            pending = !pool->notes.empty();
+        }
+        if (idle) break;
+        if (pending) continue;
+        // The wait runs on this thread, never on the window's.
+        std::thread side([pool] { pool->wait_until_progress(); });
+        side.join();
     }
 }
 
@@ -740,6 +757,7 @@ void PromptFilePool::ensure_started() {
     started = true;
     auto self = shared_from_this();
     for (int i = 0; i < kReaders; ++i) {
+        if (spawn_limit >= 0 && spawned >= spawn_limit) break;
         try {
             threads.emplace_back([self] {
                 self->reader();
@@ -755,14 +773,20 @@ void PromptFilePool::ensure_started() {
     }
 }
 
-void PromptFilePool::enqueue(PromptFileJob job) {
+bool PromptFilePool::enqueue(PromptFileJob job) {
     ensure_started();
     {
         std::lock_guard<std::mutex> hold(mu);
-        if (stopping) return;
+        if (stopping || live == 0) return false;
         queue.push_back(std::move(job));
     }
     cv.notify_all();
+    return true;
+}
+
+void PromptFilePool::set_spawn_limit_for_test(int limit) {
+    std::lock_guard<std::mutex> hold(mu);
+    spawn_limit = limit;
 }
 
 void PromptFilePool::skip(std::uint64_t load) {
@@ -796,6 +820,11 @@ void PromptFilePool::shutdown() {
 void PromptFilePool::wait_until_exited() {
     std::unique_lock<std::mutex> hold(mu);
     cv.wait(hold, [&] { return exited == spawned; });
+}
+
+void PromptFilePool::wait_until_progress() {
+    std::unique_lock<std::mutex> hold(mu);
+    cv.wait(hold, [&] { return stopping || !notes.empty() || live == 0 || (queue.empty() && busy == 0); });
 }
 
 void PromptFilePool::reader() {

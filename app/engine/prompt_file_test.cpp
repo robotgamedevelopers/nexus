@@ -14,6 +14,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <vector>
 
@@ -1004,7 +1005,7 @@ void readers_run_while_chips_change(const char* repo_root, ae::AnimationClock::C
         first_pool = engine.prompt_file_readers();
     }
     CHECK(first_pool != nullptr);
-    if (first_pool) first_pool->wait_until_exited();
+    if (first_pool) std::thread([first_pool] { first_pool->wait_until_exited(); }).join();
 
     std::shared_ptr<ae::PromptFilePool> second_pool;
     {
@@ -1021,7 +1022,7 @@ void readers_run_while_chips_change(const char* repo_root, ae::AnimationClock::C
         second_pool = engine.prompt_file_readers();
     }
     CHECK(second_pool != nullptr);
-    if (second_pool) second_pool->wait_until_exited();
+    if (second_pool) std::thread([second_pool] { second_pool->wait_until_exited(); }).join();
 }
 
 }  // namespace
@@ -1146,6 +1147,31 @@ void a_locked_frame_leaves_the_revision_still(const char* repo_root, ae::Animati
     CHECK(kept != shell.composer_drafts().end() && kept->second.text == "keep");
 }
 
+
+// No reader thread can start: the chip fails. It does not stay loading.
+void no_reader_fails_the_chip(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-noreader");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path notes = tmp.path / "nexus-pf-noreader.txt";
+    CHECK(write_file(notes, "still-there"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    config.prompt_file_threaded_reads = true;
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    engine.prompt_file_readers()->set_spawn_limit_for_test(0);
+    engine.route_input(file_drop({notes.string()}));
+    const auto* chip = find_chip(engine.shell().draft_for_session(101).quoted_images, "nexus-pf-noreader.txt");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Failed);
+    CHECK(chip != nullptr && chip->file_error == could_not_read("nexus-pf-noreader.txt"));
+    engine.finish_prompt_files(at);
+    chip = find_chip(engine.shell().draft_for_session(101).quoted_images, "nexus-pf-noreader.txt");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Failed);
+    CHECK(file_bytes(notes) == "still-there");
+}
+
 int main(int argc, char** argv) {
     files_then_image_then_text();
     if (argc != 2) {
@@ -1176,6 +1202,7 @@ int main(int argc, char** argv) {
     a_fifo_does_not_hold_the_reader(argv[1], t0 + std::chrono::seconds(180));
 #endif
     a_locked_frame_leaves_the_revision_still(argv[1], t0 + std::chrono::seconds(190));
+    no_reader_fails_the_chip(argv[1], t0 + std::chrono::seconds(200));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

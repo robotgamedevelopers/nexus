@@ -125,16 +125,21 @@ struct PromptFilePool : std::enable_shared_from_this<PromptFilePool> {
     int live = 0;
     int spawned = 0;
     int exited = 0;
+    int spawn_limit = -1;
     bool stopping = false;
     bool started = false;
     std::vector<std::thread> threads;
 
     void ensure_started();
-    void enqueue(PromptFileJob job);
+    // False when no reader could start. The caller fails the chip.
+    bool enqueue(PromptFileJob job);
+    void set_spawn_limit_for_test(int limit);
     void skip(std::uint64_t load);
     std::vector<PromptFileNote> drain();
     void shutdown();
     void wait_until_exited();
+    // Wakes when a note is posted, a reader goes idle, or the pool is stopping. Not for the window's thread.
+    void wait_until_progress();
 
 private:
     void reader();
