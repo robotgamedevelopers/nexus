@@ -431,9 +431,10 @@ void claude_verified(const std::string& root, const std::string& who) {
         require(r.vault("server", "acct-one", "oauth-token") == "(none)", "an account with an email has no other login");
     } else if (who == "ada@example.com") {
         r.until([&] { return record("acct-two") != "(none)"; }, "the login of the account it belongs to");
+        // The login is on the disk before the server's loop hears of it, and the tab moves then.
+        r.until([&] { return r.server->drivers().session("900")->config.account == "acct-two"; }, "the tab that may move goes to it");
         for (int i = 0; i < 20; ++i) r.desktop->pump(1);
         require(record("acct-one") == "(none)", "never under the other");
-        require(r.server->drivers().session("900")->config.account == "acct-two", "the tab that may move goes to it");
         require(r.server->drivers().session(std::to_string(gone))->config.account == "acct-one", "the closed one does not");
         require(r.session("alpha").config.account == "acct-one" && r.session("alpha").sign_in_held, "the primary chat stays, held");
         const auto flow = r.server->secrets()->hub().sign_ins().flowOf("acct-one");
