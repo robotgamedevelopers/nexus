@@ -154,8 +154,21 @@ public:
             }
 
             // F2: single shared authority over (ai_names, primary_accounts); no winner = no seed.
+            // Of those that only list it, one with a conversation open on it comes first: that one needs it at its next prompt.
+            std::vector<std::vector<std::string>> linked = roster_linked_accounts;
+            const auto works_on_it = [&](const std::string& ai) {
+                return std::any_of(store.sessions.begin(), store.sessions.end(), [&](const auto& s) {
+                    const V1SessionInfo& info = s.second.info;
+                    return info.ai_name == ai && !info.closed && !info.archived && session_account(&reg, info, false).account == acc.name;
+                });
+            };
+            if (std::any_of(roster_ai_names.begin(), roster_ai_names.end(), works_on_it)) {
+                for (std::size_t j = 0; j < linked.size(); ++j) {
+                    if (!works_on_it(roster_ai_names[j])) linked[j].clear();
+                }
+            }
             const std::string designated =
-                designated_login_seed_recipient(acc.name, roster_ai_names, roster_primary_accounts, roster_linked_accounts);
+                designated_login_seed_recipient(acc.name, roster_ai_names, roster_primary_accounts, linked);
             if (designated.empty()) {
                 // It is no AI's, so no home is its own. Said when it has a login: a conversation held on it asks for one.
                 for (const std::string& rel : {"harness/" + acc.provider + "/" + acc.name + "/" + lay->dir_rel + "/" + lay->file_name,
