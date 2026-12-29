@@ -348,7 +348,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     read_only_ = read_only;
     failed_ = false;
     notes_.clear();
-    has_snapshot_ = floor_bad_ = false;
+    has_snapshot_ = floor_bad_ = covered_log_ = false;
     last_seq_ = durable_seq_ = log_bytes_ = durable_bytes_ = 0;
 
     std::vector<std::string> names;
@@ -624,12 +624,12 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         }
         if (apart) parsed_batches.clear();
     } else if (kept_seq != 0 && kept_seq <= out.snapshot_seq && !read_only_ && fault_ == Fault::None) {
-        // Whole, and all of it in the snapshot: the power went before a snapshot emptied it. Emptied now, or what is saved next
-        // would stand behind it, and damage to what nobody needs would take that along.
+        // Whole, and all of it in the snapshot: the power went before a snapshot emptied it. It is emptied before anything is
+        // saved, or what is saved next would stand behind it, and damage to what nobody needs would take that along. But not
+        // here: the snapshot's name may be the running system's only, and nobody has read what it holds
+        // (protect_recovered_log).
         out.truncated_tail_bytes = log.size() - cut;
-        Status tr = fs_.truncate_and_sync(path("log"), 0);
-        if (!tr.is_ok()) return tr;
-        log.clear();
+        covered_log_ = true;
         parsed_batches.clear();
     } else if (cut < log.size()) {
         // Torn tail at EOF (power loss during a write nobody was told of): truncate cleanly to `cut`.
@@ -689,6 +689,14 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
 }
 
 Status Journal::protect_recovered_log() {
+    if (covered_log_) {
+        // open synced the directory, and with it the snapshot's name.
+        Status size = check_log_size();
+        if (!size.is_ok()) return size;
+        Status emptied = empty_log();
+        if (emptied.is_ok()) covered_log_ = false;
+        return emptied;
+    }
     if (!needs_floor_) return Status::ok();
     Status size = check_log_size();
     if (!size.is_ok()) return size;
@@ -844,6 +852,11 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     }
     // The floor stays: the snapshot supersedes it, and should the snapshot ever be gone, it is what tells this store, whose
     // log is empty now, from a new one.
+    return empty_log();
+}
+
+// A new, empty log takes the log's place. The snapshot that has all of the old one is on the disk under its name.
+Status Journal::empty_log() {
     Status ln = fs_.write_new(path("log.new"), {});
     if (!ln.is_ok()) {
         (void)fs_.remove(path("log.new"));
