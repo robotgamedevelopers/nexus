@@ -162,6 +162,7 @@ struct SessionSnapshot {
     // An accepted self timer or queue-owned peer prompt without a bus attempt waits here before its first write.
     std::optional<QueuedPrompt> deferred_bus_prompt;
     std::uint64_t deferred_write_turn = 0;
+    bool deferred_write_is_self_timer = false;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
     std::uint64_t opening_give = 0; // which of the turn's attempts opened it, if any
     std::vector<std::uint64_t> turn_gives;

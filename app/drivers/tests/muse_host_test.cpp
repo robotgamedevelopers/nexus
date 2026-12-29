@@ -1139,6 +1139,7 @@ void a_cut_before_an_accepted_timer_write_warns_without_replay() {
     CHECK(r.host.refusals == 1 && r.count("turn/start") == 1);
     r.host.before_rejection = {};
 
+    constexpr std::string_view timer_warning = "could not confirm delivery of a scheduled self-wake";
     for (int reboot = 0; reboot < 2; ++reboot) {
         r.mem.kill();
         r.mgr.reset();
@@ -1146,14 +1147,24 @@ void a_cut_before_an_accepted_timer_write_warns_without_replay() {
         r.mem.clean_reboot();
         r.open(r.now);
         CHECK(r.snap().open_turn == 0 && delivery_warnings(r, turn) == 1);
+        CHECK(r.snap().last_return_notice.find(timer_warning) != std::string::npos);
+        bool shown = false;
+        for (const auto& entry : r.snap().transcript) {
+            if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                entry.text.find(timer_warning) != std::string::npos) shown = true;
+        }
+        CHECK(shown);
         for (const auto& queued : r.snap().queue) CHECK(queued.text != timer);
     }
-    r.answers = true;
     complete_resumed_turns(r);
+    unsigned told = 0;
     for (const auto& frame : r.written) {
         if (frame.get_str("method") != "turn/start") continue;
-        CHECK(frame.get("params")->get_str("displayText").value_or("").find(timer) == std::string::npos);
+        const auto text = frame.get("params")->get_str("displayText").value_or("");
+        CHECK(text.find(timer) == std::string::npos);
+        if (text.find(timer_warning) != std::string::npos) ++told;
     }
+    CHECK(told == 1);
 }
 
 // A silent model call times out after 45 s. The replacement host gets the accepted prompt before later work.
