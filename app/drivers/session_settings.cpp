@@ -259,7 +259,8 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
         used.effort.clear();
         on.effort.clear();
     }
-    if (cfg.effort == chosen) cfg.effort = on.effort;   // else the person has chosen anew, for the next turn
+    // Else the person has chosen anew, for the next turn: the same effort on another model is another choice.
+    if (cfg.effort == chosen && cfg.model == on.model) cfg.effort = on.effort;
     // A model changed in the same step as its refused effort: the effort in use is what the session shows, and the
     // refused value is never told to the new model.
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
@@ -274,6 +275,15 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
     return Status::ok();
 }
 
+// What the harness refused goes back to what it was, unless the person has chosen anew since the turn opened. An effort is
+// refused of a model: the same one chosen since for another model stands.
+void DriverSessionManager::take_back_choice(Runtime& rt, const Runtime::Settings::Asked& was, std::string& chosen) {
+    auto& on = rt.settings.opened_on;
+    if (chosen == was.chosen && (was.model || rt.snap.config.model == on.model)) chosen = was.before;
+    std::string& opened = was.model ? on.model : on.effort;
+    if (opened == was.chosen) opened = was.before;
+}
+
 void DriverSessionManager::refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was,
                                               const std::string& message) {
     // Refused: the driver runs on with what it had, and the session says that, as Claude's refusal does.
@@ -285,9 +295,7 @@ void DriverSessionManager::refuse_acp_setting(Runtime& rt, const Runtime::Settin
             pending.second.before = was.before;
     }
     if (used == was.chosen) used = was.before;
-    if (chosen == was.chosen) chosen = was.before;
-    std::string& opened = was.model ? rt.settings.opened_on.model : rt.settings.opened_on.effort;
-    if (opened == was.chosen) opened = was.before;
+    take_back_choice(rt, was, chosen);
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
     const char* name = rt.snap.config.harness == Harness::Grok ? "Grok" : "Antigravity";
     (void)append_mid_turn_notice(
@@ -383,7 +391,7 @@ Status DriverSessionManager::settings_answered(Runtime& rt, std::string_view lin
         if (later.model == was.model && later.before == was.chosen) later.before = was.before;
     }
     if (used == was.chosen) used = was.before;
-    if (chosen == was.chosen) chosen = was.before;
+    take_back_choice(rt, was, chosen);
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
     const std::string name = was.model ? "model" : "effort";
     (void)append_mid_turn_notice(cfg.session_id, "Claude did not take the " + name + " " + was.chosen + ": " +

@@ -1255,6 +1255,43 @@ void test_acp_a_turn_runs_on_what_was_chosen_as_it_opened() {
     }
 }
 
+// The effort is refused of the model the turn opened on, by the list of that model or by the harness's own word. Chosen
+// again meanwhile with another model, it stands and is the next turn's; with the same model it goes back; and a model
+// that is refused goes back whatever effort was chosen since.
+void test_acp_a_refusal_takes_back_no_later_choice() {
+    for (const bool by_list : {true, false}) {
+        for (const char* later : {"medium", "low", ""}) {   // "": no later choice
+            Rig r(Harness::Grok);
+            r.narrow_fast_efforts = by_list;
+            CHECK(r.mgr->set_model_and_effort("1", "grok-4.7-build-fast", "medium").is_ok());
+            r.send("one");
+            for (int i = 0; i < 40 && r.snap().open_turn != 1; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 1 && r.count("\"session/prompt\"") == 0);
+            if (*later) CHECK(r.mgr->set_model_and_effort("1", "grok-4.7", later).is_ok());
+            r.refuse_acp_set = !by_list;    // the model's answer is on its way already: the effort is what is refused
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            r.refuse_acp_set = false;
+            CHECK(r.count("\"session/prompt\"") == 1 && r.acp_model == "grok-4.7-build-fast" && r.acp_effort == "high");
+            CHECK(r.snap().config.effort == later && r.snap().config.model == (*later ? "grok-4.7" : "grok-4.7-build-fast"));
+            CHECK(r.shown().find("N:") != std::string::npos);     // said all the same
+            if (!*later) continue;
+            end_acp_turn(r);
+            open_acp_turn(r, "two");
+            CHECK(r.acp_model == "grok-4.7" && r.acp_effort == later);
+            end_acp_turn(r);
+        }
+    }
+    Rig r(Harness::Grok);
+    r.refuse_acp_set = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 40 && r.snap().open_turn != 1; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == 0);
+    CHECK(r.mgr->set_model_or_effort("1", false, "low").is_ok());
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().config.model.empty() && r.snap().config.effort == "low" && r.acp_model == "grok-4.7");
+}
+
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
 // nothing, and the choice stays back; the next turn still opens and runs.
 void test_acp_late_answer_after_give_up_is_ignored() {
@@ -1755,6 +1792,7 @@ int main(int argc, char** argv) {
     test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn();
     test_acp_setting_told_for_a_split_batch_gives_up();
     test_acp_a_turn_runs_on_what_was_chosen_as_it_opened();
+    test_acp_a_refusal_takes_back_no_later_choice();
     test_acp_model_that_clears_the_effort_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
