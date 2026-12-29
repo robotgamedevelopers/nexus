@@ -68,6 +68,7 @@ public:
         std::set<std::string> providers;            // those whose program is on this machine
         std::set<std::string> personal_codex;       // the Codex accounts listed as paid personal ones (v1 profile config)
         std::function<std::vector<signin::HubAccount>()> accounts;
+        std::function<void(const std::string& account, const std::string& line)> say;  // in the tab the person pressed
         // Nothing when no home can take the account's login: one that serves another account is never given it, as the two
         // would be one file (v2 has one home for an AI's provider, where v1 had one for each account).
         std::function<std::optional<Target>(const signin::HubAccount& account)> target;

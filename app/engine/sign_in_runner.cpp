@@ -275,7 +275,10 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     if (!harness || *harness == drivers::Harness::Mock || !target || target->binary.empty()) {
         return refuse("no program is set up to sign " + a->provider + " in");
     }
-    if (!target->refused.empty()) return refuse(target->refused);
+    if (!target->refused.empty()) {
+        if (env_.say) env_.say(name, target->refused);
+        return refuse(target->refused);
+    }
     if (env_.wall == nullptr || !env_.jobs || env_.harness_root.empty()) return refuse("this server starts no programs");
     run.home = target->home;
     if (!target->home.empty() && env_.claim && !env_.claim(*a, *target)) return refuse("its home could not be kept for it");

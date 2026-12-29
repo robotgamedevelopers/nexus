@@ -100,11 +100,6 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             }
             return ai.empty() ? std::string() : wall::kept_out_refusal(kept, own);
         };
-        const auto say = [&](const std::string& line) {     // in the tab the person pressed
-            if (const auto tab = secrets_->hub().pressed_in(account.name); tab != 0) {
-                (void)drivers_->append_mid_turn_notice(std::to_string(tab), line);
-            }
-        };
         // Each tab as it is shown: one that goes to this account when its turn ends is on it, in the home it will have there.
         std::optional<drivers::SessionConfig> found;
         bool held = false;
@@ -124,9 +119,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             const std::string& ai = pressed->config.ai_name;
             const std::string home = home_of(ai);
             if (!login_home_taken(ai, *harness, home, account.name).empty()) return std::nullopt;
-            const std::string refused = contradicts(ai, home);
-            if (!refused.empty()) say(refused);
-            return SignInRunner::Target{home, ai, known != binaries.end() ? known->second : std::string(), refused};
+            return SignInRunner::Target{home, ai, known != binaries.end() ? known->second : std::string(), contradicts(ai, home)};
         }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);
@@ -153,8 +146,11 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         }
         if (out.binary.empty() && known != binaries.end()) out.binary = known->second;
         out.refused = contradicts(out.ai, out.home);
-        if (!out.refused.empty()) say(out.refused);
         return out;
+    };
+    env.say = [this](const std::string& account, const std::string& line) {
+        const auto tab = secrets_ && drivers_ ? secrets_->hub().pressed_in(account) : 0;
+        if (tab != 0) (void)drivers_->append_mid_turn_notice(std::to_string(tab), line);
     };
     env.words = [this](const std::string& part, const std::string& provider, const std::string& account) {
         const auto said = starlark_->call("scripts/views/secret_words.star", "sign_in_page",
