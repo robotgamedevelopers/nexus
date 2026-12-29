@@ -184,7 +184,13 @@ public:
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
         if (view_ == nullptr || node_ == kPrLayoutNodeNone || !f.has_keyboard(node_)) return false;
         const auto held = static_cast<PrAppModifierFlags>(e.modifiers & ~PrAppModifierFlag_CapsLock);
-        if (e.kind == PrAppEventKind_KeyDown && held == PrAppModifierFlag_Super &&
+        // Command is the key left of the space bar, as the rest of the window has it: Super on a Mac, Alt off it.
+#if defined(__APPLE__)
+        constexpr auto command = PrAppModifierFlag_Super;
+#else
+        constexpr auto command = PrAppModifierFlag_Alt;
+#endif
+        if (e.kind == PrAppEventKind_KeyDown && held == command &&
             (e.keyboard.key == PrAppKey_Up || e.keyboard.key == PrAppKey_Down)) {
             return false;
         }
