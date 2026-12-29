@@ -316,7 +316,9 @@ int main(int argc, char** argv) {
                 break;
             }
             case 1: case 2:
-                if (turn || file_of(mine).empty() || (!live && left(mine)) || (live && !live->renewed.empty() && worn[t])) break;
+                // A start waits while a driver that left the account ends (AppSessionAccount.tla has that wait). A tab whose own
+                // driver holds the login from before a sign-in starts anew too; any other running driver takes the prompt at once.
+                if (turn || file_of(mine).empty() || ((!live || worn[t]) && left(mine)) || (live && !live->renewed.empty() && worn[t])) break;
                 if (!eng->drivers().submit_prompt(tabs[t], "words", nullptr, false, clock.now_ms()).is_ok()) fail("a prompt");
                 tick(12);
                 // What a start looks up first is read by a job, on a thread of its own: no time of the walk's clock passes.
