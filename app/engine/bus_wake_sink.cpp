@@ -37,6 +37,9 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     const bool replay = req.replay_order != 0;
+    // Startup restores work the driver already owned. Its queue commit does not
+    // start a driver or write a prompt. Credit checks still gate the later drain.
+    const bool stage_at_startup = replay && req.startup_replay && req.peer_talk;
     // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
     // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
     // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
@@ -71,7 +74,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     if (!running) {
         const auto hold = drivers::peer_start(*snap, signed_out, clock_.now_ms());
-        if (hold.hold != drivers::PeerHold::None) {
+        if (hold.hold != drivers::PeerHold::None &&
+            !(stage_at_startup && hold.hold == drivers::PeerHold::Credits)) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "held: " + sid;
             out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
@@ -94,7 +98,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     // Held for credits: nothing but the person's own prompt goes, a steer into the person's open turn included
     // (v1 Drivers::preparePrompt refuses every send not the person's before it steers, drivers.cpp:1268-1277).
-    if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
+    if (!stage_at_startup &&
+        !snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "driver session held for credits: " + sid;
         out.retry_at_ms = drivers::credits_hold_until_ms(*snap, clock_.now_ms());
