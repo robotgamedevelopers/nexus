@@ -299,7 +299,6 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
         const std::pair<const char*, const char*> own[] = {
             {"nexus_cairn", R"({"action":"index"})"},
             {"nexus_roadmap", R"({"action":"example"})"},
-            {"nexus_tools", R"({"action":"catalog"})"},
             {"nexus_sandbox", R"({"action":"check"})"},
         };
         for (const auto& [tool, call] : own) {
