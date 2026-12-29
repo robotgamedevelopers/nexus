@@ -112,6 +112,7 @@ add_library(nexus_app_broker STATIC
     broker/duty_tool.cpp
     broker/bus_mcp.cpp
     broker/bus_duty_host.h
+    broker/ledger_view.h
     broker/board_tools.h
     broker/board_tools.cpp
     broker/git_routes.h
@@ -351,15 +352,15 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
-    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger, its asks through the
-    # async job coordinator (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
+    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger
+    # (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
     add_library(nexus_app_ssh_job_sweep STATIC
         broker/ssh_job_sweep.h
         broker/ssh_job_sweep.cpp)
     target_include_directories(nexus_app_ssh_job_sweep PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core)
-    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs nexus_app_async_jobs)
+    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs)
     target_compile_options(nexus_app_ssh_job_sweep PRIVATE ${app_warnings})
 
     add_library(nexus_app_engine STATIC
@@ -387,8 +388,11 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/vendor_usage_engine.cpp
         engine/login_reach.cpp
         engine/engine_grants.cpp
+        engine/engine_friends.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
+        engine/job_sweeps.h
+        engine/job_sweeps.cpp
         engine/project_shell.h
         engine/project_shell.cpp
         engine/git_gateway.h
@@ -423,6 +427,10 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_file_look.cpp
         engine/ai_facts.h
         engine/ai_facts.cpp
+        engine/friend_facts.h
+        engine/friend_facts.cpp
+        engine/friend_turns.h
+        engine/turn_stall.h
         engine/attention_facts.h
         engine/attention_facts.cpp
         engine/picker_facts.h
@@ -435,6 +443,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/secret_service.cpp
         engine/session_life.cpp
         engine/limit_moves.cpp
+        engine/admin_mend.cpp
         engine/session_goal_person.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
@@ -514,6 +523,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.cpp
         engine/admin_guard_jobs.h
         engine/admin_guard_jobs.cpp
+        engine/image_fitter.h
+        engine/image_fitter.cpp
         engine/bus_set_aside_notice.h
         engine/bus_set_aside_notice.cpp
         engine/muse_stuck_line.h
@@ -556,6 +567,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_runtime
         nexus_app_broker
         nexus_app_board_host
+        nexus_app_ssh_job_sweep
         nexus_app_store
         nexus_app_vault
         nexus_app_vault_platform
@@ -823,7 +835,8 @@ if(NEXUS_UNIFIED_ENGINE)
             "-framework IOSurface"
             "-framework QuartzCore"
             "-framework CoreGraphics"
-            "-framework Foundation")
+            "-framework Foundation"
+            "-framework Security")
         target_compile_options(nexus_unified_client_app PRIVATE ${app_warnings})
         set_target_properties(nexus_unified_client_app PROPERTIES
             OUTPUT_NAME "Nexus"
@@ -849,6 +862,14 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/$<TARGET_FILE_NAME:application_window>"
                 COMMENT "Staging the window module into Nexus.app/Contents/MacOS")
         endif()
+        # The source it is made from, sealed with the rest. A new commit relinks the application module (its commit is in
+        # engine_status.cpp), and so the app.
+        add_custom_command(TARGET nexus_unified_client_app POST_BUILD
+            COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/.."
+                "-DDEST=$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/Resources/drivers/source"
+                "-DVERSION=${nexus_engine_version}" -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/stage_source.cmake"
+            COMMENT "Staging the source into Nexus.app/Contents/Resources"
+            VERBATIM)
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
@@ -872,6 +893,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_app_launch_test.py"
                     "$<TARGET_FILE:nexus_unified_client_app>" /tmp)
             set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 400)
+
+            # tools/nexus-update: one update of an installed nexus and the ways back, with states and copies of its own.
+            add_test(NAME macos_nexus_update
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_test.py"
+                    "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>" "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(macos_nexus_update PROPERTIES LABELS "functional" TIMEOUT 600)
 
             # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
             add_test(NAME macos_update_client_test
@@ -1099,6 +1126,29 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
+        # process left over, a v2 that hangs or comes late, and a full disk.
+        if(NOT WIN32)
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again known broken stuck
+                    drive_away stop_fails)
+                add_test(NAME app_engine_nexus_switch_${case}_test
+                         COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
+                                 $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                                 /tmp ${case})
+                # The label switch is the whole set, for the day before: ctest -L '^switch$'. The slowest of it are the nightly's.
+                set(switch_labels functional switch)
+                if(case MATCHES "^(late|full|stuck)$")
+                    list(APPEND switch_labels nightly)
+                endif()
+                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
+            endforeach()
+            # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
+            add_test(NAME app_nexus_update_faults_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
+        endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
         target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
@@ -1309,6 +1359,42 @@ if(NEXUS_UNIFIED_ENGINE)
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
         set_tests_properties(app_engine_bus_delivery_test PROPERTIES LABELS unit TIMEOUT 60)
+        # The AIs of a running server hear of each other (engine/engine_friends.cpp).
+        add_executable(app_engine_friends_test tests/engine_friends_test.cpp)
+        target_link_libraries(app_engine_friends_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_friends_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_friends_test)
+        add_test(NAME app_engine_friends_test COMMAND app_engine_friends_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_friends_test)
+        set_tests_properties(app_engine_friends_test PROPERTIES LABELS unit TIMEOUT 60)
+        # The same parts walked for v1's model of the notes, models/FriendPush.tla.
+        add_executable(app_friend_push_walk tests/friend_push_walk.cpp)
+        target_link_libraries(app_friend_push_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_friend_push_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bus/tests)
+        target_compile_options(app_friend_push_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_friend_push_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(NEXUS_ENGINE_MODELS)
+            function(friend_push_tlc name expect seed)
+                set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                         -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/../models
+                         -DMODULE=FriendPushTrace -DCFG=FriendPushTrace.cfg -DEXPECT=${expect}
+                         -DWALK=$<TARGET_FILE:app_friend_push_walk> -DDATA=FriendPushTraceData
+                         -DSEED=${seed} -DSTEPS=300)
+                if(ARGC GREATER 3)
+                    list(APPEND defs -DFAULTY=${ARGV3})
+                endif()
+                add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/bus/cmake/tlc.cmake)
+                set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+            endfunction()
+            foreach(seed 1 2 3 4)
+                friend_push_tlc(app_engine_tlc_friend_push_trace_${seed} pass ${seed})
+            endforeach()
+            foreach(fault midturn pips early unfiltered stopunheld)
+                friend_push_tlc(app_engine_tlc_friend_push_trace_faulty_${fault} deadlock 1 ${fault})
+            endforeach()
+        endif()
         add_executable(app_engine_window_sync_l3a_test tests/engine_window_sync_l3a_test.cpp)
         target_link_libraries(app_engine_window_sync_l3a_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_sync_l3a_test PRIVATE ${app_warnings})
@@ -1755,12 +1841,12 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
         set_tests_properties(app_engine_house_walk_test PROPERTIES LABELS unit TIMEOUT 60)
 
-        # nexus_source, and the tell that a rough edge is fixed, read the source v1's setup stages into each build
-        # (src/server/setup.cpp:700-740). No step of v2's install does (row 1.8), so neither works in an installed v2.
+        # nexus_source, and the tell that a rough edge is fixed, read the source in the build: Nexus.app has it from
+        # engine/stage_source.cmake, run here on this checkout. (Core's own `place` stages none.)
         add_test(NAME app_package_source_test COMMAND ${CMAKE_COMMAND}
-                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
-        set_tests_properties(app_package_source_test PROPERTIES LABELS "unit;expected-fail" TIMEOUT 30
-            PASS_REGULAR_EXPRESSION "PACKAGE-SOURCE staged V1-NOT-MET")
+                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_package_source_test
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
+        set_tests_properties(app_package_source_test PROPERTIES LABELS unit TIMEOUT 120)
 
         # Row 1.3: the closing lane's trace walk (engine/models/EngineSeatCloser.tla), over the real SeatCloser.
         find_package(Threads REQUIRED)
@@ -1784,6 +1870,21 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_async_jobs_walk PRIVATE ${app_warnings})
         if(MSVC)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        # Row 1.19: the sweeps of the AIs' nexus_ssh jobs and what each is told of them (app/engine/job_sweeps.h).
+        add_executable(app_job_sweeps_test tests/job_sweeps_test.cpp)
+        target_link_libraries(app_job_sweeps_test PRIVATE nexus_app_engine)
+        target_compile_options(app_job_sweeps_test PRIVATE ${app_warnings})
+        add_test(NAME app_job_sweeps_test COMMAND app_job_sweeps_test)
+        set_tests_properties(app_job_sweeps_test PROPERTIES LABELS unit TIMEOUT 30)
+        if(NOT WIN32)
+            add_executable(app_engine_job_sweeps_functional_test tests/engine_job_sweeps_functional_test.cpp)
+            target_link_libraries(app_engine_job_sweeps_functional_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_job_sweeps_functional_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_job_sweeps_functional_test COMMAND app_engine_job_sweeps_functional_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_job_sweeps_functional_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
 
         # Row 1.11 with 3.8: the trace walk of engine/models/DescriptorSlots.tla over the real coordinator; run here too.
@@ -1813,7 +1914,7 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        set(app_engine_plain_walks ai_facts attention_facts project_shell protected_paths)
+        set(app_engine_plain_walks ai_facts attention_facts friend_facts project_shell protected_paths)
         if(NOT WIN32)
             list(APPEND app_engine_plain_walks git_gateway)
         endif()
@@ -1890,6 +1991,32 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_test)
         set_tests_properties(app_engine_async_jobs_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        # Pictures made to fit off the loop; and once with this machine's own tool, behind the wall.
+        add_executable(app_engine_image_fitter_test tests/engine_image_fitter_test.cpp)
+        target_link_libraries(app_engine_image_fitter_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_image_fitter_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_image_fitter_test PRIVATE ${app_warnings})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_dependencies(app_engine_image_fitter_test nexus-wall-exec)
+            target_compile_definitions(app_engine_image_fitter_test PRIVATE
+                                       NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
+        else()
+            target_compile_definitions(app_engine_image_fitter_test PRIVATE NEXUS_WALL_EXEC_BIN="")
+        endif()
+        foreach(kind unit functional)
+            set(case_name app_engine_image_fitter_${kind})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            set(case_args)
+            if(kind STREQUAL "functional")
+                set(case_args tool)
+            endif()
+            add_test(NAME ${case_name} COMMAND app_engine_image_fitter_test ${case_args}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            set_tests_properties(${case_name} PROPERTIES LABELS ${kind} TIMEOUT 60)
+        endforeach()
+
         add_executable(app_engine_async_jobs_functional_test tests/engine_async_jobs_functional_test.cpp)
         target_link_libraries(app_engine_async_jobs_functional_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_async_jobs_functional_test PRIVATE
@@ -1942,8 +2069,8 @@ if(NEXUS_UNIFIED_ENGINE)
             if(name STREQUAL "engine_tools")
                 test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
                     offered=each_harness_is_offered_v1s_tools
-                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
-                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart)
+                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,an_ai_is_told_the_names_of_its_own_secrets,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
+                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
                 add_test(NAME app_${name}_test COMMAND app_${name}_test
@@ -1955,6 +2082,22 @@ if(NEXUS_UNIFIED_ENGINE)
             LABELS "unit;expected-fail"
             PASS_REGULAR_EXPRESSION "SWAP-TOOLS held-driver V1-NOT-MET"
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+        # The person's switch of account by the sign-in's card, against v1.0.80.
+        add_executable(app_parity_item05b_sign_in_card_test tests/parity_item05b_sign_in_card_test.cpp)
+        target_link_libraries(app_parity_item05b_sign_in_card_test PRIVATE nexus_app_engine)
+        target_include_directories(app_parity_item05b_sign_in_card_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_parity_item05b_sign_in_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_parity_item05b_sign_in_card_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_parity_item05b_sign_in_card_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(TARGET nexus-wall-exec)
+            add_dependencies(app_parity_item05b_sign_in_card_test nexus-wall-exec)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05b_sign_in_card_test)
+        add_test(NAME app_parity_item05b_sign_in_card_test COMMAND app_parity_item05b_sign_in_card_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05b_sign_in_card_test)
+        set_tests_properties(app_parity_item05b_sign_in_card_test PROPERTIES LABELS functional TIMEOUT 120)
 
         add_executable(app_engine_seat_endpoint_functional_test tests/engine_seat_endpoint_functional_test.cpp)
         target_link_libraries(app_engine_seat_endpoint_functional_test PRIVATE nexus_app_engine)
@@ -1973,6 +2116,29 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_seat_endpoint_functional_test COMMAND app_engine_seat_endpoint_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_functional_test)
         set_tests_properties(app_engine_seat_endpoint_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        # The nexus tools as a session of v1.0.80 had them, through the whole engine.
+        foreach(name
+                parity_item12_cairn_roadmap_helpers
+                parity_item21_secret_names)
+            add_executable(app_${name}_test tests/${name}_test.cpp)
+            target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
+            target_include_directories(app_${name}_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_${name}_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_${name}_test PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_${name}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            if(TARGET nexus-wall-exec)
+                add_dependencies(app_${name}_test nexus-wall-exec)
+            endif()
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            add_test(NAME app_${name}_test COMMAND app_${name}_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            set_tests_properties(app_${name}_test PROPERTIES LABELS functional TIMEOUT 120)
+        endforeach()
 
         # What a project_shell run does to files and processes, apart from any engine.
         add_executable(app_engine_shell_files_test tests/engine_shell_files_test.cpp)
@@ -1995,6 +2161,30 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_shell_large_test COMMAND app_engine_shell_large_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
         set_tests_properties(app_engine_shell_large_test PROPERTIES LABELS functional TIMEOUT 120)
+        # nexus tools as a session of v1.0.80 had them, through the whole engine.
+        foreach(name
+                parity_item07_tmpdir_copy
+                parity_item08a_github_exit_code
+                parity_item14b_bus_start_restart)
+            add_executable(app_${name}_test tests/${name}_test.cpp)
+            target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
+            target_include_directories(app_${name}_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_${name}_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_${name}_test PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_${name}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            if(TARGET nexus-wall-exec)
+                add_dependencies(app_${name}_test nexus-wall-exec)
+            endif()
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            add_test(NAME app_${name}_test COMMAND app_${name}_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            set_tests_properties(app_${name}_test PROPERTIES LABELS functional TIMEOUT 120)
+        endforeach()
+
         add_executable(app_engine_shell_wide_test tests/engine_shell_wide_test.cpp)
         target_link_libraries(app_engine_shell_wide_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_shell_wide_test PRIVATE
@@ -2651,7 +2841,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NothingForgotten NODEADLOCK)
             engine_tlc(app_engine_tlc_attention_facts_down EngineAttentionFacts witnesses/WEngineAttentionDown.cfg
                        invariant PROPERTY DownIsNoFinish NODEADLOCK)
+            # What friends read of a session's driver: a turn that stopped answering, and the drivers started to recover one.
+            engine_tlc(app_engine_tlc_friend_facts EngineFriendFacts EngineFriendFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_deaf EngineFriendFacts witnesses/WEngineFriendFactsDeaf.cfg
+                       invariant PROPERTY StallTruthful NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_any_start EngineFriendFacts witnesses/WEngineFriendFactsAnyStart.cfg
+                       invariant PROPERTY RestartsAreRecoveries NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_trace_bad EngineFriendFactsTrace EngineFriendFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED 1 STEPS 200 FAULTY deaf)
             foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_friend_facts_trace_${seed} EngineFriendFactsTrace EngineFriendFactsTrace.cfg pass
+                           WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_ai_facts_trace_${seed} EngineAiFactsTrace EngineAiFactsTrace.cfg pass
                            WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_attention_facts_trace_${seed} EngineAttentionFactsTrace
@@ -3469,8 +3670,11 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_definitions(app_engine_restart_stop_test PRIVATE
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_compile_options(app_engine_restart_stop_test PRIVATE ${app_warnings})
-        add_test(NAME app_engine_restart_stop_test COMMAND app_engine_restart_stop_test)
-        set_tests_properties(app_engine_restart_stop_test PROPERTIES LABELS unit TIMEOUT 60)
+        test_in_parts(app_engine_restart_stop_test LABEL unit TIMEOUT 60 PARTS
+            admin=an_admin_restarts_a_friend,a_message_given_again_by_a_restart_survives_a_cut,an_admins_restart_keeps_the_persons_stop,an_admin_starts_a_friend
+            cut=resolved_notice_cut_survives_cold_reopen,a_cut_turns_mail_is_given_again,cut_mail_precedes_the_person_prompt_queued_behind_it,cut_mail_waits_in_the_queue_during_a_credit_hold_kept,cut_mail_waits_in_the_queue_during_a_credit_hold_then_cleared,cut_mail_distinguishes_a_held_steer,unknown_notice_survives_a_cut_before_its_first_write,mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts,a_cut_turns_wake_is_not_given_again_alone,a_cut_turns_wake_is_not_given_again_behind_a_person_prompt,a_stopped_ais_cut_mail_waits,what_was_caught_and_the_cut_mail,resume_prompt_precedes_cut_mail_while_antigravity_loads
+            muse=muse_model_failure_keeps_accepted_mail,muse_deferred_peer_write_recovers_only_when_unwritten,idle_muse_exit_before_model_answer_keeps_the_peer_opener,muse_timer_waiting_for_model_person_stop,muse_timer_waiting_for_model_driver_exit,muse_timer_waiting_for_model_server_power_cuts,unwritten_external_wake_survives_stop_while_waiting,unwritten_external_wake_survives_exit_before_stop,unwritten_external_wake_survives_server_power_cut,unwritten_external_wake_survives_mixed_immediate,unwritten_external_wake_survives_mixed_parked
+            stopped=compaction_checkpoint_refusal_then_cold_reopen,sealed_projection_survives_cold_reopen,own_wake_during_a_boot_goes_with_the_stop,partial_start_keeps_the_bus_stopped,restart_delivers_held_mail_once,stop_all_stops_every_tab,reopening_after_stop_does_not_resume_the_cancelled_turn,codex_boot_queue_is_accepted_once)
 
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET nexus_app_window_prax)
             include(tests/days/tests.cmake)

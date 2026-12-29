@@ -2319,6 +2319,17 @@ Status claude_short_tmp(const std::string& tmp, bool look_only, std::string& out
 
 }  // namespace
 
+std::vector<std::string> harness_shell_temp_dirs(drivers::Harness harness, const std::string& account_home) {
+    if (account_home.empty() || (harness != drivers::Harness::Claude && harness != drivers::Harness::Codex)) return {};
+    std::vector<std::string> out = {account_home + "/tmp"};
+#if !defined(_WIN32)
+    if (std::string claude; harness == drivers::Harness::Claude && claude_short_tmp(out[0], /*look_only=*/true, claude).ok()) {
+        out.push_back(std::move(claude));
+    }
+#endif
+    return out;
+}
+
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
                                                  const std::vector<std::string>& listed_siblings,

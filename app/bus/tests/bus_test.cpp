@@ -984,6 +984,100 @@ void test_secret_scanner_gate() {
           "redacted message replaces secret before storage/delivery");
 }
 
+// What an AI left running is named whole in the first summary it is really given, and counted from then on; a start that
+// fails, or a driver that is busy, gave it nothing, and the next one says it all again.
+void test_left_running_is_told_when_it_is_given() {
+    std::printf("-- left_running_is_told_when_it_is_given\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a5").ok, "init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "add AIs");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok, "open");
+    std::vector<std::string> running = {"own-1: a job"};
+    int told = 0;
+    bus.set_left_running_fn([&](const std::string& ai) { return ai == "rowan" ? running : std::vector<std::string>{}; },
+                            [&](const std::string&, const std::vector<std::string>& lines) { told += static_cast<int>(lines.size()); });
+    const auto send = [&](const char* subject) {
+        check(bus.send(SendRequest{e1, {}, "rowan", subject, "x", {}, {}}).status.ok, "send");
+    };
+    const auto has = [&](const char* part) { return !sink.delivered.empty() && sink.delivered.back().prompt.find(part) != std::string::npos; };
+    send("first");
+    check(bus.dispatch_session(r1).delivered_messages == 1 && !has("What you left running"), "a session's first turn has no summary");
+    const auto away = [&] {
+        clock.advance(3 * 3600 * 1000);
+        bus.on_driver_state(r1, DriverSessionState{true, false, 0, clock.now_ms() - 3 * 3600 * 1000 + 1, false, false});
+    };
+    away();
+    send("second");
+    for (const auto kind : {WakeDeliveryOutcome::Kind::BusyRetryLater, WakeDeliveryOutcome::Kind::FailedStart}) {
+        sink.next_kind = kind;
+        (void)bus.dispatch_session(r1);
+        check(has("- own-1: a job") && told == 0, "named to a driver that did not take it");
+        clock.advance(120000);
+    }
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    (void)bus.dispatch_session(r1);
+    check(has("- own-1: a job") && !has("named in an earlier summary") && told == 1, "and named whole again to the one that did");
+    away();
+    running.push_back("own-2: another");
+    send("third");
+    (void)bus.dispatch_session(r1);
+    check(has("- own-2: another") && !has("- own-1: a job") && has("- and 1 more you declared, named in an earlier summary"),
+          "a long gap with work running is reason enough; what was named is counted");
+    send("fourth");
+    (void)bus.dispatch_session(r1);
+    check(!has("- own-1: a job") && !has("- own-2: another") && has("- and 2 more you declared"), "named once, counted after");
+    check(told == 1 + 2 + 2, "told is said once for each summary that was given, and for none that was not");
+}
+
+// What is past the time an AI gave it is asked about in its next turn, which is reason enough for a summary, and again when
+// that turn was not given (v1.0.80 src/sync/hub.cpp:6259-6266).
+void test_a_declaration_past_its_time_is_asked_about() {
+    std::printf("-- a_declaration_past_its_time_is_asked_about\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a6").ok && bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "home");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok, "open");
+    std::vector<std::string> due;
+    bus.set_due_declarations_fn([&](const std::string& ai) { return ai == "rowan" ? due : std::vector<std::string>{}; },
+                                [&](const std::string&, const std::vector<std::string>& lines) {
+                                    if (std::find(lines.begin(), lines.end(), "own-1 (a run) is past.") != lines.end()) due.clear();
+                                });
+    const auto give = [&](const char* subject) {
+        check(bus.send(SendRequest{e1, {}, "rowan", subject, "x", {}, {}}).status.ok, "send");
+        (void)bus.dispatch_session(r1);
+    };
+    const auto has = [&](const char* part) { return !sink.delivered.empty() && sink.delivered.back().prompt.find(part) != std::string::npos; };
+    give("first");
+    bus.on_driver_state(r1, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
+    give("second");
+    check(!has("What changed while you were away"), "nothing to say");
+    due = {"own-1 (a run) is past."};
+    sink.next_kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
+    give("third");
+    check(!due.empty(), "a turn that was not given asked nothing");
+    clock.advance(120000);
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    (void)bus.dispatch_session(r1);
+    check(has("[nexus: since you were last here]\nWhat changed while you were away:\n- own-1 (a run) is past.") && due.empty(), "asked");
+    give("fourth");
+    check(!has("is past."), "once");
+    // The person's own prompt asks it too, and has asked once its turn was given the summary.
+    due = {"own-1 (a run) is past."};
+    const std::string summary = bus.return_summary(r1);
+    check(summary.find("- own-1 (a run) is past.") != std::string::npos && !due.empty(), "in the summary of the person's prompt");
+    check(bus.return_summary_given(r1, "").ok && !due.empty(), "a prompt without it has not asked");
+    check(bus.return_summary_given(r1, summary).ok && due.empty(), "given with it, it has");
+}
+
 void test_duty_availability_and_friend_notes() {
     std::printf("-- duty_availability_and_friend_notes\n");
     MemoryStoreBackend store;
@@ -1100,6 +1194,31 @@ void test_delayed_friend_note_uses_current_child_count() {
           "delayed credit notice reports the current count and timestamps the original count");
 }
 
+// Stella's peer case (app/tests/days/tool_day.py): what an AI reads of a message to its tab, in v1.0.80's words.
+void test_a_message_to_a_tab_has_a_reply_address() {
+    std::printf("-- a_message_to_a_tab_has_a_reply_address\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a7").ok && bus.add_ai("ai-codex").ok && bus.add_ai("ai-claude").ok, "home");
+    std::uint64_t from = 0, first = 0, to = 0;
+    check(bus.open_session("ai-codex", first).ok && bus.open_session("ai-codex", from).ok && bus.open_session("ai-claude", to).ok, "open");
+    const auto given = [&](const std::string& address) {
+        const auto sent = bus.send(SendRequest{from, {}, address, "Tool day", "DAY_PEER", {}, {}});
+        check(sent.status.ok && bus.dispatch_session(to).delivered_messages == 1, "given");
+        const std::string& text = sink.delivered.back().prompt;
+        check(text.find("Nexus message from ai-codex (id " + sent.message_id + ")\nSent: ") != std::string::npos, "the sender, once");
+        check(text.find("What ai-codex wrote is between the two lines") != std::string::npos && text.find("DAY_PEER") != std::string::npos,
+              "whose words they are");
+        return text;
+    };
+    const std::string reply = "\nReply address: nexus-ai-codex-" + std::to_string(from) + "\n";
+    check(given("nexus-ai-claude-" + std::to_string(to)).find(reply) != std::string::npos, "a tab is told the tab that wrote");
+    check(given("ai-claude").find("Reply address: ") == std::string::npos, "an AI by its name is not, as in v1");
+}
+
 void test_ack_identity_after_commit_retry() {
     for (bool legacy : {false, true}) {
         MemoryStoreBackend store;
@@ -1123,6 +1242,13 @@ void test_ack_identity_after_commit_retry() {
         if (sink.delivered.empty()) continue;
         const auto& req = sink.delivered.front();
         check(req.message_ids == std::vector<std::string>{a.message_id, b.message_id}, "ordered batch identities");
+        // v1's heading over several, and each one's place (src/server/supervisor.cpp:2470-2479).
+        const auto first = req.prompt.find("\n\n[1 of 2]\nNexus message from alpha"), second = req.prompt.find("\n\n[2 of 2]\nNexus message from alpha");
+        check(req.prompt.rfind("2 messages from other AIs waited for you. They are given here together, oldest first, each with the "
+                               "time it was sent. nexus does not decide whether a later one replaces an earlier one: each stands as "
+                               "written, unless its own words say otherwise.", 0) == 0 &&
+                  first != std::string::npos && second != std::string::npos && first < second,
+              "several messages come under one heading, each numbered");
         BusEngine reopened(store, clock, scanner, sink);
         const auto msgs = reopened.messages_for_session(to);
         check(msgs.size() == 2, "both receipts survived reopening");
@@ -1135,6 +1261,10 @@ void test_ack_identity_after_commit_retry() {
         }
         check(ids == std::set<std::string>{a.message_id, b.message_id}, "exact persisted identities");
         check(reopened.dispatch_session(to).attempted_messages == 0, "no accepted message replayed");
+        clock.advance(1000);
+        check(reopened.send(SendRequest{from, {}, "beta", "c", "three", {}, {}}).status.ok && reopened.dispatch_session(to).delivered_messages == 1 &&
+                  sink.delivered.back().prompt.find(" of ") == std::string::npos,
+              "one alone has none");
     }
 }
 
@@ -2908,6 +3038,8 @@ int main() {
     test_cut_mail_precedes_older_waiting_mail();
     test_second_cut_mail_precedes_older_waiting_mail();
     test_failed_start_finish_commit();
+    test_left_running_is_told_when_it_is_given();
+    test_a_declaration_past_its_time_is_asked_about();
     test_accepted_finish_refused_is_recorded_later();
     test_kept_finish_recorded_on_driver_exit();
     test_bus_quarantine();
@@ -2925,6 +3057,7 @@ int main() {
     test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();
     test_delayed_friend_note_uses_current_child_count();
+    test_a_message_to_a_tab_has_a_reply_address();
     test_ack_identity_after_commit_retry();
     test_archive_during_delivery();
     test_copied_bus_restart();

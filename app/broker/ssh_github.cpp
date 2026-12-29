@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/ledger_view.h"
 #include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
@@ -611,13 +612,20 @@ const std::set<std::string>& cached_host_ssh_key_algorithms() {
 }  // namespace
 
 bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                              const std::string& how_to_stop, std::string& out_id, std::string& why) {
+                              const std::string& how_to_stop, std::string& out_id, std::string& why,
+                              const std::pair<std::string, std::string>* ssh_job) {
     out_id.clear();
     why.clear();
     if (ai_name.empty()) { why = "empty caller ai"; return false; }
-    if (what.empty() || what.size() > 200) { why = "what must be 1 to 200 bytes"; return false; }
-    if (!valid_until(until)) { why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ"; return false; }
-    if (how_to_stop.size() > 400 || has_ctrl_or_nul(how_to_stop)) {  // v1 src/sync/hub.cpp:6383
+    const auto one_line = [](const std::string& s, std::size_t bytes) {  // v1 src/sync/ledger.cpp oneLine
+        return s.size() <= bytes && !has_ctrl_or_nul(s) && s.find_first_not_of(' ') != std::string::npos;
+    };
+    if (!one_line(what, 200)) { why = "Say what you own in what: one line of at most 200 bytes."; return false; }  // v1 hub.cpp:6379
+    if (!valid_until(until)) {
+        why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+        return false;
+    }
+    if (!how_to_stop.empty() && !one_line(how_to_stop, 400)) {  // v1 src/sync/hub.cpp:6383
         why = "Give how_to_stop as one line of at most 400 bytes.";
         return false;
     }
@@ -643,7 +651,8 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         return false;
     }
     if (host_ != nullptr) {
-        if (!host_->declare(ai_name, what, until, how_to_stop, out_id, why)) return false;
+        if (!(ssh_job != nullptr ? host_->declare_ssh_job(ai_name, what, how_to_stop, ssh_job->first, ssh_job->second, out_id, why)
+                                 : host_->declare(ai_name, what, until, how_to_stop, out_id, why))) return false;
     } else {
         std::lock_guard<std::mutex> lock(mu_);
         out_id = "own-" + std::to_string(++next_id_);
@@ -694,6 +703,12 @@ bool OwnedWorkLedger::take_ssh_job_own_id(const std::string& ai_name, const std:
     return true;
 }
 
+std::vector<std::string> owned_lines(const std::vector<OwnedWorkItem>& items) {
+    std::vector<std::string> out;
+    for (const OwnedWorkItem& i : items) out.push_back(owned_line(i.id, i.what, i.declared, i.until, i.past_until, i.how_to_stop));
+    return out;
+}
+
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger) {
     static const std::set<std::string_view> allowed = {"action", "id", "what", "until", "how_to_stop"};
     static const std::set<std::string_view> spoof = {"ai", "owner", "as"};
@@ -707,22 +722,34 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
         args.get_string("until", until);
         args.get_string("how_to_stop", how);
         if (!ledger.declare(caller.ai_name, what, until, how, id, why)) {
-            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, "REFUSED: " + why);
+            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, why);
         }
-        return make_ok(action, id, "own.declare", caller.access_domain(), {}, "Declared " + id + ": " + what);
+        std::string at;  // the time it ends, as the ledger keeps it
+        for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
+            if (item.id == id) at = item.until;
+        }
+        // v1 src/sync/hub.cpp:6410-6412.
+        return make_ok(action, id, "own.declare", caller.access_domain(), {},
+                       "Declared " + id + ": " + what + ". It stays on your ledger, across restarts, until you release it "
+                       "(nexus_own release " + id + ")" +
+                           (at.empty() ? std::string() : "; at " + at + " your next turn asks you about it") + ".");
     }
     if (action == "release") {
         std::string id;
         args.get_string("id", id);
+        std::string what;
+        for (const OwnedWorkItem& item : ledger.list(caller.ai_name)) {
+            if (item.id == id) what = item.what;
+        }
         if (!ledger.release(caller.ai_name, id, why)) return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
-        return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id);
+        return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id + ": " + what + ".");
     }
     if (action == "list") {
         const auto items = ledger.list(caller.ai_name);
         std::string txt = "In flight for " + caller.ai_name + (items.empty() ? ": (none)" : ":\n");
         for (const auto& it : items) {
             txt += "- " + it.id + ": " + it.what;
-            if (!it.until.empty()) txt += " (until " + it.until + ")";
+            if (!it.until.empty()) txt += " (until " + it.until + (it.past_until ? ", past)" : ")");
             if (!it.how_to_stop.empty()) txt += " [stop: " + it.how_to_stop + "]";
             txt += "\n";
         }
@@ -1002,7 +1029,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)"));
         }
         if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), stage->target, why,
-                                          ssh_copy_fence_for(dir, caller))) {
+                                          ssh_copy_fence_for(dir, caller), action == "copy_from" ? remote : "")) {
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, why));
         }
         path = stage->target.resolved;
@@ -1196,8 +1223,22 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     const std::string& action = plan.action;
     const std::string& host = plan.target;
     if (action == "login") return finish_ssh_login(plan, out);
+    // v1 _record_ssh_ledger: a run the machine may still be running is on the caller's ledger until a wait finds it ended.
+    const auto declare_job = [&] {
+        std::string own_id, own_err;
+        const std::pair<std::string, std::string> at{host, plan.ssh_job};
+        if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
+                           "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err, &at)) {
+            ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
+        }
+    };
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, plan.capability, host, action, plan.domain, plan.key_names};
+        std::string text = "SSH ERROR: " + out.spawn_error;
+        if (out.interrupted && (action == "run" || action == "wait")) {
+            text += "\n(remote nexus_ssh job " + plan.ssh_job + " on " + host + " continues running in the background)";
+            if (action == "run") declare_job();
+        }
+        return BrokerInfraResult{false, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
     }
     if (action == "copy_from" && !out.timed_out && out.exit_code == 0 && plan.stage && !plan.copy_in_scratch) {
         std::string commit_err;
@@ -1220,17 +1261,11 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     }
     std::string body = joined_output(out);
     if (action == "run" || action == "wait") {
-        // v1 job_reply, and v1 _record_ssh_ledger: a run the machine may still be running is declared in the caller's
-        // ledger until a wait finds it ended.
         const ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
         if (action == "run" && r.said == "running") {
-            std::string own_id, own_err;
-            if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                               "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err)) {
-                ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
-            }
+            declare_job();
         } else if (action == "wait" && r.completed) {
             std::string own_id, rel_err;
             if (!ledger.take_ssh_job_own_id(caller.ai_name, host, plan.ssh_job, own_id)) {
@@ -1457,8 +1492,9 @@ BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& 
     }
     std::string text = joined_output(out);
     cut_as_v1(text, out.truncated);
-    return BrokerInfraResult{out.exit_code == 0, false,
-                             text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+    // v1's first line, whatever gh printed (v1.0.80 broker_tools.py:155-157): gh's own codes tell things apart that its
+    // words do not (pr checks: 8, still running; 1, failed).
+    return BrokerInfraResult{out.exit_code == 0, false, "Exit " + std::to_string(out.exit_code) + "\n" + text,
                              plan.capability, plan.target, plan.action, plan.domain, plan.key_names};
 }
 
@@ -1616,8 +1652,16 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     if (!dec.allowed) return make_refusal(action, target, dec.capability, dec.domain, dec.key_names, dec.reason);
 
     if (action == "names") {
+        std::vector<std::string> held = dir.known_secret_names;
+        if (dir.own_secret_names && !dir.own_secret_names(caller, held)) {
+            return make_refusal(action, "", dec.capability, dec.domain, {}, "nexus_secrets names: the vault could not be read");
+        }
+        // v1's words for an empty one (tools/secrets/mcp.go emptyNames), so that it reads as empty; here an AI has one vault.
         return make_ok(action, "", dec.capability, dec.domain, {},
-                       dir.known_secret_names.empty() ? "(no configured secret names)" : join_strings(dir.known_secret_names, "\n"));
+                       held.empty() ? "None. The vault this session reads, AI " + caller.ai_name + "'s, holds no secret. The owner "
+                                      "stores one with /secrets set NAME in this AI's tab. nexus_secrets exec reads this vault, then "
+                                      "the server's own secrets for a name it lacks."
+                                    : join_strings(held, "\n"));
     }
 
     if (action == "exec") {
@@ -2433,15 +2477,13 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     std::vector<std::string> action_words;
     split_ws_words(action, action_words);
 
-    // Default helper timeout is 10800 s (3 hours) with no upper cap; 0 means unbounded.
-    std::uint64_t timeout_s = 10800ULL;
-    if (const JsonValue* tv = args.find("timeoutSeconds")) {
-        if (!tv->is_int() || tv->int_val < 0) {
-            return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                                          "timeoutSeconds is a whole number of seconds, 1 or more (or 0 for unbounded; there is no upper limit)"));
-        }
-        timeout_s = static_cast<std::uint64_t>(tv->int_val);
+    // A helper's own limit: three hours when the call names none, else any length from one second up (v1.0.80
+    // drivers/rpc/nexus_rpc/nova_tool.py:84, served.seconds). 0 is a look only for nexus_ssh run and wait.
+    std::int64_t asked_s = 0;
+    if (std::string why; !call_seconds(args, 10800, 1, asked_s, why)) {
+        return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why));
     }
+    const auto timeout_s = static_cast<std::uint64_t>(asked_s);
 
     auto parse_checked_string_array = [&](const char* key_name,
                                           std::vector<std::string>& out_vec,
@@ -2473,7 +2515,10 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         return true;
     };
 
-    const std::string resolved_bin_dir = resolve_nova_bin_dir(dir, inherited_env);
+    // The app's own helper, looked for by its name: where the runner will take it from, which may be the login's own directory.
+    const auto packaged = [&](const char* name) {
+        return is_regular_executable(resolve_nova_bin_dir(dir, inherited_env, name) + "/" + name);
+    };
     const std::string grants_path = tool_grants_path(dir.server_dir, inherited_env);
     const bool is_effective_admin = caller.is_admin && !caller.is_child;
     std::string ai_project_dir;
@@ -2528,7 +2573,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
             name_arg = nv->string_val;
         }
-        if (is_regular_executable(resolved_bin_dir + "/nexus-tools")) {
+        if (packaged("nexus-tools")) {
             bin_name = "nexus-tools";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call"};
@@ -2729,7 +2774,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
 
-        if (is_regular_executable(resolved_bin_dir + "/nexus-cairn")) {
+        if (packaged("nexus-cairn")) {
             bin_name = "nexus-cairn";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call", store_dir, sess_id};
@@ -2958,7 +3003,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                                       "nexus_reserve: not in v2 yet"));
     } else if (tool_name == "nexus_sandbox") {
         // v1.0.80 tools/nova/args.go sandboxCommand: run, check, probe, help; NO --as.
-        bin_name = is_regular_executable(resolved_bin_dir + "/nexus-sandbox") ? "nexus-sandbox" : "nova-sandbox";
+        bin_name = packaged("nexus-sandbox") ? "nexus-sandbox" : "nova-sandbox";
         finish_kind = NovaBridgeFinishKind::NovaExitPrefix;
         std::string topic;
         if (const JsonValue* tpv = args.find("topic"); tpv != nullptr) {
@@ -3109,7 +3154,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
 
-        if (is_regular_executable(resolved_bin_dir + "/nexus-roadmap")) {
+        if (packaged("nexus-roadmap")) {
             bin_name = "nexus-roadmap";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call"};

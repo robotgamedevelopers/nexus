@@ -23,7 +23,9 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -574,8 +576,8 @@ void test_ssh_and_github_output_cut_as_v1() {
             call_tool_json(srv, emma_mas, ++id, "nexus_github",
                            R"({"args":["pr","view","42","--repo","mas-bandwidth/nexus"]})"),
             is_err);
-        CHECK(!is_err);
-        return text;
+        CHECK(!is_err && text.rfind("Exit 0\n", 0) == 0);
+        return text.substr(std::min<std::size_t>(7, text.size()));
     };
     CHECK(gh(std::string(200000, 'a'), false) == std::string(131072, 'a') + "\n[output truncated]");
     // The cut lands inside a character: its broken tail is one U+FFFD, as v1's errors="replace" gives.
@@ -1714,6 +1716,15 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
                        "{\"action\":\"dry-run\",\"cache\":\"" + gocache_dir + "\",\"ageMinutes\":60}"),
         is_err);
     CHECK(!is_err && gc_out.find("Exit 0\nBIN=nova-go-cache-clean AI=emma LEAK= ARGS=\n") != std::string::npos);
+    // v1's least is one second; 0 is no word for "for ever" (it is one look, and only for nexus_ssh run and wait).
+    for (const auto& [tool, args] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_fleet", R"({"action":"plays","timeoutSeconds":0})"},
+             {"nexus_sandbox", R"({"action":"probe","timeoutSeconds":0})"},
+             {"nexus_go_cache_clean", "{\"action\":\"dry-run\",\"timeoutSeconds\":0,\"cache\":\"" + gocache_dir + "\"}"}}) {
+        const std::string zero = extract_text(call_tool_json(srv, emma, id++, tool, args), is_err);
+        CHECK(is_err && zero.find("timeoutSeconds is a whole number of seconds, 1 or more") != std::string::npos);
+        CHECK(zero.find("BIN=") == std::string::npos);
+    }
     ::unlink((gocache_dir + "/README").c_str());
     ::rmdir(gocache_dir.c_str());
 
@@ -2085,6 +2096,39 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
             ::unlink(staged.c_str());
         }
 
+        // The folders on the way are made, never through a link; and a copy that fails half-way leaves the old file whole
+        // (#1714), with nothing beside it.
+        {
+            std::string why;
+            const std::string staged = base + "/staged-new", at = ws + "/kept";
+            write_file(staged, std::string(200000, 'n'));
+            CHECK(confined_commit_copy_from(staged, ws, "kept/deep/f.bin", why));
+            CHECK(read_file(at + "/deep/f.bin").size() == 200000);
+            CHECK(::symlink(outside.c_str(), (at + "/out").c_str()) == 0);
+            CHECK(!confined_commit_copy_from(staged, ws, "kept/out/made/f.bin", why));
+            CHECK(!exists(outside + "/made"));
+            write_file(at + "/deep/f.bin", "the old one\n");
+            CHECK(::chmod((at + "/deep/f.bin").c_str(), 0640) == 0);
+            struct rlimit was {};
+            CHECK(::getrlimit(RLIMIT_FSIZE, &was) == 0);
+            struct rlimit little = was;
+            little.rlim_cur = 100000;  // as a disk with too little room: the write fails part of the way
+            void (*const on_limit)(int) = ::signal(SIGXFSZ, SIG_IGN);
+            CHECK(::setrlimit(RLIMIT_FSIZE, &little) == 0);
+            CHECK(!confined_commit_copy_from(staged, ws, "kept/deep/f.bin", why));
+            CHECK(::setrlimit(RLIMIT_FSIZE, &was) == 0);
+            (void)::signal(SIGXFSZ, on_limit);
+            CHECK(read_file(at + "/deep/f.bin") == "the old one\n");
+            const auto files = [&] { return std::distance(fs::directory_iterator(at + "/deep"), fs::directory_iterator()); };
+            CHECK(files() == 1);
+            CHECK(confined_commit_copy_from(staged, ws, "kept/deep/f.bin", why) && files() == 1);
+            CHECK(read_file(at + "/deep/f.bin").size() == 200000);
+            struct stat st {};
+            CHECK(::stat((at + "/deep/f.bin").c_str(), &st) == 0 && (st.st_mode & 0777) == 0640);
+            fs::remove_all(at);
+            ::unlink(staged.c_str());
+        }
+
         // A symlink as the last name, a hard link to an outside file, a FIFO: all refused, nothing outside changes.
         {
             std::string why;
@@ -2373,6 +2417,37 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
             R"({"action":"copy_from","host":"vision","path":"sub/got.txt","remote":"/tmp/r"})"), is_err);
         CHECK(!is_err);
         CHECK(read_file(work + "/emma/sub/got.txt") == "remote-bytes\n");
+        // v1 target_folder: a folder that is there, or one named with a last '/', takes the file under its remote name,
+        // and the folders on the way are made.
+        int fetch_id = 100;
+        const auto fetch = [&](const std::string& path, const std::string& remote) {
+            return extract_text(call_tool_json(srv, emma, ++fetch_id, "nexus_ssh",
+                R"({"action":"copy_from","host":"vision","path":")" + path + R"(","remote":")" + remote + R"("})"), is_err);
+        };
+        (void)fetch("sub", "/tmp/build.log");
+        CHECK(!is_err && read_file(work + "/emma/sub/build.log") == "remote-bytes\n");
+        (void)fetch("logs/today/", "out/run.log");
+        CHECK(!is_err && read_file(work + "/emma/logs/today/run.log") == "remote-bytes\n");
+        (void)fetch(work + "/emma/a/b/c.txt", "/tmp/r");
+        CHECK(!is_err && read_file(work + "/emma/a/b/c.txt") == "remote-bytes\n");
+        const int fetched = runner.runs;
+        CHECK(fetch("sub/", "~/") == "The remote path names no file: give the file's name in path." && is_err);
+        // Refused before anything is fetched or made: outside the roots, through a file, through a link to nothing.
+        (void)fetch(work + "/nova/new/x.txt", "/tmp/r");
+        CHECK(is_err && !exists(work + "/nova/new"));
+        (void)fetch("mine.txt/x/y.txt", "/tmp/r");
+        CHECK(is_err);
+        CHECK(::symlink((work + "/nova/none").c_str(), (work + "/emma/loose").c_str()) == 0);
+        (void)fetch("loose/x.txt", "/tmp/r");
+        CHECK(is_err && !exists(work + "/nova/none"));
+        (void)fetch(".claude/x/y.json", "/tmp/r");
+        CHECK(is_err && !exists(work + "/emma/.claude"));
+        for (const char* home : {"~/Downloads/x.log", "~/x.log", "~", "logs/~/x.log"}) {
+            (void)fetch(home, "/tmp/r");
+            CHECK(is_err && !exists(work + "/emma/~") && !exists(work + "/emma/logs/~"));
+        }
+        CHECK(runner.runs == fetched);
+        runner.runs = 1;
         (void)extract_text(call_tool_json(srv, emma, 2, "nexus_ssh",
             std::string(R"({"action":"copy_from","host":"vision","path":")") + work +
                 R"(/nova/planted.txt","remote":"/tmp/r"})"), is_err);
@@ -3203,6 +3278,12 @@ void test_p_health_v1_cases_and_version_reply() {
         if (t.name == "nexus_health" && t.description == "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).") ++described;
     }
     CHECK(described == 2);
+    // One that v2 does not serve to every AI yet says so, and what to do instead.
+    int sandbox = 0;
+    for (const auto& t : build_broker_tool_registry(true)) {
+        if (t.name == "nexus_sandbox" && t.description.find("In v2 only the admin AI can use it so far. Your own shell is already held by your wall; for code you do not trust, ask the admin AI.") != std::string::npos) ++sandbox;
+    }
+    CHECK(sandbox == 1);
     std::printf("  PASS test_p_health_v1_cases_and_version_reply\n");
 }
 

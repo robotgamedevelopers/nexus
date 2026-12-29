@@ -287,6 +287,33 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                  "nexus_roadmap must reject legacy 'args'");
     }
 
+    // 2b. The app's own helper is looked for by its name, as nova-* is: one that only the login's directory has is used, not
+    //     passed over for nova-* because the program's own directory, which is named first, has none.
+    {
+        const fs::path login_bin = base / "login-bin";
+        fs::create_directories(login_bin);
+        broker::BrokerDirectory two = dir;
+        two.nova_program_dir = [&](const std::string& program) {
+            return fs::exists(login_bin / program) ? login_bin.generic_string() : std::string();
+        };
+        const std::pair<const char*, const char*> own[] = {
+            {"nexus_cairn", R"({"action":"index"})"},
+            {"nexus_roadmap", R"({"action":"example"})"},
+            {"nexus_sandbox", R"({"action":"check"})"},
+        };
+        for (const auto& [tool, call] : own) {
+            const std::string helper = "nexus-" + std::string(tool).substr(6);
+            HB_CHECK(broker::prepare_nova_bridge_call(non_admin, tool, parse_obj(call), policy, two, env).helper_name != helper,
+                     "with the app's own helper nowhere, it is not named");
+            const fs::path file = login_bin / helper;
+            { std::ofstream(file, std::ios::binary) << "#!/bin/sh\nexit 0\n"; }
+            fs::permissions(file, fs::perms::owner_all, fs::perm_options::replace);
+            const auto got = broker::prepare_nova_bridge_call(non_admin, tool, parse_obj(call), policy, two, env);
+            HB_CHECK(!got.has_immediate && got.helper_name == helper && got.explicit_program_path == file.generic_string(),
+                     "the app's own helper in the login's directory is the one that runs");
+        }
+    }
+
     // 3. Typed field translations, --as rules, 10800 s uncapped timeout, and zero-network local tools
     {
         auto rm = broker::prepare_nova_bridge_call(

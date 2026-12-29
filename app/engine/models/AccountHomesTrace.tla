@@ -13,6 +13,7 @@ Step(r) ==
       [] r.op = "renew"   -> Renew(r.t)
       [] r.op = "store"   -> Store(r.t)
       [] r.op = "switch"  -> Switch(r.t, r.b)
+      [] r.op = "goes-on" -> SwitchGoesOn(r.t, r.b)
       [] r.op = "ended"   -> Ended(r.t)
       [] r.op = "restart" -> Restart
       [] OTHER            -> FALSE

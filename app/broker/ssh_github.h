@@ -32,8 +32,10 @@ struct OwnedWorkItem {
     std::string id;
     std::string ai_name;
     std::string what;
-    std::string until;
+    std::string until;       // a UTC time from a host that keeps the clock; else as it was given
     std::string how_to_stop;
+    std::string declared{};  // a UTC time, from such a host
+    bool past_until = false;
 };
 
 // The vault secret that holds `ai`'s GitHub token, as v1.0.80's nexus-config/credentials.json names it (docs/policy.md): the
@@ -50,6 +52,9 @@ public:
     virtual ~OwnedWorkHost() = default;
     virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                          const std::string& how_to_stop, std::string& out_id, std::string& why) = 0;
+    // The same for a nexus_ssh job: `what` and `how_to_stop` are its words, `host` and `job` what the sweep asks by.
+    virtual bool declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
+                                 const std::string& host, const std::string& job, std::string& out_id, std::string& why) = 0;
     virtual bool release(const std::string& ai_name, const std::string& id, std::string& why) = 0;
     virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) = 0;
 };
@@ -58,8 +63,10 @@ public:
 class OwnedWorkLedger {
 public:
     void set_host(OwnedWorkHost* host) { host_ = host; }
+    // `job`: the machine and the id of the nexus_ssh job this is, null for what the AI declares itself.
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                 const std::string& how_to_stop, std::string& out_id, std::string& why);
+                 const std::string& how_to_stop, std::string& out_id, std::string& why,
+                 const std::pair<std::string, std::string>* job = nullptr);
     bool release(const std::string& ai_name, const std::string& id, std::string& why);
     std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
 
@@ -89,6 +96,9 @@ struct BrokerInfraResult {
     std::string audit_reason = {};
     bool audit_refused = false;     // answered as text, no tool error, yet a refusal to whoever reads the audit
 };
+
+// Each item as nexus_own list and the return summary say it (ledger_view.h owned_line).
+std::vector<std::string> owned_lines(const std::vector<OwnedWorkItem>& items);
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
 
@@ -247,7 +257,7 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
                                 const std::vector<std::string>& inherited_env);
 
 // nexus_secrets exec (v1 tools/secrets/store_exec.go): the command, checked and planned, each name of `only` in secret_env under
-// its own name. The engine looks them up (engine.cpp broker_run): the server's seat of the vault, then the caller's own.
+// its own name. The engine looks them up (engine.cpp broker_run): the caller's own seat of the vault, then the server's.
 // The command runs off the loop; the look-ups are made on it. Kept of what it prints: the first 1 MiB of each of its two
 // streams (v1: of both together).
 BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,

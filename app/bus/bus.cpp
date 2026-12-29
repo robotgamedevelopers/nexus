@@ -182,7 +182,9 @@ Status build_message_id(const BusState& st, std::uint64_t from_session, std::uin
     return Status::Refused("message_id_collision", "cannot allocate a unique message id", "retry the send");
 }
 
-bool default_relies_on(const BusState& st, const std::string& ai, const std::string& collaborator) {
+} // namespace
+
+bool relies_on_by_mail(const BusState& st, const std::string& ai, const std::string& collaborator) {
     const std::string low_ai = ascii_lower(ai);
     const std::string low_c = ascii_lower(collaborator);
     if (low_ai == low_c) return false;
@@ -203,6 +205,8 @@ bool default_relies_on(const BusState& st, const std::string& ai, const std::str
     }
     return false;
 }
+
+namespace {
 
 void push_nexus_notice(BusState& st, std::string_view to_ai, std::string_view subject,
                        std::string_view body, std::uint64_t now_ms, bool from_timer) {
@@ -254,7 +258,7 @@ std::string format_findings_rule_list(const ScanResult& res) {
 } // namespace
 
 BusEngine::BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, WakeSink& sink, BusOptions opts)
-    : store_(store), clock_(clock), scanner_(scanner), sink_(sink), opts_(opts) {}
+    : store_(store), clock_(clock), scanner_(scanner), sink_(sink), opts_(opts), started_ms_(clock.now_ms()) {}
 
 namespace {
 
@@ -916,6 +920,7 @@ Status BusEngine::add_ai(std::string name, std::string default_instance,
         }
     }
     std::lock_guard<std::mutex> lock(mu_);
+    friends_dirty_ = true;
     return mutate_writable([&](BusState& st) {
         if (const auto* existing = find_ai(st, name)) {
             if (!existing->removed) return Status::Ok();
@@ -954,7 +959,11 @@ Status BusEngine::add_outside_endpoint(std::string ai_name, std::string endpoint
 Status BusEngine::remove_ai(std::string name) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    std::string removed;
+    std::vector<std::string> returned_to;  // each returned message's sender that wants to be told
+    const Status done = mutate_writable([&](BusState& st) {
+        removed.clear();
+        returned_to.clear();
         auto* ai = find_ai_mut(st, name);
         if (!ai) return Status::Refused("unknown_ai", "AI '" + name + "' not found", "check AI list");
         if (ai->removed) return Status::Ok();
@@ -970,7 +979,11 @@ Status BusEngine::remove_ai(std::string name) {
                 (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed)) {
                 m.stage = MessageStage::Returned;
                 m.hold_reason = "recipient AI '" + ai->name + "' removed";
-                friend_notes_.returned(now_ms, m.from_ai, ai->name);
+                const auto* from = find_ai(st, m.from_ai);
+                if (from != nullptr && !from->removed && from != ai &&
+                    (kinds_off_of(avail_, m.from_ai) & bit(NoteKind::AiRemoved)) == 0) {
+                    returned_to.push_back(from->name);
+                }
             }
         }
         st.continuing_sessions.erase(ai->ai_uid);
@@ -989,9 +1002,15 @@ Status BusEngine::remove_ai(std::string name) {
         st.stopped.erase(ai_low);
         st.await_person.erase(ai_low);
         ai->removed = true;
-        friend_notes_.forget(ai->name);
+        removed = ai->name;
         return Status::Ok();
     });
+    if (done.ok && !removed.empty()) {
+        for (const auto& sender : returned_to) friend_notes_.returned(now_ms, sender, removed);
+        friend_notes_.forget(removed);
+        friends_dirty_ = true;
+    }
+    return done;
 }
 
 Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug,
@@ -1174,6 +1193,11 @@ void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms)
             if (!m->from_timer) blocked_sessions.insert(m->to_session);
         }
     }
+}
+
+std::size_t BusEngine::person_queued(std::uint64_t session_id) const {
+    const auto it = drivers_.find(session_id);
+    return it == drivers_.end() ? 0 : it->second.person_queued;
 }
 
 void BusEngine::refresh_held_locked(BusState& st, std::uint64_t now_ms) const {
@@ -1382,17 +1406,19 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             msg.reply_to = req.reply_to;
             msg.subject = subj;
             msg.body = body;
-            const std::string from_disp = (req.from_session != 0)
-                ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
-                : from_addr;
-            const std::string head = "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
+            // v1 src/sync/hub.cpp:1758-1761: the sender by its AI's name; its tab's address when one tab wrote to another.
+            const std::string named = ascii_lower(req.to), peer = ascii_lower(target.ai_name);
+            const bool to_a_tab = req.from_session != 0 && named != peer && named != "nexus/" + peer;
+            const std::string head = "Nexus message from " + (req.from_session != 0 ? from_ai : from_addr) + " (id " + msg.id +
+                                     ")\nSent: " + utc_time(now_ms) +
+                                     (to_a_tab ? "\nReply address: nexus-" + from_ai + "-" + std::to_string(req.from_session) : std::string());
             std::string extra_note;
             if (target.via_moved_identity) {
                 extra_note = "Note: forwarded from archived session to " + target.canonical_address;
             }
             msg.prompt = format_bus_prompt(head, from_ai,
                                            req.reply_to.empty() ? shown_reply_to : std::string_view(req.reply_to),
-                                           subj, body, extra_note, msg.seq);
+                                           subj, body, extra_note);
 
             if (target.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
                 msg.stage = MessageStage::Held;
@@ -1738,42 +1764,51 @@ std::string BusEngine::who(std::string_view name,
                    (config.model.empty() ? "default" : clean_field(config.model)) + "\teffort " +
                    (config.effort.empty() ? "default" : clean_field(config.effort));
         }
-        // This tab's pip (#1919): colour, since it last changed, and why. A timed-out
-        // health check (Unknown) never turns a tab red.
-        std::string colour = "grey";
-        std::string why = "waiting for the person";
-        const auto ait = avail_.find(ai_key);
-        const RuntimeAvailability* av = ait != avail_.end() ? &ait->second : nullptr;
-        const bool is_stopped = st.stopped.count(ai_key) != 0;
-        const bool working = working_pips(s.id) > 0;
-        if (av && !av->driver_down_why.empty() && !av->health_unknown && !(is_stopped && working)) {
-            colour = "red";
-            why = "its driver is down: " + av->driver_down_why;
-        } else if (working) {
-            colour = "blue";
-            why = "a turn or its harness's work runs";
-        } else if (is_stopped) {
-            why = "stopped by the person; waiting for their prompt";
-        } else if (av && av->health_unknown) {
-            colour = "grey";
-            why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
-        }
-        for (char& c : why) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-        if (why.size() > 300) {
-            std::size_t end = 300;
-            while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
-            why = why.substr(0, end) + "...";
-        }
-        PipState& pip = pips_[s.id];
-        if (pip.colour != colour) {
-            pip.colour = colour;
-            pip.since_ms = now_ms;
-        }
-        pip.why = why;
-        out += "\tpip " + colour;
-        if (pip.since_ms != 0) out += " since " + utc_time(pip.since_ms);
-        out += ": " + why;
+        out += pip_text(st, s, now_ms);
     }
+    return out;
+}
+
+std::string BusEngine::pip_text(const BusState& st, const SessionEndpoint& s, std::uint64_t now_ms,
+                                const std::string& down) const {
+    // This tab's pip (#1919): colour, since it last changed, and why. A timed-out
+    // health check (Unknown) never turns a tab red.
+    std::string colour = "grey";
+    std::string why = "waiting for the person";
+    const std::string ai_key = ascii_lower(s.ai_name);
+    const auto ait = avail_.find(ai_key);
+    const RuntimeAvailability* av = ait != avail_.end() ? &ait->second : nullptr;
+    const bool is_stopped = st.stopped.count(ai_key) != 0;
+    const auto dit = drivers_.find(s.id);
+    const bool working = dit != drivers_.end() && (dit->second.turn_open || dit->second.active_children > 0);
+    const std::string& broken = !down.empty() || av == nullptr ? down : av->driver_down_why;
+    if (!broken.empty() && !(av && av->health_unknown) && !(is_stopped && working)) {
+        colour = "red";
+        why = "its driver is down: " + broken;
+    } else if (working) {
+        colour = "blue";
+        why = "a turn or its harness's work runs";
+    } else if (is_stopped) {
+        why = "stopped by the person; waiting for their prompt";
+    } else if (av && av->health_unknown) {
+        colour = "grey";
+        why = "the health check timed out, which says nothing of whether " + s.ai_name + " can start";
+    }
+    for (char& c : why) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+    if (why.size() > 300) {
+        std::size_t end = 300;
+        while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+        why = why.substr(0, end) + "...";
+    }
+    PipState& pip = pips_[s.id];
+    if (pip.colour != colour) {
+        pip.colour = colour;
+        pip.since_ms = now_ms;
+    }
+    pip.why = why;
+    std::string out = "\tpip " + colour;
+    if (pip.since_ms != 0) out += " since " + utc_time(pip.since_ms);
+    out += ": " + why;
     return out;
 }
 
@@ -1797,7 +1832,9 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
+    friends_dirty_ = true;
+    std::vector<std::string> named;
+    const Status done = mutate_writable([&](BusState& st) {
         const auto* ai = find_ai(st, ai_name);
         if (!ai || ai->removed) {
             return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
@@ -1826,10 +1863,9 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
             if (prev.duty == Duty::Off && caller_session != 0) {
                 if (return_summary_out) {
                     const auto relies = [&](const std::string& r, const std::string& c) {
-                        return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
+                        return (relies_on_fn_ && relies_on_fn_(r, c)) || relies_on_by_mail(st, r, c);
                     };
-                    *return_summary_out = build_return_summary(st, caller_session, friend_notes_.last(),
-                                                               avail_, drivers_, relies, true, now_ms);
+                    *return_summary_out = return_summary_locked(st, caller_session, relies, true, now_ms, named);
                 } else {
                     woke_from_off_.insert(caller_session);
                 }
@@ -1837,6 +1873,8 @@ Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view
         }
         return Status::Ok();
     });
+    if (done.ok) told_running_locked(caller_session, std::string(ai_name), named);
+    return done;
 }
 
 Presence BusEngine::presence(std::string_view ai_name) const {
@@ -1850,6 +1888,7 @@ Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
     if (out) *out = BusBlankSlate{};
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
+    friends_dirty_ = true;
     BusBlankSlate report;
     const Status ms = mutate_writable([&](BusState& st) {
         report = BusBlankSlate{};
@@ -1906,6 +1945,7 @@ Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
 Status BusEngine::prompted_by_person(std::string_view ai_name) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
+    friends_dirty_ = true;
     return mutate_writable([&](BusState& st) {
         const auto* ai = find_ai(st, ai_name);
         if (!ai || ai->removed) {
@@ -1924,6 +1964,7 @@ Status BusEngine::prompted_by_person(std::string_view ai_name) {
 
 Status BusEngine::hold_for_person(std::string_view ai_name) {
     std::lock_guard<std::mutex> lock(mu_);
+    friends_dirty_ = true;
     return mutate_writable([&](BusState& st) {
         const auto* ai = find_ai(st, ai_name);
         if (!ai || ai->removed) {
@@ -1960,55 +2001,6 @@ bool BusEngine::stopped(std::string_view ai_name) const {
     return st.stopped.count(ascii_lower(ai_name)) != 0;
 }
 
-void BusEngine::set_said(std::string ai_name, SaidStatus said) {
-    std::lock_guard<std::mutex> lock(mu_);
-    said_[ascii_lower(ai_name)] = std::move(said);
-}
-
-BusEngine::SaidStatus BusEngine::said_status(std::string_view ai_name) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = said_.find(ascii_lower(ai_name));
-    return it == said_.end() ? SaidStatus{} : it->second;
-}
-
-std::uint32_t BusEngine::notify_off(std::string_view ai_name) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = avail_.find(ascii_lower(ai_name));
-    return it == avail_.end() ? 0u : it->second.kinds_off;
-}
-
-void BusEngine::set_notify_off(std::string ai_name, std::uint32_t kinds_off) {
-    std::lock_guard<std::mutex> lock(mu_);
-    const std::string key = ascii_lower(ai_name);
-    avail_[key].kinds_off = kinds_off;
-    friend_notes_.turned_off(key, kinds_off);
-}
-
-Status BusEngine::set_menu_name(std::uint64_t session_id, std::string name) {
-    std::lock_guard<std::mutex> lock(mu_);
-    BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
-    const SessionEndpoint* found = nullptr;
-    for (const auto& session : st.sessions) {
-        if (session.id == session_id) {
-            found = &session;
-            break;
-        }
-    }
-    if (found == nullptr || found->archived) {
-        return Status::Refused("no_session", "This conversation is not a live session.",
-                               "name the session you are in");
-    }
-    menu_names_[session_id] = std::move(name);
-    return Status::Ok();
-}
-
-std::string BusEngine::menu_name(std::uint64_t session_id) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = menu_names_.find(session_id);
-    return it == menu_names_.end() ? std::string{} : it->second;
-}
-
 std::optional<DriverSessionState> BusEngine::driver_state(std::uint64_t session_id) const {
     std::lock_guard<std::mutex> lock(mu_);
     const auto it = drivers_.find(session_id);
@@ -2019,7 +2011,9 @@ std::optional<DriverSessionState> BusEngine::driver_state(std::uint64_t session_
 void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    avail_[ascii_lower(ai_name)] = std::move(avail);
+    const std::string key = ascii_lower(ai_name);
+    if (const auto muted = muted_.find(key); muted != muted_.end()) avail.kinds_off |= muted->second;
+    avail_[key] = std::move(avail);
     // Availability state updated in memory; persist held-message release best-effort within void contract.
     (void)mutate([&](BusState& st) {
         release_held_if_ready_locked(st, now_ms);
@@ -2070,8 +2064,9 @@ void BusEngine::on_driver_poll(std::uint64_t session_id, DriverSessionState st) 
     auto& previous = drivers_[session_id];
     if (st.last_turn_at_ms == 0) {
         st.last_turn_at_ms = previous.last_turn_at_ms;
-        st.restarted_since_last_turn = previous.restarted_since_last_turn;
     }
+    // Owed until a turn was given the summary that says it (return_summary_given, and each delivery's).
+    st.restarted_since_last_turn = st.restarted_since_last_turn || previous.restarted_since_last_turn;
     previous = st;
 }
 
@@ -2083,6 +2078,91 @@ void BusEngine::set_health_unknown(std::string ai_name, bool unknown) {
 void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
     std::lock_guard<std::mutex> lock(mu_);
     relies_on_fn_ = std::move(fn);
+}
+
+void BusEngine::set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told) {
+    std::lock_guard<std::mutex> lock(mu_);
+    left_running_fn_ = std::move(fn);
+    left_running_told_fn_ = std::move(told);
+}
+
+void BusEngine::set_due_declarations_fn(LeftRunningFn fn, LeftRunningToldFn told) {
+    std::lock_guard<std::mutex> lock(mu_);
+    due_declarations_fn_ = std::move(fn);
+    due_told_fn_ = std::move(told);
+}
+
+std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t session_id, const ReliesOnFn& relies,
+                                             bool woke_from_off_duty, std::uint64_t now_ms,
+                                             std::vector<std::string>& lines) const {
+    const auto* sess = find_session(st, session_id);
+    lines = left_running_fn_ && sess != nullptr ? left_running_fn_(sess->ai_name) : std::vector<std::string>{};
+    const auto told = told_running_.find(session_id);
+    std::vector<std::string> fresh;
+    for (const std::string& line : lines) {
+        if (told == told_running_.end() || told->second.count(line) == 0) fresh.push_back(line);
+    }
+    const std::size_t folded = lines.size() - fresh.size();
+    const auto due = due_declarations_fn_ && sess != nullptr ? due_declarations_fn_(sess->ai_name) : std::vector<std::string>{};
+    std::string text = build_return_summary(st, session_id, friend_notes_.last(), avail_, drivers_, relies,
+                                            woke_from_off_duty, now_ms, fresh, folded, due);
+    lines.insert(lines.end(), due.begin(), due.end());  // told with the rest, once the AI was given them
+    if (text.empty()) lines.clear();
+    return text;
+}
+
+void BusEngine::told_running_locked(std::uint64_t session_id, const std::string& ai, const std::vector<std::string>& lines) {
+    if (lines.empty()) return;
+    told_running_[session_id] = std::set<std::string>(lines.begin(), lines.end());
+    if (left_running_told_fn_) left_running_told_fn_(ai, lines);
+    if (due_told_fn_) due_told_fn_(ai, lines);
+}
+
+void BusEngine::set_summary_waits_fn(SummaryWaitsFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    summary_waits_fn_ = std::move(fn);
+}
+
+std::string BusEngine::return_summary(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return {};
+    const auto relies = [&](const std::string& r, const std::string& c) {
+        return (relies_on_fn_ && relies_on_fn_(r, c)) || relies_on_by_mail(st, r, c);
+    };
+    std::vector<std::string> named;
+    std::string text = return_summary_locked(st, session_id, relies, woke_from_off_.count(session_id) != 0, clock_.now_ms(), named);
+    return text.empty() ? text : text + "\n\n";
+}
+
+Status BusEngine::return_summary_given(std::uint64_t session_id, std::string_view given) {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
+    woke_from_off_.erase(session_id);
+    if (const auto dit = drivers_.find(session_id); dit != drivers_.end()) dit->second.restarted_since_last_turn = false;
+    if (const auto* sess = find_session(st, session_id); sess != nullptr && !given.empty()) {
+        // What it named then: a line that came since, while the prompt's own line waited, is still to be told.
+        const auto named_of = [&](std::vector<std::string> lines) {
+            lines.erase(std::remove_if(lines.begin(), lines.end(),
+                                       [&](const std::string& line) { return given.find(line) == std::string_view::npos; }),
+                        lines.end());
+            return lines;
+        };
+        if (left_running_fn_) {
+            const auto named = named_of(left_running_fn_(sess->ai_name));
+            told_running_[session_id].insert(named.begin(), named.end());
+            if (!named.empty() && left_running_told_fn_) left_running_told_fn_(sess->ai_name, named);
+        }
+        if (due_declarations_fn_ && due_told_fn_) {
+            if (const auto named = named_of(due_declarations_fn_(sess->ai_name)); !named.empty()) due_told_fn_(sess->ai_name, named);
+        }
+    }
+    if (st.interrupted_turns.count(session_id) == 0) return Status::Ok();
+    return mutate_writable([&](BusState& now) {
+        now.interrupted_turns.erase(session_id);
+        return Status::Ok();
+    });
 }
 
 void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
@@ -2110,42 +2190,6 @@ ScanResult BusEngine::scan_text(std::string_view text, SecretPolicy policy, cons
         }
     }
     return res;
-}
-
-void BusEngine::update_friends(const std::vector<FriendStatus>& friends,
-                               const std::vector<Undelivered>& landed) {
-    const std::uint64_t now_ms = clock_.now_ms();
-    std::lock_guard<std::mutex> lock(mu_);
-    const BusState st = load_unlocked();
-    std::vector<Undelivered> stuck;
-    for (const auto& m : st.messages) {
-        if ((m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
-             m.stage == MessageStage::WakeFailed || m.stage == MessageStage::TakenPending) &&
-            now_ms >= m.sent_at_ms + kStuckMs) {
-            stuck.push_back(Undelivered{m.id, m.from_ai, m.to_ai});
-        }
-    }
-    const auto off_fn = [&](const std::string& ai) -> KindsOff {
-        const auto it = avail_.find(ascii_lower(ai));
-        return it != avail_.end() ? it->second.kinds_off : 0;
-    };
-    const auto relies_fn = [&](const std::string& recipient, const std::string& about) -> bool {
-        return (relies_on_fn_ && relies_on_fn_(recipient, about)) || default_relies_on(st, recipient, about);
-    };
-    friend_notes_.observe(now_ms, friends, stuck, off_fn, landed, relies_fn);
-}
-
-std::vector<std::string> BusEngine::take_ready_friend_notes(std::string_view ai_name) {
-    const std::uint64_t now_ms = clock_.now_ms();
-    std::lock_guard<std::mutex> lock(mu_);
-    auto notes = friend_notes_.ready(std::string(ai_name), now_ms);
-    if (!notes.empty()) friend_notes_.given(std::string(ai_name), now_ms);
-    return notes;
-}
-
-std::vector<std::string> BusEngine::friends_to_wake(const std::function<bool(const std::string&)>& working) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    return friend_notes_.to_wake(working);
 }
 
 DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
@@ -2312,6 +2356,18 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 }
             }
         }
+        if (summary_waits_fn_ && fault_ == BusFault::None && !retry.order &&
+            !(drivers_.count(session_id) != 0 && drivers_.at(session_id).turn_open)) {
+            const auto relies = [](const std::string&, const std::string&) { return true; };
+            std::vector<std::string> named;
+            const auto* sess = find_session(scratch.st, session_id);
+            if (sess != nullptr &&
+                !return_summary_locked(scratch.st, session_id, relies, woke_from_off_.count(session_id) != 0, now_ms, named).empty() &&
+                summary_waits_fn_(sess->ai_name, session_id)) {
+                rep.status = Status::Ok();
+                return rep;
+            }
+        }
         take_st = mutate([&](BusState& st) {
             // A CAS retry must only retain notices reserved by the committed take.
             included_unknown.reset();
@@ -2435,14 +2491,13 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             const std::uint64_t turn_no = ++st.session_turns[session_id];
             const bool woke_off = woke_from_off_.erase(session_id) > 0;
             const auto relies = [&](const std::string& r, const std::string& c) {
-                return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
+                return (relies_on_fn_ && relies_on_fn_(r, c)) || relies_on_by_mail(st, r, c);
             };
 
             scratch.combined.clear();
             if (!drv.turn_open) {
                 if (!retry.order) {
-                    retry.summary = build_return_summary(st, session_id, friend_notes_.last(),
-                                                         avail_, drivers_, relies, woke_off, now_ms);
+                    retry.summary = return_summary_locked(st, session_id, relies, woke_off, now_ms, retry.named);
                 }
                 if (!retry.summary.empty()) {
                     scratch.combined += retry.summary;
@@ -2491,11 +2546,26 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 }
                 scratch.combined += overdue_prompt(items, now_ms);
             }
+            // Other AIs' messages that waited together, given in the turn they open (v1 src/server/supervisor.cpp:2450-2496).
+            const auto from_others = [](const BusMessage& m) { return !m.from_timer; };
+            const auto several = drv.turn_open ? 0 : static_cast<std::size_t>(std::count_if(
+                batch.begin() + static_cast<std::ptrdiff_t>(overdue.size()), batch.end(),
+                [&](const BusMessage* m) { return from_others(*m); }));
+            std::size_t nth = 0;
             for (std::size_t i = 0; i < batch.size(); ++i) {
                 BusMessage* m = batch[i];
                 const bool is_overdue = i < overdue.size();
                 if (!is_overdue) {
                     if (i > 0) scratch.combined += "\n\n";
+                    if (several > 1 && from_others(*m)) {
+                        if (nth++ == 0) {
+                            scratch.combined += std::to_string(several) +
+                                " messages from other AIs waited for you. They are given here together, oldest first, each with "
+                                "the time it was sent. nexus does not decide whether a later one replaces an earlier one: each "
+                                "stands as written, unless its own words say otherwise.\n\n";
+                        }
+                        scratch.combined += "[" + std::to_string(nth) + " of " + std::to_string(several) + "]\n";
+                    }
                     if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                     if (m->given_again) scratch.combined += kGivenAgainNote;
@@ -2518,22 +2588,8 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 scratch.req.bus_shown = shown_messages(st, batch, late, now_ms);
             }
 
-            if (retry.order) {
-                scratch.combined += retry.friend_notes;
-            } else if (!drv.turn_open) {
-                const auto fnotes = friend_notes_.ready(sess->ai_name, now_ms);
-                if (!fnotes.empty()) {
-                    const auto start = scratch.combined.size();
-                    scratch.combined += "\n\nnexus friend status (from nexus itself; no reply is needed):";
-                    for (const auto& line : fnotes) {
-                        scratch.combined += "\n";
-                        scratch.combined += line;
-                    }
-                    if (batch.size() > 1)
-                        retry.friend_notes = scratch.combined.substr(start);
-                    friend_notes_.given(sess->ai_name, now_ms);
-                }
-            }
+            // The friend notes held for this AI are not in the batch: they ride on the turn it opens, put there by the
+            // session manager when the turn does open (DriverSessionManager::set_turn_rider), never into one that runs.
 
             scratch.req.session_id = session_id;
             scratch.req.recipient_ai.assign(sess->ai_name.data(), sess->ai_name.size());
@@ -2571,6 +2627,10 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
     }
 
     std::lock_guard<std::mutex> lock(mu_);
+    if (!scratch.req.is_turn_open_steer && outcome.kind != WakeDeliveryOutcome::Kind::BusyRetryLater &&
+        outcome.kind != WakeDeliveryOutcome::Kind::FailedStart) {
+        told_running_locked(session_id, scratch.req.recipient_ai, retry.named);  // else nobody saw the summary
+    }
     UnrecordedFinish fin{attempt_id, std::move(outcome), clock_.now_ms(), std::move(included_unknown)};
     const Status finish_st = record_finish_locked(session_id, fin, rep);
 
