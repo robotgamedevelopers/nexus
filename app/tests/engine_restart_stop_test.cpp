@@ -2,6 +2,7 @@
 // A start that fails on one tab leaves every session of that AI stopped, and the bus stays stopped.
 /* A start that works keeps held mail until the person prompts, then each message runs once. */
 /* A message for a booting Codex waits in the bus, and is given once when the boot is over. */
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/transcript_log.h"
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -127,6 +129,10 @@ public:
     void reject_muse_start_after_model_answer(bool definitely_unwritten) {
         muse_start_failure_ = definitely_unwritten;
     }
+    void throw_after_forwarding_muse_start() {
+        muse_start_failure_ = false;
+        throw_after_muse_start_ = true;
+    }
     const std::string& rejected_muse_start() const { return rejected_muse_start_; }
     bool answer_muse_model() {
         if (!muse_model_request_) return false;
@@ -153,6 +159,10 @@ private:
                     const bool evidence = *host_.muse_start_failure_;
                     host_.muse_start_failure_.reset();
                     host_.rejected_muse_start_ = line;
+                    if (host_.throw_after_muse_start_) {
+                        (void)inner_->write_line_with_evidence(line);
+                        throw std::runtime_error("fixture threw after forwarding deferred turn/start");
+                    }
                     return {dr::Status::failed("fixture EPIPE at deferred turn/start"), evidence};
                 }
             }
@@ -184,6 +194,7 @@ private:
     std::optional<std::string> muse_model_request_;
     std::optional<bool> muse_start_failure_;
     std::string rejected_muse_start_;
+    bool throw_after_muse_start_ = false;
     bool muse_model_acknowledged_ = false;
     int b_spawns_ = 0;
 };
@@ -228,18 +239,19 @@ struct Box {
         return eng->bus().add_ai(name).ok;
     }
     std::string open_session(const std::string& ai, const std::string& slug, const std::string& project,
-                             dr::Harness harness = dr::Harness::Mock) {
+                             dr::Harness harness = dr::Harness::Mock, const std::string& account = {}) {
         std::uint64_t sid = 0;
         if (!eng->bus().open_session(ai, sid, slug, "local", true).ok) return {};
         dr::SessionConfig c;
         c.session_id = std::to_string(sid);
         c.ai_name = ai;
         c.harness = harness;
+        c.account = account;
         c.binary = "/bin/mock";
         c.project_dir = project;
         std::error_code ec;
         std::filesystem::create_directories(c.project_dir, ec);
-        if (harness == dr::Harness::Muse || harness == dr::Harness::Antigravity) {
+        if (harness == dr::Harness::Muse || harness == dr::Harness::Antigravity || harness == dr::Harness::Claude) {
             c.binary = "/bin/sh";  // the wall gets a real program path; Host supplies the vendor protocol
             c.include_project_tools = false;
             c.account_home = (dir / "harness" / dr::harness_name(harness) / ai).string();
@@ -714,6 +726,104 @@ void test_cut_mail_precedes_the_person_prompt_queued_behind_it() {
     CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
 }
 
+// Startup puts cut mail back into the driver's queue before later work, even
+// while the account must wait. /clear then has the same boundary as before a cut.
+void test_cut_mail_waits_in_the_queue_during_a_credit_hold(bool clear) {
+    constexpr auto account = "fixture-account";
+    constexpr auto mail = "MAIL-CUT-BEFORE-CREDIT-HOLD";
+    constexpr auto person = "PERSON-WAITING-BEHIND-CUT";
+    constexpr auto fresh = "MAIL-STILL-ON-THE-BUS";
+    store::MemFs mem;
+    Box box("cut-credits", false, &mem);
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Mock, account);
+    if (sid.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
+    const auto send = [&](const char* body) {
+        return mid_of(box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"work","body":")") + body + R"("})"));
+    };
+    const auto cut = [&] {
+        mem.kill();
+        box.eng.reset();
+        mem.clean_reboot();
+        box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+        return box.eng->open(true, nullptr).ok();
+    };
+    const auto id = send(mail);
+    box.settle();
+    CHECK(!id.empty() && box.count_from(0, mail) == 1);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, person));
+    const auto* before = box.eng->drivers().session(sid);
+    if (!before || !before->opening_give || before->queue.size() != 1) { CHECK(false); return; }
+    const auto original = before->opening_give;
+    const auto binding = before->global_id;
+    const auto reset = box.clock.now_ms() / 1000 + 300;
+    CHECK(dr::CreditsBook::record_out(box.eng->store(), account, reset).is_ok());
+    const auto from = box.host.writes().size();
+    const auto spawns = box.host.inner().spawned_specs().size();
+    if (!cut()) { CHECK(false); return; }
+    (void)box.eng->tick_bus();
+    const auto* held = box.eng->drivers().session(sid);
+    if (!held || held->queue.size() != 2) { CHECK(false); return; }
+    const auto attempt = held->queue.front().give;
+    const auto rank = held->queue.front().replay_order;
+    CHECK(attempt && attempt != original && rank != 0);
+    CHECK(held->queue.front().text.find(id) != std::string::npos && marked_replay(held->queue.front().text, mail));
+    CHECK(held->queue.back().text == person && !held->queue.back().is_peer);
+    const auto state = box.eng->bus().snapshot();
+    CHECK(std::any_of(state.messages.begin(), state.messages.end(), [&](const auto& m) {
+        return m.id == id && m.stage == bus::MessageStage::Delivered && m.attempt == attempt && m.given_again;
+    }));
+    CHECK(held->driver_down && held->credits.held_out(box.clock.now_ms()) && held->credits.reset_at() == reset);
+    CHECK(!held->driver_alive && held->open_turn == 0);
+    std::string fresh_id;
+    if (clear) {
+        // Fresh mail still belongs to the bus. Clearing a conversation must not discard it.
+        fresh_id = send(fresh);
+        CHECK(!fresh_id.empty());
+        box.settle();
+        CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/clear"));
+    }
+    if (!cut()) { CHECK(false); return; }
+    (void)box.eng->tick_bus();
+    box.clock.set(reset * 1000 - 1);
+    box.settle();
+    held = box.eng->drivers().session(sid);
+    if (!held) { CHECK(false); return; }
+    CHECK(held->global_id == binding && held->config.account == account && held->credits.held_out(box.clock.now_ms()));
+    CHECK(dr::CreditsBook::until(box.eng->store(), account, box.clock.now_ms() / 1000) == reset);
+    CHECK(!held->driver_alive && !held->open_turn && box.host.inner().spawned_specs().size() == spawns);
+    CHECK(box.count_from(from, mail) == 0 && box.count_from(from, person) == 0 && box.count_from(from, fresh) == 0);
+    CHECK(box.eng->drivers().has_queued_bus_attempt(attempt) == !clear);
+    if (clear) {
+        CHECK(held->queue.empty());
+        const auto waiting = box.eng->bus().snapshot();
+        CHECK(std::any_of(waiting.messages.begin(), waiting.messages.end(), [&](const auto& m) {
+            return m.id == fresh_id && m.stage == bus::MessageStage::Held && !m.attempt && !m.replay_order;
+        }));
+    } else {
+        CHECK(held->queue.size() == 2 && held->queue.front().give == attempt &&
+              held->queue.front().replay_order == rank && held->queue.back().text == person);
+    }
+
+    box.clock.advance(1);
+    box.settle();
+    if (clear) {
+        CHECK(box.eng->bus().delivery_status("ivy", fresh_id).find("DELIVERED") != std::string::npos);
+        CHECK(box.count_from(from, fresh) == 1 && !saw_marked_replay(box, from, fresh));
+        CHECK(box.count_from(from, mail) == 0 && box.count_from(from, person) == 0);
+    } else {
+        CHECK(box.count_from(from, mail) == 1 && saw_marked_replay(box, from, mail));
+        CHECK(box.count_from(from, person) == 0);
+        const auto* running = box.eng->drivers().session(sid);
+        if (!running || !running->open_turn) { CHECK(false); return; }
+        CHECK(running->turn_gives == std::vector<std::uint64_t>{attempt});
+        box.done(running->open_turn);
+        box.settle();
+        CHECK(box.count_from(from, mail) == 1 && box.count_from(from, person) == 1);
+    }
+}
+
 // An orderly stop checkpoints an unwritten steer in the driver queue. Written mail goes back to the bus,
 // with its warning, and still precedes the later unwritten steer when the server reopens.
 void test_cut_mail_distinguishes_a_held_steer() {
@@ -903,14 +1013,86 @@ void test_muse_model_failure_keeps_accepted_mail() {
     }
 }
 
+// Only the original delivery is ambiguous. The engine gives the recipient a
+// content-free notice, which can wait behind Muse's model selection.
+void test_unknown_notice_survives_a_cut_before_its_first_write() {
+    store::MemFs mem;
+    Box box("unknown-notice", false, &mem);
+    box.host.speak_muse();
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Muse);
+    std::uint64_t sender = 0;
+    if (sid.empty() || !box.eng->bus().open_session("ivy", sender, "main", "local", true).ok) {
+        CHECK(false);
+        return;
+    }
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    box.settle();
+    CHECK(!box.eng->drivers().driver_not_ready(sid));
+    const auto recipient = std::stoull(sid);
+    constexpr auto body = "UNKNOWN-ORIGINAL-DO-NOT-RETRY";
+    std::string id;
+    {
+        // Reconcile a previous attempt through the real bus and store. Only the
+        // previous driver's answer is a stand-in. The live engine owns the notice.
+        struct Ambiguous : bus::WakeSink {
+            bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest&) override { return {}; }
+            ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+                return ReconcileProbe::MayHaveAccepted;
+            }
+        } sink;
+        engine::A2StoreBusBackend backend(box.eng->store());
+        bus::BuiltinSecretScanner scanner;
+        bus::BusEngine previous(backend, box.clock, scanner, sink);
+        const auto sent = previous.send(bus::SendRequest{sender, {}, "wren", "original", body, {}, {}});
+        if (!sent.status.ok || sent.message_id.empty()) { CHECK(false); return; }
+        id = sent.message_id;
+        CHECK(previous.dispatch_session(recipient).attempted_messages == 1);
+        CHECK(previous.on_driver_exit(recipient).ok);
+    }
+    const auto sender_status = [&] { return box.eng->bus().delivery_status("ivy", id); };
+    const auto unknown = sender_status();
+    CHECK(unknown.rfind("UNKNOWN:", 0) == 0);
+    CHECK(box.eng->drivers().set_model_or_effort(sid, true, "model-b").is_ok());
+    box.host.hold_muse_model(true);
+    const auto first = box.host.writes().size();
+    (void)box.eng->bus().dispatch_all();
+    CHECK(box.count_from(first, "session/setModel") == 1);
+    CHECK(box.count_from(first, "turn/start") == 0);
+    CHECK(box.eng->drivers().session(sid)->open_turn_is_peer);
+    box.host.hold_muse_model(false);
+    for (int cut = 0; cut < 2; ++cut) {
+        mem.kill();
+        box.eng.reset();
+        mem.clean_reboot();
+        box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+        if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+        CHECK(sender_status() == unknown);
+    }
+    box.settle();
+    CHECK(box.count_from(first, "message " + id + " from ivy") == 1);
+    CHECK(box.count_from(first, "may or may not have reached you") == 1);
+    CHECK(box.count_from(first, body) == 0);
+    CHECK(box.count_from(first, "turn/start") == 1);
+    CHECK(sender_status() == unknown);
+}
+
 // The model ACK releases an already accepted peer prompt. The write failure's evidence, not its words,
-// decides whether the session may retry the original attempt as a first delivery.
+// decides whether the session may retry the original attempt as a first delivery. A write that
+// throws after forwarding gets a marked replay only if a server cut interrupts its turn.
 void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
     constexpr auto body = "MAIL-MUSE-DEFERRED-WRITE";
-    for (const bool definitely_unwritten : {true, false}) {
-        Box box("muse-deferred-write", false);
+    enum class Failure { Unwritten, Uncertain, ThrowBeforeDriverExit, ThrowBeforeServerCut };
+    for (const auto mode : {Failure::Unwritten, Failure::Uncertain,
+                            Failure::ThrowBeforeDriverExit, Failure::ThrowBeforeServerCut}) {
+        const bool definitely_unwritten = mode == Failure::Unwritten;
+        const bool power_cut = mode == Failure::ThrowBeforeServerCut;
+        const bool threw = power_cut || mode == Failure::ThrowBeforeDriverExit;
+        store::MemFs mem;
+        Box box("muse-deferred-write", false, power_cut ? &mem : nullptr);
         box.host.speak_muse();
-        box.host.reject_muse_start_after_model_answer(definitely_unwritten);
+        if (threw) box.host.throw_after_forwarding_muse_start();
+        else box.host.reject_muse_start_after_model_answer(definitely_unwritten);
         if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
         const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Muse);
         if (sid.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) {
@@ -946,7 +1128,8 @@ void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
         // A single poll lets us read the committed owner before a replacement can drain its queue.
         CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
         CHECK(box.host.rejected_muse_start().find(body) != std::string::npos);
-        CHECK(box.count_from(first, body) == 0);
+        CHECK(box.count_from(first, body) == (threw ? 1 : 0));
+        CHECK(!saw_marked_replay(box, first, body));
         CHECK(receipt() == accepted);
         const auto record = box.eng->store().get(dr::DriverSessionManager::kSessionKind, sid);
         if (!record) { CHECK(false); return; }
@@ -966,6 +1149,27 @@ void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
             }
         }
 
+        const auto after_failure = box.host.writes().size();
+        if (threw) {
+            // The acknowledged attempt belonged to the possibly-read turn when the write threw.
+            CHECK(saved.open_turn != 0 && saved.opening_give == accepted.attempt);
+            CHECK(saved.turn_gives == std::vector<std::uint64_t>{accepted.attempt});
+            CHECK(saved.unwritten_turn_gives.empty() && saved.queue.empty());
+        }
+        if (power_cut) {
+            // Cut before another driver poll can commit its exit.
+            mem.kill();
+            box.eng.reset();
+            mem.clean_reboot();
+            box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+            if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+        } else if (threw) {
+            CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+            const auto* reset = box.eng->drivers().session(sid);
+            CHECK(reset && !reset->driver_alive && reset->open_turn == 0 && reset->turn_gives.empty());
+            CHECK(reset && reset->cut_gives.empty() && reset->unwritten_cut_gives.empty());
+        }
+
         for (int i = 0; i < 12; ++i) {
             box.clock.advance(1'000);
             box.settle();
@@ -977,11 +1181,28 @@ void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
             CHECK(box.count_from(first, "\"method\":\"initialize\"") == 1);
             CHECK(box.count_from(first, "\"method\":\"turn/start\"") == 1);
             CHECK(box.count_from(first, body) == 1 && !saw_marked_replay(box, first, body));
+        } else if (power_cut) {
+            CHECK(box.count_from(after_failure, body) == 1 && saw_marked_replay(box, after_failure, body));
+            const auto& writes = box.host.writes();
+            const auto begin = writes.begin() + static_cast<std::ptrdiff_t>(after_failure);
+            CHECK(std::any_of(begin, writes.end(), [&](const auto& line) {
+                return line.find(id) != std::string::npos && marked_replay(line, body);
+            }));
+            CHECK(box.count_from(after_failure, "The session was interrupted. Please continue") == 0);
+            const auto replayed = receipt();
+            CHECK(replayed.stage == bus::MessageStage::Delivered && replayed.given_again &&
+                  replayed.attempt != 0 && replayed.attempt != accepted.attempt);
+            box.host.inner().enqueue_stdout_all(
+                R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"fixture-mail-turn","terminal":"completed"}})");
+            box.settle();
+            const auto* done = box.eng->drivers().session(sid);
+            CHECK(done && done->open_turn == 0 && done->queue.empty());
+            CHECK(box.count_from(after_failure, body) == 1);
         } else {
-            CHECK(box.count_from(first, body) == 0);
+            CHECK(box.count_from(after_failure, body) == 0);
             CHECK(!box.eng->drivers().has_queued_bus_attempt(accepted.attempt));
         }
-        CHECK(receipt() == accepted);
+        if (!power_cut) CHECK(receipt() == accepted);
     }
 }
 
@@ -1071,8 +1292,118 @@ void test_idle_muse_exit_before_model_answer_keeps_the_peer_opener() {
     }
 }
 
-// A self-wake opens the turn. Later peer mail can be replayed, but cannot stand in for that interrupted opening.
-void test_a_cut_turns_wake_is_not_given_again() {
+// Cold recovery moves the unwritten steer to the session queue without another bus handoff.
+void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
+    constexpr auto person = "PERSON-BEFORE-STEER";
+    constexpr auto body = "MAIL-STEERED-BEFORE-FIRST-WRITE";
+    constexpr auto fresh = "FRESH-MAIL-AFTER-REOPEN";
+    constexpr auto later = "PERSON-AFTER-STEER";
+    constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
+    store::MemFs mem;
+    Box box("claude-cut-before-write", false, &mem);
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto install_claude_token = [&] {
+        box.eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
+            return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
+        });
+    };
+    install_claude_token();
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(),
+                                      dr::Harness::Claude, "fixture-claude");
+    if (sid.empty()) { CHECK(false); return; }
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    const auto out = [&](const char* line) {
+        box.host.inner().enqueue_stdout_all(line);
+        CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+    };
+    // Hold Claude's own wake until the person opens a turn. No stop is lifted here.
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "start a background agent"));
+    out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})");
+    out(result);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "throttled"));
+    out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":1796004000}})");
+    out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})");
+    out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})");
+    out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"HELD-OWN"}]}})");
+    CHECK(!box.eng->drivers().session(sid)->held_wake.empty());
+    box.clock.advance(4'000'001);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, person));
+    const auto* waiting = box.eng->drivers().session(sid);
+    CHECK(waiting && waiting->deferred_person_prompt && !waiting->deferred_person_prompt->resumes_stopped_session);
+    if (box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
+    const auto send = [&](const char* text) {
+        auto id = mid_of(box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + text + R"("})"));
+        CHECK(!id.empty());
+        box.settle();
+        return id;
+    };
+    const auto id = send(body);
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+    const auto& unwritten = box.eng->drivers().session(sid)->unwritten_turn_gives;
+    CHECK(unwritten.size() == 1);
+    if (unwritten.size() != 1) return;
+    const auto attempt = unwritten.front();
+    CHECK(attempt != 0 && !box.eng->drivers().has_queued_bus_attempt(attempt));
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, later));
+    for (int cut = 0; cut < 2; ++cut) {
+        CHECK(box.count_from(0, person) == 0 && box.count_from(0, body) == 0 && box.count_from(0, later) == 0);
+        mem.kill();
+        box.eng.reset();
+        mem.clean_reboot();
+        box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+        if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+        install_claude_token();
+        const auto* saved = box.eng->drivers().session(sid);
+        CHECK(saved && saved->unwritten_cut_gives.empty() && saved->cut_gives.empty());
+        if (!saved) return;
+        CHECK(std::count_if(saved->queue.begin(), saved->queue.end(), [&](const auto& queued) {
+            return queued.give == attempt && queued.text.find(body) != std::string::npos;
+        }) == 1);
+    }
+    (void)box.eng->tick_bus();  // the original receipt must not cause a second handoff
+    box.settle();
+    const auto* recovered = box.eng->drivers().session(sid);
+    if (recovered && recovered->open_turn_is_wake) out(result);
+    CHECK(box.count_from(0, person) == 1 && box.count_from(0, body) == 0);
+    // Send while the restored person turn is open. The original steer is
+    // already delivered to the queue, but has not reached Claude yet.
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    const auto fresh_id = send(fresh);
+    CHECK(box.eng->bus().delivery_status("ivy", fresh_id).find("QUEUED") != std::string::npos);
+    CHECK(box.count_from(0, fresh) == 0 && box.count_from(0, body) == 0);
+    CHECK(box.eng->drivers().has_queued_bus_attempt(attempt));
+    out(result);
+    box.settle();
+    CHECK(box.count_from(0, body) == 1 && box.count_from(0, later) == 0);
+    CHECK(box.count_from(0, fresh) == 1);
+    bool saw_original = false;
+    std::string fresh_uuid;
+    for (const auto& line : box.host.writes()) {
+        if (line.find(fresh) != std::string::npos) {
+            CHECK(saw_original);
+            dr::JsonValue frame;
+            CHECK(dr::parse_json(line, frame).is_ok());
+            fresh_uuid = frame.get_str("uuid").value_or("");
+        }
+        if (line.find(body) == std::string::npos) continue;
+        saw_original = true;
+        CHECK(line.find(id) != std::string::npos && line.find(kAgain) == std::string::npos);
+        CHECK(line.find(body, line.find(body) + 1) == std::string::npos);
+    }
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+    CHECK(box.eng->bus().delivery_status("ivy", fresh_id).find("DELIVERED") != std::string::npos);
+    CHECK(!fresh_uuid.empty());
+    const auto ack = std::string(R"({"type":"result","subtype":"success","is_error":false,"user_message_uuid":")") +
+                     fresh_uuid + R"("})";
+    out(ack.c_str());
+    box.settle();
+    CHECK(box.count_from(0, fresh) == 1);
+    CHECK(box.count_from(0, person) == 1 && box.count_from(0, body) == 1 && box.count_from(0, later) == 1);
+}
+
+// A self-wake opens the turn, alone or with peer mail. The mail cannot stand in for the interrupted wake.
+void test_a_cut_turns_wake_is_not_given_again(bool mixed_opener) {
     store::MemFs mem;
     Box box("cutwake", false, &mem);
     if (!box.open_engine()) { CHECK(false); return; }
@@ -1088,15 +1419,42 @@ void test_a_cut_turns_wake_is_not_given_again() {
     wake.subject = "later";
     wake.body = "OWN-WAKE";
     wake.in = "5m";
-    CHECK(box.eng->bus().schedule(wake).status.ok);
+    const auto scheduled = box.eng->bus().schedule(wake);
+    CHECK(scheduled.status.ok);
+    const auto send_peer_mail = [&] {
+        return mid_of(box.eng->handle_rpc("ivy",
+            R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-INTO-THE-WAKE"})"));
+    };
+    std::string mail;
+    if (mixed_opener) {
+        CHECK(box.eng->bus().set_duty("wren", bus::Duty::Off).ok);
+        mail = send_peer_mail();
+    }
     box.clock.advance(6 * 60 * 1000);
     box.settle();
+    if (mixed_opener) {
+        CHECK(box.count_from(0, "OWN-WAKE") == 0 && box.count_from(0, "MAIL-INTO-THE-WAKE") == 0);
+        CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+        box.settle();
+    }
     const auto turn = box.eng->drivers().session(a)->open_turn;
     CHECK(box.count_from(0, "OWN-WAKE") == 1 && turn != 0);
-    CHECK(box.eng->drivers().session(a)->turn_gives.empty());
-
-    const auto mail = mid_of(box.eng->handle_rpc("ivy",
-        R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-INTO-THE-WAKE"})"));
+    if (mixed_opener) {
+        const auto opening = box.eng->drivers().session(a)->opening_give;
+        const auto state = box.eng->bus().snapshot();
+        const auto timer_id = scheduled.id + "@" + std::to_string(scheduled.due_at_ms);
+        CHECK(opening != 0 && std::count_if(state.messages.begin(), state.messages.end(), [&](const auto& row) {
+            return (row.id == timer_id || row.id == mail) && row.attempt == opening &&
+                   row.stage == bus::MessageStage::Delivered;
+        }) == 2);
+        CHECK(std::any_of(box.host.writes().begin(), box.host.writes().end(), [&](const auto& line) {
+            return line.find("MAIL-INTO-THE-WAKE") != std::string::npos &&
+                   line.find("OWN-WAKE") < line.find("MAIL-INTO-THE-WAKE");
+        }));
+    } else {
+        CHECK(box.eng->drivers().session(a)->turn_gives.empty());
+        mail = send_peer_mail();
+    }
     CHECK(!mail.empty());
     box.settle();
     CHECK(box.eng->drivers().session(a)->open_turn == turn);
@@ -1113,6 +1471,7 @@ void test_a_cut_turns_wake_is_not_given_again() {
     CHECK(box.eng->bus().delivery_status("ivy", mail).find("nexus gives it again") != std::string::npos);
     const auto from = box.host.writes().size();
     box.settle();
+    CHECK(box.count_from(from, "MAIL-INTO-THE-WAKE") == 0);
     const auto recovery = box.eng->drivers().session(a)->open_turn;
     if (recovery != 0) box.done(recovery);
     box.settle();
@@ -1122,11 +1481,15 @@ void test_a_cut_turns_wake_is_not_given_again() {
     CHECK(saw_marked_replay(box, from, "MAIL-INTO-THE-WAKE"));
 }
 
-// A timer-only delivery waiting for Muse's first prompt write remains a timer after exit or /stop.
-void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_dies) {
+enum class MuseSelfTimerInterruption { PersonStop, DriverExit, ServerPowerCuts };
+
+// A timer waiting for Muse's first prompt write remains a timer across an interruption.
+void test_muse_timer_waiting_for_model(MuseSelfTimerInterruption interruption) {
     constexpr auto timer_body = "MUSE-MODEL-WAIT-SELF-TIMER";
     constexpr auto resume_body = "MUSE-PERSON-RESUMES";
-    Box box("muse-timer", false);
+    const bool cold = interruption == MuseSelfTimerInterruption::ServerPowerCuts;
+    store::MemFs mem;
+    Box box("muse-timer", false, cold ? &mem : nullptr);
     box.host.speak_muse();
     box.host.hold_muse_model(true);
     if (!box.open_engine() || !box.add_ai("wren")) { CHECK(false); return; }
@@ -1177,7 +1540,50 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_die
     CHECK(box.count_from(0, "session/setModel") == 1);
     CHECK(box.count_from(0, "turn/start") == 0);
 
-    if (driver_dies) {
+    if (cold) {
+        if (occurrence == bus_state.messages.end()) return;
+        CHECK(occurrence->attempt != 0 && !occurrence->given_again);
+        const auto check_original_receipt = [&] {
+            const auto after = box.eng->bus().snapshot();
+            CHECK(std::count_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+                return message.from_timer && message.from_session == bus_sid && message.body == timer_body;
+            }) == 1);
+            const auto same = std::find_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+                return message.id == occurrence->id;
+            });
+            CHECK(same != after.messages.end() && *same == *occurrence);
+        };
+        const auto cut_and_reopen = [&] {
+            mem.kill();
+            box.eng.reset();
+            mem.clean_reboot();
+            box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+            return box.eng->open(/*is_restart_recovery=*/true, /*live_drivers=*/nullptr).ok();
+        };
+
+        // The old Muse process has taken the model request but has not been sent the timer.
+        box.host.hold_muse_model(false);
+        if (!cut_and_reopen()) { CHECK(false); return; }
+        box.settle();
+        CHECK(box.count_from(0, "turn/start") == 1);
+        CHECK(box.count_from(0, "The session was interrupted. Please continue") == 0);
+        CHECK(box.count_from(0, "this message is given to you again") == 0);
+        check_original_receipt();
+        const auto sent = box.count_from(0, timer_body);
+        CHECK(sent == 1);
+        if (sent != 1) return;
+        const auto* reopened = box.eng->drivers().session(sid);
+        CHECK(reopened && reopened->open_turn != 0 && reopened->queue.empty());
+
+        // Cut again after the first prompt write but before the turn completes.
+        if (!cut_and_reopen()) { CHECK(false); return; }
+        box.settle();
+        CHECK(box.count_from(0, timer_body) == 1);
+        check_original_receipt();
+        return;
+    }
+
+    if (interruption == MuseSelfTimerInterruption::DriverExit) {
         box.host.inner().exit_all(1);
         CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
         const auto* cut = box.eng->drivers().session(sid);
@@ -1660,13 +2066,19 @@ int main() {
     test_stop_all_stops_every_tab();
     test_a_cut_turns_mail_is_given_again();
     test_cut_mail_precedes_the_person_prompt_queued_behind_it();
+    test_cut_mail_waits_in_the_queue_during_a_credit_hold(false);
+    test_cut_mail_waits_in_the_queue_during_a_credit_hold(true);
     test_cut_mail_distinguishes_a_held_steer();
     test_muse_model_failure_keeps_accepted_mail();
+    test_unknown_notice_survives_a_cut_before_its_first_write();
     test_muse_deferred_peer_write_recovers_only_when_unwritten();
     test_idle_muse_exit_before_model_answer_keeps_the_peer_opener();
-    test_a_cut_turns_wake_is_not_given_again();
-    test_muse_timer_waiting_for_model_does_not_become_peer_mail(false);
-    test_muse_timer_waiting_for_model_does_not_become_peer_mail(true);
+    test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts();
+    test_a_cut_turns_wake_is_not_given_again(false);
+    test_a_cut_turns_wake_is_not_given_again(true);
+    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::PersonStop);
+    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::DriverExit);
+    test_muse_timer_waiting_for_model(MuseSelfTimerInterruption::ServerPowerCuts);
     test_unwritten_external_wake_survives(MuseWakeInterruption::StopWhileWaiting);
     test_unwritten_external_wake_survives(MuseWakeInterruption::ExitBeforeStop);
     test_unwritten_external_wake_survives(MuseWakeInterruption::ServerPowerCut);

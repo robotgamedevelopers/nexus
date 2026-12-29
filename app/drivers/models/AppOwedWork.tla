@@ -53,7 +53,8 @@
 (* come does not run), "losesqueue" (a dead driver takes what waits),      *)
 (* "refusalcounts" (a refused start is a failed one), "failurewaits" (a    *)
 (* failed start waits as a refused one does), "resumescancelled" (a new    *)
-(* prompt revives the cancelled turn on restart).                          *)
+(* prompt revives the cancelled turn on restart), "childafterdone" (the   *)
+(* server resumes a cancelled child after its turn has ended).             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -61,7 +62,7 @@ CONSTANTS MaxQueue, MaxFails, Backoff, Window, StopWait, Passes, Fault
 
 ASSUME Fault \in {"none", "neverstarts", "startsstopped", "toldtwice", "forgetschildren", "startsforever",
                   "norecovery", "atonce", "recoversforever", "forgetsgoon", "idledown", "hungstop", "strands",
-                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "resumescancelled"}
+                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "resumescancelled", "childafterdone"}
 
 EndWait == 1
 MaxRuns == Len(Backoff)
@@ -75,6 +76,7 @@ SmallBackoff == <<1, 2, 2>>
 (*   turn     the open turn: "none", "w" (the server's), "p" (the person's),*)
 (*            "m" (another AI's)                                            *)
 (*   kids     background work runs (child_count > 0)                        *)
+(*   stoppedKids   the running children were cancelled, even after Done     *)
 (*   queue    what waits, oldest first                                      *)
 (*   stopped  stopped by the person                                         *)
 (*   stopping the open turn was told to stop; stopLeft until its driver is  *)
@@ -103,7 +105,7 @@ Less(a, n) == IF a > n THEN a - n ELSE 0
 Told(q) == q # <<>> /\ Head(q) = "w"
 
 Init == s = [alive |-> FALSE, ending |-> FALSE, endLeft |-> 0, turn |-> "none", kids |-> FALSE, queue |-> <<>>,
-             stopped |-> FALSE, stopping |-> FALSE, stopLeft |-> 0, done |-> FALSE, fails |-> 0, held |-> FALSE,
+             stopped |-> FALSE, stopping |-> FALSE, stoppedKids |-> FALSE, stopLeft |-> 0, done |-> FALSE, fails |-> 0, held |-> FALSE,
              owed |-> FALSE, seen |-> FALSE, err |-> FALSE, down |-> FALSE, rec |-> FALSE, work |-> FALSE,
              left |-> 0, runs |-> 0, window |-> 0,
              missed |-> FALSE, late |-> FALSE, broke |-> FALSE, lost |-> FALSE, waited |-> 0, early |-> FALSE,
@@ -176,7 +178,7 @@ StartOwed(t, starts) ==
 Gone(t0) ==
     LET t == IF Fault = "losesqueue" THEN [t0 EXCEPT !.queue = <<>>] ELSE t0 IN
     [t EXCEPT !.alive = FALSE, !.ending = FALSE, !.endLeft = 0, !.turn = "none", !.kids = FALSE,
-              !.stopping = FALSE, !.stopLeft = 0, !.owed = t.queue # <<>>, !.seen = TRUE]
+              !.stopping = FALSE, !.stoppedKids = FALSE, !.stopLeft = 0, !.owed = t.queue # <<>>, !.seen = TRUE]
 
 \* v1 forgetDue: the window passes with nothing owed and the AI well.
 Forgot(t) == IF t.runs > 0 /\ ~t.rec /\ ~t.err /\ ~t.down /\ t.window = 0 THEN [t EXCEPT !.runs = 0] ELSE t
@@ -271,21 +273,29 @@ Crash ==
                      t == IF s.done THEN Gone(Forgot(s)) ELSE FailedStart(Gone(Forgot(s)))
                  IN Drain([Owe(t, goes) EXCEPT !.err = TRUE, !.down = cut \/ s.kids, !.lost = s.lost \/ goes], TRUE)
 
-Kids == s.alive /\ ~s.ending /\ s' = [Forgot(s) EXCEPT !.kids = ~s.kids]
+Kids == s.alive /\ ~s.ending /\
+        s' = [Forgot(s) EXCEPT !.kids = ~s.kids, !.stoppedKids = ~s.kids /\ (s.stopping \/ s.stopped)]
+
+\* A new turn adds a child before the previous group finishes. The count
+\* remains positive, but the group now includes work the person did not stop.
+FreshChild ==
+    /\ s.kids /\ s.stoppedKids /\ s.turn # "none" /\ ~s.stopping /\ ~s.stopped
+    /\ s' = [Forgot(s) EXCEPT !.stoppedKids = FALSE]
 
 \* The person's /stop: only other AIs' messages are kept, and a recovery owed tells nobody to go on. The turn runs on
 \* until its driver ends it, for StopWait at most.
 Stop ==
     s' = [s EXCEPT !.stopped = TRUE, !.queue = SelectSeq(s.queue, LAMBDA k : k = "m"), !.work = FALSE, !.lost = FALSE,
-                   !.stopping = s.turn # "none",
+                   !.stopping = s.turn # "none", !.stoppedKids = s.kids,
                    !.stopLeft = IF s.turn = "none" THEN 0 ELSE IF s.stopping THEN s.stopLeft ELSE StopWait]
 
 \* A new prompt can lift the session stop before the old turn ends. Its cancellation
 \* still covers the turn and its children (sessions.cpp stopped_open_turn).
 Restart ==
-    LET cut == (~s.stopping /\ (s.turn # "none" \/ s.kids)) \/ (s.rec /\ s.work)
-        marked == \/ (~s.stopping \/ Fault = "resumescancelled") /\
-                     (s.turn # "none" \/ (s.kids /\ Fault # "forgetschildren"))
+    LET cut == (~s.stopping /\ s.turn # "none") \/ (s.kids /\ ~s.stoppedKids) \/ (s.rec /\ s.work)
+        marked == \/ (~s.stopping \/ Fault = "resumescancelled") /\ s.turn # "none"
+                  \/ (~s.stoppedKids \/ Fault = "resumescancelled") /\ s.kids /\ Fault # "forgetschildren"
+                  \/ Fault = "childafterdone" /\ s.done /\ s.turn = "none" /\ s.stoppedKids
                   \/ s.rec /\ s.work /\ Fault # "forgetsgoon"
         again == Fault = "toldtwice" /\ Told(s.queue)
         q == IF ~s.stopped /\ ((marked /\ ~Told(s.queue)) \/ again) THEN <<"w">> \o s.queue ELSE s.queue
@@ -294,10 +304,22 @@ Restart ==
                                      !.err = FALSE, !.refused = FALSE,
                                      !.down = Fault = "idledown" /\ s.alive]
 
-Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ Crash \/ Kids \/ Stop \/ Restart
+Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ Crash \/ Kids \/ FreshChild \/ Stop \/ Restart
         \/ \E n \in Passes \cup {0}, starts \in BOOLEAN : Poll(n, starts)
 
 Spec == Init /\ [][Next]_vars
+
+\* Isolate the post-Done path of a_cancelled_child_outlives_its_turn.
+\* The sibling lifts the stop only after Done, with the child still reported.
+ChildAfterDoneNext ==
+    /\ s.queue = <<>>
+    /\ IF ~s.alive THEN Person
+       ELSE IF ~s.kids THEN Kids
+       ELSE IF s.stopping THEN EndTurn
+       ELSE IF s.turn # "none" THEN Stop
+       ELSE IF s.stopped THEN StopOver
+       ELSE Restart
+ChildAfterDoneSpec == Init /\ [][ChildAfterDoneNext]_vars
 
 TypeOK ==
     /\ s.turn \in Kinds \cup {"none"}
@@ -306,6 +328,7 @@ TypeOK ==
     /\ (s.turn # "none" \/ s.kids \/ s.ending) => s.alive
     /\ s.ending => s.turn = "none" /\ ~s.kids
     /\ s.stopping => s.turn # "none"
+    /\ s.stoppedKids => s.kids
     /\ s.work => s.rec
 
 \* What was left owed starts at the first poll that can start it, with nobody prompting.
@@ -313,7 +336,7 @@ OwedStarts == ~s.missed
 StoppedOpensNothing == ~s.broke
 \* A cancelled turn cannot add a continuation, even after the session stop ends.
 CancelledStaysCancelled ==
-    [][(s.stopping /\ ~s.work /\ ~Told(s.queue)) => ~Told(s'.queue)]_vars
+    [][((s.stopping \/ (s.stoppedKids /\ s.turn = "none")) /\ ~s.work /\ ~Told(s.queue)) => ~Told(s'.queue)]_vars
 \* What waits with no driver is owed a start: no prompt is accepted and then left to the next one.
 WaitingIsOwed == s.queue # <<>> /\ ~s.alive /\ ~s.stopped /\ ~s.held => s.owed \/ s.refused
 \* The rule of the two. A start is called refused only where something was missing: a failed one is owed its next try

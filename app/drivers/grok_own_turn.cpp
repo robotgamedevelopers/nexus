@@ -34,14 +34,16 @@ void HarnessAdapter::note_grok_finished(const JsonValue& update, const std::stri
     const auto will_wake = update.get_bool("will_wake");
     if (!(will_wake == true || (idle && !update.get("will_wake")))) return;
     if (!grok_woken_children_.insert(child).second) return;
+    if (stopped_result_ids_.count(child)) return;
+    grok_pending_results_.insert(child);
     ++grok_wake_count_;
     if (grok_wake_results_.size() < kWakeMaxLines) grok_wake_results_.push_back(child + ": " + finished_text(update));
     claude_hand_over_ms_ = claude_fed_ms_;
 }
 
-std::string HarnessAdapter::take_grok_wake() {
+proto::Wake HarnessAdapter::take_grok_wake() {
     claude_hand_over_ms_.reset();
-    return wake_summary(std::exchange(grok_wake_results_, {}), std::exchange(grok_wake_count_, 0));
+    return proto::Wake{wake_summary(std::exchange(grok_wake_results_, {}), std::exchange(grok_wake_count_, 0))};
 }
 
 bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view method, const JsonValue& params,
@@ -60,7 +62,9 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
                                                            : std::string();
     const bool own_end = ends && grok_own_ids_.count(prompt) != 0;
 
-    if (claude_own_turn_quelled_) {
+    // A queued prompt first replays completed turns it crossed. Their ends
+    // belong to those turns, even while a later cancelled one is still running.
+    if (claude_own_turn_quelled_ && claude_own_ends_ == 0) {
         // The own turn the manager dropped goes nowhere, up to its end, also past the open of a turn whose prompt waits.
         if (!own_end) return prompt.empty() || grok_own_ids_.count(prompt) != 0;
         grok_own_ids_.erase(prompt);
@@ -81,13 +85,28 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
         // The end of another prompt than the held one is the open turn's own.
         if (!begins && !prompt.empty() && grok_own_ids_.count(prompt) == 0) return false;
         const bool first = claude_own_turn_lines_.empty();
-        if (begins) grok_own_ids_.insert(running);
+        bool stopped_result = false;
+        if (begins) {
+            grok_own_ids_.insert(running);
+            if (running.rfind(kResultPrompt, 0) == 0) {
+                const auto child = running.substr(kResultPrompt.size());
+                grok_pending_results_.erase(child);
+                stopped_result = stopped_result_ids_.erase(child) != 0;
+            }
+            // Done can open a queued prompt before the manager reads the wake.
+            // Keep this result out of the held lines entirely. The queued prompt
+            // still waits for the cancelled turn to finish before writing.
+            if (stopped_result && active_turn != 0) {
+                claude_own_turn_quelled_ = true;
+                return true;
+            }
+        }
         claude_own_turn_lines_.emplace_back(line);
         claude_own_result_held_ = own_end;
         if (own_end) ++claude_own_results_held_;
         if (first) {
             grok_wake_said_ = active_turn == 0;
-            if (grok_wake_said_) events_out.push_back(proto::Wake{take_grok_wake()});
+            if (grok_wake_said_) events_out.push_back(stopped_result ? proto::Wake{"", true} : take_grok_wake());
         }
         return true;
     }
@@ -99,7 +118,7 @@ bool HarnessAdapter::grok_own_line(std::string_view line, std::string_view metho
         if (active_turn == 0) return true;
         if (claude_own_ends_ > 0) {
             // It ended inside the turn that crossed it: after the last, Grok is given that turn's prompt.
-            if (--claude_own_ends_ == 0) claude_prompt_waits_ = false;
+            if (--claude_own_ends_ == 0 && !claude_own_turn_quelled_) claude_prompt_waits_ = false;
             return true;
         }
         end_grok_own_turn(*update, active_turn, events_out);
@@ -134,7 +153,7 @@ void HarnessAdapter::grok_wake_after_turn(std::uint64_t active_turn, std::vector
                       });
     if (!over) return;
     grok_wake_said_ = true;
-    events_out.push_back(proto::Wake{take_grok_wake()});
+    events_out.push_back(take_grok_wake());
 }
 
 } // namespace nexus::app::drivers
