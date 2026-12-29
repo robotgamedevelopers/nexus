@@ -75,6 +75,8 @@ public:
 
     std::string scrub(std::string_view input) const;
     void scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const;
+    // The secrets it was given, and nothing for its look alone: for an AI's own files and what its own commands print.
+    std::string scrub_known(std::string_view input) const;
 
 private:
     friend class StreamRedactor;
@@ -103,8 +105,8 @@ private:
     // at_end is false only when feed still holds bytes after this slice.
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                          std::string& out, std::vector<std::size_t>* cuts = nullptr,
-                         bool at_end = true) const;
-    std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
+                         bool at_end = true, bool shapes = true, std::string_view before = {}) const;
+    std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail, bool shapes = true) const;
 
     mutable std::mutex mu_;
     RedactorConfig cfg_;
@@ -117,7 +119,8 @@ private:
 // PEM private keys / structural tokens leak across arbitrary chunk boundaries.
 class StreamRedactor {
 public:
-    explicit StreamRedactor(const Redactor& redactor);
+    // `shapes` false: as Redactor::scrub_known.
+    explicit StreamRedactor(const Redactor& redactor, bool shapes = true);
     ~StreamRedactor();
 
     std::string feed(std::string_view chunk);
@@ -130,7 +133,12 @@ public:
     }
 
 private:
+    std::string scrub_slice(const Redactor::NeedleTable& tbl, std::string_view slice, std::vector<std::size_t>* cuts, bool at_end) const;
+    void gave(std::string_view out);
+
     const Redactor& redactor_;
+    const bool shapes_;
+    std::string gave_;  // the last of what was given on, for a header's name before a credential that is still to come
     std::string buffer_;
     // Bytes kept while a swallow is still a partial needle. finish() drops them.
     std::string swallow_hold_;
