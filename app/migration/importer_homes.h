@@ -57,6 +57,7 @@ struct HomeFile {
     std::string dir;   // what the folder is named for; empty: <to>/work/<ai>
     std::string tail;
     bool setting = false;  // the person's settings, not a conversation
+    bool link = false;     // a link inside a conversation's directory: carried as one
     bool tree = false;     // a whole directory of a conversation's: taken as it is, with nothing in it looked at
     std::vector<std::uint64_t> sessions;  // else, whose conversation it is of
 

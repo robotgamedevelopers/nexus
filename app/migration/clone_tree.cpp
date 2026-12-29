@@ -66,12 +66,11 @@ Status copy_file(int from_dir, const std::string& name, int to_dir, const std::s
 Status copy_dir(int from_dir, const std::string& name, int to_dir, const std::string& to_name, const struct stat& st,
                 const std::string& what);
 
-Status copy_one(int from_dir, const std::string& name, int to_dir, const std::string& to_name, const std::string& what, bool top) {
+Status copy_one(int from_dir, const std::string& name, int to_dir, const std::string& to_name, const std::string& what) {
     struct stat st{};
     if (::fstatat(from_dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return failed("lstat", what);
     if (S_ISREG(st.st_mode)) return copy_file(from_dir, name, to_dir, to_name, st, what);
     if (S_ISDIR(st.st_mode)) return copy_dir(from_dir, name, to_dir, to_name, st, what);
-    if (top) return Status::Refused("import: " + what + " is no file and no directory of its own");
     if (S_ISLNK(st.st_mode)) {
         std::array<char, 4096> target;
         const ssize_t n = ::readlinkat(from_dir, name.c_str(), target.data(), target.size() - 1);
@@ -106,7 +105,7 @@ Status copy_dir(int from_dir, const std::string& name, int to_dir, const std::st
         }
         const std::string sub = e->d_name;
         if (sub == "." || sub == "..") continue;
-        done = copy_one(in.fd, sub, out.fd, sub, what + "/" + sub, false);
+        done = copy_one(in.fd, sub, out.fd, sub, what + "/" + sub);
         if (!done.ok()) break;
     }
     ::closedir(dir);
@@ -124,20 +123,16 @@ Status copy_dir(int from_dir, const std::string& name, int to_dir, const std::st
 
 Status clone_entry(int from_dir, const std::string& name, int to_dir, const std::string& to_name, const std::string& what) {
 #if defined(__APPLE__)
-    struct stat st{};
-    if (::fstatat(from_dir, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return failed("lstat", what);
-    if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) {
-        return Status::Refused("import: " + what + " is no file and no directory of its own");
-    }
     if (::clonefileat(from_dir, name.c_str(), to_dir, to_name.c_str(), CLONE_NOFOLLOW) == 0) return Status::Ok();
     // Another disk, or one that cannot clone. Anything else (a full disk, a name that is there) is a fault of the copy too.
     if (errno != EXDEV && errno != ENOTSUP) return failed("clone", what);
 #endif
-    return copy_one(from_dir, name, to_dir, to_name, what, true);
+    return copy_one(from_dir, name, to_dir, to_name, what);
 }
 
 Status sync_disk(int fd) {
 #if defined(__APPLE__)
+    ::sync();  // each file's bytes, where the copy was one: the next call is of this descriptor, and of the disk's own cache
     if (::fcntl(fd, F_FULLFSYNC) == 0) return Status::Ok();
     if (::fsync(fd) == 0) return Status::Ok();
 #elif defined(__linux__)
