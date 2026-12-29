@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -128,6 +129,10 @@ public:
     void reject_muse_start_after_model_answer(bool definitely_unwritten) {
         muse_start_failure_ = definitely_unwritten;
     }
+    void throw_after_forwarding_muse_start() {
+        muse_start_failure_ = false;
+        throw_after_muse_start_ = true;
+    }
     const std::string& rejected_muse_start() const { return rejected_muse_start_; }
     bool answer_muse_model() {
         if (!muse_model_request_) return false;
@@ -154,6 +159,10 @@ private:
                     const bool evidence = *host_.muse_start_failure_;
                     host_.muse_start_failure_.reset();
                     host_.rejected_muse_start_ = line;
+                    if (host_.throw_after_muse_start_) {
+                        (void)inner_->write_line_with_evidence(line);
+                        throw std::runtime_error("fixture threw after forwarding deferred turn/start");
+                    }
                     return {dr::Status::failed("fixture EPIPE at deferred turn/start"), evidence};
                 }
             }
@@ -185,6 +194,7 @@ private:
     std::optional<std::string> muse_model_request_;
     std::optional<bool> muse_start_failure_;
     std::string rejected_muse_start_;
+    bool throw_after_muse_start_ = false;
     bool muse_model_acknowledged_ = false;
     int b_spawns_ = 0;
 };
@@ -1004,13 +1014,21 @@ void test_muse_model_failure_keeps_accepted_mail() {
 }
 
 // The model ACK releases an already accepted peer prompt. The write failure's evidence, not its words,
-// decides whether the session may retry the original attempt as a first delivery.
+// decides whether the session may retry the original attempt as a first delivery. A write that
+// throws after forwarding gets a marked replay only if a server cut interrupts its turn.
 void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
     constexpr auto body = "MAIL-MUSE-DEFERRED-WRITE";
-    for (const bool definitely_unwritten : {true, false}) {
-        Box box("muse-deferred-write", false);
+    enum class Failure { Unwritten, Uncertain, ThrowBeforeDriverExit, ThrowBeforeServerCut };
+    for (const auto mode : {Failure::Unwritten, Failure::Uncertain,
+                            Failure::ThrowBeforeDriverExit, Failure::ThrowBeforeServerCut}) {
+        const bool definitely_unwritten = mode == Failure::Unwritten;
+        const bool power_cut = mode == Failure::ThrowBeforeServerCut;
+        const bool threw = power_cut || mode == Failure::ThrowBeforeDriverExit;
+        store::MemFs mem;
+        Box box("muse-deferred-write", false, power_cut ? &mem : nullptr);
         box.host.speak_muse();
-        box.host.reject_muse_start_after_model_answer(definitely_unwritten);
+        if (threw) box.host.throw_after_forwarding_muse_start();
+        else box.host.reject_muse_start_after_model_answer(definitely_unwritten);
         if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
         const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Muse);
         if (sid.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) {
@@ -1046,7 +1064,8 @@ void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
         // A single poll lets us read the committed owner before a replacement can drain its queue.
         CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
         CHECK(box.host.rejected_muse_start().find(body) != std::string::npos);
-        CHECK(box.count_from(first, body) == 0);
+        CHECK(box.count_from(first, body) == (threw ? 1 : 0));
+        CHECK(!saw_marked_replay(box, first, body));
         CHECK(receipt() == accepted);
         const auto record = box.eng->store().get(dr::DriverSessionManager::kSessionKind, sid);
         if (!record) { CHECK(false); return; }
@@ -1066,6 +1085,27 @@ void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
             }
         }
 
+        const auto after_failure = box.host.writes().size();
+        if (threw) {
+            // The acknowledged attempt belonged to the possibly-read turn when the write threw.
+            CHECK(saved.open_turn != 0 && saved.opening_give == accepted.attempt);
+            CHECK(saved.turn_gives == std::vector<std::uint64_t>{accepted.attempt});
+            CHECK(saved.unwritten_turn_gives.empty() && saved.queue.empty());
+        }
+        if (power_cut) {
+            // Cut before another driver poll can commit its exit.
+            mem.kill();
+            box.eng.reset();
+            mem.clean_reboot();
+            box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+            if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+        } else if (threw) {
+            CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+            const auto* reset = box.eng->drivers().session(sid);
+            CHECK(reset && !reset->driver_alive && reset->open_turn == 0 && reset->turn_gives.empty());
+            CHECK(reset && reset->cut_gives.empty() && reset->unwritten_cut_gives.empty());
+        }
+
         for (int i = 0; i < 12; ++i) {
             box.clock.advance(1'000);
             box.settle();
@@ -1077,11 +1117,28 @@ void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
             CHECK(box.count_from(first, "\"method\":\"initialize\"") == 1);
             CHECK(box.count_from(first, "\"method\":\"turn/start\"") == 1);
             CHECK(box.count_from(first, body) == 1 && !saw_marked_replay(box, first, body));
+        } else if (power_cut) {
+            CHECK(box.count_from(after_failure, body) == 1 && saw_marked_replay(box, after_failure, body));
+            const auto& writes = box.host.writes();
+            const auto begin = writes.begin() + static_cast<std::ptrdiff_t>(after_failure);
+            CHECK(std::any_of(begin, writes.end(), [&](const auto& line) {
+                return line.find(id) != std::string::npos && marked_replay(line, body);
+            }));
+            CHECK(box.count_from(after_failure, "The session was interrupted. Please continue") == 0);
+            const auto replayed = receipt();
+            CHECK(replayed.stage == bus::MessageStage::Delivered && replayed.given_again &&
+                  replayed.attempt != 0 && replayed.attempt != accepted.attempt);
+            box.host.inner().enqueue_stdout_all(
+                R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"fixture-mail-turn","terminal":"completed"}})");
+            box.settle();
+            const auto* done = box.eng->drivers().session(sid);
+            CHECK(done && done->open_turn == 0 && done->queue.empty());
+            CHECK(box.count_from(after_failure, body) == 1);
         } else {
-            CHECK(box.count_from(first, body) == 0);
+            CHECK(box.count_from(after_failure, body) == 0);
             CHECK(!box.eng->drivers().has_queued_bus_attempt(accepted.attempt));
         }
-        CHECK(receipt() == accepted);
+        if (!power_cut) CHECK(receipt() == accepted);
     }
 }
 
