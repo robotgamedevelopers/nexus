@@ -68,31 +68,25 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
 
     const std::string was = snap.goal;
     const auto was_next = snap.goal_next_ms;
-    const auto limit = snap.limit;
-    // A reminder of the goal that ends here, or is replaced, and waits still is not given.
-    std::deque<SessionSnapshot::QueuedPrompt> queue;
-    const auto is_reminder = [&](const auto& p) { return p.is_wake && p.text == was; };
-    const bool reminded = !was.empty() && std::any_of(snap.queue.begin(), snap.queue.end(), is_reminder);
-    if (reminded) {
-        queue = snap.queue;
-        snap.queue.erase(std::remove_if(snap.queue.begin(), snap.queue.end(), is_reminder), snap.queue.end());
-        if (limit.request && limit.waits != SessionSnapshot::Limit::Waits::No && (snap.queue.empty() || !snap.queue.front().unfinished)) snap.limit = {};   // the reminder was its request
-    }
     if (text.empty()) {
         if (was.empty()) return Status::ok();
+        auto queue = snap.queue;
+        snap.queue.erase(std::remove_if(snap.queue.begin(), snap.queue.end(),
+                                        [&](const auto& p) { return p.is_wake && p.text == was; }),
+                         snap.queue.end());
+        const auto limit = snap.limit;
+        if (limit.request && limit.waits != SessionSnapshot::Limit::Waits::No && (snap.queue.empty() || !snap.queue.front().unfinished)) snap.limit = {};   // the reminder was its request
         snap.goal.clear();
         snap.goal_next_ms = 0;
         const Status ps = persist_session(snap);
         if (!ps.is_ok()) {
             snap.limit = limit;
-            if (reminded) snap.queue = std::move(queue);
+            snap.queue = std::move(queue);
             snap.goal = was;
             snap.goal_next_ms = was_next;
         }
         return ps;
     }
-    const auto left = snap.queue.size();
-    const auto turn = snap.next_turn;
     snap.goal = text;
     snap.goal_next_ms = now_ms + remind_ms;
     const Status sent = submit_prompt(session_id, std::move(text), nullptr, false, now_ms);
@@ -100,10 +94,6 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
     // Never shown when the AI was not told.
     snap.goal = was;
     snap.goal_next_ms = was_next;
-    if (reminded && snap.queue.size() == left && snap.next_turn == turn) {
-        snap.queue = std::move(queue);
-        snap.limit = limit;
-    }
     return sent;
 }
 

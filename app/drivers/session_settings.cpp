@@ -186,8 +186,6 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
         if (tell_effort && !acp_model_waiting(rt)) {
             if (Status es = tell_acp_effort(rt); !es.is_ok()) return es;
         }
-        // Its 45 s begin as it is written: the turn it was for may not open here, and nothing else would end the wait.
-        if (!used.asked.empty() && !used.since_ms) used.since_ms = last_now_ms_;
     } else {
         if (tell_model) used.model = cfg.model;
         if (tell_effort) used.effort = cfg.effort;

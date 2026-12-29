@@ -7,11 +7,9 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdint>
 #include <filesystem>
 #include <cstdlib>
 #include <cstring>
-#include <iterator>
 #include <system_error>
 
 #if !defined(_WIN32)
@@ -49,29 +47,6 @@ bool is_valid_identifier(std::string_view s) {
     return true;
 }
 
-bool is_word_character(std::uint32_t c) {
-    static constexpr std::uint32_t kRuns[][2] = {
-#include "word_characters.inc"
-    };
-    const auto after = std::upper_bound(std::begin(kRuns), std::end(kRuns), c,
-                                        [](std::uint32_t v, const auto& run) { return v < run[0]; });
-    return after != std::begin(kRuns) && c <= (*std::prev(after))[1];
-}
-
-// The character past ASCII at the front of `s`, and its length; 0 when it is not UTF-8.
-std::size_t utf8_front(std::string_view s, std::uint32_t& c) {
-    const auto at = [&](std::size_t i) { return static_cast<unsigned char>(s[i]); };
-    const std::size_t n = at(0) >= 0xF0 ? 4 : at(0) >= 0xE0 ? 3 : 2;
-    if (at(0) < 0xC2 || at(0) > 0xF4 || s.size() < n) return 0;
-    c = at(0) & (0xFFu >> (n + 1));
-    for (std::size_t i = 1; i < n; ++i) {
-        if ((at(i) & 0xC0) != 0x80) return 0;
-        c = (c << 6) | (at(i) & 0x3Fu);
-    }
-    if ((n == 3 && c < 0x800) || (n == 4 && c < 0x10000) || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) return 0;
-    return n;
-}
-
 bool is_valid_rel_file(std::string_view rel) {
     if (rel.empty()) return false;
     std::size_t start = 0;
@@ -80,17 +55,8 @@ bool is_valid_rel_file(std::string_view rel) {
         const std::string_view seg = (slash == std::string_view::npos) ? rel.substr(start)
                                                                        : rel.substr(start, slash - start);
         if (seg.empty() || seg == "." || seg == "..") return false;
-        for (std::size_t i = 0; i < seg.size();) {
-            const auto c = static_cast<unsigned char>(seg[i]);
-            if (c < 0x80) {
-                if (!(std::isalnum(c) || c == '_' || c == '.' || c == '-')) return false;
-                ++i;
-                continue;
-            }
-            std::uint32_t wide = 0;
-            const std::size_t n = utf8_front(seg.substr(i), wide);
-            if (n == 0 || !is_word_character(wide)) return false;
-            i += n;
+        for (unsigned char c : seg) {
+            if (!(std::isalnum(c) || c == '_' || c == '.' || c == '-')) return false;
         }
         if (slash == std::string_view::npos) break;
         start = slash + 1;

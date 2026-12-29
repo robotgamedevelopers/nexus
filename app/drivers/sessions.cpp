@@ -5412,8 +5412,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
 }
 
 std::vector<std::string> DriverSessionManager::clear_account_credits(std::string_view account,
-                                                                     std::uint64_t now_ms, Status* status_out,
-                                                                     std::string_view answered) {
+                                                                     std::uint64_t now_ms, Status* status_out) {
     std::vector<std::string> woke;
     if (status_out) *status_out = Status::ok();
     if (account.empty()) return woke;
@@ -5431,15 +5430,13 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
     std::vector<Held> held;
     for (auto& [sid, sib] : sessions_) {
         if (sib.snap.config.account != account) continue;
-        // A wait the provider stated to a session is that one's, until its time or its own answer (v1 Credits::available).
-        if (sib.snap.credits.out() || (sid == answered && sib.snap.credits.wait_until() != 0)) {
+        if (sib.snap.credits.out() || sib.snap.credits.wait_until() != 0) {
             held.push_back(Held{&sib, sib.snap.credits, sib.snap.driver_down, sib.snap.limit});
         }
     }
     if (!booked && held.empty()) return woke;
     for (const Held& h : held) {
-        if (h.rt->snap.config.session_id == answered) h.rt->snap.credits.answered();
-        else h.rt->snap.credits.available();
+        h.rt->snap.credits.answered();
         if (!h.rt->snap.sign_in_held) h.rt->snap.driver_down = false;
         if (!h.rt->snap.limit.of_model) (void)release_limit(h.rt->snap);
     }
@@ -5606,7 +5603,7 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     Status released = Status::ok();
     if (!account.empty()) {
         // This session is one of the account's: its own out goes in the same commit as its siblings'.
-        (void)clear_account_credits(account, now_ms, &released, rt.snap.config.session_id);
+        (void)clear_account_credits(account, now_ms, &released);
     } else if (rt.snap.credits.out() || rt.snap.credits.wait_until() != 0) {
         const SessionCredits held = rt.snap.credits;
         rt.snap.credits.answered();
@@ -6240,7 +6237,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // Stored: only now are the account's siblings released and woken (DRV-3).
         if (answered && !rt.snap.config.account.empty()) {
             Status released = Status::ok();
-            (void)clear_account_credits(rt.snap.config.account, now_ms, &released, rt.snap.config.session_id);
+            (void)clear_account_credits(rt.snap.config.account, now_ms, &released);
             if (!released.is_ok() && store_.failed()) return released;  // fail-stop
         }
 
