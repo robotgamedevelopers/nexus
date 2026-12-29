@@ -2542,6 +2542,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools && tab_room.empty()) {
         return Status::refused("Antigravity tab ID cannot name a private room");
     }
+    const std::string first = first_offered(catalog(rt.snap.config.harness, rt.snap.config.account));
     HarnessLaunchOptions lopts = launch_options(rt.snap.config, rt.snap.vendor_session_id, admin);
     if (git_settings_source_) {
         if (Status gs = git_settings_source_(rt.snap.config, admin, false, lopts.wall.git); !gs.is_ok()) return gs;
