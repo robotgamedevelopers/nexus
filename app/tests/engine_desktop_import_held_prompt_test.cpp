@@ -237,7 +237,8 @@ void other_conversations(const char* repo_root) {
             return waits(*desktop, archived) == std::vector<std::string>{kLoaded} && waits(*desktop, made) == std::vector<std::string>{kNew};
         }), "opened again, each waits where it was sent");
         require(waits(*desktop, old).empty(), "and none in the old one");
-        require(shown() == made, "the one in view is the same: " + std::to_string(shown()) + " for " + std::to_string(made) + ", round " + std::to_string(i));
+        if (shown() != made) std::cerr << "round " << i << ": " << shown() << " is in view, not " << made << '\n';
+        require(shown() == made, "the one in view is the same");
         require(desktop->shell().draft_for_session(old).text == "kept here", "and the old draft");
         require(server->import_held() && host.spawned_specs().size() == spawned && given.size() == before, "nothing is started or given");
     }
