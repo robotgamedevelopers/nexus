@@ -7,6 +7,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/secret_service.h"
 #include "app/outbound/tests/check.h"
+#include "app/store/fs.h"
 #include "claude_token_fixture.h"
 
 #include <filesystem>
@@ -91,6 +92,7 @@ struct Server {
     std::vector<Account> accounts;
     std::unique_ptr<Host> host;
     bus::ManualClock clock{kStartMs};
+    store::MemFs disk;      // the store's: thousands of commits, none of which has to reach a real disk
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::string tab;
 
@@ -162,6 +164,7 @@ struct Server {
         cfg.game_dir = g_repo;
         cfg.driver_process_host_override = host.get();
         cfg.clock_override = &clock;
+        cfg.store_fs_override = &disk;
         cfg.wall_exec_bin = (base / "bin/nexus-wall-exec").string();
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto st = eng->open();

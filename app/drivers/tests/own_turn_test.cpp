@@ -631,7 +631,7 @@ void groks_own_turn_is_kept_while_mail_waits() {
     r.ends("t1");
     r.person("more");
     CHECK(r.mgr->submit_prompt("s", "MAIL-FROM-BO", nullptr, true, ++r.now).is_ok());
-    r.refuse("session/prompt", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    r.refuse("session/prompt", R"({"code":-32603,"message":"Too many requests","data":{"kind":"rate_limited","resetsAt":9000}})");
     CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now) && r.snap().queue.size() == 1);
     r.out(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"root"}})");
     r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"content":{"text":"OWN","type":"text"},"sessionUpdate":"agent_message_chunk"}}})");
