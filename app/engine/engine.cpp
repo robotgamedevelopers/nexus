@@ -4981,9 +4981,9 @@ sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord
     const auto route = route_slash_command(starlark_.get(), row.prompt);
     if (!drivers_->person_gave(row.session_id, row.request_id)) {
         if (!prompts_from_before_) return sync::PromptFate::Uncertain;
-        // One typed that stops or empties is done as its key is (PromptOutboxRecord::action), however often it was caught.
-        const bool ends = route && (route->op == "stop" || route->op == "restart" || route->op == "clear" || route->op == "compact");
-        return ends ? sync::PromptFate::Always : sync::PromptFate::Again;
+        // One typed that stops is done as its key is (PromptOutboxRecord::action), however often it was caught.
+        const bool stops = route && (route->op == "stop" || route->op == "restart");
+        return stops ? sync::PromptFate::Always : sync::PromptFate::Again;
     }
     const bool starts = route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
                                                             !route->args[0].empty() && route->args[0] != "clear"));
@@ -5381,14 +5381,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
         announce_store_log_damage();
         return pump_seat_endpoints();
     }
-    // A recovered driver can drain its durable queue on this tick. Offer the already-restored mail before it does,
-    // including mail from a previous restart that ended after acknowledging the recovery marker; and after what the person
-    // had sent the server that went: an AI they stopped then is not started for it.
+    // A recovered driver can drain its durable queue on this tick. Offer the already-restored mail first,
+    // including mail from a previous restart that ended after acknowledging the recovery marker. It joins the driver's queue
+    // and starts nothing: a stop the person had sent the server that went still comes before it is written.
     std::size_t progressed = 0;
-    const auto offer_replays = [&] {
-        if (!std::exchange(startup_replay_offered_, true)) progressed = bus_->dispatch_cut_replays();
-    };
-    if (!drivers_) offer_replays();
+    if (!std::exchange(startup_replay_offered_, true)) progressed = bus_->dispatch_cut_replays();
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
             std::fprintf(stderr, "nexus engine: session creation needs recovery: %s\n",
@@ -5398,7 +5395,6 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
-        offer_replays();
         const auto local_routes = window_prompt_routes();
         // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
         // server.cpp:124); a test's clock is both.
@@ -8780,9 +8776,8 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
             const auto it = std::find_if(sent.begin(), sent.end(),
                                          [&](const auto& p) { return (by_command ? p.id : p.session) == of; });
             const auto position = r.u64();
-            if (!r.ok() || it == sent.end() || it->slash_position ||
-                position > std::numeric_limits<std::size_t>::max()) return invalid;
-            it->slash_position = static_cast<std::size_t>(position);
+            if (!r.ok() || it == sent.end() || it->slash_position) return invalid;
+            it->slash_position = position;
         }
         mark = r.done() ? 0 : r.u32();
     }
