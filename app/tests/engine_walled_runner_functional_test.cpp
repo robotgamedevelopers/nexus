@@ -940,6 +940,9 @@ void run_functional_suite() {
         CHECK_F(helped.ok && helped.stdout_text == "helper-ok\n");
         configured = {(home9 / "other").string()};
         CHECK_F(!shell().ok);
+        // No folder of an account's home is the AI's configuration's to give its shell.
+        configured = {(state / "harness-accounts" / "codex" / "emma" / "spare" / ".codex").string()};
+        CHECK_F(!shell().ok);
         coord.shutdown();
     }
 }

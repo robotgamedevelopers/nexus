@@ -3707,7 +3707,7 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
                     // the new one, made in its place, makes the rename last. Only then does the record change.
                     std::string why = cold_start && running.count(ai) == 0 ? "" : "a driver of it may still run";
                     if (why.empty()) {
-                        if (const auto gone = drivers_->forget_conversations(ai, harness); !gone.is_ok()) why = gone.message();
+                        if (const auto gone = drivers_->forget_conversations(ai, harness, drivers::harness_home(next.state_dir, harness, ai)); !gone.is_ok()) why = gone.message();
                     }
                     if (why.empty()) {
                         std::filesystem::rename(root / ai, aside, ec);
@@ -3740,7 +3740,10 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
                 if (tab == tabs.front() && now.empty() && is_own(loaded.accounts[i])) now = loaded.accounts[i];
             }
             if (now.empty() && is_own(loaded.accounts[i])) now = loaded.accounts[i];
-            if (now.empty()) continue;  // nothing of it runs or ran on this harness yet
+            if (now.empty()) {  // nothing of it runs or ran on this harness yet, or all of it in homes of their own
+                if (!was.empty()) changed[key].clear();
+                continue;
+            }
             next.home_account[key] = now;
             changed[key] = now;
         }
@@ -3748,7 +3751,8 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     if (!changed.empty()) {
         const auto stored = store_->transact([&](store::Transaction& tx) {
             for (const auto& [key, account] : changed) {
-                if (auto st = tx.put("roster", "home:" + key, str_to_bytes(account)); !st.is_ok()) return st;
+                const auto st = account.empty() ? tx.erase("roster", "home:" + key) : tx.put("roster", "home:" + key, str_to_bytes(account));
+                if (!st.is_ok()) return st;
             }
             return store::Status::ok();
         });
