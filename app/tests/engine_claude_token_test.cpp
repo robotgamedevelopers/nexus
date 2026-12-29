@@ -501,8 +501,8 @@ void test_walled_start_keeps_the_descriptor() {
         CHECK(answers.size() == 1 && answers.front().find("\"" + id + "\"") != std::string::npos);
         return answers.empty() ? std::string() : answers.front();
     };
-    CHECK(asked("h-1", "CronCreate", R"({"cron":"0 8 * * *","durable":true})").find("nexus refuses durable crons") != std::string::npos);
-    CHECK(asked("h-2", "RemoteTrigger", "{}").find("nexus refuses remote triggers") != std::string::npos);
+    CHECK(asked("h-1", "CronCreate", R"({"cron":"0 8 * * *","durable":true})").find("\"permissionDecision\":\"deny\"") != std::string::npos);
+    CHECK(asked("h-2", "RemoteTrigger", "{}").find("\"permissionDecision\":\"deny\"") != std::string::npos);
     CHECK(asked("h-3", "CronCreate", R"({"cron":"0 8 * * *"})").find("deny") == std::string::npos);
     eng.close();
 }
