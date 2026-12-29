@@ -9,11 +9,13 @@
 #include <cstdio>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <system_error>
 
 #if defined(_WIN32)
@@ -26,6 +28,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -70,12 +73,10 @@ void apply_nosigpipe(int fd) noexcept {
     (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf_bytes, sizeof(buf_bytes));
 }
 
-// Closes a descriptor a seat passed. Only on the AI's own lane (seat_closer.h), never on the engine loop: a socket's own
-// linger is taken off here, but what is queued inside it is out of reach, and its close can wait.
-void close_passed_fd(int fd) noexcept {
+// A socket's close then resets it at once, whatever linger its opener chose. Never waits.
+void take_linger_off(int fd) noexcept {
     struct linger none{1, 0};
     (void)::setsockopt(fd, SOL_SOCKET, SO_LINGER, &none, sizeof(none));
-    ::close(fd);
 }
 
 // A non-blocking read that takes any descriptors sent with the bytes into `fds`, close-on-exec, for the caller to hand on.
@@ -127,9 +128,9 @@ ssize_t recv_with_fds(int fd, char* buf, std::size_t cap, std::vector<int>& fds,
     return n;
 }
 
-// On the AI's lane only. Closes a seat's own socket. What is queued in it goes with it, descriptors and their linger
-// too: nothing is read out here, where another AI's harness could be started between a descriptor's coming and its
-// close-on-exec mark.
+// On the AI's lane only. Closes a seat's own socket. What was queued in it is taken out first, on the engine loop
+// (take_queued): not here, where another AI's harness could be started between a descriptor's coming and its close-on-exec
+// mark.
 void close_own_fd(int fd) noexcept {
     (void)::shutdown(fd, SHUT_RDWR);
     ::close(fd);
@@ -143,6 +144,63 @@ bool set_nonblock_cloexec(int fd) {
     if (fdfl < 0 || ::fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC) != 0) return false;
     apply_nosigpipe(fd);
     return true;
+}
+
+// The time this thread has worked: what other programs take of a full machine is not in it.
+std::chrono::nanoseconds thread_time() noexcept {
+    struct timespec t{};
+    (void)::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec);
+}
+
+// Takes the descriptors still queued in a Unix socket that is about to be closed, in the connections waiting at a listener,
+// and in the sockets among them, to any depth, into `out`, each with its linger taken off: closing `fd`, or the end of this
+// process, then waits for none of them (macOS has a process wait for its sockets' linger before it is gone). On the engine
+// loop, as every read of a descriptor is. Never waits, and stops at `most`, when this thread has worked for `left`, and when only
+// the descriptors this process keeps back are free (`room`, asked before each is taken): what is left then goes with the
+// socket, as its opener left it.
+void take_queued(int fd, std::size_t most, std::chrono::nanoseconds& left, const std::function<bool()>& room,
+                 std::vector<int>& out) {
+    const auto from = thread_time();
+    const auto spent = [&] {
+        return out.size() >= most || thread_time() - from >= left || !room();
+    };
+    std::vector<int> open{fd};
+    std::vector<char> buf(65536u);
+    while (!open.empty() && !spent()) {
+        const int at = open.back();
+        open.pop_back();
+        struct sockaddr_storage name{};
+        socklen_t len = sizeof(name);
+        if (::getsockname(at, reinterpret_cast<struct sockaddr*>(&name), &len) != 0 || name.ss_family != AF_UNIX) continue;
+        if (!set_nonblock_cloexec(at)) continue;
+        std::size_t had = out.size();
+        while (!spent()) {
+            const int waiting = ::accept(at, nullptr, nullptr);
+            if (waiting < 0) break;
+            (void)::fcntl(waiting, F_SETFD, FD_CLOEXEC);
+            out.push_back(waiting);
+        }
+        int type = SOCK_STREAM;
+        socklen_t type_len = sizeof(type);
+        (void)::getsockopt(at, SOL_SOCKET, SO_TYPE, &type, &type_len);
+        std::size_t empty = 0;
+        while (!spent()) {
+            const std::size_t before = out.size();
+            const ssize_t n = recv_with_fds(at, buf.data(), buf.size(), out, nullptr);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) break;
+            if (n > 0 || out.size() > before) continue;
+            // Nothing: the end of a stream; elsewhere an empty message, with more behind it. At the end of a SOCK_SEQPACKET
+            // too it is all that ever comes: more in a row than its buffer holds is that end.
+            if (type == SOCK_STREAM || (type == SOCK_SEQPACKET && ++empty > 4096u)) break;
+        }
+        for (; had < out.size(); ++had) {
+            take_linger_off(out[had]);
+            open.push_back(out[had]);
+        }
+    }
+    left -= std::min(left, thread_time() - from);
 }
 
 bool verify_same_uid_peer(int fd) {
@@ -892,6 +950,9 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
 }
 
 void SeatEndpointManager::close_endpoint_record(EndpointRecord& ep) {
+#if !defined(_WIN32)
+    take_left_ = std::chrono::milliseconds(kMaxTakeAtCloseMs);
+#endif
     if (!ep.credential.empty()) {
         engine_.revoke_seat_credential(ep.credential);
         ep.credential.clear();
@@ -994,10 +1055,13 @@ public:
         for (;;) {
             bool cut = false;
             // One it passed is still being closed: nothing more is taken from this AI till it is.
-            if (ep_.closer->passed() > 0) return kWouldBlock;
+            // Nor while the server has no descriptor for what may come with it, or this AI has many still to be closed.
+            // A client that has gone is still seen: closing its connection is what gives descriptors back. What it left
+            // unread is waited for while only its own closes hold it up, and dropped when there is no descriptor to spare.
+            if (!m_.may_read(ep_)) return at_end(s) || (!m_.has_room() && gone(s)) ? 0 : kWouldBlock;
             std::vector<int> passed;
             const ssize_t n = recv_with_fds(s.fd, buf, cap, passed, &cut);
-            hand_passed(ep_, passed);
+            m_.hand_passed(ep_, passed);
             if (n >= 0 && cut) return kError;  // no harness sends descriptors with its requests
             if (n >= 0) return static_cast<long>(n);
             if (errno == EINTR) continue;
@@ -1117,8 +1181,23 @@ std::size_t SeatEndpointManager::passed_closing(const std::string& session_id, b
 #endif
 }
 
+bool SeatEndpointManager::has_room() const {
+#if !defined(_WIN32)
+    if (fd_soft_limit_ == 0) return true;
+    const int lowest = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (lowest < 0) return false;
+    ::close(lowest);
+    return !past_reserve(lowest);
+#else
+    return true;
+#endif
+}
+
 void SeatEndpointManager::hand_own(EndpointRecord& ep, int fd) {
 #if !defined(_WIN32)
+    std::vector<int> queued;
+    take_queued(fd, may_take(ep), take_left_, [this] { return has_room(); }, queued);
+    for (const int k : queued) ep.closer->hand(SeatCloser::Kind::own, [k] { ::close(k); });
     ep.closer->hand(SeatCloser::Kind::own, [fd] { close_own_fd(fd); });
 #else
     (void)ep;
@@ -1128,7 +1207,13 @@ void SeatEndpointManager::hand_own(EndpointRecord& ep, int fd) {
 
 void SeatEndpointManager::hand_passed(EndpointRecord& ep, const std::vector<int>& fds) {
 #if !defined(_WIN32)
-    for (const int fd : fds) ep.closer->hand(SeatCloser::Kind::passed, [fd] { close_passed_fd(fd); });
+    for (const int fd : fds) {
+        take_linger_off(fd);
+        std::vector<int> queued;
+        take_queued(fd, may_take(ep), take_left_, [this] { return has_room(); }, queued);
+        for (const int k : queued) ep.closer->hand(SeatCloser::Kind::own, [k] { ::close(k); });
+        ep.closer->hand(SeatCloser::Kind::passed, [fd] { ::close(fd); });
+    }
 #else
     (void)ep;
     (void)fds;
@@ -1165,7 +1250,7 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms, const std::vector<int>& lo
         if (accepts && ep.server_dial_fd >= 0) {
             pfds.push_back(pollfd{ep.server_dial_fd, POLLIN, 0});
         }
-        const bool reads = ep.closer->passed() == 0;
+        const bool reads = may_read(ep);
         for (std::size_t i = 0; i < ep.streams.size(); ++i) {
             const SeatStream& s = ep.streams.at(i);
             if (s.fd < 0) continue;
@@ -1258,10 +1343,8 @@ std::size_t SeatEndpointManager::pump_pass() {
             ++progressed;
         };
         // A connection that would take one of the reserved descriptors is closed at once.
-        auto past_reserve = [&](int fd) {
-            return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ >= fd_soft_limit_;
-        };
         ep.closer->start();
+        take_left_ = std::chrono::milliseconds(kMaxPassMs);
         // 2a. Non-blocking accept on the Unix socket listener (shedding connections past kMaxClientsPerEndpoint).
         if (ep.listen_fd >= 0 && may_accept(ep) && !accept_paused(ep.accept_paused_until_ms, now_ms)) {
             for (int budget = 0; budget < 16 && may_accept(ep); ++budget) {
@@ -1278,13 +1361,13 @@ std::size_t SeatEndpointManager::pump_pass() {
                 }
 #if defined(__linux__)
                 apply_nosigpipe(afd);
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd)) {
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd, fd_accept_more_) || !verify_same_uid_peer(afd)) {
                     hand_own(ep, afd);
                     ++progressed;
                     continue;
                 }
 #else
-                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd) || !verify_same_uid_peer(afd) ||
+                if (ep.streams.size() >= kMaxClientsPerEndpoint || past_reserve(afd, fd_accept_more_) || !verify_same_uid_peer(afd) ||
                     !set_nonblock_cloexec(afd)) {
                     hand_own(ep, afd);
                     ++progressed;
@@ -1312,7 +1395,7 @@ std::size_t SeatEndpointManager::pump_pass() {
                     break;
                 }
                 if (ep.streams.size() >= kMaxClientsPerEndpoint || fds.size() != 1 ||
-                    cut || past_reserve(fds[0]) || !verify_unix_stream_fd(fds[0]) ||
+                    cut || past_reserve(fds[0], fd_accept_more_) || !verify_unix_stream_fd(fds[0]) ||
                     !set_nonblock_cloexec(fds[0])) {
                     hand_passed(ep, fds);
                     ++progressed;

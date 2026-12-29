@@ -14,7 +14,7 @@ Step(r) ==
       [] r.op = "engine_open"    -> EngineOpen
       [] r.op = "engine_close"   -> EngineClose
       [] r.op = "gate_locked"    -> GateLock
-      [] r.op = "gate_refused"   -> GateRefusedV1 \/ GateRefusedV2 \/ GateRefusedStale
+      [] r.op = "gate_refused"   -> GateRefusedV1 \/ GateRefusedV2 \/ GateRefusedStale \/ GateRefusedPart
       [] r.op = "gate_committed" -> GateCommit
       [] r.op = "gate_done"      -> GateDone
       [] r.op = "import"         -> Import
@@ -35,4 +35,5 @@ Matches == LET r == Trace[cursor] IN
     /\ r.live = live
     /\ r.engineOpen = engineOpen
     /\ r.moved = moved
+    /\ r.whole = whole
 =============================================================================

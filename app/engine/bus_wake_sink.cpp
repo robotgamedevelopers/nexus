@@ -225,6 +225,8 @@ bool EngineBusWakeSink::tell(std::uint64_t session_id, const std::string& recipi
         return false;
     }
     if (snap->open_turn != 0) return drivers_.steer_open_turn(sid, notice, /*person=*/false).is_ok();
+    // nexus's own word is nothing that changed: it lets no refused request go (app/drivers/limit_moves.cpp).
+    if (snap->limit.waits != drivers::SessionSnapshot::Limit::Waits::No) return false;
     if (!snap->queue.empty() && !snap->queue.front().is_peer && !snap->queue.front().is_wake) return false;
     if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback))
         return false;

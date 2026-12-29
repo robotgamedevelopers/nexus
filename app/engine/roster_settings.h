@@ -59,15 +59,8 @@ struct RosterAiSettings {
 // v1's default home for an AI added with every default (src/server/ai_health.cpp defaultHome).
 inline constexpr std::string_view kDefaultHomeUnderHome = "NexusWorkspaces";
 
-// The login's stores no AI's wall reaches (v1.0.80 src/policy/wall_floor.h kWallFloorStores): an old home that is,
-// holds or lies inside one is refused.
-inline constexpr std::string_view kOldHomeFloorStores[] = {
-    ".ssh", ".nexus", ".config/nova-bus", ".config/nova-secrets", ".local/share/nova", "Library/Keychains",
-    ".config/gh", ".git-credentials", ".config/git/credentials", ".netrc", "_netrc", ".config/sops", ".gnupg",
-    ".aws", ".azure", ".config/gcloud", ".docker", ".kube", ".npmrc", ".pypirc", ".cargo/credentials",
-    ".cargo/credentials.toml", ".codex", ".claude", ".claude.json", ".gemini", ".grok", ".config/muse",
-    ".local/share/muse",
-};
+// The login's stores no AI's wall reaches are wall::kWallFloorStores (policy/wall_floor.txt, v1's list and v2's): an old
+// home that is, holds or lies inside one is refused.
 
 // Whether `name` is a machine name v1 takes (src/accounts/registry.cpp isMachine): 1 to 253 letters, digits, '-'
 // or '.', not starting with '-' or '.'.
@@ -125,13 +118,19 @@ struct RosterContext {
 [[nodiscard]] std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_name,
                                             std::string_view login_home);
 
+// The AI's home made ready and by its real path: roster_home(), the default home ~/NexusWorkspaces/<AI> made when missing
+// (every level 0700, as v1's makeDefaultHome, ai_health.cpp:396-406). By its real path, since the wall
+// grants real directories only and a harness files its conversations by the real path. Empty as roster_home() is.
+[[nodiscard]] std::string ready_home(const RosterAiSettings& s, std::string_view ai_name, const RosterContext& ctx,
+                                     std::vector<std::string>* notes = nullptr);
+
 // The login's temporary directories, as v1's wall counts them among the places an AI writes (src/server/drivers.cpp
 // wallTemp): $TMPDIR as given and resolved (with its parent when it is a macOS per-login .../T), /tmp, /private/tmp.
 [[nodiscard]] std::vector<std::string> login_temp_dirs(const char* tmpdir);
 
 // Why an old home is not granted, or empty (v1.0.80 src/policy/host.cpp:825-861 configuredDirRefusal, read only): not
 // a plain absolute path; not an existing directory; not its own real path (a link in it would grant what it names);
-// the home directory or one holding it; one of kOldHomeFloorStores under the home, or holding or inside one; inside
+// the home directory or one holding it; one of wall::kWallFloorStores under the home, or holding or inside one; inside
 // a directory an AI writes (it could rename it and put a link in its place). v1's last two checks, the wall's floor
 // and the process wall's roots, are the v2 wall's own (PlatformWallEnforcer::validate_policy_paths and the plan).
 [[nodiscard]] std::string old_home_refusal(const std::string& path, std::string_view login_home,

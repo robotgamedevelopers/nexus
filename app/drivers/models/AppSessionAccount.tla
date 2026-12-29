@@ -152,8 +152,8 @@ Restart ==
                               !.next = IF Fault = "forget" THEN 0 ELSE @]))
     /\ UNCHANGED <<want, hit, cuts>>
 
-\* The person's /compact (compact_session): with no turn open and nothing queued but what a limit refused, the driver ends with its child agents,
-\* by the person's own word; a choice that waited for them is taken. At work it is refused and changes nothing.
+\* The person's /compact (compact_session): with no turn open and nothing queued but what a limit refused
+\* (a session down by its own limit has that one first), the driver ends with its child agents, by the person's own word; a choice that waited for them is taken. At work it is refused and changes nothing.
 Compact ==
     /\ ~turn \/ Fault = "compact"
     /\ q = 0 \/ (down /\ q = 1)

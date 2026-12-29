@@ -5,6 +5,7 @@
 // directory of its own; no network, no browser, no real account.
 #include "desktop_test_harness.h"
 
+#include "app/engine/import_hold.h"
 #include "app/engine/claude_renewer.h"
 #include "app/engine/secret_service.h"
 #include "app/engine/window_secrets.h"
@@ -777,6 +778,34 @@ void restart(const std::string& root) {
     require(stage().empty(), "and left nothing");
 }
 
+// Brought over from v1 and not yet let go (import_hold.h): the person's /signin and a login that is refused start no
+// program and open no page. With the word the refused account is offered its sign-in, and it works.
+void held_import(const std::string& root) {
+    Rig r("engine-sign-in-held", "codex", "echo ran >> \"$HOME/ran\"; printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root);
+    require(r.server->store().transact([](store::Transaction& tx) {
+        return tx.put(engine::kImportHoldKind, engine::kImportHoldKey, store::Bytes{'1'});
+    }).is_ok(), "the hold");
+    r.desktop.reset();
+    r.server->close();
+    r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
+    require(r.server->open().ok() && r.server->import_held(), "it is held");
+    r.desktop = std::make_unique<Desktop>(*r.server, r.config);
+    auto& hub = r.server->secrets()->hub();
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/signin");
+    r.press();
+    hub.report_signed_in("acct-one", false);
+    for (int i = 0; i < 50; ++i) r.desktop->pump(1);
+    require(r.pages.empty() && !r.offered() && !hub.sign_ins().live("acct-one"), "nothing signs in while it is held");
+    require(!fs::exists(r.state / "harness/codex/.signin-alpha"), "and no program ran");
+    test::write_fixture(r.state / engine::kImportGoFile, "");
+    r.until([&] { return !r.server->import_held() && r.offered(); }, "the offer, with the word");
+    r.press();
+    r.until([&] { return r.pages.size() == 1; }, "the page");
+    (void)fetch(r.pages[0]);
+    r.until([&] { return !r.offered(); }, "the sign-in's end");
+    require(read(r.state / "harness/codex/alpha/.codex/auth.json") == kCodex, "the login");
+}
+
 // A Claude sign-in whose program ends well only once the server's stop has told it to end: the stop had said by then that a
 // login may still be saved, and it is. A run that is over is waited for no longer.
 void finished_during_the_stop(const std::string& root) {
@@ -906,6 +935,7 @@ int main(int argc, char** argv) {
     run("every end is heard", [&] { every_end_is_heard(root); });
     run("claude, a second account", [&] { claude_second(root); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
+    run("an import that is held", [&] { held_import(root); });
     run("restart", [&] { restart(root); });
     run("finished during the stop", [&] { finished_during_the_stop(root); });
     run("a closed tab's home", [&] { a_closed_tabs_home_gets_no_login(root); });

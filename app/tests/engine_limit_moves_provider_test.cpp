@@ -384,6 +384,7 @@ void back_while_the_old_driver_ends() {
         s.left("two", "words-one", where);
         s.choose("one");
         s.tick();
+        CHECK_MSG(s.eng->drivers().session(s.tab)->account_pinned, where + ": an account the person named is stayed on");
         held(s, "words-one", sent, started, where);
         if (restart) {
             s.open();
@@ -400,6 +401,29 @@ void back_while_the_old_driver_ends() {
     }
 }
 
+// An account that said when its limit is over is out until then and no longer (v1 Hub::nextSubscription, knownOut): the five
+// minutes are for one that did not say. Here it is back within a second, so the next request refused on the second account
+// goes to it, and waits there for the driver that left it.
+void back_as_soon_as_its_reset() {
+    const std::string where = "server";
+    Server s("back-server", {{"one", "codex"}, {"two", "codex"}});
+    s.host->ignore_term = true;
+    s.send("words-one");
+    s.limit(kStartMs / 1000 + 1);
+    s.works_on("two", where);
+    s.answer();
+    s.clock.advance(600);       // past the reset, and the first driver still ends
+    s.send("words-two");
+    s.works_on("two", where);
+    const std::size_t started = s.host->spawned_specs().size(), sent = s.host->sent(kUnfinished);
+    s.limit();
+    held(s, "words-two", sent, started, where);
+    s.tick(500);
+    s.works_on("one", where);
+    CHECK_MSG(s.host->sent(kUnfinished) == sent + 1, where + ": sent " + std::to_string(s.host->sent(kUnfinished) - sent) + " times");
+    all_done(s, where);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -411,5 +435,6 @@ int main(int argc, char** argv) {
     limits_told_in_their_own_ways();
     no_login_no_move();
     back_while_the_old_driver_ends();
+    back_as_soon_as_its_reset();
     return check::finish("engine_limit_moves_provider_test");
 }

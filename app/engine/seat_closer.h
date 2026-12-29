@@ -2,7 +2,8 @@
 //
 // close() can wait: a TCP socket with SO_LINGER and unsent data waits as long as its opener chose, and dropping a Unix
 // socket drops what is queued in it, so a lingering socket can sit inside a socket inside the one that was passed, at
-// any depth, where no setsockopt here reaches it. The loop serves every AI, so it closes none of them: it hands them to
+// any depth. The loop takes those out and their linger off first (seat_endpoints.cpp take_queued), as far as its bounds go;
+// past them, and for a file on a slow disk, a close still waits. The loop serves every AI, so it closes none of them: it hands them to
 // the AI's own lane, whose one thread closes them in turn. A close that waits holds up that AI's other closes and
 // nobody else's, and what may pile up behind it is bounded by who asks (SeatEndpointManager): no descriptors are read
 // from an AI while one it passed is still being closed, and no connection is accepted past the count waiting here.

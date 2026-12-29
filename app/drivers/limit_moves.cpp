@@ -35,7 +35,7 @@ void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64
                 if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer && !given_back(entry.text))
                     request = SessionSnapshot::QueuedPrompt{entry.text};
             }
-            if (!request) request = SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true};
+            if (!request) request = SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt));
         }
         request->shown = true;
         request->unfinished = true;
@@ -52,9 +52,20 @@ void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64
             limit.tried.push_back(snap.config.account);
         limit.waits = limit_chooser_ && !snap.account_pinned ? Waits::Account : Waits::Left;
     }
+    if (of_model && turn != 0 && !snap.config.model.empty() && rt.settings.model != snap.config.model) {
+        // The turn ran on the model its driver was last told. The person has chosen another since: that choice stands, and
+        // the request goes on with it. The default is none: a driver with child agents cannot be told to go back to it.
+        limit = {};
+        return;
+    }
     if (limit.waits != Waits::Left) return;
     limit.tried.clear();
     if (turn == 0) limit = {};     // nothing was refused that could go on
+}
+
+// Another model is what a model's limit waits for, also while the server has still to choose one.
+void DriverSessionManager::model_chosen(SessionSnapshot& snap) {
+    if (snap.limit.of_model && snap.limit.waits != Waits::No) snap.limit = {};
 }
 
 bool DriverSessionManager::release_limit(SessionSnapshot& snap) {
@@ -63,8 +74,9 @@ bool DriverSessionManager::release_limit(SessionSnapshot& snap) {
     return true;
 }
 
-// Whether a usage limit is Fable's alone, by what is read of the account: Fable's week used up, the account's week read and
-// not, its five hours not (v1 supervisor.cpp:147-157). A driver told another model by name hit no Fable limit.
+// Whether a usage limit that only words named, with no window beside it, is Fable's alone by what was read of the account:
+// Fable's week used up, the account's week not, its five hours not (v1 supervisor.cpp:147-157). A driver told another model
+// by name hit no Fable limit. A reading older than the shortest window may be from before a reset, and says nothing.
 bool DriverSessionManager::only_fable_is_out(const Runtime& rt) const {
     if (rt.snap.config.harness != Harness::Claude) return false;
     std::string model = rt.settings.model;
@@ -74,12 +86,25 @@ bool DriverSessionManager::only_fable_is_out(const Runtime& rt) const {
     if (!usage) return false;
     bool fable = false, week = false, hours = false;
     for (const UsageWindow& w : usage->windows) {
+        if (w.observed_ms + 300ULL * 60 * 1000 <= last_now_ms_) continue;
         const bool used_up = w.used_percent >= 100;
         if (w.minutes == 10080 && w.model == "Fable") fable = used_up;
         if (w.minutes == 10080 && w.model.empty()) week = !used_up;
         if (w.minutes == 300 && w.model.empty()) hours = used_up;
     }
     return fable && week && !hours;
+}
+
+void DriverSessionManager::note_refused(const Runtime& rt, const proto::Error& limit, std::uint64_t now_ms) {
+    const std::string& account = rt.snap.config.account;
+    const std::uint64_t now = now_ms != 0 ? now_ms : last_now_ms_;
+    if (limit.resets_at && *limit.resets_at > now / 1000) refused_ms_.erase(account);   // the credits book has it until then
+    else refused_ms_[account] = now;
+}
+
+bool DriverSessionManager::refused_lately(const std::string& account, std::uint64_t now_ms, std::uint64_t for_ms) const {
+    const auto at = refused_ms_.find(account);
+    return at != refused_ms_.end() && now_ms < at->second + for_ms;
 }
 
 std::vector<std::string> DriverSessionManager::limits_to_choose() const {
@@ -143,13 +168,33 @@ Status DriverSessionManager::leave_at_limit(const std::string& session_id) {
     return ps;
 }
 
+// An account the person named is never left by nexus: a choice of another that waits ends with it, and one that is let
+// loose has the server choose for what waits there. A model's limit is no matter of the account.
+void DriverSessionManager::pin(SessionSnapshot& snap, bool pinned) const {
+    if (snap.account_pinned == pinned) return;
+    snap.account_pinned = pinned;
+    auto& limit = snap.limit;
+    if (pinned && limit.waits == Waits::Account) {
+        limit.waits = Waits::Left;
+        limit.tried.clear();
+    } else if (!pinned && limit_chooser_ && limit.waits == Waits::Left && !limit.of_model) {
+        limit.waits = Waits::Account;
+        limit.tried = {snap.config.account};
+    }
+}
+
 Status DriverSessionManager::pin_account(const std::string& session_id, bool pinned) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    if (it->second.snap.account_pinned == pinned) return Status::ok();
-    it->second.snap.account_pinned = pinned;
-    const Status ps = persist_session(it->second.snap);
-    if (!ps.is_ok()) it->second.snap.account_pinned = !pinned;
+    auto& snap = it->second.snap;
+    if (snap.account_pinned == pinned) return Status::ok();
+    const auto limit = snap.limit;
+    pin(snap, pinned);
+    const Status ps = persist_session(snap);
+    if (!ps.is_ok()) {
+        snap.account_pinned = !pinned;
+        snap.limit = limit;
+    }
     return ps;
 }
 

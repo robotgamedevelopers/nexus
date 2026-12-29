@@ -360,6 +360,8 @@ public: DynamicLibrary() = default;
     static Status open(const std::string& path, DynamicLibrary& out);
     Status symbol(const char* name, void*& out) const;
     void close() noexcept;
+    // Forgets the handle. The mapping stays, so code still running in the library is not unmapped.
+    void keep_loaded() noexcept { h_ = nullptr; }
 private: void* h_ = nullptr;
 };
 

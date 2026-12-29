@@ -6,6 +6,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/secret_service.h"
 #include "app/outbound/tests/check.h"
+#include "app/store/fs.h"
 #include "app/sync/session_action.h"
 #include "app/sync/sync.h"
 #include "claude_token_fixture.h"
@@ -79,6 +80,7 @@ struct Server {
     fs::path base;
     Host host;
     bus::ManualClock clock;
+    store::MemFs disk;      // the store's: thousands of commits, none of which has to reach a real disk
     std::unique_ptr<engine::UnifiedServerEngine> eng;
 
     explicit Server(const std::string& name) : base(fs::absolute("switch-" + name)) {
@@ -138,6 +140,7 @@ struct Server {
         cfg.state_dir = base.string();
         cfg.driver_process_host_override = &host;
         cfg.clock_override = &clock;
+        cfg.store_fs_override = &disk;
         cfg.login_reaches_drivers = true;
         cfg.repo_root = NEXUS_REPO_ROOT;    // the scripts: account_choice.star
         cfg.day1_bridge_nova_clis = false;

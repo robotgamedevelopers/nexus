@@ -53,7 +53,7 @@ public:
     }
     bool fired() const {
         for (const char* op : {"person", "peer", "answer", "refused", "refused+reset", "move", "leave", "choose", "reset", "stop",
-                               "stopends", "crash"}) {
+                               "stopends", "crash", "pin", "unpin"}) {
             if (seen_.count(op) == 0) {
                 std::fprintf(stderr, "limit_moves_walk: no %s\n", op);
                 return false;
@@ -69,6 +69,7 @@ public:
         out << ">>\n====\n";
         out.close();
         if (!out) fail("cannot write " + path);
+        std::printf("records %zu\n", trace_.size());
     }
 
 private:
@@ -122,7 +123,7 @@ private:
                          ">>, waits |-> \"" +
                          (s.limit.waits == Waits::No ? "no" : s.limit.waits == Waits::Left ? "left" : "account") + "\", tried |-> {" +
                          tried + "}, stopped |-> " + (s.stopped_by_person ? "TRUE" : "FALSE") + ", held |-> " +
-                         (s.credits.held_out(now_) ? "TRUE" : "FALSE") + "]");
+                         (s.credits.held_out(now_) ? "TRUE" : "FALSE") + ", pinned |-> " + (s.account_pinned ? "TRUE" : "FALSE") + "]");
         if (s.open_turn != 0) cut_turn_ = open_request();
     }
     std::size_t other() {
@@ -131,9 +132,14 @@ private:
         return to >= at ? to + 1 : to;
     }
     void go_to(std::size_t to, bool server) {
+        // The driver that left the account before is ended by then: a request that waits for one is AppSessionAccount.tla's.
+        if (snap().open_turn == 0) {
+            for (int i = 0; i < 4; ++i) ok(mgr_->poll_session(kSid, 0, now_ += 2000), "poll");
+        }
         DriverSessionManager::AccountChange change;
         change.next = {account(to), Harness::Claude, "/bin/claude", "/srv/home", {}, {}};
         change.after_limit = server;
+        if (!server) change.pinned = true;
         ok(mgr_->set_account(kSid, change, ++now_), "account");
     }
     bool peers_wait() const {
@@ -147,7 +153,7 @@ private:
         const bool stopped = snap().stopped_by_person;
         const auto waits = snap().limit.waits;
         const bool held = snap().credits.held_out(now_);
-        switch (below(12)) {
+        switch (below(14)) {
         case 0:
         case 1:
             if (snap().queue.size() > 3) return;
@@ -201,6 +207,13 @@ private:
             bool woke = false;
             ok(mgr_->check_session_credit_reset(kSid, now_, woke), "reset");
             return record("reset");
+        }
+        case 11:
+        case 12: {
+            const bool pinned = snap().account_pinned;
+            if (!pinned && below(3) != 0) return;
+            ok(mgr_->pin_account(kSid, !pinned), "pin");
+            return record(pinned ? "unpin" : "pin");
         }
         case 10:
             if (stopped || below(3) != 0) return;

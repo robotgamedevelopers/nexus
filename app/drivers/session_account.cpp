@@ -137,17 +137,17 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     Runtime& rt = it->second;
     if (change.next.account.empty()) return Status::refused("a session's account needs a name");
     const auto& cfg = rt.snap.config;
-    if (rt.snap.shown_account() == change.next.account) return Status::ok();
+    if (rt.snap.shown_account() == change.next.account) return change.pinned ? pin_account(session_id, *change.pinned) : Status::ok();
     // A choice carried out and cut short before that was recorded comes again: "the next account" is not one further.
     if (!change.request.empty() && change.request == rt.snap.account_request) return Status::ok();
 
     const auto was = rt.snap.next_account;
     const auto was_request = std::exchange(rt.snap.account_request, change.request);
     const auto entries = rt.snap.transcript.size();
-    const auto was_tried = rt.snap.limit.tried;
+    const auto was_limit = rt.snap.limit;
     const bool was_pinned = rt.snap.account_pinned;
-    rt.snap.account_pinned = change.pinned.value_or(was_pinned);
     if (!change.after_limit) rt.snap.limit.tried.clear();
+    pin(rt.snap, change.pinned.value_or(was_pinned));
     // Back to the account the driver runs on before the change was made: nothing changes for it.
     if (change.next.account == cfg.account) {
         rt.snap.next_account.reset();
@@ -158,7 +158,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         rt.snap.next_account = was;
         rt.snap.account_request = was_request;
-        rt.snap.limit.tried = was_tried;
+        rt.snap.limit = was_limit;
         rt.snap.account_pinned = was_pinned;
         rt.snap.transcript.resize(entries);
         return ps;
@@ -173,7 +173,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
         if (Status ps = wait_if_out(rt, now_ms); !ps.is_ok()) return ps;
     }
     if (go_on && cfg.account != before && !rt.snap.driver_down) {
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(change.go_on), false, true});
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt::go_on(std::move(change.go_on)));
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             rt.snap.queue.pop_back();
             return ps;
@@ -193,12 +193,17 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
                          !account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
         if (!out) return Status::ok();
     }
+    // The old conversation knew what a wake that was kept is of; the next one is told, behind the request.
+    if (rt.snap.limit.request && !rt.snap.held_wake.empty()) {
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::exchange(rt.snap.held_wake, {}), false, true});
+        rt.snap.wake_pending = false;
+    }
     if (rt.proc) {
         const bool agents = rt.snap.child_count != 0;
         // Its input is closed and it has its seconds: it may be storing a login it renewed. Nothing starts on that account
         // before it has gone (account_driver_ends); the next account's driver need not wait.
         end_for_account_change(rt);
-        if (agents && !rt.snap.limit.request)
+        if (agents && rt.snap.limit.tried.empty())      // else the server moved it: what end_for_account_change says
             rt.snap.last_return_notice = "RETURNED: your driver was ended with its child agents: their account was out, "
                                                  "and the person switched to another.";
         release_runtime_seat_mcp(rt);
@@ -214,11 +219,6 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();
-    // Its old conversation knew what the wake that was kept is of; the next one is told, behind the request.
-    if (snap.limit.request && !snap.held_wake.empty()) {
-        snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::exchange(snap.held_wake, {}), false, true});
-        snap.wake_pending = false;
-    }
     // A request that a limit cut goes along, refused perhaps before the harness had named its conversation.
     if (snap.config.harness == next.harness && (!snap.vendor_session_id.empty() || snap.limit.request)) {
         if (!snap.summary_owed) owe_summary(snap);

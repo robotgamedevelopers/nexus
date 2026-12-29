@@ -66,8 +66,8 @@ struct Server {
                 account("paid", "claude", "api", "") + "]}");
         put("nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"bo\",\"accounts\":" + bo + ",\"admin\":true}]}");
         if (codex_login) {
-            fs::create_directories(base / "harness/codex/bo/.codex");
-            put("harness/codex/bo/.codex/auth.json", "{\"made\":\"up\"}");
+            fs::create_directories(base / "harness-accounts/codex/bo/c/.codex");
+            put("harness-accounts/codex/bo/c/.codex/auth.json", "{\"made\":\"up\"}");
         }
         test::store_claude_fixture_tokens(base / "nexus-config");
         open();
@@ -212,6 +212,20 @@ void pinned() {
     CHECK(s.snap().config.account == "a" && s.snap().limit.waits == Waits::Left && s.notices().empty());
 }
 
+// Named while the server had still to choose: the session stays there.
+void pinned_before_the_choice() {
+    Server s("pinned-late");
+    s.send("words-one");
+    s.tick();
+    s.host->enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})");
+    s.host->enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":true,"result":"limit reached","session_id":"v"})");
+    for (int i = 0; i < 3; ++i) CHECK(s.eng->drivers().poll_session(s.tab, 0, s.clock.now_ms()).is_ok());
+    CHECK(s.snap().limit.waits == Waits::Account);
+    CHECK(s.eng->drivers().pin_account(s.tab, true).is_ok());
+    s.tick();
+    CHECK(s.snap().config.account == "a" && s.snap().limit.waits == Waits::Left && s.notices().empty());
+}
+
 // Out of Fable: Opus on the same account, once, whether the account is named or not; out of that too, it waits.
 void out_of_fable() {
     for (const bool named : {false, true}) {
@@ -239,6 +253,7 @@ int main(int argc, char** argv) {
     known_out_without_a_reset();
     only_what_can_take_it();
     pinned();
+    pinned_before_the_choice();
     out_of_fable();
     return check::finish("engine_limit_moves_test");
 }

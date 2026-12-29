@@ -166,6 +166,13 @@ struct SessionSnapshot {
         // The request of a turn that a limit ended (limit_moves.cpp): the AI goes on with it where it was cut. One of the
         // harness's own, or nexus's word to go on, says so by itself.
         bool unfinished = false;
+        bool goes_on = false;   // a wake that has the AI go on: the clear of a goal the person stopped goes before it
+
+        static QueuedPrompt go_on(std::string words) {
+            QueuedPrompt p{std::move(words), false, true};
+            p.goes_on = true;
+            return p;
+        }
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
@@ -203,6 +210,8 @@ struct SessionSnapshot {
     // in (empty: not known), as the harness keeps it by directory and resumes it only there; and that the next prompt
     // carries a summary of the conversation so far, its harness session having been dropped (fresh_summary.h).
     std::string vendor_session_dir;
+    // The directories the session worked in before config.project_dir: a link the AI left in one is still of its making.
+    std::vector<std::string> former_dirs;
     // They rode the open turn's prompt. The record is stored before the prompt is written (row 3.8), so a turn cut
     // before its end, by a server that died in between too, owes them again (owe_cut_instructions): told twice does no
     // harm, never told does.
@@ -211,6 +220,10 @@ struct SessionSnapshot {
         if (instructions_carried) instructions_owed = true;
         instructions_carried = false;
     }
+    // A driver nobody saw end, and the turn it had open if any: ended by a restart of the server, and the AI owed the word
+    // of it. recover_from_store does it at a start; the import's gate for a turn v1 had open, so that v2's first start has
+    // nothing of it left to write.
+    void cut_by_restart();
     // The session goes to another account or harness: its harness conversation stays with the old one, and a summary of it is
     // owed when anything was said.
     void disown_conversation();
@@ -423,7 +436,7 @@ public:
                                                 std::vector<std::string>&, std::vector<int>&,
                                                 std::map<std::string, std::string>&)>;
     // What each start's git is given (GitSettings); not ok: the driver does not start.
-    using GitSettingsSource = std::function<Status(const SessionConfig&, bool admin, GitSettings&)>;
+    using GitSettingsSource = std::function<Status(const SessionConfig&, bool admin, bool look, GitSettings&)>;  // look: nothing is made
     void set_git_settings_source(GitSettingsSource fn) { git_settings_source_ = std::move(fn); }
     void set_wall_wrapper(WallWrapper fn) {
         wall_wrapper_ = std::move(fn);
@@ -604,6 +617,8 @@ public:
     bool store_failed() const { return store_.failed(); }
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    // Every directory the AI's sessions work in or worked in before, and their account homes: where it can have put a link.
+    std::vector<std::string> written_dirs(std::string_view ai_name) const;
     // Next in key order, wrapping to the beginning. Empty when there are no sessions.
     std::string next_session_id(const std::string& after) const;
     const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
@@ -637,6 +652,11 @@ public:
     enum class StartAnswer : std::uint8_t { Ready, Waits, Refused };
     using LoginGate = std::function<StartAnswer(const SessionConfig& cfg, std::string& why)>;
     void set_login_gate(LoginGate fn) { login_gate_ = std::move(fn); }
+    // No driver starts, whoever asks: an imported server before the person's word (app/engine/import_hold.h).
+    void hold_all_starts(bool held);
+    // Whether a start of this session would get its wall: as start_driver builds it, and nothing is started or written. Ok for
+    // the admin, who has none.
+    [[nodiscard]] Status check_wall(const std::string& session_id) const;
     Status login_answered(const std::string& account, std::uint64_t now_ms);
     // Whether the session's start waits for one of its needs now, with no driver.
     bool start_waits(const std::string& session_id) const;
@@ -758,6 +778,9 @@ public:
     // limit_moves.cpp. With a chooser, a session at a limit waits for it to say what it goes on on; without one it is left.
     void set_limit_chooser(bool there) { limit_chooser_ = there; }
     [[nodiscard]] std::vector<std::string> limits_to_choose() const;
+    // Whether the account's last limit, in any session, gave no reset time and is less than `for_ms` old. In memory alone,
+    // as in v1: a refused request keeps the accounts it has tried, so one tried again after a restart is tried once.
+    [[nodiscard]] bool refused_lately(const std::string& account, std::uint64_t now_ms, std::uint64_t for_ms) const;
     // The session's model becomes `model` by the server's choice, its line in the same commit, and its request goes on.
     Status switch_model_after_limit(const std::string& session_id, const std::string& model, const std::string& notice,
                                     std::uint64_t now_ms);
@@ -981,6 +1004,12 @@ private:
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
+        // Claude was told on its command line to go on in a conversation, and has not said yet that it does. (The others
+        // open their session before a prompt is written: reopen_lost_session.)
+        bool resuming = false;
+        // It has said that it does not have it: this driver is ending, and the next one begins a new conversation.
+        bool conversation_lost = false;
+        std::string open_prompt;  // what opened the turn that is open, without what nexus put before it
         std::optional<std::uint64_t> codex_boot_started_ms;
         // The account check a Muse or Grok driver owes an answer to, and since when (HarnessAdapter::open_account_check).
         std::uint64_t account_check = 0;
@@ -1244,7 +1273,7 @@ private:
     void end_refused_driver(Runtime& rt, bool adopt = false);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     Status wait_if_out(Runtime& rt, std::uint64_t now_ms);
-    Status open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms);
+    Status open_go_on(Runtime& rt, std::string words, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.
     Status codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms);
@@ -1267,7 +1296,10 @@ private:
     void drop_unsent_prompt(Runtime& rt);
     void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
     static bool release_limit(SessionSnapshot& snap);
+    static void model_chosen(SessionSnapshot& snap);
+    void pin(SessionSnapshot& snap, bool pinned) const;
     bool only_fable_is_out(const Runtime& rt) const;
+    void note_refused(const Runtime& rt, const proto::Error& limit, std::uint64_t now_ms);
     static void owe_whole_summary(SessionSnapshot& snap);     // session_account.cpp: what came after the request too
     bool requeue_deferred_person_prompt(Runtime& rt);
     bool requeue_deferred_bus_prompt(Runtime& rt);
@@ -1396,6 +1428,14 @@ private:
         bool ended_work = false, returned = false, summary = false, unfinished = false;
     };
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
+    HarnessLaunchOptions launch_options(const SessionConfig& config, const std::string& resume, bool admin) const;
+    // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
+    void drop_session_of_other_dir(Runtime& rt);
+    // Claude does not have the conversation it was told to go on in (v1's session-not-found): the next one starts
+    // afresh, with a summary, and with the prompt this one was given, which it never took (v1 driver.ts notFound).
+    // `line` is what it said, on either stream.
+    bool resume_refused(const Runtime& rt, std::string_view line, bool from_stderr) const;
+    void lose_conversation(Runtime& rt);
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
@@ -1570,6 +1610,7 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     bool limit_chooser_ = false;
+    std::map<std::string, std::uint64_t> refused_ms_;       // when an account was refused with no reset time given
     std::string usage_report_of(const SessionSnapshot& s, const std::string& account, Harness harness) const;
     std::uint64_t usage_cards_ = 0;  // the number of the last usage card
     UsageBook usage_book_; // usage per account, in memory and in the store (usage_book.h)
@@ -1604,6 +1645,7 @@ private:
     bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }
     DefinitionRequired definition_required_;
     LoginGate login_gate_;
+    bool all_starts_held_ = false;
     ServedTools served_tools_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

@@ -8,8 +8,9 @@
 // stands, when the lookup it started or found on its way has read the provider (Glenn, 2026-12-28: "Make sure usage pops up
 // right away with the current values, and then updates as the result comes back in (newer values)"). A card is of the
 // account it was asked on, wherever its conversation is by then. With no figures known there is no card yet (AGENTS.md "The
-// usage card"): the lookup's end draws it, if the conversation is still on that account. A lookup that failed changes no
-// card. Its end is one line in the log, and never shown.
+// usage card"): the lookup's end draws it, if the conversation is still on that account. A lookup that failed ends
+// it the same way, with what is known by then: figures a turn brought meanwhile, or the ones it shows. Its end is one line
+// in the log, and never shown.
 //
 // Unlike v1, an access token that has ended is renewed first, by the one renewer (claude_renewals.h look): an account that
 // nobody used for a day has one, and v1 then showed nothing until an AI started on the account. The lookup itself renews
@@ -95,7 +96,7 @@ public:
     // The account a session is on now.
     using On = std::function<std::string(const std::string& session)>;
     // `account`'s lookup ended, however: the cards that were asked on it, which nothing changes any more after this.
-    // `reset_s` is the reading's, nothing when there is none: then no card changes. A session with no card yet gets one, and
+    // `reset_s` is the reading's, nothing when there is none. A session with no card yet gets one, and
     // none when it has left the account: the card would stand under another account's name.
     std::vector<Card> over(const std::string& account, std::optional<std::uint64_t> reset_s, const On& on);
     bool open(const std::string& account, const std::string& session) const;  // for the walk

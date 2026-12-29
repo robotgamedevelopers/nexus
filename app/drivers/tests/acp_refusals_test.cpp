@@ -402,6 +402,22 @@ void agy_rpc_refusal_gives_steers_back_and_ends_the_process() {
     std::printf("  PASS agy_rpc_refusal_gives_steers_back_and_ends_the_process\n");
 }
 
+// The process that nexus ends after a failed prompt is no failed start: however many fail in a row, the next prompt goes.
+void failed_prompts_are_no_failed_starts() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok);
+    for (int i = 0; i < 6; ++i) {
+        const std::string words = "work-" + std::to_string(i);
+        CHECK(r.submit(words));
+        for (int k = 0; k < 6; ++k) CHECK(r.poll());
+        CHECK(r.snap().open_turn != 0 && r.wrote(words) == 1);
+        CHECK(r.refuse(R"json({"code":-32603,"message":"Agent RPC failure: prompt refused (try again)"})json"));
+        for (int k = 0; k < 6; ++k) CHECK(r.poll());
+        CHECK(r.snap().last_error_code == "driver_turn_failed" && !r.snap().starts_held && r.snap().failed_starts == 0);
+    }
+    std::printf("  PASS failed_prompts_are_no_failed_starts\n");
+}
+
 // Finding 3: reply text is the model's to write, so an answer that quotes the notice whole in mid-reply is said
 // as it is and marks no account out. The opening case is still read whole by release().
 void a_quoted_notice_in_mid_reply_marks_no_account_out() {
@@ -544,6 +560,7 @@ int main(int argc, char** argv) {
         {"verification_exit", verification_exit_owes_no_recovery},
         {"unexpected_death", unexpected_death_owes_recovery},
         {"agy_rpc_give_back", agy_rpc_refusal_gives_steers_back_and_ends_the_process},
+        {"failed_prompts", failed_prompts_are_no_failed_starts},
         {"quoted_notice", a_quoted_notice_in_mid_reply_marks_no_account_out},
         {"kept_back", what_agy_kept_back_is_not_lost},
         {"log", a_refusal_is_logged_redacted},

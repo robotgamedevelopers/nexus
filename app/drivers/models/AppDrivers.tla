@@ -55,7 +55,7 @@ VARIABLES
     durableLive,        \* [s -> BOOLEAN]: A2 durable driver-started mark (SessionSnapshot::durable_live)
     openTurns,          \* [s -> 0..2]: active open turn (SessionSnapshot::open_turn != 0)
     turnSeq,            \* [s -> Nat]: last turn seq assigned
-    queueLen,           \* [s -> 0..5]: queued prompts, a request that a limit refused included (SessionSnapshot::queue.size())
+    queueLen,           \* [s -> Nat]: queued prompts, a request that a limit refused included (SessionSnapshot::queue.size())
     children,           \* [s -> 0..2]: background child agents (SessionSnapshot::child_count)
     stoppedChildren,    \* [s -> BOOLEAN]: cancellation survives the session stop until the child group ends
     creditsOut,         \* [s -> BOOLEAN]: out of credits (SessionCredits::exhausted)
@@ -126,7 +126,7 @@ TypeOK ==
     /\ durableLive \in [Sessions -> BOOLEAN]
     /\ openTurns \in [Sessions -> 0..2]
     /\ turnSeq \in [Sessions -> 0..MaxTurns]
-    /\ queueLen \in [Sessions -> 0..5]
+    /\ queueLen \in [Sessions -> 0..2 * MaxTurns]
     /\ children \in [Sessions -> 0..2]
     /\ stoppedChildren \in [Sessions -> BOOLEAN]
     /\ \A s \in Sessions : stoppedChildren[s] => children[s] > 0
@@ -285,7 +285,7 @@ OpenHumanTurn(s) ==
     /\ openWake' = [openWake EXCEPT ![s] = FALSE]
     /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
     /\ turnsTotal < MaxTurns
-    /\ OpenFailures => (queueLen[s] = 0 \/ Fault = "submitskips")
+    /\ OpenFailures => (queueLen[s] = 0 \/ AtLimit(s) \/ Fault = "submitskips")
     /\ ~signInHeld[s]
     /\ IF Fault = "overlappingturns" THEN openTurns[s] <= 1 ELSE openTurns[s] = 0
     /\ turnsTotal' = turnsTotal + 1
@@ -301,9 +301,12 @@ OpenHumanTurn(s) ==
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ OpenClearsSteers(s)
     /\ UNCHANGED <<queuedTotal, fromQueue>>
-    /\ openedId' = IF OpenFailures THEN [openedId EXCEPT ![s] = nextId[s]] ELSE openedId
+    /\ LET lets == OpenFailures /\ AtLimit(s) IN
+       /\ openedId' = IF lets THEN [openedId EXCEPT ![s] = Head(q[s]).id]
+                       ELSE IF OpenFailures THEN [openedId EXCEPT ![s] = nextId[s]] ELSE openedId
+       /\ q' = IF lets THEN [q EXCEPT ![s] = Append(Tail(@), [id |-> nextId[s], big |-> FALSE, grown |-> FALSE])] ELSE q
     /\ nextId' = IF OpenFailures THEN [nextId EXCEPT ![s] = @ + 1] ELSE nextId
-    /\ UNCHANGED <<q, tooLargeKept, noticed>>
+    /\ UNCHANGED <<tooLargeKept, noticed>>
     \* The person's prompt ends the stop and goes first (submit_prompt, stop_rule.h).
     /\ stopped' = [stopped EXCEPT ![s] = FALSE]
     /\ UNCHANGED wakesQueued
@@ -438,8 +441,8 @@ HitQuotaLimit(s, timed) ==
     /\ driverDown' = [driverDown EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ queueLen' = [queueLen EXCEPT ![s] = @ + 1]
     /\ queuedTotal' = [queuedTotal EXCEPT ![s] = @ + 1]
-    /\ q' = IF OpenFailures THEN [q EXCEPT ![s] = <<[id |-> openedId[s], big |-> FALSE, grown |-> FALSE]>> \o @] ELSE q
-    /\ openedId' = [openedId EXCEPT ![s] = IF OpenFailures /\ @ > 0 THEN @ - 1 ELSE @]
+    /\ q' = IF OpenFailures THEN [q EXCEPT ![s] = <<[id |-> IF openWake[s] THEN 0 ELSE openedId[s], big |-> FALSE, grown |-> FALSE]>> \o @] ELSE q
+    /\ openedId' = [openedId EXCEPT ![s] = IF OpenFailures /\ @ > 0 /\ ~openWake[s] THEN @ - 1 ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
@@ -471,7 +474,7 @@ LiftCreditHoldWake(s) ==
             /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
             /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
             /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
-       ELSE /\ ~IsHeld(s)
+       ELSE /\ ~IsHeld(s) /\ ~AtLimit(s)
             \* Never on a stopped AI, nor one signed out (check_session_credit_reset; the witness wakesignedout drops
             \* the second).
             /\ ~stopped[s]
@@ -694,6 +697,7 @@ TakeQueued(s) ==
     /\ ~driverDown[s]
     /\ ~signInHeld[s]
     /\ ~stopped[s]
+    /\ ~AtLimit(s)
     /\ OpenFailures => ~Head(q[s]).big
     /\ q' = IF OpenFailures THEN [q EXCEPT ![s] = Tail(@)] ELSE q
     /\ openedId' = IF OpenFailures THEN [openedId EXCEPT ![s] = Head(q[s]).id] ELSE openedId
@@ -890,14 +894,15 @@ SignIn(s) ==
                   /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
                   /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
                   /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
+                  /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
                   /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
                   /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
                   /\ OpenClearsSteers(s)
                   /\ SendTurn(s)
-             ELSE /\ UNCHANGED <<turnsTotal, openTurns, turnSeq, wakePending, durableLive, returnCarried,
+             ELSE /\ UNCHANGED <<turnsTotal, openTurns, turnSeq, wakePending, durableLive, driverAlive, returnCarried,
                                  inFlightSteers>>
                   /\ UNCHANGED <<steerKept, steerKeptHist, ackAwait, steerLive, peerSteered, sentSeq>>
-    /\ UNCHANGED <<clock, crashes, driverAlive, children, creditsOut, quotaZero, hasFallback, resetAt,
+    /\ UNCHANGED <<clock, crashes, children, creditsOut, quotaZero, hasFallback, resetAt,
                  returnOwed, cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait>>
     /\ Commit(s)
     /\ UNCHANGED steerAfterCommit
@@ -1037,7 +1042,7 @@ QueueMatches == OpenFailures => \A s \in Sessions: Len(q[s]) = queueLen[s]
 QueuedOnlyIfItFits == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].big => q[s][i].grown
 TooLargeNeverKept == \A s \in Sessions: ~tooLargeKept[s]
 \* Gap (b): a prompt never opens ahead of one queued before it.
-OldestFirst == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].id > openedId[s] \/ q[s][i].id = 0      \* 0: a refused wake
+OldestFirst == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].id > openedId[s] \/ (q[s][i].id = 0 /\ i = 1)      \* 0: a refused wake
 SteerRecordsKept == \A s \in Sessions: steerKept[s] = steerKeptHist[s]
 NoPhantomSteer == \A s \in Sessions: ackAwait[s] => steerLive[s]
 \* Row 3.8: a turn's line reaches a driver only once its open is stored (DRV-1, and the wake of DRV-3); a steer's only

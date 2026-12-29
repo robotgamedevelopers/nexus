@@ -45,10 +45,15 @@ public:
     std::string_view name() const noexcept override { return "house"; }
 
     Status read(V1Source& v1) override {
+        left_.clear();
         files_.clear();
         std::vector<V1DirEntry> top;
         bool exists = false;
-        if (const Status st = v1.list_dir(kHouseDir, top, exists); !st.ok()) return st;
+        if (const Status st = v1.list_dir_kept(kHouseDir, top, exists); !st.ok()) {
+            if (st.code != StatusCode::Refused) return st;
+            left_.push_back(st.message);
+            return Status::Ok();
+        }
         if (!exists) return Status::Ok();
         std::vector<HouseFile> want;
         for (const auto& e : top) {
@@ -57,8 +62,9 @@ public:
             if (e.name == "asked") {  // a link or a file here is refused by list_dir, as anything v1 never makes
                 std::vector<V1DirEntry> asked;
                 bool asked_exists = false;
-                if (const Status st = v1.list_dir(std::string(kHouseDir) + "/asked", asked, asked_exists); !st.ok()) {
-                    return st;
+                if (const Status st = v1.list_dir_kept(std::string(kHouseDir) + "/asked", asked, asked_exists); !st.ok()) {
+                    if (st.code != StatusCode::Refused) return st;
+                    left_.push_back(st.message);
                 }
                 for (const auto& a : asked) {
                     if (a.name == "started") want.push_back({"asked/started", "", 0, 0, {}});
@@ -67,7 +73,11 @@ public:
             }
         }
         for (auto& f : want) {
-            if (const Status st = scan(v1, f); !st.ok()) return st;
+            if (const Status st = scan(v1, f); !st.ok()) {
+                if (st.code != StatusCode::Refused) return st;
+                left_.push_back(st.message);
+                continue;
+            }
             if (f.complete > 0) files_.push_back(std::move(f));
         }
         return Status::Ok();
@@ -113,6 +123,11 @@ public:
     }
 
     KindTally tally() const override { return tally_; }
+    std::vector<std::string> notices() const override {
+        std::vector<std::string> out;
+        for (const std::string& why : left_) out.push_back(kCameWithout + why + ": it stays in v1");
+        return out;
+    }
 
 private:
     // Streams one file: checks its header, finds where its complete lines end, and counts its records. Nothing of
@@ -149,13 +164,14 @@ private:
         f.complete = complete;
         f.records = lines > 0 ? lines - 1 : 0;
         if (!f.header_prefix.empty() && f.complete > 0 && first != f.header_prefix) {
-            return Status::Refused("import: house: v1's " + rel + " does not start with \"" + f.header_prefix +
+            return Status::Refused("v1's " + rel + " does not start with \"" + f.header_prefix +
                                    "\": it is not a house file v1 reads either");
         }
         return v1.prefix_sha256(rel, f.complete, f.sha256);
     }
 
     std::vector<HouseFile> files_;
+    std::vector<std::string> left_;
     KindTally tally_;
 };
 

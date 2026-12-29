@@ -228,14 +228,14 @@ int main(int argc, char** argv) {
 
     std::uint64_t lines_at_last_record = 0;
     std::uint64_t from_queue_turn = 0;
-    std::uint64_t waited_at_last_record = 0;
+    bool refused_waited = false;        // at the last record, first in the queue
     std::uint64_t turns_at_last_record = 0;
     auto emit_state = [&](std::string op, bool val = false, bool ver = false, bool can = false) -> TraceStep {
         const SessionSnapshot* snap = mgr->session("s1");
         TraceStep ts;
-        if (snap->next_turn - 1 != turns_at_last_record && waited_at_last_record != 0) from_queue_turn = snap->next_turn - 1;
+        if (snap->next_turn - 1 != turns_at_last_record && refused_waited) from_queue_turn = snap->next_turn - 1;
         turns_at_last_record = snap->next_turn - 1;
-        waited_at_last_record = snap->queue.size();
+        refused_waited = !snap->queue.empty() && snap->queue.front().unfinished;
         ts.store_ok = !store->failed();
         if (const auto rec = store->get(DriverSessionManager::kSessionKind, "s1")) {
             JsonValue doc;
@@ -482,6 +482,8 @@ int main(int argc, char** argv) {
                     record(emit_state("complete_ok"));
                     continue;
                 }
+                // Its child agents end first, or no update may start.
+                if (children_shadow > 0 && drain_and_switch(!has_fallback, cfg.harness)) continue;
                 const UpdateBook* ub = mgr->updater().book("mock");
                 if (ub != nullptr && ub->installed_version == "1.0.0" && snap->open_turn == 0 && snap->child_count == 0) {
                     // Drive the real CLI updater with a tampered/unverified candidate and verify real refusal.
@@ -663,7 +665,8 @@ int main(int argc, char** argv) {
                 const std::string kind = kinds[(seed0 + k) % 6];
                 const std::uint64_t now = clock * 1000ULL;
                 Status st = Status::ok();
-                if (kind == "open" && snap->open_turn == 0 && snap->queue.empty() && !snap->sign_in_held) {
+                if (kind == "open" && snap->open_turn == 0 && !snap->sign_in_held &&
+                    (snap->queue.empty() || snap->limit.waits == SessionSnapshot::Limit::Waits::Left)) {
                     fs.fail_next_write(4);
                     st = mgr->submit_prompt("s1", "work-at-fault", nullptr, false, now);
                 } else if (kind == "done" && snap->open_turn != 0) {
@@ -733,8 +736,8 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"kept-wake"}));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             record(emit_state("driver_wake"));
-        } else if (c < 58 && snap->wake_pending && snap->queue.empty() && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
-                   !snap->sign_in_held) {
+        } else if (c < 58 && ((snap->wake_pending && snap->queue.empty()) || (!snap->queue.empty() && snap->credits.out() && snap->driver_alive)) &&
+                   snap->open_turn == 0 && !is_held && !snap->stopped_by_person && !snap->sign_in_held) {
             // Out of credits, the reset is the engine's own path (engine.cpp's tick: check_session_credit_reset), which
             // puts a kept wake first, else opens the limit's go-on. Any other owed wake, or one the reset no longer
             // sends (its reset time woke once already), goes as an automated wake.
@@ -753,7 +756,8 @@ int main(int argc, char** argv) {
             }
             if (!woke && mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
                 if (!settle()) return 1;
-                record(emit_state("wake"));
+                // While a request that a limit refused waits, it is kept, as one of the harness's is.
+                record(emit_state(mgr->session("s1")->open_turn != 0 ? "wake" : "driver_wake"));
             }
         } else if (c < 66 && snap->driver_down && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
@@ -899,7 +903,7 @@ int main(int argc, char** argv) {
                                                           last->meter->quota, last->config.model)
                                             .empty();
         const bool no_reset = last->credits.out() && last->credits.reset_at() == 0 && !has_fallback;
-        const bool stuck = last->driver_down && last->open_turn == 0 && !last->wake_pending &&
+        const bool stuck = last->driver_down && last->open_turn == 0 && !last->wake_pending && last->queue.empty() &&
                            (no_reset || zero_reading);
         std::fprintf(stderr,
                      "app_drivers_walk: no step could take the failed commit in %zu records (open_turn %llu, alive %d, "

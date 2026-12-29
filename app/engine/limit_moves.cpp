@@ -25,15 +25,6 @@ bool holds(const std::vector<std::string>& names, const std::string& name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
-// Whether any session of the account's was refused so lately, with no reset said, that it is taken for out still: the
-// usage book's mark, which an answer or a lower reading takes away.
-bool refused_lately(const drivers::UsageBook& book, const std::string& account, std::uint64_t now_ms) {
-    const auto usage = book.account(account);
-    return usage && std::any_of(usage->windows.begin(), usage->windows.end(), [&](const drivers::UsageWindow& w) {
-        return w.minutes == drivers::UsageBook::kLimitMinutes && w.observed_ms <= now_ms && now_ms - w.observed_ms < kUnknownResetMs;
-    });
-}
-
 std::string list_json(const std::vector<std::string>& names) {
     std::string out = "[";
     for (const auto& name : names) out += (out.size() > 1 ? "," : "") + jl::json_escape(name);
@@ -83,6 +74,7 @@ void UnifiedServerEngine::settle_limits(std::uint64_t now_ms) {
 }
 
 bool UnifiedServerEngine::go_to_account(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms) {
+    if (snap.account_pinned) return false;      // named by the person while a move of the server's waited
     const drivers::SessionConfig was = snap.config;
     const auto ai = launch_roster_.ais.find(was.ai_name);
     if (ai == launch_roster_.ais.end()) return false;
@@ -99,7 +91,7 @@ bool UnifiedServerEngine::go_to_account(const std::string& sid, const drivers::S
         next.binary = launch->binary;
         next.account_home = launch->account_home;
         if (!tab_start_refusal(launch_roster_, next).empty() || !signed_in_here(next)) continue;
-        if (drivers::CreditsBook::until(*store_, name, now_ms / 1000ULL) != 0 || refused_lately(drivers_->usage_book(), name, now_ms)) {
+        if (drivers::CreditsBook::until(*store_, name, now_ms / 1000ULL) != 0 || drivers_->refused_lately(name, now_ms, kUnknownResetMs)) {
             ++out;
         } else {
             eligible.push_back(name);

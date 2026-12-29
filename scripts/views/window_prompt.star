@@ -18,7 +18,7 @@ The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key p
                                    the conversation lost its login, and a send signs it in.
 
 The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft (after_files:
-once the files on their way are there), take_queue, clear_prompt, sign_in, prompt_notice (text), command_ran (remember),
+once the files on their way are there), take_queue, clear_composer, clear_prompt, sign_in, prompt_notice (text), command_ran (remember),
 picker_open (kind), set_account (name). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
@@ -134,7 +134,8 @@ def _secrets_command(words, config):
 def prompt_actions(state, layer = {}):
     """The actions of one press of a key of prompt_chords."""
     if state["key"] == "clear":
-        return (_sound("prompt_cleared") if state["waits"] else []) + [{"do": "clear_prompt"}]
+        # The same press as the window's clear_composer: the draft goes, and a goal is stopped at once.
+        return [{"do": "clear_composer"}]
     config = client_config(layer)
     text = state["text"]
     command = slash_command(text, config)
@@ -315,32 +316,43 @@ def prompt_node(state, layer = {}, scale = 1):
     }
 
 def tray(state, layer = {}, scale = 1):
-    """The images that go with the next message, the newest of them, in the order they came; none when there is none."""
-    count = state.get("prompt", {}).get("images", 0)
-    if not count:
+    """The images that go with the next message, the newest of them, in the order they came; none when there is none.
+    A failed chip keeps its stamp, and its reason is a line under the row."""
+    prompt_state = state.get("prompt", {})
+    count = prompt_state.get("images", 0)
+    failures = prompt_state.get("failures", [])
+    if not count and not failures:
         return []
     config = client_config(layer)
-    ui, prompt = config["ui_style"], config["prompt_style"]
-    size = ui["attachment_stamp_size"] * scale
-    room = ui["footer_padding"] * scale
-    first = max(0, count - max(1, int(ui["attachment_stamp_stack"])))
-    stamps = [{
-        "kind": "stamp",
-        "key": "stamp." + str(i),
-        "session": state["session"]["id"],
-        "index": i,
-        "size": size,
-        "radius": min(config["transcript_style"]["radius"] * scale, size * IMAGE_CORNER_SHARE),
-        "fill": prompt["fill"],
-        "outline_ink": prompt["border"],
-        "outline_width": ui["output_border_width"] * scale,
-    } for i in range(first, count)]
-    if first:
-        stamps.append({"kind": "label", "key": "stamps_more", "text": say(config, "attachment_more", count = first),
-                       "role": "meta", "ink": config["transcript_style"]["status_ink"], "wrap": "auto", "preserve": True})
-    # On the prompt's left edge, one room from the conversation above and from the prompt below.
-    return [{"kind": "row", "key": "tray", "flex": "fixed", "align": "center", "wrap": True, "gap": room,
-             "width_percent": prompt["width"], "margin_bottom": room, "children": stamps}]
+    nodes = []
+    if count:
+        ui, prompt = config["ui_style"], config["prompt_style"]
+        size = ui["attachment_stamp_size"] * scale
+        room = ui["footer_padding"] * scale
+        first = max(0, count - max(1, int(ui["attachment_stamp_stack"])))
+        stamps = [{
+            "kind": "stamp",
+            "key": "stamp." + str(i),
+            "session": state["session"]["id"],
+            "index": i,
+            "size": size,
+            "radius": min(config["transcript_style"]["radius"] * scale, size * IMAGE_CORNER_SHARE),
+            "fill": prompt["fill"],
+            "outline_ink": prompt["border"],
+            "outline_width": ui["output_border_width"] * scale,
+        } for i in range(first, count)]
+        if first:
+            stamps.append({"kind": "label", "key": "stamps_more", "text": say(config, "attachment_more", count = first),
+                           "role": "meta", "ink": config["transcript_style"]["status_ink"], "wrap": "auto", "preserve": True})
+        # On the prompt's left edge, one room from the conversation above and from the prompt below.
+        nodes.append({"kind": "row", "key": "tray", "flex": "fixed", "align": "center", "wrap": True, "gap": room,
+                      "width_percent": prompt["width"], "margin_bottom": room, "children": stamps})
+    ink = config.get("ui_colors", {}).get("credits_outline", "#ea3d38")
+    for i, reason in enumerate(failures):
+        nodes.append({"kind": "label", "key": "attachment_failed." + str(i),
+                      "text": say(config, "attachment_failed", reason = reason), "role": "meta", "ink": ink,
+                      "wrap": "auto", "preserve": True})
+    return nodes
 
 def view(state, layer = {}):
     """The foot of the window: the prompt, centred, with its room above and below, and over it what goes with it."""
@@ -437,6 +449,13 @@ def test_the_tray():
         fail("the newest four, and how many more: " + str([n["key"] for n in row["children"]]))
     if len(view(_STATE)[0]["children"]) != 1:
         fail("no image, no row")
+    failed = dict(_STATE, prompt = {"images": 1, "failures": ["gone"]})
+    children = view(failed)[0]["children"]
+    said = [n for n in children if str(n.get("key", "")).startswith("attachment_failed")]
+    if len(said) != 1 or said[0]["text"] != "Attachment failed: gone":
+        fail("a failed chip says why: " + str(said))
+    if [n["key"] for n in children[0]["children"]] != ["stamp.0"]:
+        fail("the failed chip stays in the row")
 
 def test_edit_chords():
     said = edit_chords({"ui_keys": {"history_previous": "Command+K", "remove_attachment": ""}, "ui_flags": {"prompt_history_repeat": False}})
@@ -517,7 +536,7 @@ def test_the_locked_table():
             fail(what + ": " + str(got) + ", not " + str(want))
 
 def test_refusals_and_commands():
-    NUDGE_CUE, HOLD_CUE, SEND_CUE, CLEAR_CUE = [EVENT_CUES[e] for e in ["nudged", "prompt_held", "prompt_sent", "prompt_cleared"]]
+    NUDGE_CUE, HOLD_CUE, SEND_CUE = [EVENT_CUES[e] for e in ["nudged", "prompt_held", "prompt_sent"]]
     for what, got, want in [
         ("too long to hold", _press("Enter", "hi", held = True, too_long = True), ["prompt_notice"]),
         ("a full send too long", _press("Command+Enter", "hi", held = True, too_long = True), [NUDGE_CUE, "nudge", "prompt_notice"]),
@@ -540,13 +559,13 @@ def test_refusals_and_commands():
         ("the session closed", _press("Enter", "/close"), ["command_ran", "close_session"]),
         ("every session closed", _press("Enter", "/close all"), ["send_draft"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
-        ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),
+        ("clear", _press("clear", "hi"), ["clear_composer"]),
         ("signed out, Enter", _press("Enter", "hi", sign_in = True), ["sign_in"]),
         ("signed out, nothing typed", _press("Enter", sign_in = True), ["sign_in"]),
         ("signed out, a full send", _press("Command+Enter", "hi", held = True, sign_in = True), ["sign_in"]),
         ("signed out, a command", _press("Enter", "/info", sign_in = True), ["send_draft"]),
-        ("signed out, clear", _press("clear", "hi", sign_in = True), [CLEAR_CUE, "clear_prompt"]),
-        ("clear of nothing", _press("clear"), ["clear_prompt"]),
+        ("signed out, clear", _press("clear", "hi", sign_in = True), ["clear_composer"]),
+        ("clear of nothing", _press("clear"), ["clear_composer"]),
     ]:
         if got != want:
             fail(what + ": " + str(got) + ", not " + str(want))

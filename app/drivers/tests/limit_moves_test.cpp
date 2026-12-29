@@ -248,19 +248,27 @@ void test_model() {
 
 // Fable alone is out also when only what is read of the account says so, or Claude's words do; the account is not left.
 void test_fable_by_readings_and_words() {
-    struct Case { int week, fable, hours; const char* model; bool of_model; };
-    for (const Case& c : {Case{40, 100, 10, "fable", true}, Case{40, 100, -1, "", true}, Case{100, 100, 10, "fable", false},
-                          Case{40, 99, 10, "fable", false}, Case{40, 100, 100, "fable", false}, Case{40, 100, 10, "opus", false}}) {
-        Rig r;
-        CHECK(r.mgr->set_model_or_effort("1", true, c.model).is_ok());
-        CHECK(r.mgr->usage_looked_up("work", c.week, c.fable, c.hours, r.now).is_ok());
-        r.send("words-one");
-        r.limit(kResetS);
-        CHECK((r.snap().limit.waits == Waits::Model) == c.of_model && r.snap().credits.out() != c.of_model);
-    }
     const auto said = [](const std::string& words) {
         return R"({"type":"assistant","error":"rate_limit","message":{"id":"m","content":[{"type":"text","text":")" + words + "\"}]}}";
     };
+    struct Case { int week, fable, hours; const char* model; std::uint64_t age_ms; bool of_model; };
+    for (const Case& c : {Case{40, 100, 10, "fable", 0, true}, Case{40, 100, -1, "", 0, true}, Case{100, 100, 10, "fable", 0, false},
+                          Case{40, 99, 10, "fable", 0, false}, Case{40, 100, 100, "fable", 0, false}, Case{40, 100, 10, "opus", 0, false},
+                          Case{40, 100, 10, "fable", 5ULL * 3600 * 1000, false}}) {
+        for (const char* window : {"", "five_hour", "seven_day"}) {
+            Rig r;
+            CHECK(r.mgr->set_model_or_effort("1", true, c.model).is_ok());
+            CHECK(r.mgr->usage_looked_up("work", c.week, c.fable, c.hours, r.now).is_ok());
+            r.now += c.age_ms;
+            r.send("words-one");
+            if (*window) r.say(out(window, kResetS));
+            else r.say(said("You've hit your usage limit"));
+            r.say(kFailed);
+            // A window that Claude itself rejected is what is out, whatever was read before.
+            const bool of_model = c.of_model && !*window;
+            CHECK((r.snap().limit.waits == Waits::Model) == of_model && r.snap().credits.out() != of_model);
+        }
+    }
     for (const bool rejected : {false, true}) {
         Rig r;
         r.send("words-one");
@@ -291,6 +299,64 @@ void test_the_persons_model(bool typed) {
     (void)r.mgr->check_reset_auto_wakes(++r.now);
     r.poll(3);
     CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
+}
+
+// Let loose from the account the person named, what waits there may go on on another; a background agent that ended
+// meanwhile is told of in the new conversation, behind the request.
+void test_let_loose_with_a_kept_wake() {
+    Rig r;
+    CHECK(r.mgr->pin_account("1", true).is_ok());
+    r.send("words-one");
+    r.say(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})");
+    r.limit();
+    CHECK(r.snap().limit.waits == Waits::Left);
+    r.say(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})");
+    r.say(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"OWN"}]}})");
+    r.say(kResult);
+    CHECK(!r.snap().held_wake.empty());
+    CHECK(r.mgr->pin_account("1", false).is_ok() && r.mgr->limits_to_choose().size() == 1);
+    CHECK(r.move("home").is_ok());
+    r.poll(3);
+    CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().held_wake.empty());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().is_wake && !r.snap().queue.front().unfinished);
+}
+
+// Let loose and named again before the server has chosen: the session stays, and its request waits.
+void test_named_again() {
+    Rig r;
+    CHECK(r.mgr->pin_account("1", true).is_ok());
+    r.send("words-one");
+    r.limit(kResetS);
+    CHECK(r.mgr->pin_account("1", false).is_ok() && r.mgr->limits_to_choose().size() == 1);
+    CHECK(r.mgr->pin_account("1", true).is_ok());
+    r.open();
+    CHECK(r.mgr->limits_to_choose().empty() && r.snap().limit.waits == Waits::Left && r.snap().account_pinned);
+    r.poll(3);
+    CHECK(r.snap().config.account == "work" && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+}
+
+// A model the person chose stands, whether they chose it before the refusal, before the server had chosen, or by typing it:
+// the request goes once on it, and nothing is said of a switch. Out of that one too, the usual rule holds.
+void test_a_model_chosen_meanwhile() {
+    for (const char* model : {"opus", "sonnet"}) {
+        for (const bool before : {true, false}) {
+            Rig r;
+            r.send("words-one");
+            if (before) CHECK(r.mgr->apply_model_effort_command("1", true, model, "high").is_ok());
+            r.limit(kResetS, "seven_day_fable");
+            if (!before) {
+                CHECK(r.snap().limit.waits == Waits::Model);
+                CHECK(r.mgr->set_model_or_effort("1", true, model).is_ok());
+            }
+            CHECK(r.snap().limit.idle() && r.mgr->limits_to_choose().empty() && !r.snap().credits.out());
+            (void)r.mgr->check_reset_auto_wakes(++r.now);
+            r.poll(3);
+            CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
+            CHECK(r.snap().config.model == model && r.shown().find("Switched") == std::string::npos);
+            r.limit(kResetS, "seven_day_fable");
+            CHECK(r.snap().limit.waits == Waits::Model && r.mgr->limits_to_choose().size() == 1);
+        }
+    }
 }
 
 // A cleared conversation is on the account the person named still; a closed one waits for nothing.
@@ -372,6 +438,9 @@ int main() {
     test_fable_by_readings_and_words();
     test_the_persons_model(false);
     test_the_persons_model(true);
+    test_let_loose_with_a_kept_wake();
+    test_named_again();
+    test_a_model_chosen_meanwhile();
     test_cleared_and_closed();
     test_pinned();
     test_dies_at_every_step();

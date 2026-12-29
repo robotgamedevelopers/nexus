@@ -16,11 +16,11 @@ void TextSelection::clear() {
     dragging_ = false;
 }
 
-void TextSelection::begin(PrLayoutTree* tree, std::uint64_t session, std::uint64_t generation) {
-    if (tree_ != tree || session_ != session || generation_ != generation) clear();
+void TextSelection::begin(PrLayoutTree* tree, std::uint64_t session, std::uint64_t places) {
+    if (tree_ != tree || session_ != session || places_ != places) clear();
     tree_ = tree;
     session_ = session;
-    generation_ = generation;
+    places_ = places;
     blocks_.clear();
     paragraphs_.clear();
     images_.clear();
