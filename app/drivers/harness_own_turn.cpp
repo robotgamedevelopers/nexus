@@ -205,6 +205,9 @@ bool HarnessAdapter::take_codex_agent_line(std::string_view method, const JsonVa
     const bool stale = !own && (active_turn == 0 || (!turn.empty() && (turn == codex_last_closed_id_ ||
                                                      (!codex_turn_id_.empty() && turn != codex_turn_id_))));
     const CodexAgents::Change change = codex_agents_.on_notification(vendor_sid_, method, params, stale);
+    // A final report from the interrupted turn can name a running agent, even one
+    // first seen now. Count it, but keep its result cancelled until a new assignment.
+    if (change.taken && active_turn != 0 && active_turn == codex_stopped_turn_) codex_agents_.stop_results();
     bool changed = false;
     for (const auto& m : change.marks) {
         if (m.running) {
@@ -219,27 +222,85 @@ bool HarnessAdapter::take_codex_agent_line(std::string_view method, const JsonVa
     return change.taken;
 }
 
+const std::string& HarnessAdapter::muse_interrupt_turn_id() const {
+    if (own_turn_running()) return own_turn_id_;
+    if (!muse_reply_turn_id_.empty()) return muse_reply_turn_id_;
+    return muse_turn_id_;
+}
+
+// Child count, result and wake may arrive in three separate reads. Remember which
+// results the person stopped even after a sibling lifts the session-wide stop.
+void HarnessAdapter::stop_child_results(std::uint64_t open_turn) {
+    if (harness_ == Harness::Codex) {
+        codex_stopped_turn_ = open_turn;
+        codex_agents_.stop_results();
+    }
+    if (harness_ != Harness::Muse && harness_ != Harness::Grok) return;
+    if (harness_ == Harness::Muse) {
+        const auto& parent = muse_interrupt_turn_id();
+        if (!parent.empty()) stopped_muse_parent_ids_.insert(parent);
+    }
+    for (const auto& child : active_children_) stopped_result_ids_.insert(child.first);
+    for (const auto& result : muse_results_) stopped_result_ids_.insert(result.first);
+    // One summary can cover several results. Each still has its own prompt id.
+    stopped_result_ids_.insert(grok_pending_results_.begin(), grok_pending_results_.end());
+    grok_pending_results_.clear();
+    if (grok_wake_count_ != 0) {
+        grok_wake_results_.clear();
+        grok_wake_count_ = 0;
+        claude_hand_over_ms_.reset();
+    }
+    // Grok can start the result turn before answering its parent's prompt. Drop
+    // its buffered lines now, before that answer can release the wake.
+    if (harness_ == Harness::Grok && !grok_wake_said_ && !claude_own_turn_lines_.empty()) quell_own_turn();
+}
+
+void HarnessAdapter::retask_muse_child(const JsonValue& item) {
+    const auto call = item.get_str("itemId");
+    const auto args = item.get_str("args");
+    if (!call || call->empty() || !args || stopped_muse_parent_ids_.count(muse_reply_turn_id_) != 0) return;
+    JsonValue input;
+    if (!parse_json(*args, input).is_ok()) return;
+    const auto target = input.get_str("subagent_id");
+    if (!target) return;
+    const auto child = muse_child_items_.find(*target);
+    if (child == muse_child_items_.end() || !muse_retask_calls_.insert(*call).second) return;
+
+    // Muse keeps naming the original spawning turn in the reused child item.
+    const auto& key = child->second;
+    muse_retask_parents_[key] = muse_reply_turn_id_;
+    stopped_result_ids_.erase(key);
+    muse_seen_result_ids_.erase(key);
+    muse_results_.erase(std::remove_if(muse_results_.begin(), muse_results_.end(),
+        [&](const auto& result) { return result.first == key; }), muse_results_.end());
+}
+
 void HarnessAdapter::note_muse_result(std::uint64_t active_turn, const JsonValue& item) {
-    if (active_turn != 0 || item.get_str("kind") != "subagent" || item.get_str("controlStatus") != "resultReady") return;
+    if (item.get_str("kind") != "subagent" || item.get_str("controlStatus") != "resultReady") return;
     const auto first_of = [](const JsonValue* from, std::initializer_list<const char*> keys) {
         for (const char* key : keys) {
             if (auto v = from ? from->get_str(key) : std::nullopt; v && !v->empty()) return *v;
         }
         return std::string();
     };
-    std::string name = first_of(&item, {"role", "subagentId"});
-    if (name.empty()) name = "sub-agent";
-    std::string said = first_of(item.get("result"), {"summary", "text", "errorKind"});
-    if (said.empty()) said = "no result text";
+    // Keep result identity even when the parent still runs. Only idle results add summary text.
+    std::string row;
+    if (active_turn == 0) {
+        std::string name = first_of(&item, {"role", "subagentId"});
+        if (name.empty()) name = "sub-agent";
+        std::string said = first_of(item.get("result"), {"summary", "text", "errorKind"});
+        if (said.empty()) said = "no result text";
+        row = name + ": " + said;
+    }
     const std::string key = item.get_str("itemId").value_or("");
-    std::string row = name + ": " + said;
     for (auto& [known, words] : muse_results_) {
         if (known == key) {
-            words = std::move(row);
+            if (!row.empty()) words = std::move(row);
             return;
         }
     }
-    muse_results_.emplace_back(key, std::move(row));
+    // Later reports may refine a pending result, but cannot start a second batch for it.
+    if (muse_seen_result_ids_.insert(key).second) muse_results_.emplace_back(key, std::move(row));
 }
 
 // At rest, with something for the AI: the turn the harness began itself, or Codex agents' results once none runs.
@@ -251,8 +312,14 @@ void HarnessAdapter::wake_at_rest(std::vector<proto::DriverMessage>& events_out)
             return;
         }
         std::vector<std::string> lines;
-        for (const auto& [_, words] : muse_results_) lines.push_back(words);
-        events_out.push_back(proto::Wake{wake_summary(lines, lines.size())});
+        bool eligible = false;
+        for (const auto& [id, words] : muse_results_) {
+            if (stopped_result_ids_.count(id)) continue;
+            eligible = true;
+            if (!words.empty()) lines.push_back(words);
+        }
+        const bool stopped = !eligible && !muse_results_.empty();
+        events_out.push_back(proto::Wake{wake_summary(lines, lines.size()), stopped});
     } else if (harness_ == Harness::Codex && live_children() == 0 && !codex_agents_.results().empty() &&
                !claude_own_turn_quelled_) {
         events_out.push_back(proto::Wake{codex_agents_.summary()});

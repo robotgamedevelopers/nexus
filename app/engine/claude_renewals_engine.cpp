@@ -226,7 +226,8 @@ std::uint64_t UnifiedServerEngine::claude_renewals_left_ms() const {
             continue;
         }
         const std::uint64_t ran = steady_ms() - since;
-        left = std::max(left, ran + kRenewalStopMs < kRenewalWorstMs ? kRenewalWorstMs - ran : kRenewalStopMs);
+        // It is sent: never as little as a run that sends nothing more, or it would count as nothing to save.
+        left = std::max(left, ran + kRenewalStopMs < kRenewalWorstMs ? kRenewalWorstMs - ran : kRenewalStopMs + 1);
     }
     return left;
 }

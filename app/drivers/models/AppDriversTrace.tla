@@ -8,7 +8,7 @@ EXTENDS Naturals, Sequences, TLC, AppDriversTraceData
 CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes
 
 VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-          children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+          children, stoppedChildren, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
           ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, storeOk, storedOpen, storedSeq,
@@ -17,7 +17,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE, CommitFailures <- TRUE
 
 allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
-                  queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
+                  queueLen, children, stoppedChildren, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
                   steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
@@ -57,6 +57,7 @@ TraceInit == M!Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ TraceStep(Trace[cursor'])
+         /\ M!ChildCancellation
          \* A crash commits or fails (CrashOrCutDriver): the store's state the walk read decides which.
          /\ storeOk' = Trace[cursor'].storeOk
     ELSE UNCHANGED allTraceVars
@@ -68,6 +69,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.driverAlive = driverAlive["s1"]
         /\ r.openTurns = openTurns["s1"]
         /\ r.children = children["s1"]
+        /\ r.stoppedChildren = stoppedChildren["s1"]
         /\ r.creditsOut = creditsOut["s1"]
         /\ r.quotaZero = quotaZero["s1"]
         /\ r.hasFallback = hasFallback["s1"]
