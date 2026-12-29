@@ -92,6 +92,7 @@ void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller)
                                     ? static_cast<std::int64_t>(-1)
                                     : static_cast<std::int64_t>(snap->config.max_subagents);
         if (snap->meter.has_value()) health.meter = meter_of(*snap->meter);
+        if (const auto* batch = drivers_->grok_batch_runner(caller.session_id)) health.batch = batch->state().health_line();
     }
     // The bus's line is its own answer to `pending`, as in v1 (health.ts: the pending query). A child has no mail.
     if (bus_ && bus_clock_) {
@@ -163,12 +164,6 @@ void UnifiedServerEngine::open_return_summary() {
         fill_ledger(ai, session, facts.view);
         const auto* snap = drivers_ ? drivers_->session(std::to_string(session)) : nullptr;
         if (snap != nullptr) facts.account = snap->config.account;
-        for (const jobs::OwnedEntry& e : owned_ledger_->list(ai)) {
-            if (!e.past_until) continue;
-            facts.due.push_back(e.id + " (" + e.what + ") is past its until time, " +
-                                bus::utc_time(static_cast<std::uint64_t>(e.until_unix) * 1000) +
-                                ": release it with nexus_own release, or declare it again with a later until.");
-        }
     });
     std::map<std::uint64_t, std::set<std::string>> told;
     for (const auto& record : store_->list(kToldRunningKind)) {

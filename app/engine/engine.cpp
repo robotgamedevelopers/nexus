@@ -10,6 +10,8 @@
 #include "app/window/draft_edit.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
+#include "app/broker/json.h"
+#include "app/broker/project_shell.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/drivers/grok_batch.h"
@@ -1651,6 +1653,15 @@ public:
         broker::strip_control_and_bidi(out);
         return out;
     }
+    std::string redact_known(std::string_view input) const override {
+        std::string out;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            out = redactor_.scrub_known(input);
+        }
+        broker::strip_control_and_bidi(out);
+        return out;
+    }
 
 private:
     mutable std::mutex mu_;
@@ -3144,6 +3155,7 @@ Status UnifiedServerEngine::open_components(
         bcfg.project_shell = project_shell_.get();
     }
 
+    if (!child_batch_hooks_.visible) set_child_batch_hooks(grok_batch_hooks());
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
     };
@@ -3339,6 +3351,16 @@ Status UnifiedServerEngine::open_components(
             return sent;
         };
     }
+    bcfg.ask_secret = [this](const broker::CallerContext& caller, const broker::AskSecretRequest& ask,
+                             broker::BrokerConfig::AskSecretDone done) {
+        if (!secrets_) return done("refused: no-client");
+        secrets_->ask_for_tool(caller.session_id, ask.account, ask.what, ask.why, std::move(done));
+    };
+    bcfg.ask_vault_secret = [this](const broker::CallerContext& caller, const std::string& name,
+                                   broker::BrokerConfig::AskSecretDone done) {
+        if (!secrets_) return done("refused: no-client");
+        secrets_->ask_vault_for_tool(caller.session_id, name, caller.is_child, std::move(done));
+    };
     // One tool call as an async job: `plan` runs off the loop, and `answer` is given its result on it.
     auto submit_tool_job = [this](const broker::CallerContext& caller, const std::string& tool_name,
                                   std::optional<AsyncMcpToolPlan> plan,
@@ -4987,6 +5009,12 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 if (!seat_ai.empty() && (stop_or_restart || (bus_ && bus_->stopped(seat_ai)))) {
                     stop_ai_async_jobs(seat_ai);
                 }
+                if (secrets_ && stop_or_restart) {
+                    for (const auto& id : drivers_->session_ids()) {
+                        const auto* its = drivers_->session(id);
+                        if (its && bus::ascii_lower(its->config.ai_name) == seat_ai) secrets_->stopped(id);
+                    }
+                }
             }
             if (stop_or_restart && !submitted.is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
@@ -5991,6 +6019,21 @@ std::string attach_starlark_error(std::string reply, const std::string& err) {
 
 }  // namespace
 
+namespace {
+
+// Whether an AI asks for its own shell: what comes back is its files and diffs, which it edits by what it reads, so only what
+// the vault names is taken out of it (broker/mcp_server.cpp make_tool_response).
+bool asks_for_its_shell(std::string_view request_json) {
+    if (request_json.find(broker::kProjectShell) == std::string_view::npos) return false;
+    broker::JsonValue request;
+    std::string why, method, name;
+    if (!broker::parse_json(request_json, request, why, false, 1u << 26) || !request.get_string("method", method)) return false;
+    const broker::JsonValue* params = request.find("params");
+    return method == "tools/call" && params != nullptr && params->get_string("name", name) && name == broker::kProjectShell;
+}
+
+}  // namespace
+
 std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, std::string_view request_json) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
@@ -6025,12 +6068,15 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     }
     const AsyncConnectionTag resolved =
         (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
+    const auto scrubbed = [this, own = asks_for_its_shell(request_json)](const std::string& text) {
+        return own ? shared_redactor_->scrub_known(text) : shared_redactor_->scrub(text);
+    };
     broker::McpServer::Reply wrapped;
     if (on_reply) {
-        wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
+        wrapped = [this, scrubbed, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;
             if (shared_redactor_ && !late.empty()) {
-                late = shared_redactor_->scrub(late);
+                late = scrubbed(late);
             }
             user_reply(std::move(late));
         };
@@ -6041,7 +6087,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     if (!reply.empty()) {
         reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
-            reply = shared_redactor_->scrub(reply);
+            reply = scrubbed(reply);
         }
     }
     return reply;
@@ -6090,6 +6136,51 @@ bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::pl
 
 void UnifiedServerEngine::set_async_mcp_tool_planner(AsyncMcpToolPlanner planner) {
     async_mcp_planner_ = std::move(planner);
+}
+
+UnifiedServerEngine::ChildBatchHooks UnifiedServerEngine::grok_batch_hooks() {
+    // The batch of the session a call came from, and only its own AI's.
+    const auto batch_of = [this](const broker::CallerContext& caller) -> drivers::grok_batch::GrokBatchRunner* {
+        const auto* snap = drivers_ ? drivers_->session(caller.session_id) : nullptr;
+        if (snap == nullptr || snap->config.ai_name != caller.ai_name || caller.is_child) return nullptr;
+        return drivers_->grok_batch_runner(caller.session_id);
+    };
+    const auto args_of = [](const broker::JsonValue& args) {
+        drivers::JsonValue out;
+        (void)drivers::parse_json(broker::dump_json(args), out);
+        return out;
+    };
+    const auto result_of = [](const broker::CallerContext& caller, const broker::JsonValue& args,
+                              const drivers::grok_batch::ToolResult& said) {
+        broker::BrokerInfraResult r;
+        r.ok = !said.is_error;
+        r.text = said.text;
+        r.capability = "child.batch";
+        args.get_string("action", r.action);
+        if (!args.get_string("task_id", r.target)) args.get_string("batch_id", r.target);
+        r.domain = caller.access_domain();
+        return r;
+    };
+    ChildBatchHooks hooks;
+    hooks.visible = [batch_of](const broker::CallerContext& caller) { return batch_of(caller) != nullptr; };
+    hooks.tool = [=](const broker::CallerContext& caller, const broker::JsonValue& args) -> std::optional<broker::BrokerInfraResult> {
+        auto* batch = batch_of(caller);
+        if (batch == nullptr) return std::nullopt;
+        const auto said = batch->handle_tool(args_of(args));
+        return said ? std::optional(result_of(caller, args, *said)) : std::nullopt;
+    };
+    hooks.wait = [=](const broker::CallerContext& caller, const broker::JsonValue& args, std::uint64_t job,
+                           AsyncJobSpec::CancelFn&) {
+        auto* batch = batch_of(caller);
+        if (batch == nullptr) return false;
+        // A wait its caller has left still ends at its deadline here, to nobody.
+        auto done = [this, result_of, caller, args, job](const drivers::grok_batch::ToolResult& said) {
+            (void)complete_child_batch_wait(job, result_of(caller, args, said));
+        };
+        if (const auto said = batch->handle_tool_with_reply(args_of(args), done)) done(*said);
+        return true;
+    };
+    return hooks;
 }
 
 void UnifiedServerEngine::set_child_batch_hooks(ChildBatchHooks hooks) {
@@ -6382,6 +6473,11 @@ void UnifiedServerEngine::open_job_sweeps() {
                                   if (job_sweeps_) job_sweeps_->told(ai, lines);
                               });
     open_return_summary();
+    bus_->set_due_declarations_fn(
+        [this](const std::string& ai) { return stored_owned_work_ ? stored_owned_work_->due(ai) : std::vector<std::string>{}; },
+        [this](const std::string& ai, const std::vector<std::string>& lines) {
+            if (stored_owned_work_) stored_owned_work_->asked(ai, lines);
+        });
     bus_->set_summary_waits_fn([this](const std::string& ai, std::uint64_t session) {
         return job_sweeps_ && job_sweeps_->turn_waits(ai, std::to_string(session));
     });

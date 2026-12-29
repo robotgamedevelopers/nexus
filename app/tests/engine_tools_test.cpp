@@ -12,7 +12,9 @@
 #include "app/drivers/startup_text.h"
 #include "app/engine/engine.h"
 #include "core/platform/platform.h"
+#include "app/store/fs.h"
 #include "tests/check.h"
+#include "../../core/tests/cases.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -78,6 +80,7 @@ struct Rig {
     fs::path root = fs::absolute("engine-tools");
     TestClock clock;
     drivers::MockProcessHost host;
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     engine::EngineConfig cfg;
     std::uint64_t emma = 0, rowan = 0;  // each AI's conversation
 
@@ -97,6 +100,7 @@ struct Rig {
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
         cfg.driver_process_host_override = &host;
+        cfg.store_fs_override = &disk;
         cfg.async_jobs_manual_executor = true;
     }
     ~Rig() { (void)cp::remove_tree(root.string()); }
@@ -186,7 +190,7 @@ void test_tools_from_a_session() {
     // A shell Claude runs in the background is a program, not a sub-agent (v1 driver.ts:887-891).
     rig.host.enqueue_stdout_all(
         R"({"type":"system","subtype":"task_started","task_type":"local_bash","task_id":"b1","is_backgrounded":true,"description":"make"})");
-    CHECK(eng.drivers().poll_session(std::to_string(rig.rowan)).is_ok());
+    CHECK(eng.drivers().poll_session(std::to_string(rig.rowan), 0, rig.clock.now).is_ok());
     CHECK(has(rig.call(eng, rig.rowan, "nexus_health", {}),
               "Sub-agents: none running, and 1 background program; at most 1024 at once.\nMeter: "));
     const std::string child = rig.call(eng, rig.rowan, "nexus_health", {}, true);
@@ -359,9 +363,9 @@ void test_every_field_v1_had_reaches_its_handler() {
             }
         }
     }
-    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), the secret
-    // dialog (a row of its own), and tools.json's form for a peer, which was never a tool.
-    const std::set<std::string> absent = {"project_shell", "nexus_ask_secret", "nexus_child_batch", "nexus_bus_send.peer",
+    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), and
+    // tools.json's form for a peer, which was never a tool.
+    const std::set<std::string> absent = {"project_shell", "nexus_child_batch", "nexus_bus_send.peer",
                                           "nexus_board"};
     for (const auto& tool : had.object_val) {
         if (offered.count(tool.first) + absent.count(tool.first) != 1u) {
@@ -579,11 +583,59 @@ void test_the_ledger_names_the_ais_other_conversations() {
     CHECK(has(ledger(rig.emma), "\nWhat you left running:\n- your conversation 71 is working\nYour presence: on duty."));
     CHECK(!has(ledger(rig.rowan), "conversation 71"));
     rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"built","session_id":"v-71"})");
-    CHECK(eng.drivers().poll_session("71").is_ok());
+    CHECK(eng.drivers().poll_session("71", 0, rig.clock.now).is_ok());
     CHECK(eng.drivers().session("71")->open_turn == 0);
     const std::string idle = ledger(rig.emma);
     CHECK(has(idle, "\nYour other conversations, not working now:\n- your conversation 71"));
     CHECK(has(idle, ": idle, no turn open. nexus started nothing there for you\nNothing is in flight."));
+    eng.close();
+}
+
+// The AI's next turn asks about what it declared once its until time has passed, once (v1 src/sync/hub.cpp:6259-6266).
+void test_a_declaration_past_its_time_is_asked_about() {
+    Rig rig;
+    std::vector<std::string> given;
+    rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        given.emplace_back(line);
+        return {};
+    });
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const std::string sid = std::to_string(rig.emma);
+    const auto answered = [&] {
+        rig.host.enqueue_stdout_all(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"done"}]}})");
+        rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"v-1"})");
+        for (int i = 0; i < 3; ++i) (void)eng.tick_bus();
+        CHECK(eng.drivers().session(sid)->open_turn == 0);
+    };
+    const auto asked = [&] {
+        std::size_t n = 0;
+        for (const auto& line : given) n += has(line, "own-1 (a run) is past its until time, ") ? 1u : 0u;
+        return n;
+    };
+    CHECK(eng.drivers().submit_prompt(sid, "hello").is_ok());
+    answered();
+    const auto send = [&](const char* subject) {
+        (void)rig.call(eng, rig.rowan, "nexus_bus_send", {{"to", "emma"}, {"subject", subject}, {"body", "b"}});
+        (void)eng.tick_bus();
+    };
+    send("early");
+    CHECK(asked() == 0u);
+    answered();
+    // The ledger's clock is the machine's: a declaration as the store has one whose time has passed.
+    nexus::app::jobs::OwnedEntry run;
+    run.id = "own-1";
+    run.owner = "emma";
+    run.what = "a run";
+    run.declared_unix = 1'600'000'000;
+    run.until_unix = 1'600'000'060;
+    CHECK(engine::A2OwnedStore(eng.store()).upsert(run).ok() && eng.owned_ledger().load().ok());
+    send("late");
+    CHECK(asked() == 1u);
+    answered();
+    send("later");
+    CHECK(asked() == 1u);
     eng.close();
 }
 
@@ -637,6 +689,12 @@ bool says_and_takes_v1s(const broker::JsonValue& tool, const broker::JsonValue* 
     }
     std::string shape = broker::dump_json(*v1->find("inputSchema"));  // v1's served.py fills {default} in
     if (const auto at = shape.find("{default}"); at != std::string::npos) shape.replace(at, 9, "10800");
+    if (name == "nexus_child_batch") {  // v2 takes a submit of any length (v1 #2128)
+        const std::string most = "\"maxItems\":256,";
+        const auto at = shape.find(most);
+        if (at == std::string::npos) return false;
+        shape.erase(at, most.size());
+    }
     // nexus_ssh's vaultJob and secret come with their handler (row 5.4).
     return said == was && (name == "nexus_ssh" || broker::dump_json(*tool.find("inputSchema")) == shape);
 }
@@ -673,7 +731,7 @@ void test_each_harness_is_offered_v1s_tools() {
         const auto started = eng.drivers().start_driver(s.session_id);
         if (!started.is_ok()) std::fprintf(stderr, "%s did not start: %s\n", name.c_str(), started.message().c_str());
         CHECK(started.is_ok());
-        const std::string said = eng.seat_endpoints()->send_virtual_request("71", false, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+        const std::string said = eng.seat_endpoints()->send_virtual_request("71", false, R"({"jsonrpc":"2.0","id":9001,"method":"tools/list"})");
         broker::JsonValue list;
         CHECK(broker::parse_json(said, list, why, false, 4u << 20));
         std::set<std::string> offered;
@@ -688,16 +746,23 @@ void test_each_harness_is_offered_v1s_tools() {
                 }
             }
         }
+        if (harness == H::Grok) {
+            // Its batch, from the tool call to a worker and back (v1 driver.py grok_batch).
+            CHECK(has(rig.call(eng, 71, "nexus_child_batch", {{"action", "status"}}), "Tasks: none"));
+            const std::string submit = R"({"jsonrpc":"2.0","id":9002,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"submit","tasks":[{"id":"one","prompt":"work"}]}}})";
+            CHECK(has(text_of(eng.seat_endpoints()->send_virtual_request("71", false, submit)), "1 accepted, 0 refused"));
+            CHECK(rig.host.spawned_specs().size() == 2);
+            CHECK(has(rig.call(eng, 71, "nexus_health", {}), "\nGrok batch: depth 1; batch 1/1024 active"));
+            CHECK(has(rig.call(eng, 71, "nexus_board", {{"action", "board"}}), "No board action ran. Use nexus_project__nexus_bus_status"));
+            CHECK(!has(eng.seat_endpoints()->send_virtual_request("71", true, R"({"jsonrpc":"2.0","id":9003,"method":"tools/list"})"),
+                       "nexus_child_batch"));  // depth 1: a worker is not offered it
+        }
         std::set<std::string> v1;
         for (const auto& tool : had.object_val) v1.insert(tool.first);
         v1.erase("nexus_bus_send.peer");  // a form of nexus_bus_send in that file, never a tool
         if (!drivers::uses_project_shell(harness)) v1.erase("project_shell");
         if (harness != H::Grok) v1.erase("nexus_child_batch");
         if (harness != H::Grok) v1.erase("nexus_board");  // v1's words for a Grok that misspells nexus_bus_status
-        for (const char* missing : {"nexus_ask_secret", "nexus_child_batch", "nexus_board"}) {
-            CHECK(offered.count(missing) == 0u);
-            v1.erase(missing);
-        }
         for (const std::string& t : v1) {
             if (offered.count(t) == 0u) std::fprintf(stderr, "%s is not offered %s\n", name.c_str(), t.c_str());
         }
@@ -712,16 +777,20 @@ void test_each_harness_is_offered_v1s_tools() {
 
 }  // namespace
 
-int main() {
-    test_a_closed_tab_is_no_choice();
-    test_the_boards_files_are_the_ais_own();
-    test_what_an_ai_declared_is_there_after_a_restart();
-    test_the_ledger_names_the_ais_other_conversations();
-    test_a_sessions_name_is_kept();
-    test_each_harness_is_offered_v1s_tools();
-    test_every_field_v1_had_reaches_its_handler();
-    test_tools_from_a_session();
-    test_a_fixed_rough_edge_is_told_once();
-    test_a_build_that_stops_an_ai_is_asked_about();
+int main(int argc, char** argv) {
+    const int asked = cases::run(argc, argv, {
+        {"a_closed_tab_is_no_choice", test_a_closed_tab_is_no_choice},
+        {"the_boards_files_are_the_ais_own", test_the_boards_files_are_the_ais_own},
+        {"what_an_ai_declared_is_there_after_a_restart", test_what_an_ai_declared_is_there_after_a_restart},
+        {"the_ledger_names_the_ais_other_conversations", test_the_ledger_names_the_ais_other_conversations},
+        {"a_sessions_name_is_kept", test_a_sessions_name_is_kept},
+        {"a_declaration_past_its_time_is_asked_about", test_a_declaration_past_its_time_is_asked_about},
+        {"each_harness_is_offered_v1s_tools", test_each_harness_is_offered_v1s_tools},
+        {"every_field_v1_had_reaches_its_handler", test_every_field_v1_had_reaches_its_handler},
+        {"tools_from_a_session", test_tools_from_a_session},
+        {"a_fixed_rough_edge_is_told_once", test_a_fixed_rough_edge_is_told_once},
+        {"a_build_that_stops_an_ai_is_asked_about", test_a_build_that_stops_an_ai_is_asked_about},
+    });
+    if (asked != 0) return asked;
     return check::finish("app_engine_tools_test");
 }

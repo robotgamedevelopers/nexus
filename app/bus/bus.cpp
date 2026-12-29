@@ -2047,6 +2047,12 @@ void BusEngine::set_return_facts_fn(ReturnFactsFn fn) {
     return_facts_fn_ = std::move(fn);
 }
 
+void BusEngine::set_due_declarations_fn(LeftRunningFn fn, LeftRunningToldFn told) {
+    std::lock_guard<std::mutex> lock(mu_);
+    due_declarations_fn_ = std::move(fn);
+    due_told_fn_ = std::move(told);
+}
+
 void BusEngine::set_told_running(std::map<std::uint64_t, std::set<std::string>> kept, KeepToldFn keep) {
     std::lock_guard<std::mutex> lock(mu_);
     told_running_ = std::move(kept);
@@ -2062,9 +2068,7 @@ std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t s
     if (return_facts_fn_) return_facts_fn_(sess->ai_name, session_id, facts);
     said.account = facts.account;
     if (const auto at = last_account_.find(session_id); at != last_account_.end()) facts.last_account = at->second;
-    facts.due.erase(std::remove_if(facts.due.begin(), facts.due.end(), [&](const std::string& line) {
-        return asked_until_.count(ascii_lower(sess->ai_name) + ":" + line) != 0;
-    }), facts.due.end());
+    if (due_declarations_fn_) facts.due = due_declarations_fn_(sess->ai_name);
     said.due = facts.due;
     if (left_running_fn_) said.lines = left_running_fn_(sess->ai_name);
     facts.view.owned.clear();
@@ -2090,7 +2094,7 @@ void BusEngine::return_said_locked(std::uint64_t session_id, const std::string& 
         dit->second.server_started = false;
     }
     last_account_[session_id] = said.account;
-    for (const std::string& line : said.due) asked_until_.insert(ascii_lower(ai) + ":" + line);
+    if (due_told_fn_ && !said.due.empty()) due_told_fn_(ai, said.due);
     if (said.lines.empty()) return;
     std::set<std::string> now(said.lines.begin(), said.lines.end());
     if (told_running_[session_id] != now) {
@@ -2130,7 +2134,13 @@ Status BusEngine::return_summary_given(std::uint64_t session_id, std::string_vie
         }), said.lines.end());
         said.due.erase(std::remove_if(said.due.begin(), said.due.end(), unsaid), said.due.end());
     }
-    if (const auto* sess = find_session(st, session_id)) return_said_locked(session_id, sess->ai_name, said);
+    if (const auto* sess = find_session(st, session_id)) {
+        // A fresh conversation is asked of none of them; any other prompt that went without the summary has not asked.
+        const auto drv = drivers_.find(session_id);
+        const bool replied = drv != drivers_.end() && drv->second.replied ? *drv->second.replied : sess->has_replied;
+        if (given.empty() && replied) said.due.clear();
+        return_said_locked(session_id, sess->ai_name, said);
+    }
     if (st.interrupted_turns.count(session_id) == 0) return Status::Ok();
     return mutate_writable([&](BusState& now) {
         now.interrupted_turns.erase(session_id);
@@ -2987,7 +2997,9 @@ ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {
         const ScanResult s1 = scan_text(req.subject, SecretPolicy::Refuse, active_redactor);
         const ScanResult s2 = scan_text(req.body, SecretPolicy::Refuse, active_redactor);
         if (!s1.clean || !s2.clean) {
-            rc.status = Status::Refused("secret_detected", "scheduled wake contains secret material",
+            std::string detail = "scheduled wake contains secret material (";
+            detail += !s1.clean ? "subject:" + s1.findings[0].rule : "body:" + s2.findings[0].rule;
+            rc.status = Status::Refused("secret_detected", detail + ")",
                                         "remove secret material before scheduling");
             return rc;
         }

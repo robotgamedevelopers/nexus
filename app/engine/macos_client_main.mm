@@ -12,6 +12,7 @@
 
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <Security/Security.h>
 
 #include <pwd.h>
 #include <sys/stat.h>
@@ -82,6 +83,26 @@ const char* application_name(ci::Side side) {
     return side == ci::Side::server ? "application server" : "application window";
 }
 
+// Which build runs: the hash of the app's signature, which seals the program, its modules, the scripts and the source. The
+// installer knows a build by the same one, and `codesign -dv Nexus.app` prints it as CDHash. Empty: not signed.
+std::string signed_build() {
+    std::string out;
+    SecCodeRef self = nullptr;
+    CFDictionaryRef facts = nullptr;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &self) == errSecSuccess &&
+        SecCodeCopySigningInformation(self, kSecCSDefaultFlags, &facts) == errSecSuccess) {
+        const auto hash = static_cast<CFDataRef>(CFDictionaryGetValue(facts, kSecCodeInfoUnique));
+        for (CFIndex i = 0; hash != nullptr && i < CFDataGetLength(hash); ++i) {
+            char two[3];
+            std::snprintf(two, sizeof two, "%02x", CFDataGetBytePtr(hash)[i]);
+            out += two;
+        }
+    }
+    if (facts != nullptr) CFRelease(facts);
+    if (self != nullptr) CFRelease(self);
+    return out;
+}
+
 int run_application_child(ci::Side side, const EngineConfig& cfg, const std::string& dylib_path, bool expect_handover) {
     if (!cp::is_lifeline_handle(cp::standard_handle(0))) {
         std::fprintf(stderr, "Nexus.app %s requires an inherited IPC connection\n", application_name(side));
@@ -92,6 +113,14 @@ int run_application_child(ci::Side side, const EngineConfig& cfg, const std::str
     }
     if (!cfg.state_dir.empty()) {
         if (::setenv("NEXUS_ENGINE_STATE_DIR", cfg.state_dir.c_str(), 1) != 0) return 1;
+    }
+
+    if (side == ci::Side::server) {
+        // As core names them for a build of its own (core/supervisor/cli_main.cpp): nexus_version, nexus_source and the
+        // rough edges a build has mended go by these.
+        const std::string build = signed_build(), dir = bundled_game_root();
+        if (::setenv("NEXUS_APP_BUILD_ID", build.c_str(), 1) != 0 || ::setenv("NEXUS_APP_DIR", dir.c_str(), 1) != 0) return 1;
+        std::fprintf(stderr, "nexus-server: build %s\n", build.empty() ? "unknown: the app is not signed" : build.c_str());
     }
 
     if (cfg.fold_peer_talk && ::setenv("NEXUS_FOLD_PEER_TALK", "1", 1) != 0) return 1;

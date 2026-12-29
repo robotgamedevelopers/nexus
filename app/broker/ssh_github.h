@@ -94,6 +94,7 @@ struct BrokerInfraResult {
     std::vector<std::string> key_names;
     // What the audit record says of a call that did not succeed, in place of `text` (nexus_secrets exec: never its output).
     std::string audit_reason = {};
+    bool audit_refused = false;     // answered as text, no tool error, yet a refusal to whoever reads the audit
 };
 
 // Each item as nexus_own list and the return summary say it (ledger_view.h owned_line).

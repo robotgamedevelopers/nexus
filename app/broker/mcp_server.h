@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/broker/ask_secret_tool.h"
 #include "app/broker/duty_tool.h"
 #include "app/broker/bus_mcp.h"
 #include "app/broker/board_tools.h"
@@ -102,6 +103,13 @@ struct BrokerConfig {
     // Off-loop helper-bridge dispatcher (`WalledProcessRunner` `PinnedHelper`), invoked after native board/timer/bus
     // branches and synchronous validation/grant checks (`prepare_nova_bridge_call`).
     std::function<bool(const CallerContext&, const std::string&, NovaBridgePreparedCall, AsyncToolAnswer)> async_nova_bridge;
+    // nexus_ask_secret: asks the person for it, for the caller's own session. `done` is called once, at once or later, on
+    // the broker's owner thread and before the broker is destroyed, with the tool's words. Unset: the tool is not served.
+    using AskSecretDone = std::function<void(const std::string& said)>;
+    std::function<void(const CallerContext&, const AskSecretRequest&, AskSecretDone)> ask_secret;
+    // nexus_secrets set: the same for a named entry of the caller's own vault. The host keeps the value and never hands it
+    // here. Unset: vault_prompt_host answers.
+    std::function<void(const CallerContext&, const std::string& name, AskSecretDone)> ask_vault_secret;
     // Runs a planned nexus_ssh or nexus_github call off the loop (the engine's walled runner, row 1.12). True: `done`
     // is called once, on the broker's owner thread, before the broker is destroyed. False: nothing ran, and `why`
     // says what refused it. Unset: those tools take the synchronous process_runner path.

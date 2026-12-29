@@ -199,10 +199,12 @@ void test_duty_through_broker_into_bus() {
         "\nWhat you left running:\n- your conversation 9 is working\n- own-4: a bench (declared 2026-12-15T12:00:00Z, past its until "
         "time 2026-12-15T13:00:00Z). To stop: not given. Its state now: unknown to nexus, which cannot see it; check it before "
         "starting it again\nYour other conversations, not working now:\n- your conversation 8: idle, no turn open. nexus started "
-        "nothing there for you\nYour presence: on duty.";
+        "nothing there for you\nYou sent, not yet given to its recipient:\n- to emma, sent ";  // the sub-agents' messages, above
     (void)call(srv, rowan, id++, R"({"state":"off"})", is_err);
     text = call(srv, rowan, id++, R"({"state":"on"})", is_err);
-    CHECK(!is_err && text.size() > parts.size() && text.compare(text.size() - parts.size(), parts.size(), parts) == 0);
+    const std::string last = "\nYour presence: on duty.";
+    CHECK(!is_err && has(text, parts) && text.size() > last.size() &&
+          text.compare(text.size() - last.size(), last.size(), last) == 0);
     (void)call(srv, rowan, id++, R"({"action":"declare","what":"a run"})", is_err, "nexus_own");
     text = call(srv, rowan, id++, R"({"action":"list"})", is_err, "nexus_own");
     CHECK(!is_err && has(text, "\n- your conversation 9 is working\n- own-1: a run (declared ") && !has(text, "Nothing is in flight"));

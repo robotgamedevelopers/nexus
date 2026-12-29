@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdexcept>
+#include <string_view>
 
 #include "app/broker/mcp_server.h"
 
@@ -12,8 +13,7 @@ inline ToolSpec child_batch_tool_spec() {
     // still advertise maxItems. Only concurrency is limited, so clients must be able to submit a queue.
     ToolSpec spec{
         "nexus_child_batch",
-        "Dispatch and track a flat batch of Grok nexus-worker child sessions (depth 1) with automatic refill, "
-        "per-child status, preserved results, and cancel.",
+        "Run independent Grok workers in parallel with automatic refill, results and cancel.",
         {},
     };
     constexpr auto schema = R"({
@@ -32,7 +32,8 @@ inline ToolSpec child_batch_tool_spec() {
               "label": {"type": "string", "maxLength": 120},
               "prompt": {"type": "string", "maxLength": 64000},
               "host": {"type": "string", "maxLength": 64},
-              "model": {"type": "string", "maxLength": 80}
+              "model": {"type": "string", "maxLength": 80},
+              "effort": {"type": "string", "maxLength": 16}
             },
             "required": ["prompt"],
             "additionalProperties": false
@@ -52,6 +53,16 @@ inline ToolSpec child_batch_tool_spec() {
     if (!parse_json(schema, spec.input_schema, why)) {
         throw std::logic_error("Invalid nexus_child_batch input schema: " + why);
     }
+    return spec;
+}
+
+// Help only, beside it: a Grok that writes this for nexus_bus_status is told the real one. A call of a tool that is not
+// there would be refused, and Grok cancels running children on a refused call (v1 project_tools.py:1247-1252).
+inline constexpr std::string_view kBoardHelp = "nexus_board";
+inline ToolSpec board_help_tool_spec() {
+    ToolSpec spec{std::string(kBoardHelp), "Help only. Use nexus_bus_status for boards.", JsonValue::make_object()};
+    std::string why;
+    (void)parse_json(R"({"type":"object","properties":{}})", spec.input_schema, why);
     return spec;
 }
 

@@ -179,6 +179,9 @@ public:
     // `told`: the lines of it that a summary named, once the AI was given that summary.
     using LeftRunningToldFn = std::function<void(const std::string& ai, const std::vector<std::string>& lines)>;
     void set_left_running_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
+    // What of it is past the time the AI gave, a sentence each, for what changed in the summary: one is
+    // reason enough for a summary. `told` is given those that a turn asked.
+    void set_due_declarations_fn(LeftRunningFn fn, LeftRunningToldFn told = {});
     // The engine's facts for the summary of `session`; and the lines each session's summaries named, as the store has them,
     // with how they are kept there (without it they last this run). Asked with the bus locked, as the two above.
     using ReturnFactsFn = std::function<void(const std::string& ai, std::uint64_t session, ReturnFacts& facts)>;
@@ -308,7 +311,6 @@ private:
     void return_said_locked(std::uint64_t session_id, const std::string& ai, const ReturnSaid& said);
     std::map<std::uint64_t, std::set<std::string>> told_running_;
     std::map<std::uint64_t, std::string> last_account_;
-    std::set<std::string> asked_until_;  // lower(ai):sentence, each said once
     DispatchReport dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
                                   ReplayRetry& retry);
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
@@ -407,6 +409,8 @@ private:
     ReliesOnFn relies_on_fn_;
     LeftRunningFn left_running_fn_;
     LeftRunningToldFn left_running_told_fn_;
+    LeftRunningFn due_declarations_fn_;
+    LeftRunningToldFn due_told_fn_;
     SummaryWaitsFn summary_waits_fn_;
     ReturnFactsFn return_facts_fn_;
     KeepToldFn keep_told_fn_;

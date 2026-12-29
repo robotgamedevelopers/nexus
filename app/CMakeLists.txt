@@ -106,6 +106,8 @@ add_library(nexus_app_broker STATIC
     broker/timer_tools.cpp
     broker/ui_tool.h
     broker/ui_tool.cpp
+    broker/ask_secret_tool.h
+    broker/ask_secret_tool.cpp
     broker/duty_tool.h
     broker/duty_tool.cpp
     broker/bus_mcp.cpp
@@ -165,6 +167,7 @@ set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 # ---- Standing app runtime hygiene checks ----
 
 include(cmake/app_inputs.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../core/cmake/test_parts.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_seat_streams)
@@ -827,7 +830,8 @@ if(NEXUS_UNIFIED_ENGINE)
             "-framework IOSurface"
             "-framework QuartzCore"
             "-framework CoreGraphics"
-            "-framework Foundation")
+            "-framework Foundation"
+            "-framework Security")
         target_compile_options(nexus_unified_client_app PRIVATE ${app_warnings})
         set_target_properties(nexus_unified_client_app PROPERTIES
             OUTPUT_NAME "Nexus"
@@ -853,6 +857,14 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/$<TARGET_FILE_NAME:application_window>"
                 COMMENT "Staging the window module into Nexus.app/Contents/MacOS")
         endif()
+        # The source it is made from, sealed with the rest. A new commit relinks the application module (its commit is in
+        # engine_status.cpp), and so the app.
+        add_custom_command(TARGET nexus_unified_client_app POST_BUILD
+            COMMAND ${CMAKE_COMMAND} "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/.."
+                "-DDEST=$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/Resources/drivers/source"
+                "-DVERSION=${nexus_engine_version}" -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/stage_source.cmake"
+            COMMENT "Staging the source into Nexus.app/Contents/Resources"
+            VERBATIM)
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
@@ -1252,6 +1264,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_kept_dashboard_walk engine/kept_dashboard_walk.cpp)
         target_link_libraries(app_engine_kept_dashboard_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_kept_dashboard_walk PRIVATE ${app_warnings})
+        # nexus_ask_secret's walk (app/engine/models/ToolAskTrace.tla).
+        add_executable(app_engine_tool_asks_walk engine/tool_asks_walk.cpp)
+        target_link_libraries(app_engine_tool_asks_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tool_asks_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         # Who gets a key (app/engine/models/EngineWindowKeysTrace.tla).
         add_executable(app_engine_window_keys_walk engine/window_keys_walk.cpp)
@@ -1791,12 +1807,12 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_house_walk)
         set_tests_properties(app_engine_house_walk_test PROPERTIES LABELS unit TIMEOUT 60)
 
-        # nexus_source, and the tell that a rough edge is fixed, read the source v1's setup stages into each build
-        # (src/server/setup.cpp:700-740). No step of v2's install does (row 1.8), so neither works in an installed v2.
+        # nexus_source, and the tell that a rough edge is fixed, read the source in the build: Nexus.app has it from
+        # engine/stage_source.cmake, run here on this checkout. (Core's own `place` stages none.)
         add_test(NAME app_package_source_test COMMAND ${CMAKE_COMMAND}
-                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
-        set_tests_properties(app_package_source_test PROPERTIES LABELS "unit;expected-fail" TIMEOUT 30
-            PASS_REGULAR_EXPRESSION "PACKAGE-SOURCE staged V1-NOT-MET")
+                 -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/.. -DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_package_source_test
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/package_source_check.cmake)
+        set_tests_properties(app_package_source_test PROPERTIES LABELS unit TIMEOUT 120)
 
         # Row 1.3: the closing lane's trace walk (engine/models/EngineSeatCloser.tla), over the real SeatCloser.
         find_package(Threads REQUIRED)
@@ -1969,10 +1985,9 @@ if(NEXUS_UNIFIED_ENGINE)
         if(TARGET nexus-wall-exec)
             add_dependencies(app_engine_seat_endpoint_test nexus-wall-exec)
         endif()
-        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_test)
-        add_test(NAME app_engine_seat_endpoint_test COMMAND app_engine_seat_endpoint_test
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_test)
-        set_tests_properties(app_engine_seat_endpoint_test PROPERTIES LABELS unit TIMEOUT 60)
+        test_in_parts(app_engine_seat_endpoint_test LABEL unit TIMEOUT 60 PARTS
+            drivers=a_harness_that_asks_is_allowed_what_its_endpoint_serves,the_ai_is_told_its_tools_came_back,all_five_harnesses_receive_per_seat_endpoints
+            calls=transport_caller_context_child_refusals_and_spoof_resistance,slash_stop_cancels_only_target_seat_async_jobs,deferred_async_reply_never_leaks_other_seat_starlark_error,removed_and_demoted_ais_json_seats_across_reopen,clear_session_context_releases_parent_and_child_endpoints)
 
         # engine_tools: nexus_health, nexus_version, nexus_tools, the bus tools and the house's tools from a caller's own
         # session through the engine. swap_tools: a driver held across a live swap keeps its nexus tools
@@ -1991,10 +2006,17 @@ if(NEXUS_UNIFIED_ENGINE)
             if(TARGET nexus-wall-exec)
                 add_dependencies(app_${name}_test nexus-wall-exec)
             endif()
-            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
-            add_test(NAME app_${name}_test COMMAND app_${name}_test
-                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
-            set_tests_properties(app_${name}_test PROPERTIES LABELS unit TIMEOUT 60)
+            if(name STREQUAL "engine_tools")
+                test_in_parts(app_engine_tools_test LABEL unit TIMEOUT 60 PARTS
+                    offered=each_harness_is_offered_v1s_tools
+                    called=every_field_v1_had_reaches_its_handler,tools_from_a_session,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
+                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
+            else()
+                file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+                add_test(NAME app_${name}_test COMMAND app_${name}_test
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+                set_tests_properties(app_${name}_test PROPERTIES LABELS unit TIMEOUT 60)
+            endif()
         endforeach()
         set_tests_properties(app_engine_swap_tools_test PROPERTIES
             LABELS "unit;expected-fail"
@@ -2407,6 +2429,19 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_account_homes_trace_bad AccountHomesTrace AccountHomesTrace.cfg invariant PROPERTY Matches
                            WALK app_engine_account_homes_walk DATA AccountHomesTraceData SEED 1 STEPS 150 FAULTY stay)
             endif()
+            # nexus_ask_secret's wait (engine/tool_asks.h).
+            engine_tlc(app_engine_tlc_tool_ask ToolAsk ToolAsk.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_tool_ask_kept ToolAsk witnesses/WToolAskKeptAtEnd.cfg
+                       invariant PROPERTY OpenInTurn NODEADLOCK)
+            engine_tlc(app_engine_tlc_tool_ask_any ToolAsk witnesses/WToolAskAnyAnswer.cfg
+                       invariant PROPERTY AnswerOwnAsk NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_tool_ask_trace_${seed} ToolAskTrace ToolAskTrace.cfg pass
+                           WALK app_engine_tool_asks_walk DATA ToolAskTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_tool_ask_trace_bad ToolAskTrace ToolAskTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_tool_asks_walk DATA ToolAskTraceData SEED 1 STEPS 200 FAULTY kept)
 
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
