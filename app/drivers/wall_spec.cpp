@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <set>
 #include <initializer_list>
 #include <sstream>
 
@@ -1342,13 +1343,85 @@ constexpr std::string_view kMuseChildToolsNote =
     "Muse's line that shell execution or file writes are disabled is about Muse's own tools only and does not "
     "apply to these: use them.";
 
+// v1 worker_types.slug: lowercase, each run of other marks one hyphen.
+std::string muse_model_slug(std::string_view model) {
+    std::string out;
+    bool gap = true;
+    for (char c : model) {
+        const char lower = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        if ((lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9')) {
+            out += lower;
+            gap = false;
+        } else if (!gap) {
+            out += '-';
+            gap = true;
+        }
+    }
+    while (!out.empty() && out.back() == '-') out.pop_back();
+    return out;
+}
+
+// v1 worker_types._MODEL_ID: a safe model id, so the definition is a safe file and agent name.
+bool valid_muse_model_id(std::string_view id) {
+    if (id.empty() || id.size() > 128) return false;
+    auto ok_first = [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    auto ok_rest = [&ok_first](char c) { return ok_first(c) || c == '.' || c == '_' || c == '-'; };
+    if (!ok_first(id.front())) return false;
+    for (char c : id.substr(1)) {
+        if (!ok_rest(c)) return false;
+    }
+    return true;
+}
+
+// v1 worker_types._TYPE_NAME and muse_account._AGENT_FILE: a safe agent file stem.
+bool valid_muse_type_name(std::string_view name) {
+    if (name.empty() || name.size() > 128) return false;
+    if (!(name.front() >= 'a' && name.front() <= 'z')) return false;
+    for (char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return true;
+}
+
+// v1 worker_types._EFFORT: a safe effort level.
+bool valid_muse_effort(std::string_view effort) {
+    if (effort.empty() || effort.size() > 16) return false;
+    for (char c : effort) {
+        if (!(c >= 'a' && c <= 'z')) return false;
+    }
+    return true;
+}
+
+// v1 worker_types.offered: the safe effort levels in catalog order, each once.
+std::vector<std::string> muse_child_efforts(const MuseChildModel& m) {
+    std::vector<std::string> levels;
+    for (const auto& e : m.efforts) {
+        if (valid_muse_effort(e) && std::find(levels.begin(), levels.end(), e) == levels.end()) levels.push_back(e);
+    }
+    return levels;
+}
+
+// v1 worker_types.offered: the plain type's effort: medium where the model offers it, else the catalog's default for
+// it where offered, else its first level, else "" (a model with no levels names no effort, as v1).
+std::string muse_child_default(const MuseChildModel& m) {
+    const std::vector<std::string> levels = muse_child_efforts(m);
+    if (levels.empty()) return "";
+    if (std::find(levels.begin(), levels.end(), "medium") != levels.end()) return "medium";
+    if (!m.default_effort.empty() && std::find(levels.begin(), levels.end(), m.default_effort) != levels.end())
+        return m.default_effort;
+    return levels.front();
+}
+
 std::string render_muse_subagent_md(std::string_view name, std::string_view model,
                                     std::string_view effort, std::string_view desc) {
     std::string out = "---\n";
     out += "name: " + std::string(name) + "\n";
     out += "description: " + std::string(desc) + "\n";
     out += "model: " + std::string(model) + "\n";
-    out += "effort: " + std::string(effort) + "\n";
+    // v1 muse_account._agent_definition: no effort line for a model with no levels; Muse then runs its default.
+    if (!effort.empty()) out += "effort: " + std::string(effort) + "\n";
     out += "---\n";
     out += "Complete the delegated task using only the effective capabilities supplied for this agent. "
            "Return a concise result to the parent.\n\n";
@@ -1357,10 +1430,62 @@ std::string render_muse_subagent_md(std::string_view name, std::string_view mode
 }
 } // namespace
 
-std::string muse_subagent_instructions() {
+std::map<std::string, std::pair<std::string, std::string>> muse_typed_role_models(
+    const std::vector<MuseChildModel>& models) {
+    // v1 worker_types.worker_types: the -effort variants first, then the plain type; each goes to the first
+    // claimant, and the three roles keep their names.
+    std::map<std::string, std::pair<std::string, std::string>> out;
+    std::set<std::string> taken{"general-purpose", "spark", "wonder"};
+    for (const auto& m : models) {
+        if (!valid_muse_model_id(m.id)) continue;
+        const std::string base = muse_model_slug(m.id);
+        const MuseChildModel staged{m.id, m.efforts, m.default_effort};
+        for (const auto& e : muse_child_efforts(staged)) {
+            const std::string name = base + "-" + e;
+            if (valid_muse_type_name(name) && taken.insert(name).second) out.emplace(name, std::make_pair(m.id, e));
+        }
+        const std::string plain = muse_child_default(staged);
+        if (valid_muse_type_name(base) && taken.insert(base).second) out.emplace(base, std::make_pair(m.id, plain));
+    }
+    return out;
+}
+
+std::string muse_subagent_instructions(const std::optional<std::vector<MuseChildModel>>& child_models) {
+    // v1 muse_account.subagent_instructions: the types by model and effort the account's catalog offers, in v1's
+    // words, so the names listed match the room's staged definitions.
+    std::string typed;
+    if (child_models) {
+        std::vector<std::pair<std::string, std::vector<std::string>>> rows;
+        std::set<std::string> seen;
+        for (const auto& m : *child_models) {
+            if (!valid_muse_model_id(m.id) || !seen.insert(m.id).second) continue;
+            std::vector<std::string> non_medium;
+            for (const auto& e : muse_child_efforts(m)) {
+                if (e != "medium") non_medium.push_back(e);
+            }
+            rows.emplace_back(muse_model_slug(m.id), std::move(non_medium));
+        }
+        if (!rows.empty()) {
+            typed = " Or name a model as the agent type, at medium: ";
+            for (std::size_t i = 0; i < rows.size(); ++i) typed += (i == 0 ? "" : ", ") + rows[i].first;
+            std::vector<std::string> efforts;
+            for (const auto& row : rows) {
+                for (const auto& e : row.second) {
+                    if (std::find(efforts.begin(), efforts.end(), e) == efforts.end()) efforts.push_back(e);
+                }
+            }
+            if (efforts.empty()) {
+                typed += ".";
+            } else {
+                typed += "; add -<effort> (";
+                for (std::size_t i = 0; i < efforts.size(); ++i) typed += (i == 0 ? "" : ", ") + efforts[i];
+                typed += ") for another effort the model offers.";
+            }
+        }
+    }
     return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. " +
-           std::string(kChildChoice) +
+           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others." +
+           typed + std::string(" ") + std::string(kChildChoice) +
            " They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
            "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
@@ -1410,7 +1535,8 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
 #endif
 }
 
-Status write_muse_room(std::string_view account_home, bool include_project_tools) {
+Status write_muse_room(std::string_view account_home, bool include_project_tools,
+                       const std::optional<std::vector<MuseChildModel>>& child_models) {
     if (account_home.empty()) return Status::refused("Muse account_home must not be empty");
     struct Def { const char* name; const char* model; const char* effort; const char* desc; };
     static constexpr Def kDefs[] = {
@@ -1421,6 +1547,32 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
         {"wonder", "muse-wonder-1.0", "medium",
          "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at medium effort."},
     };
+    // The per-model definitions (v1 muse_account.subagent_agents with worker_types): the plain type at the
+    // model's default (medium where offered) and one per effort it offers. A name the roles take, or two models
+    // share, goes to the first (v1 taken/setdefault); an unsafe one is never written.
+    struct Extra {
+        std::string name;
+        std::string model;
+        std::string effort;
+        std::string desc;
+    };
+    std::vector<Extra> extras;
+    std::set<std::string> taken;
+    for (const auto& d : kDefs) taken.insert(d.name);
+    auto stage = [&](const std::string& name, const std::string& model, const std::string& effort) {
+        if (!valid_muse_type_name(name) || !taken.insert(name).second) return;
+        extras.push_back({name, model, effort, "Sub-agent with the session's nexus tools, running " + model +
+                                                   (effort.empty() ? "." : " at " + effort + " effort.")});
+    };
+    if (child_models) {
+        for (const auto& m : *child_models) {
+            if (!valid_muse_model_id(m.id)) continue;
+            const std::string base = muse_model_slug(m.id);
+            // v1 worker_types: the -effort variants first, then the plain type; each goes to the first claimant.
+            for (const auto& e : muse_child_efforts(m)) stage(base + "-" + e, m.id, e);
+            stage(base, m.id, muse_child_default(m));
+        }
+    }
 #if !defined(_WIN32)
     int room_fd = -1;
     Status st = open_or_mkdir_chain(std::string(account_home), {"room"}, room_fd);
@@ -1449,7 +1601,36 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
                 return st;
             }
         }
-        ::close(ag_fd);
+        std::set<std::string> keep;
+        for (const auto& d : kDefs) keep.insert(std::string(d.name) + ".md");
+        for (const auto& e : extras) {
+            st = write_private_file_at(ag_fd, e.name + ".md",
+                                       render_muse_subagent_md(e.name, e.model, e.effort, e.desc));
+            if (!st.is_ok()) {
+                ::close(ag_fd);
+                return st;
+            }
+            keep.insert(e.name + ".md");
+        }
+        // The room is the driver's own (v1 _sync_room_agents): with the catalog read, a definition of a model or
+        // effort no longer offered is removed; with none, what is there is kept.
+        if (child_models) {
+            // fdopendir takes the descriptor: closedir closes it; on failure it stays open.
+            DIR* dir = ::fdopendir(ag_fd);
+            if (!dir) {
+                ::close(ag_fd);
+                return Status::failed("cannot read the Muse .agents/agents directory");
+            }
+            while (dirent* entry = ::readdir(dir)) {
+                const std::string fn(entry->d_name);
+                if (fn.size() <= 3 || fn.compare(fn.size() - 3, 3, ".md") != 0) continue;
+                if (!valid_muse_type_name(fn.substr(0, fn.size() - 3))) continue;
+                if (keep.count(fn) == 0) (void)::unlinkat(::dirfd(dir), fn.c_str(), 0);
+            }
+            ::closedir(dir);
+        } else {
+            ::close(ag_fd);
+        }
     } else {
         int fd = ::open(std::string(account_home).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (fd >= 0) {
@@ -1469,7 +1650,24 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
                     const std::string fn = std::string(d.name) + ".md";
                     (void)::unlinkat(fd, fn.c_str(), 0);
                 }
-                ::close(fd);
+                if (child_models) {
+                    // The catalog was read: every definition here is the driver's own (v1 removes all of them).
+                    for (const auto& e : extras) (void)::unlinkat(fd, (e.name + ".md").c_str(), 0);
+                    DIR* dir = ::fdopendir(fd);
+                    if (dir) {
+                        while (dirent* entry = ::readdir(dir)) {
+                            const std::string fn(entry->d_name);
+                            if (fn.size() <= 3 || fn.compare(fn.size() - 3, 3, ".md") != 0) continue;
+                            if (!valid_muse_type_name(fn.substr(0, fn.size() - 3))) continue;
+                            (void)::unlinkat(::dirfd(dir), fn.c_str(), 0);
+                        }
+                        ::closedir(dir);
+                    } else {
+                        ::close(fd);
+                    }
+                } else {
+                    ::close(fd);
+                }
             }
         }
     }
@@ -1487,9 +1685,34 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
                                          render_muse_subagent_md(d.name, d.model, d.effort, d.desc));
             if (!st.is_ok()) return st;
         }
+        std::set<std::string> keep;
+        for (const auto& d : kDefs) keep.insert(std::string(d.name) + ".md");
+        for (const auto& e : extras) {
+            Status st = write_win32_file(ag_dir, e.name + ".md",
+                                         render_muse_subagent_md(e.name, e.model, e.effort, e.desc));
+            if (!st.is_ok()) return st;
+            keep.insert(e.name + ".md");
+        }
+        if (child_models) {
+            for (const auto& entry : fs::directory_iterator(ag_dir, ec)) {
+                const std::string fn = entry.path().filename().string();
+                if (fn.size() <= 3 || fn.compare(fn.size() - 3, 3, ".md") != 0) continue;
+                if (!valid_muse_type_name(fn.substr(0, fn.size() - 3))) continue;
+                if (keep.count(fn) == 0) fs::remove(entry.path(), ec);
+            }
+        }
     } else {
         for (const auto& d : kDefs) {
             fs::remove(ag_dir / (std::string(d.name) + ".md"), ec);
+        }
+        if (child_models) {
+            for (const auto& e : extras) fs::remove(ag_dir / (e.name + ".md"), ec);
+            for (const auto& entry : fs::directory_iterator(ag_dir, ec)) {
+                const std::string fn = entry.path().filename().string();
+                if (fn.size() <= 3 || fn.compare(fn.size() - 3, 3, ".md") != 0) continue;
+                if (!valid_muse_type_name(fn.substr(0, fn.size() - 3))) continue;
+                fs::remove(entry.path(), ec);
+            }
         }
     }
     return Status::ok();

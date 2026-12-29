@@ -1,6 +1,7 @@
 #include "adapters.h"
 #include "provider_refusal.h"
 #include "muse_boot.h"
+#include "wall_spec.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
 #include "login_words.h"
@@ -1408,6 +1409,11 @@ void HarnessAdapter::apply_catalog_for_agents(const HarnessCatalog& cat) {
                 default_efforts_[m.id] = m.default_effort;
             }
         }
+        // The room's staged per-model/per-effort agent types (v1 worker_types): the catalog read replaces them, as
+        // write_muse_room removes a definition no longer offered once the catalog is read.
+        std::vector<MuseChildModel> staged;
+        for (const auto& m : cat.models) staged.push_back(MuseChildModel{m.id, m.efforts, m.default_effort});
+        muse_role_models_ = muse_typed_role_models(staged);
     }
 }
 
@@ -1661,8 +1667,11 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_muse_run(
                 if (slash == std::string_view::npos) break;
                 pos = slash + 1;
             }
-            if (parts.size() >= 2 && muse_role_defaults(parts[parts.size() - 2]).has_value()) {
-                role = std::string(parts[parts.size() - 2]);
+            if (parts.size() >= 2) {
+                // A fixed role or a staged per-model/per-effort type (v1 role_models: the roles, then
+                // worker_types); anything else leaves the role empty, for the parent's model and effort.
+                const std::string cand(parts[parts.size() - 2]);
+                if (muse_role_defaults(cand).has_value() || muse_role_models_.count(cand) != 0) role = cand;
             }
         }
     }
@@ -1671,6 +1680,9 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_muse_run(
     if (auto rd = muse_role_defaults(role)) {
         role_model = std::string(rd->first);
         role_effort = std::string(rd->second);
+    } else if (auto staged = muse_role_models_.find(role); staged != muse_role_models_.end()) {
+        role_model = staged->second.first;
+        role_effort = staged->second.second;
     } else {
         role_model = effective_parent_model();
         role_effort = effective_parent_effort();
@@ -2138,6 +2150,11 @@ std::string HarnessAdapter::active_mcp_title() const {
 
 std::size_t HarnessAdapter::live_children() const {
     // A child a failed Muse spawn plainly made is stalled: still known here, and no running child (muse_spawns.h).
+    // A child Muse disowned (a failed non-spawn sub-agent tool call answered target_missing) runs nothing: v1 drops
+    // it from both readouts, the count and the labels (drivers/rpc/nexus_rpc/backends.py MuseAgents.update,
+    // spawn_slots.py SpawnSlots.update; drivers/rpc/test_driver.py
+    // test_muse_counts_no_child_it_answers_target_missing_for). Its label left with record_child_end; a later end
+    // frees nothing, as it already left.
     std::size_t live = active_children_.size();
     for (const auto& id : muse_spawns_.stalled()) live -= active_children_.count(id);
     return live;
@@ -4695,6 +4712,21 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 }
             } else if (muse_spawns_.call_seen(method, *item)) {
                 events_out.push_back(make_child_agents_msg());
+            } else {
+                // A failed sub-agent tool call answered target_missing on the root's own session: Muse no longer
+                // knows the child (v1 spawn_slots.disowned; v1 reads only the root session's notifications:
+                // backends.py muse_turn/muse_idle skip any other sessionId). A child session's failed call names
+                // none of the root's children, so it disowns nothing. The child leaves the shown holders for
+                // gone: hidden from the labels and from the count.
+                std::string disowned;
+                if (session && !vendor_sid_.empty() && *session == vendor_sid_ &&
+                    muse_disowned_child(method, *item, &disowned)) {
+                    const auto held = muse_child_items_.find(disowned);
+                    if (held != muse_child_items_.end() && muse_spawns_.disown(held->second)) {
+                        (void)record_child_end(held->second);
+                        events_out.push_back(make_child_agents_msg());
+                    }
+                }
             }
         }
     } else if (method == "item/completed" && params && harness_ == Harness::Codex) {

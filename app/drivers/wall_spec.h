@@ -239,8 +239,31 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home);
 
 // Renders Muse excluded built-ins + subagent note + room agent definitions (v1.0.42: muse-spark-1.3 default).
 std::vector<std::string> muse_excluded_tools();
-std::string muse_subagent_instructions();
-Status write_muse_room(std::string_view account_home, bool include_project_tools);
+// A catalog model a Muse child may run (v1 worker_types.offered): its id, the effort levels it offers, and the
+// catalog's default effort for it (used only when the model offers no medium).
+struct MuseChildModel {
+    std::string id;
+    std::vector<std::string> efforts;
+    std::string default_effort;
+};
+// Stages the room's agent definitions (v1 muse_account.subagent_agents): the three roles, always at medium effort,
+// and, when `child_models` is given (the account's catalog), a definition per model it offers and per effort it
+// offers that model at (v1 worker_types): the plain type at the model's default (medium where offered) and one per
+// effort. A model with no levels names no effort. With none (no catalog read yet), only the roles are written and
+// what is there is kept, as v1 does.
+Status write_muse_room(std::string_view account_home, bool include_project_tools,
+                       const std::optional<std::vector<MuseChildModel>>& child_models = std::nullopt);
+// The parent's instructions for its sub-agents (v1 muse_account.subagent_instructions): what they have, and, when
+// `child_models` is given (the account's catalog), the types by model and effort it offers, in v1's words, so the names
+// listed match the room's staged definitions (write_muse_room). With none, no typed sentence, as v1 says none.
+std::string muse_subagent_instructions(
+    const std::optional<std::vector<MuseChildModel>>& child_models = std::nullopt);
+// The room's staged per-model/per-effort agent types (v1 worker_types, as write_muse_room stages them): {type name:
+// (model, effort)}, the -effort variants first, then the plain type at its default; a name one of the three roles
+// takes goes to the roles, and an unsafe name is never staged. Resolves a typed child's run when Muse reports no
+// model or effort for it.
+std::map<std::string, std::pair<std::string, std::string>> muse_typed_role_models(
+    const std::vector<MuseChildModel>& models);
 Status write_grok_room(std::string_view account_home, bool include_project_tools);
 // v1.0.43 (re-f1cfac82): Acquires .session.lock (LOCK_EX | LOCK_NB) and appends + fsyncs
 // subagent.control.status_updated ("closed") for unfinished children before Muse session/resume.

@@ -2741,7 +2741,17 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!rms.is_ok()) return rms;
     }
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
-        Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
+        // The account's catalog, for the room's per-model and per-effort child definitions (v1
+        // muse_account.subagent_agents with worker_types): none read yet stages the roles alone, as v1 does.
+        std::optional<std::vector<MuseChildModel>> child_models;
+        if (const HarnessCatalog* known = catalog(Harness::Muse, rt.snap.config.account)) {
+            std::vector<MuseChildModel> models;
+            for (const auto& m : known->models)
+                models.push_back(MuseChildModel{m.id, m.efforts, m.default_effort});
+            child_models = std::move(models);
+        }
+        Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools,
+                                     child_models);
         if (!mws.is_ok()) return mws;
         if (!rt.snap.vendor_session_id.empty()) {
             const auto settle_until = std::chrono::steady_clock::now() + kMuseSettleBudget;
@@ -6522,8 +6532,18 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
     const bool child_batches = c.harness == Harness::Grok && c.include_project_tools &&
                                served.count(std::string(grok_batch::kToolName)) > 0;
+    // The account's catalog, for the typed models and efforts the instructions name (v1 worker_types), as the
+    // room's staged definitions are written from it: none read yet names none, as v1 does.
+    std::optional<std::vector<MuseChildModel>> child_models;
+    if (c.harness == Harness::Muse) {
+        if (const HarnessCatalog* known = catalog(Harness::Muse, c.account)) {
+            std::vector<MuseChildModel> models;
+            for (const auto& m : known->models) models.push_back(MuseChildModel{m.id, m.efforts, m.default_effort});
+            child_models = std::move(models);
+        }
+    }
     text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches,
-                                    grok_efforts(c).value_or(std::vector<std::string>{}));
+                                    grok_efforts(c).value_or(std::vector<std::string>{}), child_models);
     text += child_choice_line(c.harness);
     if (claude && sends) {
         text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "
