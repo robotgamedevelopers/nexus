@@ -304,6 +304,18 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     std::string carried;
     auto walk_swallow = [&](std::string raw) -> bool {
         std::string kept;
+        auto classify = [&](bool& exact, bool& longer) {
+            exact = false;
+            longer = false;
+            if (kept.empty()) return;
+            for (const auto& rule : tbl->rules) {
+                const std::string& needle = rule.needle;
+                if (needle.size() < 2 || needle[0] != kept[0] || kept.size() > needle.size()) continue;
+                if (std::string_view(needle).substr(0, kept.size()) != std::string_view(kept)) continue;
+                if (kept.size() == needle.size()) exact = true;
+                else longer = true;
+            }
+        };
         for (std::size_t i = 0; i < raw.size(); ++i) {
             const auto ch = static_cast<unsigned char>(raw[i]);
             if (!is_token_char(ch)) {
@@ -313,21 +325,19 @@ std::string StreamRedactor::feed(std::string_view chunk) {
                 return false;
             }
             kept.push_back(raw[i]);
-            bool exact = false, longer = false;
-            for (const auto& rule : tbl->rules) {
-                const std::string& needle = rule.needle;
-                if (needle.size() < 2 || needle[0] != kept[0] || kept.size() > needle.size()) continue;
-                if (std::string_view(needle).substr(0, kept.size()) != std::string_view(kept)) continue;
-                if (kept.size() == needle.size()) exact = true;
-                else longer = true;
+            // A failed continuation drops leading bytes until what remains starts a needle.
+            for (;;) {
+                bool exact = false, longer = false;
+                classify(exact, longer);
+                if (exact && !longer) {
+                    carried.assign(kept);
+                    carried.append(raw.data() + i + 1, raw.size() - (i + 1));
+                    wipe_str(swallow_hold_);
+                    return false;
+                }
+                if (exact || longer || kept.empty()) break;
+                wipe_prefix(kept, 1);
             }
-            if (exact && !longer) {
-                carried.assign(kept);
-                carried.append(raw.data() + i + 1, raw.size() - (i + 1));
-                wipe_str(swallow_hold_);
-                return false;
-            }
-            if (!exact && !longer) wipe_str(kept);
         }
         swallow_hold_ = std::move(kept);
         return true;

@@ -54,5 +54,24 @@ int main() {
         CHECK(!contains(out, "FFFFFFFFFFFFFFFF"));
         CHECK(contains(out, " tail\n"));
     }
+    // A letter that is not the secret, then the secret, after a long token.
+    {
+        Redactor pw;
+        pw.add_secret_view("PW", "p@ss:word1");
+        const std::string out = stream(pw, {std::string(16400, 'F'), "pp@ss:word1\n"});
+        CHECK(!contains(out, "p@ss:w"));
+        CHECK(!contains(out, "@ss:wo"));
+        CHECK(contains(out, "\n"));
+    }
+    // A longer start that fails still leaves a secret that begins on a later letter.
+    {
+        Redactor two;
+        two.add_secret_view("A", "abXXXXXX");
+        two.add_secret_view("B", "bYYYYYYY");
+        const std::string out = stream(two, {std::string(16400, 'F'), "abYYYYYYY\n"});
+        CHECK(!contains(out, "bYYYYY"));
+        CHECK(!contains(out, "YYYYYY"));
+        CHECK(contains(out, "\n"));
+    }
     return check::finish("redactor_stream_swallow_test");
 }
