@@ -18,6 +18,7 @@ using namespace nexus::app;
 
 struct Rig {
     fs::path base = fs::absolute("login-reach-state");
+    fs::path state = base / "state";  // the programs are beside it: a walled driver runs none from inside it
     bus::ManualClock clock;
     drv::MockProcessHost host;
     std::string network = "no DNS answer";  // empty: up
@@ -27,15 +28,15 @@ struct Rig {
 
     Rig() {
         fs::remove_all(base);
-        fs::create_directories(base / "nexus-config");
+        fs::create_directories(state / "nexus-config");
         fs::create_directories(base / "bin");
         for (const char* p : {"grok", "nexus-wall-exec"}) {
             std::ofstream(base / "bin" / p) << "#!/bin/sh\nexit 0\n";
             fs::permissions(base / "bin" / p, fs::perms::owner_all);
         }
-        std::ofstream(base / "nexus-config/accounts.json")
+        std::ofstream(state / "nexus-config/accounts.json")
             << R"({"version":3,"owner":"pat","accounts":[{"name":"x","provider":"grok","billing":"subscription"}]})";
-        std::ofstream(base / "nexus-config/ais.json")
+        std::ofstream(state / "nexus-config/ais.json")
             << R"({"version":2,"ais":[{"name":"bo","accounts":["x"],"admin":true}]})";
         host.set_reply_handler([this](std::string_view line) -> std::vector<std::string> {
             drv::JsonValue doc;
@@ -51,7 +52,7 @@ struct Rig {
         });
         clock.set(1'800'000'000'000ULL);
         engine::EngineConfig cfg;
-        cfg.state_dir = base.string();
+        cfg.state_dir = state.string();
         cfg.driver_process_host_override = &host;
         cfg.clock_override = &clock;
         cfg.async_jobs_manual_executor = true;
@@ -69,8 +70,8 @@ struct Rig {
         scfg.harness = drv::Harness::Grok;
         scfg.account = "x";
         scfg.binary = (base / "bin/grok").string();
-        scfg.account_home = (base / "harness/grok/bo").string();
-        scfg.project_dir = (base / "work/bo").string();
+        scfg.account_home = (state / "harness/grok/bo").string();
+        scfg.project_dir = (state / "work/bo").string();
         fs::create_directories(scfg.account_home);
         fs::create_directories(scfg.project_dir);
         CHECK(eng->drivers().create_or_update_session(scfg).is_ok());
