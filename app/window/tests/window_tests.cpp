@@ -3880,6 +3880,34 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(lockable.key_press(enter, 34.0).kind == UiActionKind::None && sends == 3);
 }
 
+void test_command_w_on_the_only_session_and_on_no_session() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState bare;
+    bare.tab_id = 7;
+    bare.session_id = 0;
+    bare.title = "Primary";
+    CHECK(shell.open_tab(bare).is_ok());
+    KeyEvent close{KeyCode::CharW};
+    close.super_or_cmd = true;
+    CHECK(shell.key_press(close, 1.0).kind == UiActionKind::None);
+    CHECK(shell.tab_strip().find_tab(7) == nullptr);
+
+    TabState tab;
+    tab.tab_id = 8;
+    tab.session_id = 101;
+    tab.title = "Emma";
+    CHECK(shell.open_tab(tab).is_ok());
+    shell.set_session_archive_handlers(
+        [](std::uint64_t, std::uint64_t) {
+            return SessionArchiveTarget{101, "Fix CI", true, true};
+        },
+        [](std::uint64_t, std::uint64_t) { return true; });
+    CHECK(shell.key_press(close, 1.0).action_id == "ask_archive_session");
+    const auto frame = shell.render_active_frame();
+    CHECK(frame.cmd_count >= 1);
+    CHECK(frame.cmds[frame.cmd_count - 1].text == "Clear Fix CI?");
+}
+
 void test_new_session_shortcut() {
     WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 60.0, false);
     CHECK(shell.open_ai_named_session(1, 101, "Emma", "test").is_ok());
@@ -3917,6 +3945,7 @@ int main() {
     test_focused_prompt_history();
     test_slash_prompt_history_remains_per_session();
     test_command_w_archives_sessions_without_closing_the_ai_tab();
+    test_command_w_on_the_only_session_and_on_no_session();
     test_new_session_shortcut();
     test_session_menu_renders_and_selects_visible_rows();
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();

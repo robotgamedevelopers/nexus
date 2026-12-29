@@ -68,6 +68,7 @@ struct SessionArchiveTarget {
     std::uint64_t session_id = 0;
     std::string label;
     bool dirty = false;
+    bool clear = false;   // the tab's only session: clear it, do not archive it
 };
 
 // The most of images and files a handover has: half of its one message (core/interface/interface.h kMaxFrameBytes, 16 MB).

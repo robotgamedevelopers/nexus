@@ -185,6 +185,31 @@ void UnifiedWindowEngine::clear_draft() {
     composer::clear_text(draft);
 }
 
+// Command-Backspace and Command-Delete (v1.0.80 src/view.cpp ClearComposer). The draft, what is held above it, and the
+// files still waiting to go all leave. A goal the AI is working at is stopped: /goal clear while the server is there,
+// and a line saying so when it is not.
+void UnifiedWindowEngine::clear_composer(double now_sec) {
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    shell_.end_prompt_history();
+    auto& draft = shell_.draft_for_session(sid);
+    const bool had = composer::unsent(draft) || draft_uploads_.count(sid) != 0 || after_uploads_.count(sid) != 0;
+    if (win_sync_) {
+        if (const auto goal = sync::read_replicated_session_goal(*win_sync_, sid); goal && !goal->goal.empty()) {
+            if (win_sync_->ready()) enter_command("/goal clear", now_sec);
+            else shell_.problem_lines().say(sid, "Reconnect to the server to stop this goal. It may still be running.");
+        }
+    }
+    if (draft_uploads_.erase(sid) != 0) shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
+    after_uploads_.erase(sid);
+    composer::clear(shell_.draft_for_session(sid));
+    if (had) {
+        std::string why;
+        (void)sounds().play("discard", why);
+    }
+    checkpoint_composers();
+}
+
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
     if (const auto sid = shown_session(); sid != 0) shell_.problem_lines().say_too(sid, text);
 }

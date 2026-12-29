@@ -801,8 +801,9 @@ UiAction WindowShell::request_session_archive(const TabState& tab) {
         return submit_session_archive(tab.tab_id, target->session_id, sound_event::kSessionClosed);
     }
 
+    const std::string name = target->label.empty() ? "session" : target->label;
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
-                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?",
+                                     (target->clear ? "Clear " : "Archive ") + name + "?",
                                      target->label};
     (void)sounds_.raise(sound_event::kQuestionShown, lock_.draws_content());
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
@@ -2151,6 +2152,13 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (ev.repeated || secret_on_active) return {};
         const TabState* tab = tabs_.active_tab();
         if (tab != nullptr && tab->group == TabGroup::Ai) {
+            if (tab->session_id == 0) {
+                const auto* open = tab_sessions(tab->tab_id);
+                if (open == nullptr || open->empty()) {
+                    (void)close_tab(tab->tab_id, now_sec);
+                    return {};
+                }
+            }
             return request_session_archive(*tab);
         }
         // A terminal closes by the window's own rules alone (scripts/views/window_rules.star), which may have the key unbound.

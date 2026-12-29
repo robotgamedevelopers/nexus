@@ -695,7 +695,7 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "reload_dashboard", "zoom", "open_terminal", "reopen_terminal", "close_tab"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "reload_dashboard", "zoom", "open_terminal", "reopen_terminal", "close_tab", "clear_composer"]
 
 def window_action_acts(action):
     """Whether a chord bound to this window_keys action does something when it is pressed, or is of none the window knows."""
@@ -741,6 +741,8 @@ def _rules_state(state):
             "draft": "" if state.get("prompt", {}).get("empty", True) else "-",
             # Under the Disconnected card the bar is out of reach: Escape there hides the window.
             "find_open": state.get("find", {}).get("open", False) and not state.get("link", {}).get("holds"),
+            # A goal keeps Command-Backspace even when the prompt is not the field in front.
+            "goal_active": bool(state.get("session", {}).get("goal", "")),
         },
     }
 
@@ -768,10 +770,10 @@ def event(state, event, layer = {}):
         # Nothing is open that it would back out of: it hides the overlay. A terminal has its own Escape.
         return [{"do": "none" if event["repeat"] else "hide_window"}]
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
-    if binding == None and chord and rules["prompt_open"]:
-        # The archived sessions' key is an AI's own (_ai_bindings).
+    if binding == None and chord and (rules["prompt_open"] or rules["ui"].get("goal_active")):
+        # An AI's own keys that are not on the strip: the archived list, and clearing the prompt.
         own = _bound(window_answer(rules, config)["shortcuts"], chord, rules["platform"])
-        binding = own if own != None and own[1] == "archived_sessions" else None
+        binding = own if own != None and own[1] in ["archived_sessions", "clear_composer"] else None
     if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
         return []   # session_key's, which the engine asks next
     if (chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]) and
@@ -1030,6 +1032,9 @@ def test_event():
         ("Command+Shift+PageDown", False, [{"do": "move_tab", "id": "8", "to": 1, "strip": ["8", "9"]}]),
         ("Command+Shift+PageUp", False, [{"do": "none"}]),
         ("Command+H", False, [{"do": "hide_mode"}]),
+        ("Command+Backspace", False, [{"do": "clear_composer"}]),
+        ("Command+Delete", False, [{"do": "clear_composer"}]),
+        ("Command+Backspace", True, [{"do": "none"}]),
         ("Command+=", False, [{"do": "zoom", "steps": 1}]),
         ("Command+-", False, [{"do": "none"}]),
         ("Command+N", False, []),
