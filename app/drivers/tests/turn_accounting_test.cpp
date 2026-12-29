@@ -38,7 +38,7 @@ void acp_ends(Harness h, const std::string& reason) {
     // Grok's result.usage is deliberately unread (adapters.cpp: Grok with no _meta keeps its live counts, v1
     // finalize_live_tokens, 21701d9f1): its turn summary is _meta.usage, so the meter path is exercised that way.
     const std::string usage = (h == Harness::Grok)
-        ? R"(","_meta":{"usage":{"inputTokens":10,"outputTokens":3}})"
+        ? R"(","_meta":{"usage":{"inputTokens":10,"outputTokens":3}}})"
         : R"(","usage":{"inputTokens":10,"outputTokens":3}})";
     f.line(R"({"jsonrpc":"2.0","id":2,"result":{"stopReason":")" + reason + usage + "})", 7);
     std::string said;

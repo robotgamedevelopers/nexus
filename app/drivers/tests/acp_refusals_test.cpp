@@ -530,6 +530,7 @@ void verification_exit_owes_no_recovery() {
     constexpr const char* kLink = "[Verify your account](https://accounts.google.com";
     std::size_t links = 0;
     for (std::size_t at = shown.find(kLink); at != std::string::npos; at = shown.find(kLink, at + 1)) ++links;
+    if (links != 1) std::fprintf(stderr, "verification_exit: links=%zu shown=%s\n", links, shown.c_str());
     CHECK(links == 1);
     const std::size_t started = r.wrote("session/new");
     CHECK(started == 1);
