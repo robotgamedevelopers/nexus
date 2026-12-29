@@ -1292,21 +1292,68 @@ class Run:
         if "kept" not in self.s:
             self.s.update(kept=self.path("app-v1-%d.app" % time.time()), v1_app=self.version(self.installed), installed=self.installed)
             self.save()
+        if self.s.pop("kept_v2", None):  # of a `back` that was not finished: the next one keeps the app it finds then
+            self.save()
         keep = self.s["kept"]
         if os.path.isdir(keep) and self.version(keep) == self.s["v1_app"] != self.version(self.installed) \
                 and not self.same_app(self.installed, self.app):
             keep = self.path("app-v2-%d.app" % time.time())  # v2's is in its place from an earlier run, and was built anew since
         self.exchange(keep, self.app)
 
-    def app_back(self):
-        """v1's app in its place again. Nothing to do when v2's never took it."""
+    def app_there(self):
+        """v1's app that is to take its place again, or None: v2's never took it, or it is back already."""
         kept, self.installed = self.s.get("kept"), self.s.get("installed")
-        if not kept or not os.path.isdir(kept) or self.version(self.installed) == self.s["v1_app"]:
+        if not kept or self.version(self.installed) == self.s["v1_app"] or not self.s["v1_app"]:
+            return None
+        return kept
+
+    def can_go_back(self, start_v1):
+        """All that the way back needs and could refuse for, looked at with v2 up: a fault here changes nothing."""
+        fault = lambda why: Stop(why + ". Nothing was changed, and v2 is as it was")
+        try:
+            self.program("app_engine_import_accept")
+        except Stop as e:
+            raise fault(str(e))
+        if not start_v1 and self.s.get("v1_ended") and "start-v1" not in self.ways and not os.path.isfile(self.v1_program()):
+            raise fault("v1's own program is not where it was (%s)" % self.v1_program())
+        kept = self.app_there()
+        if not kept:
+            return
+        if not os.path.isdir(kept) or self.version(kept) != self.s["v1_app"]:
+            raise fault("%s is not there as the app v1 had (%s)" % (kept, self.s["v1_app"]))
+        if "update-client" not in self.ways and not os.path.isfile(self.updater()[-1]):
+            raise fault("%s is not there, which puts v1's app in its place" % self.updater()[-1])
+        if os.stat(self.work).st_dev != os.stat(os.path.dirname(self.installed)).st_dev:
+            raise fault("%s is on another disk than %s: the two apps cannot change places" % (self.work, self.installed))
+        need, free = size_of(kept) + (64 << 20), shutil.disk_usage(self.work).free
+        if free < need:
+            raise fault("%d MiB are free at %s, and %d are wanted for v1's app" % (free >> 20, self.work, need >> 20))
+        # As nexus-update-client looks at them before it lets them change places.
+        sign = self.way("codesign", ["/usr/bin/codesign"])
+        for app in (kept, self.installed):
+            r = self.ask(sign + ["--verify", "--deep", "--strict", app], 300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if r.returncode:
+                raise fault("%s is not whole as it was signed: %s" % (app, r.stdout.strip()[-300:]))
+        said = self.ask(sign + ["-d", "-r-", self.installed], 120, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+        rule = next((l.partition(" => ")[2] for l in said.splitlines() if l.startswith("designated => ")), "")
+        if rule and self.ask(sign + ["--verify", "-R", "=" + rule, kept], 120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            raise fault("%s is not signed as %s" % (kept, self.installed))
+
+    def app_back(self):
+        """v1's app in its place again."""
+        kept = self.app_there()
+        if not kept:
             return
         if self.version(kept) != self.s["v1_app"]:
             raise Stop("%s is not the app v1 had (%s): put that in %s by hand" % (kept, self.s["v1_app"], self.installed))
-        if "kept_v2" not in self.s:
-            self.s["kept_v2"] = self.path("app-v2-%d.app" % time.time())
+        place = self.s.get("kept_v2")
+        # One that was begun and cut goes on where it was: there is v1's app, laid ready, or v2's that is in its place still. Another
+        # that is kept there, from before an update of v2, stays, and this one gets a place of its own.
+        if not place or os.path.isdir(place) and not self.same_app(place, kept) and not self.same_app(place, self.installed):
+            n = int(time.time())
+            while os.path.lexists(self.path("app-v2-%d.app" % n)):
+                n += 1
+            self.s["kept_v2"] = self.path("app-v2-%d.app" % n)
             self.save()
         self.exchange(self.s["kept_v2"], kept)
 
@@ -1780,6 +1827,7 @@ class Run:
         # v1 is looked at with v2 up: a fault there leaves v2 as it is. But for a restore that was cut, which comes first.
         cut = list(self.s.get("restoring", {}))
         changed = [] if cut else self.look_at_v1(restore)
+        self.can_go_back(start_v1)
         self.v2_away(stop_v2)
         for n in cut:
             say("  a --restore was cut: going on with it")

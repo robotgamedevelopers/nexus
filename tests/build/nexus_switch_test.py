@@ -6,6 +6,7 @@ What stands in for the system's own (osascript, codesign, open, nexus-server, ne
 """
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -28,6 +29,11 @@ KNOWN = ("left-over disk no-definition no-server-config no-mas-bandwidth no-prog
 
 def plist(app):
     return re.search(r"<string>(.*)</string>", (app / "Contents/Info.plist").read_text())[1]
+
+
+def plist_of(version):
+    return ('<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString'
+            f"</key><string>{version}</string></dict></plist>")
 
 
 def hold(at, gone, *program):
@@ -92,11 +98,22 @@ def way(root, what, words):
     elif what == "sign":
         if "-r-" in words:
             print('designated => identifier "x"')
+        elif (root / "badsign").exists():
+            sys.exit("a sealed resource is missing or invalid")
     elif what == "update":
         if words == ["--help"]:
             print("--keep")
             return
+        # As the real one: what is kept is written over by nothing else.
         keep, app, installed = Path(words[1]), Path(words[2]), Path(words[3])
+        if keep.exists() and plist(installed) == plist(app):
+            return
+        if keep.exists() and plist(keep) == plist(installed):
+            shutil.rmtree(installed)
+            shutil.copytree(app, installed)
+            return
+        if keep.exists() and plist(keep) != plist(app):
+            sys.exit(f"another app is kept at {keep}, and is not written over: name another place")
         if not keep.exists():
             shutil.copytree(app, keep)
         if (root / "click").exists():       # somebody opens v2's app just before v1's takes its place
@@ -149,8 +166,9 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
         installed = root / "home/Applications/nexus.app"
         for app, version in ((installed, "1.0.80"), (root / "built/Nexus.app", "2.0.0")):
             (app / "Contents/MacOS").mkdir(parents=True)
-            (app / "Contents/Info.plist").write_text('<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString'
-                                                     f"</key><string>{version}</string></dict></plist>")
+            (app / "Contents/_CodeSignature").mkdir()
+            (app / "Contents/_CodeSignature/CodeResources").write_text(version)
+            (app / "Contents/Info.plist").write_text(plist_of(version))
         me = f"{sys.executable} -I {Path(__file__).resolve()} --way {root}"
         ways = [f"--way={name}={me} {what}" for name, what in (("quit-window", "quit"), ("stop-v1", "stop"), ("start-v1", "start"),
                 ("open-app", "open"), ("codesign", "sign"), ("update-client", "update"))]
@@ -502,6 +520,45 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             back_on_v1()
             print("ok   the rehearsal on a copy, with v1 up", flush=True)
 
+        def updated():
+            """A back that was not finished, go, an update of v2, and back; and what back refuses for, with v2 up."""
+            right(switch("go"), "SWITCHED")
+            (root / "click").touch()
+            stops(switch("back", "--way=patience=2"), "nexus was opened meanwhile")
+            opened = (root / "v2/client.sock.lock").read_text().strip()
+            os.kill(int(opened), signal.SIGTERM)
+            wait(lambda: subprocess.run(["/bin/ps", "-o", "stat=", "-p", opened], stdout=subprocess.PIPE, text=True).stdout.strip()[:1] in ("", "Z"),
+                 "the one that was opened did not end")
+            right(switch("go"), "SWITCHED")
+            for file, new in (("Info.plist", plist_of("2.0.1")), ("_CodeSignature/CodeResources", "2.0.1")):
+                (installed / "Contents" / file).write_text(new)
+            right(switch("back"), "BACK on v1")
+            back_on_v1()
+            assert {"2.0.0", "2.0.1"} <= {plist(app) for app in (root / "work").glob("app-v2-*.app")}, "an app of v2's was written over"
+
+            right(switch("go"), "SWITCHED")
+            state = json.loads((root / "work/state.json").read_text())
+            kept, programs = Path(state["kept"]), root / "work/bin"
+
+            def refused(*says):
+                result = switch("back")
+                stops(result, "Nothing was changed, and v2 is as it was", *says)
+                assert held(root / "v2/store") and held(root / "v2/client.sock.lock") and "NO NEXUS" not in result[1], result[1]
+            (root / "badsign").touch()
+            refused("is not whole as it was signed: a sealed resource")
+            (root / "badsign").unlink()
+            kept.rename(root / "away.app")
+            refused("is not there as the app v1 had (1.0.80)")
+            (root / "away.app").rename(kept)
+            programs.rename(root / "programs")
+            (root / "bin").rename(root / "away")
+            refused("app_engine_import_accept is not in")
+            (root / "away").rename(root / "bin")
+            (root / "programs").rename(programs)
+            right(switch("back"), "BACK on v1")
+            back_on_v1()
+            print("ok   back after an update of v2 and a back that was not finished; and what it refuses for, with v2 up", flush=True)
+
         def stop_fails():
             (root / "nostop").touch()
             result = switch("go", "--way=patience=2")
@@ -514,7 +571,7 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             print("ok   v1's server does not stop: it is there, and that is said", flush=True)
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
-                                                     again, known, broken, stuck, drive_away, stop_fails, rehearsal)}
+                                                     again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])

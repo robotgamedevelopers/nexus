@@ -9,6 +9,9 @@
 # files are copied by the list in drivers/claude/package.json (tools/nexus-deploy-driver-files.cmake), never a list here.
 # Usage: nexus-deploy-main [<commit>]   (default origin/main)
 #        DRY_RUN=1 nexus-deploy-main [<commit>]   build, test, stage and place only; print the install it would run
+# In v2's tree it does nothing: it would put v1 and its app over v2. Its parts are here for v1's tests alone.
+echo "nexus-deploy-main: nothing was done: this is v2's tree, and v1 is deployed from the branch main alone, never where v2 is installed (tools/nexus-update updates v2)" >&2
+exit 2
 set -euo pipefail
 trap 'echo "deploy: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 export PATH=/opt/homebrew/bin:$PATH
