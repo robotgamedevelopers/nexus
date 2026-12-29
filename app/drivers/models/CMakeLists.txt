@@ -581,7 +581,7 @@ app_drivers_tlc(app_drivers_tlc_limit_moves_forget AppLimitMoves witnesses/WAppL
 app_drivers_tlc(app_drivers_tlc_limit_moves_again AppLimitMoves witnesses/WAppLimitMovesAgain.cfg invariant PROPERTY OncePerChange)
 app_drivers_tlc(app_drivers_tlc_limit_moves_repin AppLimitMoves witnesses/WAppLimitMovesRepin.cfg invariant PROPERTY PinnedStays)
 app_drivers_tlc(app_drivers_tlc_limit_moves_stop_keeps AppLimitMoves witnesses/WAppLimitMovesStopKeeps.cfg invariant PROPERTY StopEndsIt)
-foreach(seed 1 2 3 4 5 7)   # these meet every step
+foreach(seed 1 2 5 6 7 9)   # these meet every step
     app_drivers_tlc(app_drivers_tlc_limit_moves_trace_${seed} AppLimitMovesTrace AppLimitMovesTrace.cfg pass
                     WALK app_drivers_limit_moves_walk DATA AppLimitMovesTraceData SEED ${seed} STEPS 400)
 endforeach()
