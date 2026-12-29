@@ -3736,7 +3736,13 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     cancel_muse_admission(rt);
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
-    if (muse_unbegun && rt.snap.open_turn != 0) return end_unbegun_muse_turn(rt, {}, last_now_ms_);
+    if (muse_unbegun && rt.snap.open_turn != 0) {
+        // A stop stays stopped (stop_rule.h): the Done below drains the queue at once, and the refused peer
+        // words just given back would reopen a turn on the spot. blank_slate marks it; a /stop does the same.
+        // The person's next prompt clears it (submit_prompt), as does blank_slate's own stop.
+        rt.snap.stopped_by_person = true;
+        return end_unbegun_muse_turn(rt, {}, last_now_ms_);
+    }
     if (rt.muse_model_req != 0) {
         const bool own_turn = rt.adapter->own_turn_running();
         rt.adapter->quell_own_turn();
