@@ -75,7 +75,7 @@ struct Rig {
 
     // `accounts`: accounts.json's rows; alpha is on the first, and beta too when `both`.
     Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root,
-        const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false)
+        const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false, bool shared = false)
         : provider(std::move(provider_name)) {
         base = fs::canonical(fs::current_path()) / name;
         fs::remove_all(base);
@@ -93,7 +93,7 @@ struct Rig {
                             std::string(R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-one","acct-two")") +
                                 (runs_elsewhere ? R"(,"acct-main"],"default":"acct-main","admin":true},)"
                                                 : R"(],"default":"acct-one","admin":true},)") +
-                            R"({"name":"beta","accounts":["acct-one"]}]})");
+                            (shared ? R"({"name":"beta","accounts":["acct-one","acct-two"]}]})" : R"({"name":"beta","accounts":["acct-one"]}]})"));
         const fs::path program = base / "bin" / provider;
         // What the wall must refuse, tried first: another AI's home, the login that is there, the server's own files, the
         // person's, the network's other ports. A program that reaches any of them never signs in.
@@ -548,6 +548,27 @@ void restart_keeps_the_offer(const std::string& root) {
 
 // One home, two accounts: the login that is there is never replaced by another account's unsaid, not when no session of
 // its account is open, and not after a restart. A sign-in that left none keeps the home for nobody.
+// Two AIs have the second account. Signed in from beta's tab, which is on the first, the login is beta's: alpha, first in
+// ais.json and signed in to it already, keeps hers.
+void the_pressed_tabs_ai(const std::string& root) {
+    Rig r("engine-sign-in-pressed", "codex", "printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root, {}, false, false, true);
+    const fs::path alphas = r.state / "harness-accounts/codex/alpha/acct-two/.codex/auth.json";
+    const fs::path betas = r.state / "harness-accounts/codex/beta/acct-two/.codex/auth.json";
+    fs::create_directories(alphas.parent_path());
+    test::write_fixture(alphas, "alpha's own");
+    auto& hub = r.server->secrets()->hub();
+    hub.report_signed_in("acct-two", false);
+    r.until([&] { return hub.sign_ins().live("acct-two") && r.offered(); }, "the offer");
+    const auto tab = r.desktop->tab("beta");
+    r.desktop->select(tab);
+    r.desktop->window().secrets()->sign_in(tab.session_id, "acct-two", "codex");
+    r.until([&] { return !r.pages.empty(); }, "the page");
+    (void)fetch(r.pages.back());
+    r.until([&] { return fs::exists(betas) || read(alphas) != "alpha's own"; }, "the login");
+    require(read(alphas) == "alpha's own", "alpha's login is not replaced");
+    require(read(betas) == kCodex, "the login is in the home of the AI whose tab it was asked in");
+}
+
 // The AI's default is another provider's. Each of its two Codex accounts signs in to a home of its own, before and after a
 // restart, and the other's login is never touched.
 void never_replaced(const std::string& root) {
@@ -821,6 +842,7 @@ int main(int argc, char** argv) {
     run("grok", [&] { grok(root); });
     run("antigravity", [&] { antigravity(root); });
     run("a second account", [&] { second_account(root); });
+    run("the pressed tab's AI", [&] { the_pressed_tabs_ai(root); });
     run("typed", [&] { typed(root); });
     run("muse", [&] { muse(root); });
     run("claude token", [&] { claude_token(root); });
