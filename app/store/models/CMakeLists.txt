@@ -44,6 +44,7 @@ app_store_tlc(app_store_tlc_aside_noteheld StoreAside witnesses/WStoreAsideNoteH
 app_store_tlc(app_store_tlc_aside_nofloor StoreAside witnesses/WStoreAsideNoFloor.cfg invariant PROPERTY NeverSilent NODEADLOCK)
 app_store_tlc(app_store_tlc_aside_toldfirst StoreAside witnesses/WStoreAsideToldFirst.cfg invariant PROPERTY NeverSilent NODEADLOCK)
 app_store_tlc(app_store_tlc_aside_sameseq StoreAside witnesses/WStoreAsideSameSeq.cfg invariant PROPERTY NoNumberTwice NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_goeson StoreAside witnesses/WStoreAsideGoesOn.cfg invariant PROPERTY NoGap NODEADLOCK)
 app_store_tlc(app_store_tlc_aside_noaside StoreAside witnesses/WStoreAsideNoAside.cfg invariant PROPERTY KeptWhole NODEADLOCK)
 app_store_tlc(app_store_tlc_aside_empties StoreAside witnesses/WStoreAsideEmpties.cfg invariant PROPERTY NotEmptied NODEADLOCK)
 app_store_tlc(app_store_tlc_aside_refuse StoreAside witnesses/WStoreAsideRefuse.cfg temporal PROPERTY Settles NODEADLOCK)

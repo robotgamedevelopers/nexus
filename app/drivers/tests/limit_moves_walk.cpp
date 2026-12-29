@@ -121,7 +121,8 @@ private:
                          ", open |-> " + std::to_string(open_request()) + ", cut |-> " + std::to_string(cut) + ", q |-> <<" + q +
                          ">>, waits |-> \"" +
                          (s.limit.waits == Waits::No ? "no" : s.limit.waits == Waits::Left ? "left" : "account") + "\", tried |-> {" +
-                         tried + "}, stopped |-> " + (s.stopped_by_person ? "TRUE" : "FALSE") + "]");
+                         tried + "}, stopped |-> " + (s.stopped_by_person ? "TRUE" : "FALSE") + ", held |-> " +
+                         (s.credits.held_out(now_) ? "TRUE" : "FALSE") + "]");
         if (s.open_turn != 0) cut_turn_ = open_request();
     }
     std::size_t other() {

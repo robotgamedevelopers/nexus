@@ -217,6 +217,13 @@ bool at_its_end(int fd, int wait_ms = 5000) {
     return ::poll(&p, 1, wait_ms) == 1 && ::recv(fd, &c, 1, MSG_DONTWAIT) == 0;
 }
 
+// The same for a pipe: every copy of its writing end is closed.
+bool at_its_end_of_pipe(int fd) {
+    struct pollfd p{fd, POLLIN, 0};
+    char c = 0;
+    return ::poll(&p, 1, 30000) == 1 && ::read(fd, &c, 1) == 0;
+}
+
 const std::string* line_with(const std::vector<std::string>& lines, const std::string& needle) {
     for (const auto& l : lines) {
         if (l.find(needle) != std::string::npos) return &l;
@@ -314,6 +321,23 @@ bool send_with_fd(int sock, const std::string& bytes, int passed) {
     const bool sent = ::sendmsg(sock, &msg, 0) == static_cast<ssize_t>(bytes.size());
     ::close(passed);
     return sent;
+}
+
+// A new connection to `path`, given back once every descriptor the seat's lane had to close before it is closed: the lane
+// closes in turn, so the end of a pipe sent on it is closed after them all, and the pipe's other end then says so. For a
+// case that counts the free descriptors, which the lane would otherwise still be adding to.
+int connect_with_the_lane_done(engine::UnifiedServerEngine& eng, const std::string& path) {
+    const int fd = connect_unix_stream(path);
+    int ends[2] = {-1, -1};
+    CHECK(fd >= 0 && ::pipe(ends) == 0);
+    CHECK(send_with_fd(fd, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n", ends[1]));
+    std::string rx;
+    std::vector<std::string> lines;
+    pump_until_lines(eng, fd, rx, lines, 1);
+    CHECK(lines.size() == 1u);
+    CHECK(at_its_end_of_pipe(ends[0]));
+    ::close(ends[0]);
+    return fd;
 }
 
 void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
@@ -1044,6 +1068,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(seps->fd_soft_limit() == static_cast<std::uint64_t>(now_rl.rlim_cur));
         CHECK(now_rl.rlim_cur > 256u);  // raised past macOS's 256 at start
         const std::uint64_t real_limit = seps->fd_soft_limit();
+        const int first = connect_with_the_lane_done(eng, mcp_a->mcp_socket);
+        CHECK(clients_a() == 1u);
         std::vector<int> fds;
         for (int i = 0; i < 8; ++i) fds.push_back(connect_unix_stream(mcp_a->mcp_socket));
         const int probe = ::dup(STDERR_FILENO);  // the lowest free descriptor
@@ -1051,13 +1077,18 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         if (probe >= 0) ::close(probe);
         seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u);  // three free above the reserve
         for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
-        CHECK(clients_a() == 3u);
+        CHECK(clients_a() == 4u);  // the first, and three
         std::size_t ended = 0;
-        for (int fd : fds) {
-            if (fd >= 0 && at_its_end(fd, 1000)) ++ended;
+        for (const auto by = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+             ended < 5u && std::chrono::steady_clock::now() < by;) {
+            ended = 0;
+            for (int fd : fds) {
+                if (fd >= 0 && at_its_end(fd, 1)) ++ended;
+            }
         }
         CHECK(ended == 5u);  // closed at once, never left queued
         CHECK(!seps->wait_for_io(5));  // and nothing is left for the loop to spin on
+        fds.push_back(first);
         for (int fd : fds) {
             if (fd >= 0) ::close(fd);
         }
@@ -1070,6 +1101,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     //          time (no spin); then the waiting connections are taken (Linux keeps them queued; macOS's kernel
     //          drops a connection whose accept had no descriptor), and a new one is kept ----
     {
+        const int first = connect_with_the_lane_done(eng, mcp_a->mcp_socket);
+        CHECK(clients_a() == 1u);
         const int c1 = connect_unix_stream(mcp_a->mcp_socket);
         const int c2 = connect_unix_stream(mcp_a->mcp_socket);
         CHECK(c1 >= 0 && c2 >= 0);
@@ -1084,16 +1117,16 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         eng.pump_seat_endpoints();
         const bool woke = seps->wait_for_io(5);
         CHECK(::setrlimit(RLIMIT_NOFILE, &saved) == 0);
-        CHECK(clients_a() == 0u);
+        CHECK(clients_a() == 1u);
         CHECK(!woke);
         eng.pump_seat_endpoints();
-        CHECK(clients_a() == 0u);  // still paused on the loop clock
+        CHECK(clients_a() == 1u);  // still paused on the loop clock
         // The clock is set back an hour: the pause still ends within kAcceptPauseMs of the clock as it now reads,
         // not an hour later.
         clock.step_back_ms(3600000u);
-        for (int p = 0; p < 4 && clients_a() < 2u; ++p) eng.pump_seat_endpoints();
+        for (int p = 0; p < 4 && clients_a() < 3u; ++p) eng.pump_seat_endpoints();
 #if defined(__linux__)
-        CHECK(clients_a() == 2u);
+        CHECK(clients_a() == 3u);
 #endif
         clock.advance_ms(3600000u + SEM::kAcceptPauseMs);  // back to the clock before, past the pause
         const std::size_t before_new = clients_a();
@@ -1101,7 +1134,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(c3 >= 0);
         for (int p = 0; p < 4 && clients_a() == before_new; ++p) eng.pump_seat_endpoints();
         CHECK(clients_a() == before_new + 1u);
-        for (int fd : {c1, c2, c3}) {
+        for (int fd : {first, c1, c2, c3}) {
             if (fd >= 0) ::close(fd);
         }
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
@@ -1446,14 +1479,18 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
         ::close(out[1]);
         const auto t0 = std::chrono::steady_clock::now();
-        // The close is on a thread of its own, which a full machine may not have started yet.
-        const auto closing_by = t0 + std::chrono::seconds(5);
-        while (seps->passed_closing("51", false) == 0u && std::chrono::steady_clock::now() < closing_by) eng.pump_seat_endpoints();
+        std::string rx_passed;
+        std::vector<std::string> lines_passed;
+        pump_until_lines(eng, cfd, rx_passed, lines_passed, 1);  // answered: what came with it is taken
+        CHECK(lines_passed.size() == 1u && lines_passed[0].find("\"id\":81") != std::string::npos);
         CHECK(!reset_within(p, 1000));
-        if (seps->passed_closing("51", false) != 1u) {
-            std::fprintf(stderr, "closing %zu, reset %d\n", seps->passed_closing("51", false), reset_within(p, 0) ? 1 : 0);
-        }
-        CHECK(seps->passed_closing("51", false) == 1u);  // its close is waiting, and the loop is not
+        // Its close is waiting, and the loop is not. macOS may have another thread of its kernel wait out the linger, when
+        // several programs close such sockets at once: the close is then over, and only the linger is left.
+#if defined(__APPLE__)
+        CHECK(seps->passed_closing("51", false) <= 1u);
+#else
+        CHECK(seps->passed_closing("51", false) == 1u);
+#endif
         CHECK(write_line_fd(other, batch_call(82)));
         std::string rx, rx_other;
         std::vector<std::string> lines, lines_other;

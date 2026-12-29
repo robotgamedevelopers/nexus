@@ -246,9 +246,16 @@ void login_save_channel() {
     platform::Handle parent, child;
     CHECK_OK(platform::local_pair(parent, child));
     boot::LoginSaveNotice notice;
-    CHECK(notice.read(parent) == 0);
-    boot::LoginSaveNotice::send(child, 1000);
-    CHECK(notice.read(parent) == 0);
+    CHECK(notice.read(parent) == 0 && !notice.heard());
+    boot::LoginSaveNotice::send(child, 50001);
+    CHECK(notice.read(parent) == 0 && !notice.heard());
+    {
+        platform::Handle reader, writer;
+        CHECK_OK(platform::local_pair(reader, writer));
+        boot::LoginSaveNotice nothing;
+        boot::LoginSaveNotice::send(writer, 0);
+        CHECK(nothing.read(reader) == 0 && nothing.heard());
+    }
     boot::LoginSaveNotice::send(child, 17500);
     CHECK(notice.read(parent) == 17500);
     boot::LoginSaveNotice::send(child, 50000);
@@ -258,7 +265,7 @@ void login_save_channel() {
     constexpr char line[] = "SAVING_LOGIN 50000\n";
     CHECK_OK(platform::write_all(noisy, line, sizeof line - 1));
     boot::LoginSaveNotice noise;
-    CHECK(noise.read(other) == 0);
+    CHECK(noise.read(other) == 0 && !noise.heard());
     // A split control frame is not a notice until complete. A claimed 50,001 ms is outside the contract.
     for (const auto low : {0x50, 0x51}) {
         platform::Handle reader, writer;

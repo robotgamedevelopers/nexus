@@ -88,17 +88,21 @@ void owe_summary(SessionSnapshot& snap, const std::string& heading = {}) {
     if (snap.summary_owed) snap.summary_text = heading + snap.summary_text;
 }
 
+void put_account(SessionConfig& config, const SessionSnapshot::NextAccount& next) {
+    config.account = next.account;
+    config.account_has_fallback = false;
+    config.harness = next.harness;
+    config.binary = next.binary;
+    config.account_home = next.account_home;
+    config.limited = next.limited;
+    config.api_billed = next.api_billed;
+}
+
 // The one place that puts a session on another account: what held it on the old one, a sign-in, a limit, a driver that was
 // down or would not start, was that account's and goes with it.
 void account_is_now(SessionSnapshot& snap, const SessionSnapshot::NextAccount& next) {
     const bool was_out = snap.credits.out();
-    snap.config.account = next.account;
-    snap.config.account_has_fallback = false;
-    snap.config.harness = next.harness;
-    snap.config.binary = next.binary;
-    snap.config.account_home = next.account_home;
-    snap.config.limited = next.limited;
-    snap.config.api_billed = next.api_billed;
+    put_account(snap.config, next);
     snap.credits.account_changed();
     snap.sign_in_held = false;
     snap.sign_in_go_on_owed = false;
@@ -117,6 +121,15 @@ void account_is_now(SessionSnapshot& snap, const SessionSnapshot::NextAccount& n
 } // namespace
 
 void DriverSessionManager::owe_whole_summary(SessionSnapshot& snap) { owe_summary(snap); }
+
+SessionConfig SessionSnapshot::shown_config() const {
+    SessionConfig shown = config;
+    if (!next_account) return shown;
+    put_account(shown, *next_account);
+    shown.model = shown_model();
+    shown.effort = shown_effort();
+    return shown;
+}
 
 Status DriverSessionManager::set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms) {
     const auto it = sessions_.find(session_id);

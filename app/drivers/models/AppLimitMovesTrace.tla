@@ -14,7 +14,7 @@ Step(r) ==
       [] r.op = "reset" -> M!Reset [] r.op = "stop" -> M!Stop [] r.op = "stopends" -> M!StopEnds
       [] r.op = "crash" -> M!Crash [] r.op = "poll" -> M!Poll [] OTHER -> FALSE
 Becomes(r) == /\ acct' = r.acct /\ open' = r.open /\ cut' = r.cut /\ q' = r.q /\ waits' = r.waits /\ tried' = r.tried
-              /\ stopped' = r.stopped
+              /\ stopped' = r.stopped /\ held' = r.held
 traceVars == <<acct, sent, peer, open, cut, q, ended, waits, tried, held, stopped, doomed, goes, due, i>>
 TraceInit == M!Init /\ acct = 1 /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ i' = i + 1

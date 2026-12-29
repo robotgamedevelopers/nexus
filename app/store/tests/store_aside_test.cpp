@@ -58,10 +58,49 @@ void expect_log_notice(const RecoveryReport& rep, const std::string& path, std::
     CHECK(rep.notice.find(seq_range) != std::string::npos);
 }
 
+// The capacity estimate can disagree with actual snapshot writes on the same filesystem.
+class EstimateFs final : public MemFs {
+    class EstimatedLog final : public AppendFile {
+    public:
+        EstimatedLog(std::unique_ptr<AppendFile> log, const bool& underestimate)
+            : log_(std::move(log)), underestimate_(underestimate) {}
+        Status size(std::uint64_t& bytes) const override { return log_->size(bytes); }
+        Status append(ByteSpan data) override { return log_->append(data); }
+        Status sync() override { return log_->sync(); }
+        Status check_disk_headroom(std::uint64_t data, std::uint64_t scratch) const override {
+            return underestimate_ ? check_disk_blocks("aside/log", 0, 4096, data, scratch) : Status::ok();
+        }
+
+    private:
+        std::unique_ptr<AppendFile> log_;
+        const bool& underestimate_;
+    };
+
+public:
+    Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
+                       std::uint64_t* size_out) override {
+        std::unique_ptr<AppendFile> log;
+        const Status opened = MemFs::open_append(path, log, size_out);
+        if (opened.is_ok()) out = std::make_unique<EstimatedLog>(std::move(log), underestimate);
+        return opened;
+    }
+    Status write_new(const std::string& path, ByteSpan bytes) override {
+        if (underestimate && path == "aside/snapshot.tmp") {
+            ++recovery_writes;
+            if (fail_recovery_write) fail_next_write_half();
+        }
+        return MemFs::write_new(path, bytes);
+    }
+
+    bool underestimate = false;
+    bool fail_recovery_write = false;
+    unsigned recovery_writes = 0;
+};
+
 // A snapshot, then two batches, and the first payload CRC is flipped. The second frame stays whole.
 // Open keeps the snapshot and the unapplied bytes, and does not apply the hole.
-void test_damaged_batch_is_set_aside_and_open_succeeds() {
-    MemFs mem;
+void check_damaged_batch_recovery(bool real_write_failure) {
+    EstimateFs mem;
     std::unique_ptr<Store> s;
     CHECK(Store::open(mem, "aside", OpenOptions{}, s).is_ok());
     CHECK(s->transact([](Transaction& tx) { return tx.put("made", "base", bytes_of("zero")); }).is_ok());
@@ -89,12 +128,32 @@ void test_damaged_batch_is_set_aside_and_open_succeeds() {
     CHECK(!whole_batch_at(damaged, 0));
     CHECK(whole_batch_at(damaged, static_cast<std::size_t>(first_end)));
 
+    Bytes snapshot_before, floor_before;
+    CHECK(mem.read_whole("aside/snapshot", snapshot_before).is_ok());
+    CHECK(mem.read_whole("aside/log.floor", floor_before).is_ok());
+    mem.underestimate = true;
+    if (real_write_failure) {
+        mem.fail_recovery_write = true;
+        const auto failed = Store::open(mem, "aside", OpenOptions{}, s);
+        CHECK(failed.code() == Status::Code::Failed);
+        CHECK(!s && mem.recovery_writes == 1);
+        Bytes unchanged;
+        CHECK(mem.read_whole("aside/snapshot", unchanged).is_ok() && unchanged == snapshot_before);
+        CHECK(mem.read_whole("aside/log", unchanged).is_ok() && unchanged == damaged);
+        CHECK(mem.read_whole("aside/log.floor", unchanged).is_ok() && unchanged == floor_before);
+        CHECK(mem.read_whole("aside/snapshot.tmp", unchanged).code() == Status::Code::NotFound);
+        CHECK(mem.read_whole("aside/aside-log-0", unchanged).is_ok() && unchanged == damaged);
+        mem.clean_reboot();
+        mem.fail_recovery_write = false;
+    }
+
     RecoveryReport rep;
     Status st = Store::open(mem, "aside", OpenOptions{}, s, &rep);
     if (!st.is_ok()) {
         std::fprintf(stderr, "open failed: %s\n", st.message().c_str());
     }
     CHECK(st.is_ok());
+    CHECK(mem.recovery_writes == (real_write_failure ? 2u : 1u));
     CHECK(s != nullptr);
     CHECK(s->get("made", "base").has_value());
     CHECK(!s->get("made", "alpha").has_value());
@@ -125,6 +184,11 @@ void test_damaged_batch_is_set_aside_and_open_succeeds() {
     CHECK(mem.read_whole("aside/aside-log-0", still_aside).is_ok());
     CHECK(still_aside == damaged);
     CHECK(s->close().is_ok());
+}
+
+void test_damaged_batch_is_set_aside_and_open_succeeds() {
+    check_damaged_batch_recovery(false);
+    check_damaged_batch_recovery(true);
     std::printf("  PASS test_damaged_batch_is_set_aside_and_open_succeeds\n");
 }
 
@@ -502,6 +566,406 @@ void test_a_log_put_back_by_hand_is_told() {
     std::printf("  PASS test_a_log_put_back_by_hand_is_told\n");
 }
 
+// The power went between a snapshot and the emptying of the log. The next open empties it, so damage to a change that the
+// snapshot has costs nothing that was saved after.
+void test_a_log_the_snapshot_has_is_emptied() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(0, ends);
+    std::unique_ptr<Store> s;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    CHECK(Store::open(mem, kDir, opts, s).is_ok());
+    int renames = 0;
+    mem.set_step_observer([&](const char* what, const std::string&) {
+        if (std::string(what) == "syncdir" && ++renames == 1) mem.kill();
+    });
+    CHECK(!s->compact().is_ok());
+    s.reset();
+    mem.set_step_observer(nullptr);
+    mem.crash(MemFs::CrashPlan{});
+    CHECK(mem.durable_size(kDir + "/log") == ends[4]);
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, opts, s, &rep).is_ok());
+    CHECK(rep.notice.empty() && s->seq() == 4 && s->get("made", "1") && s->get("made", "4"));
+    CHECK(mem.durable_size(kDir + "/log") == 0);
+    CHECK(s->transact([](Transaction& tx) { return tx.put("made", "5", bytes_of("change")); }).is_ok());
+    CHECK(s->close().is_ok());
+    std::printf("  PASS test_a_log_the_snapshot_has_is_emptied\n");
+}
+
+// The program was killed with the new snapshot in its place and its name not yet on the disk. The next open sees the name, for
+// that is the running system's; then the power goes, at each step of that open in turn, and takes the name with it. Whatever
+// the open had done by then, the four changes are there after it.
+void test_a_snapshot_that_is_only_seen_empties_no_log() {
+    std::vector<std::uint64_t> ends;
+    MemFs seen = four_changes(0, ends);
+    {
+        std::unique_ptr<Store> s;
+        OpenOptions opts;
+        opts.auto_compact_bytes = 0;
+        CHECK(Store::open(seen, kDir, opts, s).is_ok());
+        seen.set_fail([](const char* what, const std::string&) { return std::string(what) == "syncdir"; });
+        CHECK(!s->compact().is_ok());
+        s.reset();
+        seen.set_fail({});
+    }
+    std::vector<std::string> names;
+    CHECK(seen.list(kDir, names).is_ok());
+    CHECK(std::find(names.begin(), names.end(), "snapshot") != names.end() && seen.pending_dir_op_count() != 0);
+    bool whole = false;
+    int step = 1;
+    for (; !whole && step < 100; ++step) {
+        MemFs mem = seen;
+        int at = 0;
+        mem.set_step_observer([&](const char*, const std::string&) {
+            if (++at == step) mem.kill();
+        });
+        std::unique_ptr<Store> s;
+        whole = Store::open(mem, kDir, OpenOptions{}, s).is_ok() && at < step;
+        s.reset();
+        mem.set_step_observer(nullptr);
+        mem.crash(MemFs::CrashPlan{});
+        RecoveryReport rep;
+        const Status st = Store::open(mem, kDir, OpenOptions{}, s, &rep);
+        if (!st.is_ok()) std::fprintf(stderr, "the power went at step %d of the open: %s\n", step, st.message().c_str());
+        CHECK(st.is_ok() && rep.notice.empty());
+        for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
+    }
+    CHECK(whole && step > 5);
+    std::printf("  PASS test_a_snapshot_that_is_only_seen_empties_no_log\n");
+}
+
+// A snapshot whose sum is right and whose content this build cannot read: the open is refused, and the log beside it, which
+// has the same changes, is as it was.
+void test_a_snapshot_that_cannot_be_read_empties_no_log() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(4, ends);
+    Bytes log, after;
+    {
+        MemFs before = four_changes(0, ends);
+        CHECK(before.read_whole(kDir + "/log", log).is_ok() && log.size() == ends[4]);
+    }
+    // As the power left it: the snapshot has all four, and so has the log.
+    CHECK(mem.write_new(kDir + "/log", log).is_ok() && mem.sync_dir(kDir).is_ok());
+    OpenOptions other;
+    other.manifest.strict_kinds = true;       // a build that knows no kind "made"
+    std::unique_ptr<Store> s;
+    CHECK(!Store::open(mem, kDir, other, s).is_ok());
+    CHECK(mem.read_whole(kDir + "/log", after).is_ok() && after == log);
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+    CHECK(s->get("made", "4") && mem.durable_size(kDir + "/log") == 0);
+    std::printf("  PASS test_a_snapshot_that_cannot_be_read_empties_no_log\n");
+}
+
+// The steps a test has fail, by name: "syncdir", "rename /log", "write log.new". The first word is the step, the second, when
+// there is one, the end of the path it is on.
+void fail(MemFs& mem, std::vector<std::string> steps) {
+    mem.set_fail([steps = std::move(steps)](const char* what, const std::string& path) {
+        return std::any_of(steps.begin(), steps.end(), [&](const std::string& step) {
+            const auto space = step.find(' ');
+            if (step.substr(0, space) != what) return false;
+            const std::string end = space == std::string::npos ? "" : step.substr(space + 1);
+            return path.size() >= end.size() && path.compare(path.size() - end.size(), end.size(), end) == 0;
+        });
+    });
+}
+
+// How many batches the log holds, and that none of them is in the snapshot: what an open store may have in front of the next save.
+std::size_t behind_the_snapshot(MemFs& mem) {
+    Bytes log, snap;
+    CHECK(mem.read_whole(kDir + "/log", log).is_ok());
+    const std::uint64_t has = mem.read_whole(kDir + "/snapshot", snap).is_ok() ? get_u64(snap.data() + 8) : 0;
+    std::size_t n = 0;
+    for (std::size_t at = 0; at < log.size(); ++n) {
+        CHECK(whole_batch_at(log, at) && get_u64(log.data() + at + 8) == has + n + 1);
+        at += Journal::kBatchHeaderBytes + get_u32(log.data() + at + 20);
+    }
+    return n;
+}
+
+Status save(Store& s, const std::string& key) {
+    return s.transact([&](Transaction& tx) { return tx.put("made", key, bytes_of("change")); });
+}
+
+void expect_changes(MemFs& mem, int last) {
+    std::unique_ptr<Store> s;
+    RecoveryReport rep;
+    const Status st = Store::open(mem, kDir, OpenOptions{}, s, &rep);
+    if (!st.is_ok()) std::fprintf(stderr, "%s\n", st.message().c_str());
+    CHECK(st.is_ok() && rep.notice.empty());
+    for (int i = 1; i <= last; ++i) CHECK(s->get("made", std::to_string(i)));
+    (void)behind_the_snapshot(mem);
+}
+
+// A rename can report an error even though the new snapshot took its name.
+// No later batch may be appended behind the log that snapshot already covers.
+void test_an_ambiguous_snapshot_rename_stops_writes() {
+    struct RenameFs : MemFs {
+        Status rename(const std::string& from, const std::string& to) override {
+            Status result = MemFs::rename(from, to);
+            if (result.is_ok() && to == kDir + "/snapshot") {
+                renamed = true;
+                return Status::failed("snapshot rename result unknown");
+            }
+            return result;
+        }
+        bool renamed = false;
+    } mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+    CHECK(save(*s, "1").is_ok());
+    CHECK(!s->compact().is_ok() && mem.renamed);
+    CHECK(s->failed());
+    CHECK(!save(*s, "2").is_ok());
+    s.reset();
+    MemFs named = mem;
+    expect_changes(named, 1);
+    mem.crash(MemFs::CrashPlan{});
+    expect_changes(mem, 1);
+}
+
+// The snapshot has its place, and the log cannot be emptied after it. Whatever cannot be done, no change is ever saved behind
+// those the snapshot has: the log is cut in its own file, or the store saves nothing more until it is opened again.
+void test_a_snapshot_whose_log_stays_saves_nothing_more() {
+    const std::vector<std::pair<std::vector<std::string>, bool>> cases = {
+        {{"write log.new"}, true},                  // no room, or no file to be had: cut in its own file
+        {{"rename /log"}, true},
+        {{"write log.new", "truncate log"}, false},
+        {{"rename /log", "truncate log"}, false},
+        {{"syncdir"}, false},                       // the snapshot may be the old one or the new one on the disk
+    };
+    for (const auto& [steps, goes_on] : cases) {
+        std::vector<std::uint64_t> ends;
+        MemFs mem = four_changes(0, ends);
+        std::unique_ptr<Store> s;
+        OpenOptions opts;
+        opts.auto_compact_bytes = 0;
+        CHECK(Store::open(mem, kDir, opts, s).is_ok());
+        fail(mem, steps);
+        const Status st = s->compact();
+        if (st.is_ok() != goes_on) std::fprintf(stderr, "%s: %s\n", steps.back().c_str(), st.message().c_str());
+        CHECK(st.is_ok() == goes_on);
+        mem.set_fail({});
+        CHECK(save(*s, "5").is_ok() == goes_on);
+        if (goes_on) CHECK(behind_the_snapshot(mem) == 1);
+        s.reset();
+        MemFs killed = mem;
+        expect_changes(killed, goes_on ? 5 : 4);
+        mem.crash(MemFs::CrashPlan{});
+        expect_changes(mem, goes_on ? 5 : 4);
+    }
+    std::printf("  PASS test_a_snapshot_whose_log_stays_saves_nothing_more\n");
+}
+
+// The same at an open that finds such a log, with a torn end behind it or none: emptied one way or the other, or the open is
+// refused with the log as it was.
+void test_an_open_that_cannot_empty_the_log() {
+    const std::vector<std::pair<std::vector<std::string>, bool>> cases = {
+        {{"write log.new"}, true},
+        {{"rename /log"}, true},
+        {{"write log.new", "truncate log"}, false},
+        {{"rename /log", "truncate log"}, false},
+    };
+    for (const auto& [steps, opens] : cases) {
+        for (const bool torn : {false, true}) {
+            std::vector<std::uint64_t> ends;
+            Bytes log, is;
+            CHECK(four_changes(0, ends).read_whole(kDir + "/log", log).is_ok());
+            if (torn) log.insert(log.end(), 20, 0x5A);
+            MemFs mem = four_changes(4, ends);
+            CHECK(mem.write_new(kDir + "/log", log).is_ok() && mem.sync_dir(kDir).is_ok());
+            fail(mem, steps);
+            std::unique_ptr<Store> s;
+            CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok() == opens);
+            mem.set_fail({});
+            if (opens) {
+                CHECK(save(*s, "5").is_ok() && behind_the_snapshot(mem) == 1);
+            } else {
+                CHECK(mem.read_whole(kDir + "/log", is).is_ok() && is == log);
+            }
+            s.reset();
+            mem.crash(MemFs::CrashPlan{});
+            expect_changes(mem, opens ? 5 : 4);
+        }
+    }
+    std::printf("  PASS test_an_open_that_cannot_empty_the_log\n");
+}
+
+// Nothing of the log is cut before the snapshot has been read, damaged log or torn. And once it is read, what the snapshot has
+// does not stay in front of the next save.
+void test_a_damaged_log_is_cut_after_the_snapshot_is_read() {
+    for (const bool torn : {false, true}) {
+        std::vector<std::uint64_t> ends;
+        Bytes log, is;
+        CHECK(four_changes(0, ends).read_whole(kDir + "/log", log).is_ok());
+        if (torn) log.resize(log.size() - 3);
+        else log[static_cast<std::size_t>(ends[1]) + 33] ^= 0x5A;       // the second of four, all in the snapshot
+        MemFs mem = four_changes(4, ends);
+        CHECK(mem.write_new(kDir + "/log", log).is_ok() && mem.sync_dir(kDir).is_ok());
+        OpenOptions other;
+        other.manifest.strict_kinds = true;
+        std::unique_ptr<Store> s;
+        CHECK(!Store::open(mem, kDir, other, s).is_ok());
+        CHECK(mem.read_whole(kDir + "/log", is).is_ok() && is == log);
+        CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+        CHECK(behind_the_snapshot(mem) == 0);
+        CHECK(save(*s, std::to_string(s->seq() + 1)).is_ok() && behind_the_snapshot(mem) == 1);
+        for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
+    }
+    std::printf("  PASS test_a_damaged_log_is_cut_after_the_snapshot_is_read\n");
+}
+
+// With an unreadable floor, a snapshot and an apparently older log cannot
+// distinguish a covered log from one that used to contain a fifth change.
+enum class MissingFifth { ArchivedLog, BrokenHeader, LostTail };
+void check_missing_fifth(MissingFifth damage) {
+    std::vector<std::uint64_t> ends;
+    MemFs old = four_changes(0, ends);
+    MemFs compacted = four_changes(4, ends);
+    const bool archived = damage == MissingFifth::ArchivedLog;
+    MemFs mem = archived ? compacted : old;
+    Bytes backup, log;
+    CHECK(old.read_whole(kDir + "/log", backup).is_ok());
+    std::unique_ptr<Store> s;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    CHECK(Store::open(mem, kDir, opts, s).is_ok());
+    // A person can save a copy of an old log as an ordinary attachment.
+    if (archived) {
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("made", "5", backup); }).is_ok());
+    } else {
+        CHECK(save(*s, "5").is_ok());
+    }
+    CHECK(s->seq() == 5 && s->close().is_ok());
+    s.reset();
+
+    if (!archived) {
+        // Earlier builds could append behind the batches covered by snapshot 4.
+        Bytes snapshot;
+        CHECK(compacted.read_whole(kDir + "/snapshot", snapshot).is_ok());
+        CHECK(mem.write_new(kDir + "/snapshot", snapshot).is_ok() && mem.sync_dir(kDir).is_ok());
+    }
+    const std::size_t fifth = archived ? 0 : backup.size();
+    CHECK(mem.read_whole(kDir + "/log", log).is_ok());
+    CHECK(whole_batch_at(log, fifth) && get_u64(log.data() + fifth + 8) == 5);
+    if (damage == MissingFifth::LostTail) {
+        CHECK(mem.truncate_and_sync(kDir + "/log", fifth).is_ok());
+    } else {
+        mem.corrupt_durable(kDir + "/log", fifth + 28, 0x5Au);
+    }
+    mem.corrupt_durable(kDir + "/log.floor", 20, 0x5Au);
+    CHECK(mem.read_whole(kDir + "/log", log).is_ok() && !whole_batch_at(log, fifth));
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, opts, s, &rep).is_ok());
+    for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
+    CHECK(!s->get("made", "5"));
+    CHECK(rep.notice.find("may be missing") != std::string::npos);
+    if (damage != MissingFifth::LostTail) {
+        Bytes aside;
+        CHECK(mem.read_whole(kDir + "/aside-log-" + std::to_string(fifth), aside).is_ok());
+        CHECK(aside == Bytes(log.begin() + static_cast<Bytes::difference_type>(fifth), log.end()));
+    }
+    CHECK(save(*s, "6").is_ok() && s->seq() > 5);
+}
+
+// A floor that cannot be read is written anew behind the snapshot. The power goes at each step of that open, with every choice
+// of the names that had reached the disk: the four changes are there, and never is the log empty beside the floor that cannot be
+// read, which would be a damage found again with nothing left to look at.
+void test_a_floor_written_anew_is_on_the_disk_before_the_log_goes() {
+    std::vector<std::uint64_t> ends;
+    MemFs hurt = four_changes(1, ends);
+    hurt.corrupt_durable(kDir + "/log.floor", 6);
+    Bytes original;
+    CHECK(hurt.read_whole(kDir + "/log", original).is_ok());
+    bool whole = false;
+    for (int step = 1; !whole && step < 200; ++step) {
+        for (unsigned names = 0; names < 16; ++names) {
+            MemFs mem = hurt;
+            int at = 0;
+            mem.set_step_observer([&](const char*, const std::string&) {
+                if (++at == step) mem.kill();
+            });
+            std::unique_ptr<Store> s;
+            whole = Store::open(mem, kDir, OpenOptions{}, s).is_ok() && at < step;
+            s.reset();
+            mem.set_step_observer(nullptr);
+            if (names >> std::min<std::size_t>(mem.pending_dir_op_count(), 4) != 0) continue;
+            MemFs::CrashPlan plan;
+            for (std::size_t i = 0; i < mem.pending_dir_op_count(); ++i) plan.keep_dir_ops.push_back((names >> i & 1u) != 0);
+            mem.crash(plan);
+            Bytes log, floor;
+            CHECK(mem.read_whole(kDir + "/log", log).is_ok() && mem.read_whole(kDir + "/log.floor", floor).is_ok());
+            const bool reads = floor.size() == 24 && crc32c(ByteSpan(floor.data(), 20)) == get_u32(floor.data() + 20);
+            if (log.empty() && !reads) std::fprintf(stderr, "step %d, names %u: an empty log beside the bad floor\n", step, names);
+            CHECK(!log.empty() || reads);
+            // Several cuts (starting at step 16) can publish the recovery
+            // snapshot before its replacement floor. Only in that state can
+            // reopening repeat the warning to avoid hiding a missing tail.
+            Bytes snapshot;
+            CHECK(mem.read_whole(kDir + "/snapshot", snapshot).is_ok() && snapshot.size() >= 16);
+            const bool interrupted = !reads && log == original && get_u64(snapshot.data() + 8) > 4;
+            CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+            for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
+            std::vector<std::string> files;
+            CHECK(mem.list(kDir, files).is_ok());
+            const auto notes = std::count_if(files.begin(), files.end(), [](const std::string& n) { return n.rfind("aside-note-", 0) == 0; });
+            const bool repeated = interrupted && notes == 2;
+            if (repeated) std::printf("Repeated warning at %d names %u\n", step, names);
+            if (notes != 1 && !repeated) std::fprintf(stderr, "step %d, names %u: %d notes of one damage\n", step, names, static_cast<int>(notes));
+            CHECK(notes == 1 || repeated);
+            // And the next open finds nothing at all.
+            s.reset();
+            CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+            std::vector<std::string> later;
+            CHECK(mem.list(kDir, later).is_ok() && later == files);
+        }
+    }
+    CHECK(whole);
+    std::printf("  PASS test_a_floor_written_anew_is_on_the_disk_before_the_log_goes\n");
+}
+
+// Nothing in the log can be read, and the floor is not there either. It is no refusal, for a first write cut short looks the
+// same; it is kept and told.
+void test_a_missing_floor_is_told() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(0, ends);
+    CHECK(mem.remove(kDir + "/log.floor").is_ok());
+    CHECK(mem.sync_dir(kDir).is_ok());
+    CHECK(mem.truncate_and_sync(kDir + "/log", ends[1]).is_ok());
+    mem.corrupt_durable(kDir + "/log", 9, 0x5Au);
+    Bytes was, kept;
+    CHECK(mem.read_whole(kDir + "/log", was).is_ok());
+    std::unique_ptr<Store> s;
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s, &rep).is_ok());
+    CHECK(rep.notice.find("nothing in the log can be read") != std::string::npos);
+    CHECK(mem.read_whole(kDir + "/aside-log-0", kept).is_ok() && kept == was);
+    CHECK(s->seq() > 4 && !s->get("made", "1"));
+    std::printf("  PASS test_a_missing_floor_is_told\n");
+}
+
+// The snapshot and the floor are gone, and the one change left in the log is torn: its header tells that it was the fifth. The
+// store was never new, so it is refused and nothing is changed.
+void test_a_later_change_alone_is_no_new_store() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(4, ends);
+    {
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+        CHECK(s->transact([](Transaction& tx) { return tx.put("made", "5", bytes_of("change")); }).is_ok());
+        CHECK(s->close().is_ok());
+    }
+    CHECK(mem.remove(kDir + "/log.floor").is_ok() && mem.remove(kDir + "/snapshot").is_ok() && mem.sync_dir(kDir).is_ok());
+    CHECK(mem.truncate_and_sync(kDir + "/log", mem.durable_size(kDir + "/log") - 3).is_ok());
+    Bytes was, is;
+    CHECK(mem.read_whole(kDir + "/log", was).is_ok());
+    std::unique_ptr<Store> s;
+    const Status st = Store::open(mem, kDir, OpenOptions{}, s);
+    CHECK(!st.is_ok() && st.message().find("nothing was changed") != std::string::npos);
+    CHECK(mem.read_whole(kDir + "/log", is).is_ok() && is == was);
+    std::printf("  PASS test_a_later_change_alone_is_no_new_store\n");
+}
+
 // A log that begins past 1 beside no snapshot: a full store would open empty.
 void test_a_missing_snapshot_is_refused() {
     std::vector<std::uint64_t> ends;
@@ -513,6 +977,7 @@ void test_a_missing_snapshot_is_refused() {
     std::unique_ptr<Store> s;
     const Status st = Store::open(mem, kDir, OpenOptions{}, s);
     CHECK(!st.is_ok() && st.message().find("nothing was changed") != std::string::npos);
+    CHECK(st.message().find("restore the store directory " + kDir + " from a backup, or move it away") != std::string::npos);
     CHECK(mem.read_whole(kDir + "/log", after).is_ok() && after == before);
     std::printf("  PASS test_a_missing_snapshot_is_refused\n");
 }
@@ -549,17 +1014,38 @@ void test_a_list_that_leaves_the_snapshot_out() {
 
 } // namespace
 
-int main() {
-    test_damaged_batch_is_set_aside_and_open_succeeds();
-    test_good_prefix_is_applied_and_the_hole_is_not();
-    test_damaged_snapshot_is_refused();
-    test_no_saved_change_is_lost_silently();
-    test_a_retried_open_keeps_one_copy();
-    test_a_full_disk_keeps_no_half_copy();
-    test_a_newer_builds_files_are_refused();
-    test_a_log_put_back_by_hand_is_told();
-    test_a_missing_snapshot_is_refused();
-    test_a_list_that_leaves_the_snapshot_out();
+// One name, or none for all of them.
+int main(int argc, char** argv) {
+    int ran = 0;
+    const auto run = [&](const char* name, void (*test)()) {
+        if (argc > 1 && std::string(argv[1]) != name) return;
+        test();
+        ++ran;
+    };
+    run("test_damaged_batch_is_set_aside_and_open_succeeds", test_damaged_batch_is_set_aside_and_open_succeeds);
+    run("test_good_prefix_is_applied_and_the_hole_is_not", test_good_prefix_is_applied_and_the_hole_is_not);
+    run("test_damaged_snapshot_is_refused", test_damaged_snapshot_is_refused);
+    run("test_no_saved_change_is_lost_silently", test_no_saved_change_is_lost_silently);
+    run("test_a_retried_open_keeps_one_copy", test_a_retried_open_keeps_one_copy);
+    run("test_a_full_disk_keeps_no_half_copy", test_a_full_disk_keeps_no_half_copy);
+    run("test_a_newer_builds_files_are_refused", test_a_newer_builds_files_are_refused);
+    run("test_a_log_put_back_by_hand_is_told", test_a_log_put_back_by_hand_is_told);
+    run("test_a_log_the_snapshot_has_is_emptied", test_a_log_the_snapshot_has_is_emptied);
+    run("test_a_snapshot_that_is_only_seen_empties_no_log", test_a_snapshot_that_is_only_seen_empties_no_log);
+    run("test_a_snapshot_that_cannot_be_read_empties_no_log", test_a_snapshot_that_cannot_be_read_empties_no_log);
+    run("test_an_ambiguous_snapshot_rename_stops_writes", test_an_ambiguous_snapshot_rename_stops_writes);
+    run("test_a_snapshot_whose_log_stays_saves_nothing_more", test_a_snapshot_whose_log_stays_saves_nothing_more);
+    run("test_an_open_that_cannot_empty_the_log", test_an_open_that_cannot_empty_the_log);
+    run("test_a_damaged_log_is_cut_after_the_snapshot_is_read", test_a_damaged_log_is_cut_after_the_snapshot_is_read);
+    run("test_archived_log_in_damaged_batch", [] { check_missing_fifth(MissingFifth::ArchivedLog); });
+    run("test_damaged_header_after_covered_prefix", [] { check_missing_fifth(MissingFifth::BrokenHeader); });
+    run("test_whole_tail_missing_after_covered_prefix", [] { check_missing_fifth(MissingFifth::LostTail); });
+    run("test_a_floor_written_anew_is_on_the_disk_before_the_log_goes", test_a_floor_written_anew_is_on_the_disk_before_the_log_goes);
+    run("test_a_missing_floor_is_told", test_a_missing_floor_is_told);
+    run("test_a_later_change_alone_is_no_new_store", test_a_later_change_alone_is_no_new_store);
+    run("test_a_missing_snapshot_is_refused", test_a_missing_snapshot_is_refused);
+    run("test_a_list_that_leaves_the_snapshot_out", test_a_list_that_leaves_the_snapshot_out);
+    if (ran == 0) return 2;
     std::printf("store_aside: ALL PASSED (%d assertions)\n", g_checks);
     return 0;
 }

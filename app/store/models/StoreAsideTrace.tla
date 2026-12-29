@@ -12,6 +12,7 @@ Step(r) ==
       [] r.op = "ack"        -> Ack
       [] r.op = "compact"    -> Compact
       [] r.op = "compacted"  -> Compacted
+      [] r.op = "emptyfails" -> EmptyFails
       [] r.op = "tell"       -> Tell
       [] r.op = "putaway"    -> PutAway
       [] r.op = "powercut"   -> PowerCut

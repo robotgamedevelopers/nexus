@@ -1,7 +1,8 @@
 // An ordinary stop: core closes its connection to each side of the application, which is how a side is asked to end (it
 // saves, ends what it started, closes its store and exits), waits, and only then kills. The launcher closes core's
 // lifeline the same way and waits longer than core does, so core is never killed while it still waits for the engine.
-// Core kills at once only what is not an ordinary stop: a side that hung, or a build that is rolled back.
+// When one side failed, or a build is rolled back, the other is not waited for, but for one thing: a server that is well
+// is asked too, and says at once whether a login is being saved. Only then is it given the time that takes.
 //
 // Time is an argument, in milliseconds of a clock that never goes back.
 // Model: core/models/CoreStop.tla, walked by core/tests/ordered_stop_walk.cpp.
@@ -26,6 +27,11 @@ constexpr std::int64_t server_end_ms(std::uint64_t saving_ms) noexcept {
     const auto end = static_cast<std::int64_t>(saving_ms) + 2000;
     return end > kServerEndMs ? end : kServerEndMs;
 }
+// After a side failed: how long the server has to say whether it saves a login. It says so between two steps of its loop,
+// so it has what a step may take before the supervisor calls it hung. One that was quiet that long already hangs, and is
+// killed after the shorter wait.
+inline constexpr std::int64_t kSaveNoticeMs = 1000;
+inline constexpr std::int64_t kQuietMs = 5000;  // supervisor.h heartbeat_timeout_ms
 // The launcher's wait for core. It is longer by what core is likely to be in the middle of when its lifeline closes, one side's
 // slow start (5 s), and by its held processes' end; both sides nearly timing out in the same start would take more.
 inline constexpr std::int64_t kCoreEndMs = 62000;
@@ -49,6 +55,13 @@ public:
         server_killed_ |= out.server;
         window_killed_ |= out.window;
         return out;
+    }
+
+    // The same for a server whose pair failed. `heard`: it has said what it saves, 0 for nothing. `quiet`: it hung
+    // already when it was asked.
+    bool cut_after_failure(std::int64_t now, bool heard, std::uint64_t saving_ms, bool quiet) const noexcept {
+        if (!heard) return now - asked_ >= (quiet ? kSaveNoticeMs : kQuietMs);
+        return saving_ms == 0 || now - asked_ >= server_end_ms(saving_ms);
     }
 
 private:

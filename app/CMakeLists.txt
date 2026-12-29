@@ -377,7 +377,11 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_renewals.cpp
         engine/claude_renewals_engine.cpp
         engine/claude_usage.h
+        engine/claude_desk.h
         engine/claude_usage.cpp
+        engine/vendor_usage.h
+        engine/vendor_usage.cpp
+        engine/vendor_usage_engine.cpp
         engine/login_reach.cpp
         engine/engine_grants.cpp
         engine/broker_walled_run.h
@@ -1344,7 +1348,7 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_composer_prax_test COMMAND app_engine_desktop_composer_prax_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_composer_prax_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
-            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card pickers key_order prompt_files)
+            foreach(scenario prax_window prax_transcript prax_find usage_card session_menu cards page_card pickers key_order prompt_files)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -1894,6 +1898,38 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_shell_files_test COMMAND app_engine_shell_files_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_files_test)
         set_tests_properties(app_engine_shell_files_test PROPERTIES LABELS functional TIMEOUT 120)
+        add_executable(app_engine_shell_large_test tests/engine_shell_large_test.cpp)
+        target_link_libraries(app_engine_shell_large_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_shell_large_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_shell_large_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
+        add_test(NAME app_engine_shell_large_test COMMAND app_engine_shell_large_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
+        set_tests_properties(app_engine_shell_large_test PROPERTIES LABELS functional TIMEOUT 120)
+        add_executable(app_engine_shell_wide_test tests/engine_shell_wide_test.cpp)
+        target_link_libraries(app_engine_shell_wide_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_shell_wide_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_shell_wide_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_wide_test)
+        add_test(NAME app_engine_shell_wide_test COMMAND app_engine_shell_wide_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_wide_test)
+        set_tests_properties(app_engine_shell_wide_test PROPERTIES LABELS functional TIMEOUT 120)
+
+        # The PATH of a server no shell started.
+        add_executable(app_engine_login_shell_test tests/engine_login_shell_test.cpp)
+        target_link_libraries(app_engine_login_shell_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_login_shell_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_login_shell_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_shell_test)
+        add_test(NAME app_engine_login_shell_test COMMAND app_engine_login_shell_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_login_shell_test)
+        set_tests_properties(app_engine_login_shell_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # project_shell for Muse, Grok and Antigravity: a stand-in harness in the real wall, over its own endpoint.
         add_executable(app_engine_project_shell_functional_test tests/engine_project_shell_functional_test.cpp)
@@ -2361,6 +2397,8 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NeverAskedEarly NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_renewals_stale ClaudeRenewals witnesses/WClaudeRenewalsStale.cfg
                        invariant PROPERTY NeverAskedEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_look_out ClaudeRenewals witnesses/WClaudeRenewalsLookOut.cfg
+                       invariant PROPERTY NeverByALook NODEADLOCK)
             engine_tlc(app_engine_tlc_claude_renewals_no_wait ClaudeRenewals witnesses/WClaudeRenewalsNoWait.cfg
                        invariant PROPERTY NeverOnAnEndingToken NODEADLOCK)
             foreach(seed 1 2 3)
@@ -2371,6 +2409,31 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY Matches
                        WALK app_engine_claude_renewals_walk DATA ClaudeRenewalsTraceData SEED 1 STEPS 600
                        FAULTY forget-refusal)
+
+            # Who asks what an account has used and who is answered (claude_usage.h), and its trace walk.
+            engine_tlc(app_engine_tlc_usage_asks UsageAsks UsageAsks.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_waits UsageAsks witnesses/WUsageAsksWaits.cfg
+                       invariant PROPERTY ShownAtOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_second UsageAsks witnesses/WUsageAsksSecond.cfg
+                       invariant PROPERTY OneCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_moved UsageAsks witnesses/WUsageAsksMoved.cfg
+                       invariant PROPERTY RightCard NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_loses UsageAsks witnesses/WUsageAsksLoses.cfg
+                       invariant PROPERTY NobodyLost NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_forgets UsageAsks witnesses/WUsageAsksForgets.cfg
+                       invariant PROPERTY NobodyForgotten NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_often UsageAsks witnesses/WUsageAsksOften.cfg
+                       invariant PROPERTY OneInFiveMinutes NODEADLOCK)
+            engine_tlc(app_engine_tlc_usage_asks_timer UsageAsks witnesses/WUsageAsksTimer.cfg
+                       invariant PROPERTY OnlyWhenAsked NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_usage_asks_trace_${seed} UsageAsksTrace UsageAsksTrace.cfg pass
+                           WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_usage_asks_trace_bad UsageAsksTrace UsageAsksTrace.cfg deadlock
+                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY waits)
+            engine_tlc(app_engine_tlc_usage_asks_trace_moved UsageAsksTrace UsageAsksTrace.cfg deadlock
+                       WALK app_engine_usage_asks_walk DATA UsageAsksTraceData SEED 1 STEPS 600 FAULTY moved)
 
             # What an account's sessions do meanwhile (app/drivers/sign_in.cpp under the book), and its trace walk.
             engine_tlc(app_engine_tlc_claude_login_wait ClaudeLoginWait ClaudeLoginWait.cfg pass NODEADLOCK)
@@ -2897,6 +2960,19 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_claude_renewal_engine_test COMMAND app_engine_claude_renewal_engine_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_engine_test)
             set_tests_properties(app_engine_claude_renewal_engine_test PROPERTIES LABELS unit TIMEOUT 60)
+            # A person's look at a Codex and an Antigravity account's usage (app/engine/vendor_usage.h).
+            add_executable(app_engine_vendor_usage_test tests/engine_vendor_usage_test.cpp)
+            target_link_libraries(app_engine_vendor_usage_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_vendor_usage_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_vendor_usage_test PRIVATE
+                NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_vendor_usage_test)
+            add_test(NAME app_engine_vendor_usage_test COMMAND app_engine_vendor_usage_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_vendor_usage_test)
+            set_tests_properties(app_engine_vendor_usage_test PROPERTIES LABELS unit TIMEOUT 60)
+            add_test(NAME app_engine_vendor_usage_program_test COMMAND app_engine_vendor_usage_test --real-program
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_vendor_usage_test)
+            set_tests_properties(app_engine_vendor_usage_program_test PROPERTIES LABELS functional TIMEOUT 60)
             # A renewal and a usage lookup over the TLS library linked here, against a local server.
             add_executable(app_engine_claude_login_tls_test tests/claude_login_tls_test.cpp)
             target_link_libraries(app_engine_claude_login_tls_test PRIVATE nexus_app_engine)
@@ -2934,9 +3010,10 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_claude_renewal_test tests/claude_renewal_test.cpp)
         add_executable(app_engine_claude_renewal_walk tests/claude_renewal_walk.cpp)
         add_executable(app_engine_claude_renewals_walk tests/claude_renewals_walk.cpp)
+        add_executable(app_engine_usage_asks_walk tests/usage_asks_walk.cpp)
         add_executable(app_engine_claude_renewal_scan_test tests/claude_renewal_scan_test.cpp)
         add_executable(app_engine_claude_login_wait_walk tests/claude_login_wait_walk.cpp)
-        foreach(t app_engine_claude_login_wait_walk app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
+        foreach(t app_engine_claude_login_wait_walk app_engine_claude_renewal_scan_test app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk app_engine_usage_asks_walk)
             target_link_libraries(${t} PRIVATE nexus_app_engine)
             target_compile_options(${t} PRIVATE ${app_warnings})
             if(MSVC)
@@ -2960,8 +3037,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_claude_renewals_walk_test
                  COMMAND app_engine_claude_renewals_walk 1 600 ClaudeRenewalsTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewals_walk)
+        add_test(NAME app_engine_usage_asks_walk_test
+                 COMMAND app_engine_usage_asks_walk 1 600 UsageAsksTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_usage_asks_walk)
         set_tests_properties(app_engine_claude_renewal_test app_engine_claude_renewal_walk_test
-                             app_engine_claude_renewals_walk_test
+                             app_engine_claude_renewals_walk_test app_engine_usage_asks_walk_test
                              PROPERTIES LABELS unit TIMEOUT 60)
 
         # A login refused while its provider cannot be reached, through the engine.
@@ -3182,6 +3262,10 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_restart_stop_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_restart_stop_test COMMAND app_engine_restart_stop_test)
         set_tests_properties(app_engine_restart_stop_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET nexus_app_window_prax)
+            include(tests/days/tests.cmake)
+        endif()
 
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
         # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.

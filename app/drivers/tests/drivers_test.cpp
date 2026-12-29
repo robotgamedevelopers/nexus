@@ -9181,6 +9181,43 @@ void test_fail_closed_without_a_wall() {
         CHECK(argv.size() >= 3 && argv[0] == "/test/wall-exec" && argv[1] == "--");
         CHECK(std::find(argv.begin(), argv.end(), vendor_cfg.binary) != argv.end());
     }
+
+    // The program of a look at an account's usage (look_launch) is walled where its driver is: the admin's Antigravity
+    // too, and only the admin's Codex runs without one.
+    const WallCase looks[] = {{Harness::Codex, false}, {Harness::Codex, true},
+                              {Harness::Antigravity, false}, {Harness::Antigravity, true}};
+    for (const auto& seat : looks) {
+        const std::string vendor(harness_name(seat.harness));
+        const bool walled = !seat.admin || seat.harness == Harness::Antigravity;
+        SessionConfig look_cfg = seat.admin ? admin_cfg : cfg;
+        look_cfg.harness = seat.harness;
+        look_cfg.session_id = (seat.admin ? "look-admin-" : "look-walled-") + vendor;
+        look_cfg.binary = "/test/bin/" + vendor;
+        look_cfg.account_home = (vendor_fixture.path / look_cfg.session_id / "seat").string();
+        look_cfg.project_dir = (vendor_fixture.path / "checkout").string();
+        fs::create_directories(look_cfg.account_home);
+        CHECK(mgr->create_or_update_session(look_cfg).is_ok());
+        LookLaunch bare;
+        CHECK(mgr->look_launch(look_cfg.session_id, bare).is_ok() == !walled);
+
+        int calls = 0;
+        bool wraps = false;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>& argv, std::vector<int>&) {
+            CHECK(options.walled_by_engine && !options.wall.admin);
+            ++calls;
+            if (wraps) argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        LookLaunch noop;
+        CHECK(mgr->look_launch(look_cfg.session_id, noop).is_ok() == !walled);
+        wraps = true;
+        LookLaunch look;
+        CHECK(mgr->look_launch(look_cfg.session_id, look).is_ok());
+        mgr->set_wall_wrapper(nullptr);
+        CHECK(calls == (walled ? 2 : 0));
+        CHECK(!look.spec.argv.empty() && (look.spec.argv.front() == "/test/wall-exec") == walled);
+    }
 #endif
 
     std::printf("  PASS test_fail_closed_without_a_wall\n");

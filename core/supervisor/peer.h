@@ -31,7 +31,8 @@ public:
     ~ProcessPeer() override;
 
     // Every pair ends as at an ordinary stop: asked, waited for, and killed only when its time is up. stop_pair, which the
-    // supervisor calls for a side that failed, hung or was replaced, kills at once.
+    // supervisor calls for a side that failed, hung or was replaced, kills at once, but for a server that says it is saving
+    // a login: that one is waited for, as long as it says and no longer.
     void end_all();
 
     Status start_pair(PairId pair, const std::string& build_id, const std::string& app_dir,
@@ -95,7 +96,8 @@ private:
     void ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known = nullptr);
     void push(PairId pair, int r, AppEvent::Kind kind);
     static bool refused_open(Side& side, int wait_ms, std::string& why);
-    static void stop(Pair& p);
+    void stop(Pair& p);
+    void let_login_be_saved(Side& server);
     void handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req);
     Status send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice, platform::native_handle h = platform::invalid_handle);
     void poll_held();

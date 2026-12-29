@@ -376,6 +376,7 @@ private:
     bool take_codex_agent_line(std::string_view method, const JsonValue& params, std::uint64_t active_turn,
                                std::vector<proto::DriverMessage>& events_out);
     const std::string& muse_interrupt_turn_id() const;
+    void retask_muse_child(const JsonValue& item);
     void note_muse_result(std::uint64_t active_turn, const JsonValue& item);
     void close_harness_turn(const std::string& id);
     std::size_t steers_unanswered() const { return steer_texts_.size() + (codex_joining_ ? 1u : 0u); }
@@ -601,6 +602,9 @@ private:
     // Muse: the results of sub-agents that ended with no turn open, by item, for the wake's words.
     std::vector<std::pair<std::string, std::string>> muse_results_;
     std::set<std::string> muse_seen_result_ids_;
+    std::map<std::string, std::string> muse_child_items_; // provider subagent ID -> child item ID
+    std::map<std::string, std::string> muse_retask_parents_; // child item ID -> new parent turn
+    std::set<std::string> muse_retask_calls_;
     void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;

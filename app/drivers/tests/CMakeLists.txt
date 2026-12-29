@@ -225,7 +225,9 @@ if(APP_DRIVERS_TESTS)
     )
 
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
-    set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
+    # 120 s: on an idle bench it takes 30 s, on hulk 54 to 56 s with nothing else of ours running, and beside the rest of
+    # the set 60 s cut it off there twice (2026-12-28). It is the time of a slow machine, not a wait.
+    set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 120)
 
     # Swap row 3.10: an upgrade's drain over the real session manager (upgrade_drain.h).
     add_executable(app_drivers_upgrade_drain_test upgrade_drain_test.cpp)

@@ -1227,6 +1227,7 @@ def limit_problems(text, limit_minutes, job_minutes):
     only on a manual dispatch (`if: github.event_name == 'workflow_dispatch'`) is no per-commit job: the fleet does not
     time it, and its limit is its own (prax-upstream.yml's build, 7200)."""
     allowed = {PER_COMMIT % (limit_minutes, job_minutes), PRIME % (limit_minutes, job_minutes)}
+    longer = {name: PER_COMMIT % (limit_minutes, minutes) for name, minutes in everywhere.LEG_LIMIT_MINUTES.items()}
     out, jobs, in_jobs = [], [], False
     for n, line in enumerate(text.splitlines(), 1):
         if re.match(r"^\S", line):
@@ -1235,7 +1236,7 @@ def limit_problems(text, limit_minutes, job_minutes):
                 jobs.append(None)
             continue
         if in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
-            jobs.append({"line": n, "limits": [], "calls": False, "dispatch": False})
+            jobs.append({"line": n, "limits": [], "calls": False, "dispatch": False, "name": None})
             continue
         job = jobs[-1] if jobs else None
         if job is None:
@@ -1244,6 +1245,9 @@ def limit_problems(text, limit_minutes, job_minutes):
             job["calls"] = True
         if re.match(r"^    if:\s*github\.event_name == 'workflow_dispatch'\s*$", line):
             job["dispatch"] = True
+        m = re.match(r"^    name:\s*(.*?)\s*$", line)
+        if m:
+            job["name"] = m.group(1)
         m = re.match(r"^    timeout-minutes:\s*(.*?)\s*$", line)
         if m:
             job["limits"].append((n, m.group(1)))
@@ -1252,7 +1256,9 @@ def limit_problems(text, limit_minutes, job_minutes):
             continue
         if not job["limits"] and not job["calls"]:
             out.append((job["line"], "no timeout-minutes"))
-        out.extend((n, v) for n, v in job["limits"] if v not in allowed)
+        # A leg with a longer limit of its own says that one and no other.
+        wanted = {longer[job["name"]]} if job["name"] in longer else allowed
+        out.extend((n, v) for n, v in job["limits"] if v not in wanted)
     return sorted(out)
 
 
@@ -1291,6 +1297,13 @@ class WorkflowLimits(unittest.TestCase):
                 for calls in re.findall(r"python3 -I \.github/everywhere\.py \S+ (\S+)", text):
                     self.assertEqual(calls, "2m")
                 self.assertEqual(limit_problems(text, limit, everywhere.JOB_LIMIT_MINUTES), [])
+
+    def test_only_the_named_leg_has_a_longer_limit(self):
+        def job(name, minutes):
+            return f"jobs:\n  leg:\n    name: {name}\n    timeout-minutes: {PER_COMMIT % (2, minutes)}\n"
+        self.assertEqual(limit_problems(job("v2-unified (macos-arm64)", 15), 2, 6), [])
+        self.assertEqual(len(limit_problems(job("v2-unified (macos-arm64)", 6), 2, 6)), 1)
+        self.assertEqual(len(limit_problems(job("app (macos)", 15), 2, 6)), 1)
 
     def test_the_job_limit_covers_the_longest_slot_wait_seen(self):
         # 167 s (SlotWait.SLOT_CUT) plus the 2 minutes and the job's own set-up and post steps (about 15 s).

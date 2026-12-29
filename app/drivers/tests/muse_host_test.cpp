@@ -916,6 +916,40 @@ void a_refused_answer_checkpoint_keeps_the_buffered_completion() {
     CHECK(!r.mem.refuse_next_commit && r.snap().open_turn == 0);
 }
 
+void a_refused_own_turn_open_keeps_the_reply_and_completion() {
+    constexpr std::string_view reply = "Muse finished in the same read.";
+    for (const bool refuse_adoption : {false, true}) {
+        Rig r("model-a");
+        CHECK(r.mgr->start_driver("s").is_ok());
+        r.polls();
+        CHECK(r.snap().durable_live && r.snap().open_turn == 0);
+        const auto turn = r.snap().next_turn;
+        const auto pid = r.mgr->driver_pid("s");
+
+        r.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"root","turnId":"own"}})");
+        r.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"root","item":{"turnId":"own","itemId":"reply1","kind":"agentMessage","status":"completed","text":"Muse finished in the same read."}}})");
+        r.host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own","terminal":"completed"}})");
+        r.mem.refuse_next_commit = refuse_adoption;
+        r.polls(1);
+        CHECK(!r.mem.refuse_next_commit && !r.store->failed());
+
+        // No more stdout arrives. The original read must supply the reply and terminal event.
+        r.polls(3);
+        unsigned copies = 0;
+        for (const auto& entry : r.snap().transcript) {
+            if (entry.kind != SessionSnapshot::TranscriptItem::Kind::AiText || entry.text != reply) continue;
+            CHECK(entry.turn == turn);
+            ++copies;
+        }
+        CHECK(copies == 1);
+        CHECK(r.snap().open_turn == 0 && r.snap().next_turn == turn + 1 && !r.snap().wake_pending);
+        CHECK(r.mgr->driver_pid("s") == pid && r.count("turn/start") == 0);
+    }
+}
+
 void a_refused_ended_work_confirmation_keeps_the_reply() {
     Rig r("model-a");
     CHECK(r.mgr->start_driver("s").is_ok());
@@ -1475,6 +1509,7 @@ int main() {
     RUN(a_tool_confirms_only_the_turn_that_started_it(true));
     RUN(a_tool_confirms_only_the_turn_that_started_it(false));
     RUN(a_refused_answer_checkpoint_keeps_the_buffered_completion());
+    RUN(a_refused_own_turn_open_keeps_the_reply_and_completion());
     RUN(a_refused_ended_work_confirmation_keeps_the_reply());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_retiring_host_gets_no_approval_reply());

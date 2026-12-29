@@ -267,6 +267,10 @@ struct SessionSnapshot {
         bool compaction = false;
         std::uint32_t detail_start = 0;
         std::uint32_t account_email_end = 0;
+        // A usage card a lookup may still write again (update_usage), by its number; 0: not one. In memory only, as the
+        // lookup is.
+        std::uint64_t usage_card = 0;
+        Harness usage_harness = Harness::Mock;  // of a usage card: whose it is, for its lines (format_usage_report)
     };
     TranscriptList<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
@@ -317,6 +321,8 @@ struct SessionSnapshot {
     bool summary_carried = false;       // told_turn's line had it
     std::string summary_text;
     // The account the person sees: the chosen one, even before it is taken.
+    // What a driver of it is started with (account_is_now, session_account.cpp).
+    SessionConfig shown_config() const;
     const std::string& shown_account() const { return next_account ? next_account->account : config.account; }
     bool harness_changes() const { return next_account && next_account->harness != config.harness; }
     // The harness, model and effort that go with it.
@@ -859,8 +865,20 @@ public:
     Status apply_antigravity_quota_json(const std::string& session_id, std::string_view quota_json,
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
+    // The usage card at the end of the session, of the account it is on; `card` is its number, 0 when no percentage is
+    // known and nothing was drawn.
+    Status show_usage(const std::string& session_id, std::uint64_t& card);
+    // The same card with what is known of `account` now, where it stands. Nothing when it is gone (a cleared conversation)
+    // or says so already.
+    Status update_usage(const std::string& session_id, std::uint64_t card, const std::string& account);
     // A lookup read what `account` has used (v1 Hub::usageLooked): percentages, -1 for a window it did not say.
-    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms);
+    // `beyond`: it runs on past its included usage. `models`: the windows of one model each.
+    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms,
+                           bool beyond = false, const std::vector<proto::Quota>& models = {});
+    // The session's program, for a look at its account alone (usage_look.cpp). Nothing of the session changes.
+    Status look_launch(const std::string& session_id, LookLaunch& out) const;
+    // Why no look may read the session's home (a start's own refusal: another account's login is in it); empty: it may.
+    std::string look_refusal(const std::string& session_id) const;
 
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);
@@ -1237,7 +1255,7 @@ private:
                               const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
                               bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
-    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
@@ -1534,6 +1552,8 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     bool limit_chooser_ = false;
+    std::string usage_report_of(const SessionSnapshot& s, const std::string& account, Harness harness) const;
+    std::uint64_t usage_cards_ = 0;  // the number of the last usage card
     UsageBook usage_book_; // usage per account, in memory and in the store (usage_book.h)
     std::map<std::string, Runtime> sessions_;
     std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn

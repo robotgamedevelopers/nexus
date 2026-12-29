@@ -4164,9 +4164,11 @@ void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_
         stop_claude_renewals();
         static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
         const auto left = claude_renewals_left_ms();
-        if (saving_login && left > kRenewalStopMs) saving_login(left);
+        if (saving_login) saving_login(left > kRenewalStopMs ? left : 0);    // 0: nothing is lost if it is killed now
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
+    } else if (saving_login) {
+        saving_login(0);    // it has handed over, or never opened
     }
     close();
 }
@@ -4851,8 +4853,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? goal_command(row.session_id, route->args[0], now_ms, goal_set)
                 : refusal
                 ? drivers_->append_answer(row.session_id, *refusal)
-                : route && route->op == "usage" && route->args.empty() && usage_waits(row.session_id, now_ms)
-                ? drivers::Status::ok()
+                : route && route->op == "usage" && route->args.empty()
+                ? usage_asked(row.session_id)
                 : route && route->op == "name"
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : route && answers_command(route->op)

@@ -76,7 +76,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     env.conn = default_async_conn_;
     env.wall = wall;
     env.harness_root = root.string();
-    for (const char* name : {"USER", "LOGNAME"}) {
+    for (const char* name : {"USER", "LOGNAME", "PATH"}) {
         if (const auto it = driver_env.find(name); it != driver_env.end()) env.user.insert(*it);
     }
     for (const auto& [provider, program] : binaries) {
@@ -143,13 +143,18 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     env.keep_claude = [this](const std::string& account) -> SignInRunner::Env::Keep {
         VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_, account,
                                             claude_sign_in_seats(claude_account_roster(account).holders)};
-        return [where = std::move(where), saving = claude_sign_ins_saving()](
+        // claude_renewals_left_ms counts the run from its start, for as long as this is kept: a login that is
+        // whole just after a stop asked how long is left is still saved. (One whose program is told to end before it was
+        // asked who signed in is given up, and the person signs in again.)
+        struct Saving {
+            std::shared_ptr<std::atomic<int>> n;
+            explicit Saving(std::shared_ptr<std::atomic<int>> count) : n(std::move(count)) { n->fetch_add(1); }
+            ~Saving() { n->fetch_sub(1); }
+            Saving(const Saving&) = delete;
+            Saving& operator=(const Saving&) = delete;
+        };
+        return [where = std::move(where), counted = std::make_shared<Saving>(claude_sign_ins_saving())](
                    const signin::SecretValue& record, const std::function<bool()>& stopped, std::string* why) {
-            struct Saving {  // claude_renewals_left_ms counts it
-                std::atomic<int>& n;
-                explicit Saving(std::atomic<int>& count) : n(count) { n.fetch_add(1); }
-                ~Saving() { n.fetch_sub(1); }
-            } counted(*saving);
             return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())),
                                         sign_in_save_pause(stopped, renewal_pause), *why);
         };
