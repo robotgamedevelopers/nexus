@@ -372,6 +372,7 @@ inline V1StoreState fixture_store_whole() {
 // person's turn and cut the AI's words, one into it before the AI spoke, and one that opened a turn of its own.
 inline constexpr const char* kCameInId = "nx-2-a0000000000000000000000000000001";
 inline constexpr const char* kCameEarlyId = "nx-2-a0000000000000000000000000000002";
+inline constexpr const char* kCameTooId = "nx-2-a0000000000000000000000000000004";
 inline constexpr const char* kOpenedId = "nx-2-a0000000000000000000000000000003";
 inline void add_every_entry(V1StoreState& st, std::uint64_t id) {
     V1Session& s = st.sessions[id];
@@ -410,7 +411,13 @@ inline void add_every_entry(V1StoreState& st, std::uint64_t id) {
     put(3, "Read fence.txt").peer = true;
     put(1, "Tell casey the fence is done?").peer = true;
     put(7, "Of a kind v1 does not know.").at_ms = 0;
-    s.driver.next_turn = 5;
+    // Words of the person's own that came into the turn, a message beside them, cut the AI's too.
+    put(0, "Paint the shed.");
+    put(1, "First the door");
+    put(0, "In blue.");
+    bus(kCameTooId, "The paint", false);
+    put(1, ", then the walls, in blue.").continues = true;
+    s.driver.next_turn = 6;
 }
 
 inline void make_v1_whole(const std::string& v1, const V1StoreState& st = fixture_store_whole()) {

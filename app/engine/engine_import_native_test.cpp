@@ -86,7 +86,7 @@ void given_to_a_window(const std::string& base) {
     check(sync::read_session_transcript(eng.store(), 4, open_turn, got), "a window is given the conversation");
     const Kind want[] = {Kind::Person, Kind::Ai, Kind::Bus, Kind::Ai, Kind::Tool, Kind::CommandNotice, Kind::CommandNotice, Kind::CommandNotice,
                          Kind::CommandNotice, Kind::CommandNotice, Kind::Person, Kind::Bus, Kind::Ai, Kind::Bus, Kind::Tool, Kind::Ai,
-                         Kind::CommandNotice};
+                         Kind::CommandNotice, Kind::Person, Kind::Ai, Kind::Person, Kind::Bus, Kind::Ai};
     check(got.size() == std::size(want), "all of it: " + std::to_string(got.size()));
     std::size_t hidden = 0, folded = 0;
     for (std::size_t i = 0; i < got.size() && i < std::size(want); ++i) {
@@ -98,12 +98,14 @@ void given_to_a_window(const std::string& base) {
         folded += !sync::transcript_visible_in(sync::TranscriptView::FoldPeers, got[i], shows);
     }
     if (got.size() == std::size(want)) {
-        check(got[3].continues && !got[1].continues && !got[12].continues && !got[15].continues, "only the words a message cut go on");
+        check(got[3].continues && got[21].continues && !got[1].continues && !got[12].continues && !got[15].continues && !got[18].continues,
+              "only the words a message or the person cut go on");
+        check(got[17].turn_id == got[21].turn_id && got[19].turn_id == got[21].turn_id, "and are of the turn they were cut in");
         check(got[5].answer && got[6].detail_start == 17 && got[7].account_email_end == 17 && got[8].compaction && got[9].detail_start == 0,
               "the notices have their marks");
         check(got[13].peer && got[14].peer && got[15].peer && !got[2].peer, "peer talk is that");
     }
-    check(hidden == 3, "hide mode hides the three messages: " + std::to_string(hidden));
+    check(hidden == 4, "hide mode hides the four messages: " + std::to_string(hidden));
     check(folded == 4, "and peer talk folded, the tool's line in it too: " + std::to_string(folded));
     // What v1 held for alder: its entry stands where v1 shows it, and it still waits to be given.
     check(sync::read_session_transcript(eng.store(), 1, open_turn, got), "alder's conversation is given too");

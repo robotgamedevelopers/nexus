@@ -15,7 +15,7 @@
 //                           driver on (engine.cpp provision_primary_drivers).
 //   the transcript          each entry as what it is, with its time (at_ms) and its marks (peer, answer, continues,
 //                           compaction, where its detail and an account's email end): the person's (0) is a prompt that
-//                           opens a turn; another AI's message (5) is a Bus entry, its text as v1 showed it (the sender's
+//                           opens a turn unless the AI's words go on after it; another AI's message (5) is a Bus entry, its text as v1 showed it (the sender's
 //                           line, then the message), which opens a turn unless it came into one; the AI's (1), a
 //                           notice (2) and a tool line (3) are that in the turn. Any kind v1 did not know is a notice, as v1
 //                           shows it (src/server/durable.cpp). What a message's AI was given of it (bus_prompt) v2
@@ -92,11 +92,11 @@ const store::SchemaVersion kPendingSchema{1, 1, 1};
 
 using Item = drivers::SessionSnapshot::TranscriptItem;
 
-// Whether the message at `i` was taken into the turn that ran: the AI's words after it go on the block it cut, or they are no
-// peer talk though it came in the person's turn (v1 src/sync/sessions.h SessionEntry continues, peer).
+// Whether the message, or the person's words, at `i` were taken into the turn that ran: the AI's next words go on the block they
+// cut, or a message's are no peer talk though it came in the person's turn (v1 src/sync/sessions.h SessionEntry continues, peer).
 bool came_into_turn(const std::vector<V1Entry>& entries, std::size_t i, bool persons_turn) {
-    if (persons_turn && !entries[i].peer) return true;
-    for (std::size_t n = i + 1; n < entries.size() && entries[n].kind != 0; ++n) {
+    if (entries[i].kind == 5 && persons_turn && !entries[i].peer) return true;
+    for (std::size_t n = i + 1; n < entries.size(); ++n) {
         if (entries[n].kind == 1) return entries[n].continues;
     }
     return false;
@@ -125,7 +125,8 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
             case 0:
                 it.kind = Item::Kind::UserPrompt;
                 it.peer = false;
-                it.turn = ++turns;
+                if (turns == 0 || !came_into_turn(entries, i, persons_turn)) ++turns;
+                it.turn = turns;
                 persons_turn = true;
                 break;
             case 5:

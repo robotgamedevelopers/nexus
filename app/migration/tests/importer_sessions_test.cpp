@@ -402,6 +402,11 @@ void every_kind_of_entry() {
         {K::Tool, 3, "Read fence.txt", "peer"},
         {K::AiText, 3, "Tell casey the fence is done?", "peer"},
         {K::Notice, 3, "Of a kind v1 does not know."},
+        {K::UserPrompt, 4, "Paint the shed."},
+        {K::AiText, 4, "First the door"},
+        {K::UserPrompt, 4, "In blue."},
+        {K::Bus, 4, "nexus/birch\nThe paint\n\nLook at it."},
+        {K::AiText, 4, ", then the walls, in blue.", "continues"},
     };
     check(s.transcript.size() == want.size(), "all since the /clear: " + std::to_string(s.transcript.size()));
     for (std::size_t i = 0; i < want.size() && i < s.transcript.size(); ++i) {
@@ -410,10 +415,10 @@ void every_kind_of_entry() {
         const std::string marks = std::string(it.peer ? "peer" : "") + (it.continues ? "continues" : "") + (it.answer ? "answer" : "") +
                                   (it.compaction ? "compaction" : "");
         check(it.kind == w.kind && it.turn == w.turn && it.text == w.text && marks == w.marks && it.detail_start == w.detail &&
-                  it.account_email_end == w.email && (it.at_ms != 0) == (i + 1 != want.size()),
+                  it.account_email_end == w.email && (it.at_ms != 0) == (w.text != "Of a kind v1 does not know."),
               "entry " + std::to_string(i) + " (" + w.text + "): turn " + std::to_string(it.turn) + ", " + marks);
     }
-    check(s.next_turn == 5, "the next turn is v1's");
+    check(s.next_turn == 6, "the next turn is v1's");
     // What a fresh conversation is told: the messages are another AI's, and no word of theirs is the person's.
     const std::string told = drivers::fresh_session_summary("alder", {s.transcript.begin(), s.transcript.end()}, "Go on.", false, false);
     check(told.find("The person: Look at the gate.") != std::string::npos && told.find("Message bus: nexus/birch") != std::string::npos &&
