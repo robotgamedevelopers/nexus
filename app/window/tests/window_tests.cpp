@@ -1803,6 +1803,28 @@ void test_a_recalled_prompt_is_kept_over_a_session_switch() {
     CHECK(shell.draft_for_session(100).text == "/model opus");
 }
 
+// However many tabs were closed, the next window takes over what is unsent, and the newest of them can be opened again.
+void test_a_handover_after_many_closed_tabs() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState tab;
+    tab.group = TabGroup::Ai;
+    for (std::uint64_t id = 1; id <= 1031; ++id) {
+        tab.tab_id = id;
+        tab.session_id = 5000 + id;
+        tab.title = "tab " + std::to_string(id);
+        CHECK(shell.open_tab(tab).is_ok());
+        if (id > 1) CHECK(shell.close_tab(id, 0.0).is_ok());
+    }
+    shell.draft_for_session(5001).text = "not sent";
+    const auto all = shell.tab_strip().undo_tabs();
+    CHECK(all.size() == 1030);
+    WindowShell next(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(next.restore_handover(shell.save_handover()).is_ok());
+    CHECK(next.draft_for_session(5001).text == "not sent");
+    const auto kept = next.tab_strip().undo_tabs();
+    CHECK(kept.size() == 1024 && kept.back().tab_id == all.back().tab_id && kept.front().tab_id == all[6].tab_id);
+}
+
 void test_transcript_follows_and_jumps_per_session() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
@@ -4122,6 +4144,7 @@ int main() {
     test_r243_streaming_command_ordering();
     test_a_picker_goes_with_its_session();
     test_a_recalled_prompt_is_kept_over_a_session_switch();
+    test_a_handover_after_many_closed_tabs();
     test_transcript_follows_and_jumps_per_session();
     test_transcript_sync_tail_distinguishes_sealing_from_growth();
     test_transcript_slot_virtualizes_a_long_reply();

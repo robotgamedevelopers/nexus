@@ -79,6 +79,9 @@ bool read_term_rows(store::Reader& r,
 }
 }  // namespace
 
+// The closed tabs a handover takes: past that the next window refuses all of it.
+constexpr std::size_t kHandoverClosedTabs = 1024;
+
 store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
     // Version 8 has the text scale and the tabs' places, 7 the held text, 6 the quoted: each with all before it, and only
@@ -285,7 +288,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
     }
 
     const std::uint32_t closed_cnt = r.u32();
-    if (!r.ok() || closed_cnt > 1024) return Status::refused("window handover invalid closed count");
+    if (!r.ok() || closed_cnt > kHandoverClosedTabs) return Status::refused("window handover invalid closed count");
     st.closed_tabs.reserve(closed_cnt);
     for (std::uint32_t i = 0; i < closed_cnt; ++i) {
         TabState t;
@@ -2205,7 +2208,9 @@ store::Bytes WindowShell::save_handover() const {
     st.locked = !lock_.draws_content();
     st.active_tab_id = tabs_.active_tab_id();
     st.tabs = tabs_.tabs();
-    st.closed_tabs = tabs_.undo_tabs();
+    st.closed_tabs = tabs_.undo_tabs();     // the newest last
+    if (st.closed_tabs.size() > kHandoverClosedTabs)
+        st.closed_tabs.erase(st.closed_tabs.begin(), st.closed_tabs.end() - static_cast<std::ptrdiff_t>(kHandoverClosedTabs));
     // The window that comes next has the files too, as v1's drawing code had when it was replaced in a window that went on
     // (src/client_reload.h); where they are more than a handover takes, the words alone go: an update waits for that not to be
     // (UnifiedWindowEngine::holds_an_update), and the person's own /restart does not.
