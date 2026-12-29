@@ -806,6 +806,36 @@ void another_ais_unsent_prompt_goes_back() {
     std::printf("  PASS another_ais_unsent_prompt_goes_back\n");
 }
 
+void a_buffered_claude_result_does_not_end_a_deferred_peer_opener() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    constexpr auto mail = "PEER-OPENER-RELEASED-MID-READ";
+    constexpr BusGive give{17, 42};
+    constexpr std::uint64_t now = 4000 * 1000ULL;
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("s", now, woke).is_ok() && !woke);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_bus_prompt("s", mail, give, &turn).is_ok());
+    CHECK(turn != 0 && r.snap().open_turn == turn && r.snap().open_turn_is_peer);
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{give.attempt});
+    CHECK(r.mgr->submit_prompt("s", kLaterQueuedPrompt, nullptr, false, now + 1).is_ok());
+    CHECK(r.count(mail) == 0);
+
+    // The first result releases the opener. The other result was read before
+    // the opener was written, so it cannot finish that peer turn.
+    r.host.enqueue_stdout_all(kResult);
+    r.host.enqueue_stdout_all(says("next-own", "PRE-PEER-WRITE"));
+    r.out(kResult, now + 2);
+    CHECK(r.count(mail) == 1 && r.count(kLaterQueuedPrompt) == 0);
+    CHECK(r.snap().open_turn == turn && r.snap().open_turn_is_peer);
+    CHECK(r.snap().turn_gives == std::vector<std::uint64_t>{give.attempt});
+    CHECK(r.snap().unwritten_turn_gives.empty());
+
+    r.out(kResult, now + 3);
+    CHECK(r.snap().open_turn == turn + 1 && r.count(kLaterQueuedPrompt) == 1);
+    CHECK(r.count(mail) == 1);
+}
+
 void a_rejected_deferred_peer_frame_keeps_its_attempt() {
     Rig r(Harness::Claude);
     claude_with_a_held_own_turn(r);
@@ -1091,6 +1121,7 @@ int main() {
     a_stop_forgets_a_finished_own_turn();
     an_upgrade_keeps_the_limits_go_on();
     another_ais_unsent_prompt_goes_back();
+    a_buffered_claude_result_does_not_end_a_deferred_peer_opener();
     a_rejected_deferred_peer_frame_keeps_its_attempt();
     an_empty_enter_keeps_another_ais_unsent_prompt();
     an_empty_enters_stop_owes_no_limit_either();
