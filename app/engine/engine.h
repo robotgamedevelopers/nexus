@@ -1089,6 +1089,8 @@ public:
     void sync_again();      // the sync's part of it
     // What is typed while the prompt it is for is only coming goes into that tab's draft (take_early).
     void route_input(const core::interface::Input& input);
+    // What is typed goes into a secret's card, or would: a window is not replaced meanwhile (nexus.runtime.drain).
+    bool card_takes_keys() const { return shell_.secret_dialog_covers(); }
     // A paste or a drop, files then an image then text (prompt_file.h). `image` is closed when its read ends.
     void take_clipboard(const core::interface::Input& input, core::platform::Handle image);
     // A paste of files or a picture reaches the prompt only while the prompt has the keyboard.
@@ -1124,8 +1126,6 @@ public:
     }
     // Whether the window can draw into a surface with the GPU.
     bool draws_on_gpu() const { return window_host_ && window_host_->draws_on_gpu(); }
-    // What is typed goes into a secret's card, or would: a window is not replaced meanwhile (nexus.runtime.drain).
-    bool card_takes_keys() const { return shell_.secret_dialog_covers(); }
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
     [[nodiscard]] core::platform::Status render_surface_rgba(

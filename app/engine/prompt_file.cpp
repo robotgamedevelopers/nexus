@@ -535,6 +535,8 @@ bool UnifiedWindowEngine::prompt_accepts_attachments(const core::interface::Inpu
     if (shell_.secret_dialog_covers() || shell_.help_open() || shell_.vault_card_open() || shell_.picker() != nullptr ||
         shell_.disconnected_holds() || shell_.archive_question_open())
         return false;
+    // Its prompt is only coming: the file goes where the words typed for it go (take_early).
+    if (prompt_is_coming()) return early_target() != 0;
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr || tab->group != window::TabGroup::Ai) return false;
     // A drop goes to the prompt that shows, wherever the keyboard is (v1.0.80 src/view.cpp:9942).
@@ -586,7 +588,9 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
             shell_.problem_lines().person_acted(shown->session_id);
     }
 
-    const auto sid = shown_session();
+    const bool coming = prompt_is_coming();
+    if (coming && !shell_.record_user_input(now_sec)) return;       // the lock was due
+    const auto sid = coming ? early_target() : shown_session();
     bool ended = false;
     auto history = [&] {
         if (ended) return;
@@ -720,7 +724,8 @@ bool UnifiedWindowEngine::holds_an_update() const {
 }
 
 std::optional<core::interface::Channel> UnifiedWindowEngine::take_update_hold() {
-    const bool holds = holds_an_update();
+    // A secret's card too: what is typed for it from then on would be the next window's prompt's.
+    const bool holds = holds_an_update() || card_takes_keys();
     if (holds == update_hold_told_) return std::nullopt;
     update_hold_told_ = holds;
     return core::interface::Channel{core::interface::ChannelOp::data, kHoldChannelId, core::interface::kWindowHoldsChannel, {},

@@ -8504,7 +8504,6 @@ bool modifier_key(std::uint32_t key_sym) {
 }  // namespace
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
-    apply_prompt_file_inbox();
     const double now_sec = input_now();
     if (take_early(input, now_sec)) return;
     // The key's own release, or a Shift, is not what he did next.
@@ -8522,6 +8521,7 @@ double UnifiedWindowEngine::input_now() const {
 
 void UnifiedWindowEngine::route_now(const core::interface::Input& input, double now_sec) {
     using core::interface::InputKind;
+    apply_prompt_file_inbox();
     shell_.archive_lit_session(0);
     // The window's own sentence goes at the person's next key in its conversation, a modifier alone being none.
     if ((input.kind == InputKind::key_down && !modifier_alone(input)) || input.kind == InputKind::paste ||

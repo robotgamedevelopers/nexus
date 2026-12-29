@@ -330,6 +330,11 @@ int test_typed_early(const char* repo_root) {
         input.kind = ci::InputKind::key_up;
         window.route_input(input);
     };
+    std::ofstream(state.path / "notes.txt", std::ios::binary) << "the notes";
+    ci::Input pasted_file;
+    pasted_file.kind = ci::InputKind::paste;
+    pasted_file.files = {(state.path / "notes.txt").string()};
+    pasted_file.text = pasted_file.files[0];
     int failed = 0;
     const auto check = [&failed](bool ok, const std::string& what) {
         if (ok) return;
@@ -416,6 +421,14 @@ int test_typed_early(const char* repo_root) {
         check(window.card_takes_keys(), "the window says that a card has the keys, and is not replaced");
         (void)shell.cancel_secret_dialog();
         check(!window.card_takes_keys(), "it does no more once the card is gone");
+        // And core is told before it asks the server, which ends with its answer.
+        (void)window.take_update_hold();
+        require(shell.open_secret_prompt(beta.tab_id, "beta", "fixture", "FOURTH_KEY").is_ok(), "a fourth");
+        const auto holds = window.take_update_hold();
+        check(holds && holds->name == ci::kWindowHoldsChannel && holds->payload == std::vector<std::uint8_t>{1}, "an update waits for the card");
+        (void)shell.cancel_secret_dialog();
+        const auto over = window.take_update_hold();
+        check(over && over->payload == std::vector<std::uint8_t>{0}, "and no longer");
         desktop.pump();
         wipe(beta);
 
@@ -435,6 +448,20 @@ int test_typed_early(const char* repo_root) {
         held_seconds += 1.5;
         type(window, "words");
         check(draft(beta) == "words", "and then he types as ever: '" + draft(beta) + "'");
+
+        // A file pasted for a prompt that is only coming is above that prompt when it comes, whichever tab is chosen since; its
+        // path is not typed.
+        wipe(beta);
+        wipe(alpha);
+        desktop.select(alpha);
+        choose(beta);
+        window.route_input(pasted_file);
+        choose(alpha);
+        window.finish_prompt_files({});
+        desktop.render_once();
+        const auto files = [&](const window::TabState& t) { return shell.draft_for_session(t.session_id).quoted_images; };
+        check(files(beta).size() == 1 && files(beta)[0].path == "notes.txt" && window::ready_image(files(beta)[0]) &&
+                  draft(beta).empty() && files(alpha).empty() && draft(alpha).empty(), "a file pasted early is its tab's");
 
         // Replaced: the next window has the words.
         wipe(beta);
@@ -478,6 +505,11 @@ int test_typed_early(const char* repo_root) {
         engine::UnifiedWindowEngine window(config);
         require(window.open(&link.window_side(), false).ok(), "a window that has only just come");
         type(window, text);
+        // No tab is there yet: a file goes where the words go.
+        window.route_input(pasted_file);
+        window.finish_prompt_files({});
+        const auto& attached = window.shell().draft_for_session(beta_session).quoted_images;
+        check(attached.size() == 1 && window::ready_image(attached[0]), "a file pasted in a window that has only just come");
         require(window.flush_composer_checkpoint_for_test().ok(), "on the disk");
     }
     Desktop desktop(server, config);
