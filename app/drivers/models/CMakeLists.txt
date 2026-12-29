@@ -459,3 +459,15 @@ app_drivers_tlc(app_drivers_tlc_deferred_person_forget AppDeferredPerson witness
                 invariant PROPERTY OnceAtFront NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_deferred_person_speculate AppDeferredPerson witnesses/WDeferredPersonSpeculate.cfg
                 invariant PROPERTY NoSpeculativeReplay NODEADLOCK)
+foreach(seed RANGE 1 3)
+    app_drivers_tlc(app_drivers_tlc_deferred_person_trace_${seed} AppDeferredPersonTrace AppDeferredPersonTrace.cfg pass
+                    WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1)
+endforeach()
+foreach(pair missingintent:1 lostprompt:2 nowarning:3)
+    string(REPLACE ":" ";" parts "${pair}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    app_drivers_tlc(app_drivers_tlc_deferred_person_trace_faulty_${fault} AppDeferredPersonTrace AppDeferredPersonTrace.cfg
+                    invariant PROPERTY DeferredMatches
+                    WALK app_drivers_deferred_person_walk DATA AppDeferredPersonTraceData SEED ${seed} STEPS 1 FAULTY ${fault})
+endforeach()
