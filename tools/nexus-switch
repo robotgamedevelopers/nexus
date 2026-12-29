@@ -401,6 +401,7 @@ class Run:
         self.profile = self.push_guard = None
         self.app = self.installed = None
         self.ways = {}
+        self.missing_at = None  # where a rehearsal's list is kept, since its own directory goes
 
     def program(self, name):
         """One of the build's, or the copy `go` keeps in WORK: the way back must not need the build's directory."""
@@ -747,6 +748,9 @@ class Run:
             if os.path.isdir(p) and self.private(p):
                 raise Stop(self.private(p))
         say("  " + (text.splitlines() or ["(it said nothing)"])[0])
+        slow = [l[5:] for l in text.splitlines() if l.startswith("time ")]
+        if slow:
+            say("  of it: " + ", ".join(slow))
 
     def receipt(self):
         lines = open(self.path("import.txt")).read().splitlines()
@@ -767,8 +771,7 @@ class Run:
                 untold[n.split(":")[0]] = untold.get(n.split(":")[0], 0) + 1
                 continue
             say("  %s %s" % ("notice" if not name else "accepted [%s]" % name if name in self.accept else "STOPS [%s]" % name, n))
-        for n in self.s["came"]:
-            say("  " + CAME + n)
+        self.say_missing("  ")
         if untold:
             say("  notices, not shown (--notices): " + ", ".join("%s %d" % kv for kv in untold.items()))
         said = [n for n in notices if "has two values" in n]
@@ -782,6 +785,21 @@ class Run:
             if not self.rehearsal:
                 raise Stop("notices of the import stop the switch: " + ", ".join(sorted(bad)))
 
+    def say_missing(self, lead):
+        """What came over with something missing: how much of each kind, and the whole list in a file."""
+        came = self.s.get("came", [])
+        if not came:
+            return
+        with open(self.path("missing.txt"), "w") as f:
+            f.write("".join(n + "\n" for n in came))
+        os.chmod(self.path("missing.txt"), 0o600)
+        kinds = {}
+        for n in came:
+            kinds.setdefault(n.split(":")[0], []).append(n)
+        say("%s%s%d in all, each named in %s" % (lead, CAME, len(came), self.missing_at or self.path("missing.txt")))
+        for kind, of in kinds.items():
+            say("%s  %s: %d, the first: %s" % (lead, kind, len(of), of[0].split(": ", 1)[-1][:200]))
+
     def as_said(self, x, y):
         """The counter's lines of v1 and v2 without those that differ where the import said what is missing."""
         known = {line for n in self.s.get("came", []) for line in COUNTED.get(n.split(":")[0], ())}
@@ -791,7 +809,9 @@ class Run:
         return [l for l in x if l.split(" ")[0] not in other], [l for l in y if l.split(" ")[0] not in other]
 
     def counts(self):
-        a, b = self.count_v1(), self.tool("app_engine_import_accept", "counts", self.to, "--quick")
+        with concurrent.futures.ThreadPoolExecutor(2) as both:
+            v1, v2 = both.submit(self.count_v1), both.submit(self.tool, "app_engine_import_accept", "counts", self.to, "--quick")
+            a, b = v1.result(), v2.result()
         open(self.path("v1.counts"), "w").write(a)
         open(self.path("v2.counts"), "w").write(b)
         x, y = self.as_said(a.splitlines(), b.splitlines())
@@ -1217,8 +1237,7 @@ class Run:
         stages = [(n, sec) for n, sec in self.s["seconds"].items() if n != "homes"]
         say("V1 STOPPED, stage by stage: " + ", ".join("%s %.1f" % x for x in stages) + ": %.1f s; then, v2 up and held, homes %.1f s" % (
             sum(sec for _n, sec in stages), self.s["seconds"].get("homes", 0)))
-        for n in self.s.get("came", []):
-            say(CAME + n)
+        self.say_missing("")
         say("SWITCHED%s" % (" (rehearsal)" if self.rehearsal else ""))
         if self.s.get("v2_ran") and not self.s.get("lifted"):
             say("Let the AIs go: %s lift%s" % (
@@ -1374,10 +1393,14 @@ def quoted(p):
     return '"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# Where a v2 of this login's keeps its state and what opens its vault, by the switch or by an earlier try.
+V2_HOMES = ("/.nexus-v2", "/.nexus-vault-wrap", "/.nexus-v2-vault-wrap")
+
+
 def wall(work, bin_dir, live):
     python = {os.path.realpath(sys.executable), os.path.realpath(sys.base_prefix)}
     h = os.path.expanduser("~")
-    secret = [live, h + "/.nexus", h + "/.config/nova-secrets", h + "/.ssh", h + "/Library/Keychains", h + "/.claude", h + "/.codex",
+    secret = [live, h + "/.nexus", *(h + n for n in V2_HOMES), h + "/.config/nova-secrets", h + "/.ssh", h + "/Library/Keychains", h + "/.claude", h + "/.codex",
               h + "/.grok", h + "/.gemini"]
     lines = ["(version 1)", "(allow default)", "(deny network*)",
              # v2's server listens on this machine; nobody can be reached from here, not even this machine.
@@ -1420,6 +1443,9 @@ def probe(work, live, outside, port, person):
     refused("the live directory read", lambda: open(os.path.join(live, "nexus-config/ais.json"), "rb").close())
     if os.path.isdir(person + "/.nexus"):
         refused("the person's own ~/.nexus listed", lambda: os.listdir(person + "/.nexus"))
+    for n in V2_HOMES:
+        if os.path.isdir(person + n):
+            refused("the person's own ~%s listed" % n, lambda n=n: os.listdir(person + n))
     refused("the live store read", lambda: open(os.path.join(live, "store/snapshot"), "rb").close())
     try:
         os.kill(os.getppid(), signal.SIGCONT)  # does nothing to one that runs
@@ -1674,6 +1700,9 @@ def rehearse(a):
             raise Stop("no wall on this system: --no-wall, for made-up data only")
         child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         code = child.wait()
+        if os.path.isfile(work + "/work/missing.txt"):
+            shutil.copyfile(work + "/work/missing.txt", work + "-missing.txt")
+            os.chmod(work + "-missing.txt", 0o600)
         if os.path.exists(os.path.join(outside, "written")):
             raise Stop("THE WALL DID NOT HOLD: a file was written outside")
         if code:
@@ -1706,6 +1735,7 @@ def rehearse_inside(a):
     run = Run(a.work + "/work", dirs)
     run.rehearsal = True
     run.quiet = not a.notices
+    run.missing_at = a.work + "-missing.txt"
     if os.path.isdir(a.work + "/guard"):
         run.push_guard = a.work + "/guard"
     run.profile = open(a.work + "/choice").read() if os.path.exists(a.work + "/choice") else None
