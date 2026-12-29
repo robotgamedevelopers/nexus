@@ -447,6 +447,32 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         draft() = window::DraftState{};
     }
 
+    // A message on its way whose files are more than a handover takes is handed over as the server was sent it, the file's
+    // place in its text: the window is handed over all the same.
+    {
+        window::QuotedImageRef large;
+        large.path = "large.bin";
+        large.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(std::size_t(5) << 20, std::uint8_t{'x'});
+        draft().quoted_images.push_back(large);
+        type("read the large one");
+        press_enter(desktop);
+        desktop.link().hold_window_to_server(sync::kChannelCmd, true);
+        require(desktop.pump_until([&] { return server.running_async_job_count() == 1; }, 400), "it is all with the server");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }), "and has its place");
+        std::vector<std::uint8_t> handover;
+        require(desktop.window().save_handover(handover).ok() && handover.size() < (std::size_t(1) << 20), "the handover is small");
+        sync::MemoryChannelPair other;
+        engine::UnifiedWindowEngine next(config);
+        require(next.open(&other.window_side(), true).ok() && next.restore_handover(handover).ok(), "the next window");
+        const auto kept = next.sent_prompts().unanswered();
+        require(kept.size() == 1 && !kept[0].with_files() && kept[0].text.rfind("incoming/", 0) == 0 &&
+                    kept[0].text.find("/large.bin\nread the large one") != std::string::npos, "has the message with the file's place");
+        desktop.link().hold_window_to_server(sync::kChannelCmd, false);
+        desktop.window().take_queue();
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "and it goes");
+    }
+
     // 6. A message whose files landed and that the server then refuses, and one sent after it: both are the person's
     // again, in the order he sent them, the first as he wrote it, with its image.
     {
