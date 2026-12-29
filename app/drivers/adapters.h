@@ -190,9 +190,10 @@ public:
     // Muse session/nameChanged for vendor_sid_. Empty clears. Another session says nothing.
     void take_muse_name_line(std::string_view method, const JsonValue* params,
                              std::vector<proto::DriverMessage>& events_out);
-    // Grok session/update session_info_update for vendor_sid_, when title is present. Empty clears.
-    void take_grok_title_line(std::string_view method, const JsonValue* params,
-                              std::vector<proto::DriverMessage>& events_out);
+    // Grok and Antigravity session/update session_info_update for vendor_sid_, when title is present.
+    // Empty clears. Another session says nothing.
+    void take_acp_title_line(std::string_view method, const JsonValue* params,
+                             std::vector<proto::DriverMessage>& events_out);
     // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
     // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
     VendorLineFault last_line_fault() const { return last_line_fault_; }

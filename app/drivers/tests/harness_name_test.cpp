@@ -170,7 +170,7 @@ void test_muse_lines() {
 }
 
 
-void test_grok_lines() {
+void test_acp_titles() {
     HarnessAdapter adapter(Harness::Grok);
     std::vector<proto::DriverMessage> events;
     const char* titled =
@@ -195,6 +195,20 @@ void test_grok_lines() {
               0, events)
               .is_ok());
     CHECK(names_of(events) == std::vector<std::string>({""}));
+
+    HarnessAdapter anti(Harness::Antigravity);
+    CHECK(anti.feed_vendor_line(
+              R"({"id":1,"result":{"sessionId":"ses-1"}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
+    CHECK(anti.feed_vendor_line(titled, 0, events).is_ok());
+    CHECK(names_of(events) == std::vector<std::string>({"Plot the bed"}));
+    CHECK(anti.feed_vendor_line(
+              R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-9","update":{"sessionUpdate":"session_info_update","title":"Other"}}})",
+              0, events)
+              .is_ok());
+    CHECK(names_of(events).empty());
 }
 
 }  // namespace
@@ -204,7 +218,7 @@ int main() {
         test_collapse_and_codec();
         test_codex_lines();
         test_muse_lines();
-        test_grok_lines();
+        test_acp_titles();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "app_drivers_harness_name_test: %s\n", error.what());
         return 1;
