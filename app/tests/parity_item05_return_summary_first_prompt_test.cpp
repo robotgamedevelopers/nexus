@@ -324,6 +324,43 @@ void run_item05_parity_proof() {
     std::fflush(stdout);
 
     // -------------------------------------------------------------------------
+    // Case 5: a prompt that waits behind the one that had the summary has none. Case 6: the server starts again in a turn: its
+    // own word to go on has the summary, with what was left running, and the person's next prompt does not repeat it.
+    // -------------------------------------------------------------------------
+    const auto settle = [&](const char* what) {
+        enqueue_settled_reply(host, "emma", "claude-emma-s1", "done.", "working done.");
+        test::require(desktop->pump_until([&] {
+            const auto* drv = eng->drivers().session(emma_sid);
+            return drv && drv->open_turn == 0;
+        }), what);
+    };
+    settle("emma's morning turn settled");
+    clock.now += 5ULL * 3600ULL * 1000ULL;
+    desktop->type_and_submit(desktop->tab("emma"), "First of two");
+    test::require(delivered_prompts["emma"].size() == 6u, "emma received the first of two");
+    desktop->type_and_submit(desktop->tab("emma"), "Second of two");
+    if (delivered_prompts["emma"].size() == 6u) {
+        enqueue_settled_reply(host, "emma", "claude-emma-s1", "done.", "working done.");
+        test::require(desktop->pump_until([&] { return delivered_prompts["emma"].size() == 7u; }), "emma received the second of two");
+    }
+    const std::string observed_first = delivered_prompts["emma"][5], observed_second = delivered_prompts["emma"][6];
+    (void)call_tool(emma_sid, "nexus_own", {{"action", "declare"}, {"what", "night run"}, {"how_to_stop", "kill 456"}});
+    desktop.reset();
+    eng->close();
+    eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
+    test::require(eng->open().ok(), "the server starts again in a turn");
+    desktop = std::make_unique<test::Desktop>(*eng, cfg);
+    test::require(desktop->pump_until([&] { return delivered_prompts["emma"].size() == 8u; }), "emma is told to go on");
+    const std::string observed_go_on = delivered_prompts["emma"][7];
+    settle("emma went on");
+    desktop->type_and_submit(desktop->tab("emma"), "And now");
+    test::require(delivered_prompts["emma"].size() == 9u, "emma received the next prompt");
+    const std::string observed_next = delivered_prompts["emma"][8];
+    std::printf("=== CASE 5 ===\n%s\n---\n%s\n=== CASE 6 ===\n%s\n---\n%s\n", observed_first.c_str(), observed_second.c_str(),
+                observed_go_on.c_str(), observed_next.c_str());
+    std::fflush(stdout);
+
+    // -------------------------------------------------------------------------
     // What v1.0.80 says.
     // -------------------------------------------------------------------------
     CHECK(observed_person_turn2 == expected_v1_person_turn2);
@@ -344,6 +381,9 @@ void run_item05_parity_proof() {
         "conversation. nexus restarted none of your background work; what it knows of each piece (ended by nexus, finished, or "
         "unknown) is said just above this, when any ran.\n";
     CHECK(has(observed_rowan_morning, started + "Nothing is in flight.\nYour presence: on duty.\n\n"));
+    CHECK(observed_first.rfind(five_hours, 0) == 0 && has(observed_second, "Second of two") && !has(observed_second, "since you were last here"));
+    CHECK(has(observed_go_on, "- The nexus server started again at ") && has(observed_go_on, "What you left running:\n- own-2: night run (declared "));
+    CHECK(has(observed_next, "And now") && !has(observed_next, "since you were last here"));
     CHECK(has(observed_emma_morning, started + counted + "Your presence: on duty.\n\n"));
 
     eng->close();
