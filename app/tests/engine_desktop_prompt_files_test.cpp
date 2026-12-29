@@ -104,6 +104,31 @@ void run(const char* root) {
     paste(pasted, "", "4,096 bytes are a file");
     require(draft().quoted_images.size() == 1 && draft().quoted_images[0].path == "pasted.txt", "by its name");
 
+    // Text dropped on the window is a paste into the prompt, which has the keyboard from then on (v1.0.80 src/main.cpp
+    // droppedText): the same file, the same quote, and nothing of it in the find bar, whose field had it.
+    const auto drop = [&](const std::string& text, std::uint64_t image = 0) {
+        draft() = window::DraftState{};
+        desktop.shell().transcript_control().open_find();
+        desktop.pump(2);
+        ci::Input in;
+        in.kind = ci::InputKind::drop;
+        in.text = text;
+        in.image_bytes = image;
+        desktop.window().route_input(in);
+        desktop.pump(2);
+        require(desktop.shell().transcript_control().query.empty(), "nothing goes into the find bar");
+    };
+    drop("Blue moon");
+    require(draft().text == "> Blue moon\n\n", ("dropped words are a quote: " + draft().text).c_str());
+    drop("Blue moon", 8);
+    require(draft().text == "> Blue moon\n\n" && draft().quoted_images.empty(), "beside a picture too");
+    drop(std::string(40000, 'a'));
+    require(draft().text.empty() && draft().quoted_images.size() == 1 && draft().quoted_images[0].path == "pasted.txt" &&
+                window::quoted_bytes(draft().quoted_images[0]).size() == 40000, "a long text is a file, whole");
+    input(ci::InputKind::text, "typed on");
+    require(draft().text == "typed on", "and the prompt has the keyboard");
+    paste(pasted, "", "and so is one pasted");
+
     // Sent with words: the file is in the AI's incoming/, named ahead of them.
     input(ci::InputKind::text, "read this");
     send();

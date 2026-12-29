@@ -1088,6 +1088,10 @@ public:
     bool prompt_file_reserved_for_test(std::uint64_t load, std::uint64_t& size) const;
     // The four readers. Empty until a file is queued on that path. A test may hold this across the engine's end.
     std::shared_ptr<PromptFilePool> prompt_file_readers();
+    // Whether what is attached is more than the next window would be given, or still loads: an update waits for it.
+    bool holds_an_update() const;
+    // What core is told of that, once for each change (core/interface/interface.h kWindowHoldsChannel).
+    std::optional<core::interface::Channel> take_update_hold();
     // Drops the newest chip and tells a reader not to start it.
     void dismiss_newest_prompt_file(std::uint64_t session);
 

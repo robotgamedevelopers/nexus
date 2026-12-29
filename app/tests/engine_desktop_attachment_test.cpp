@@ -498,7 +498,7 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(next.open(&other.window_side(), true).ok() && next.restore_handover(handover).ok(), "the next window");
         const auto kept = next.sent_prompts().unanswered();
         require(kept.size() == 2 && kept[0].typed == "refused with a picture" && kept[0].images.size() == 1 &&
-                    kept[0].images[0].original_bytes == one_pixel_png() && !kept[1].with_files(),
+                    window::quoted_bytes(kept[0].images[0]) == one_pixel_png() && !kept[1].with_files(),
                 "the words and the image are with the message");
 
         server.server_sync()->set_command_handler(

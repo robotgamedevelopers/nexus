@@ -284,7 +284,9 @@ void draft_takes_a_file(const char* repo_root) {
     CHECK(dropped_missing != nullptr && dropped_missing->original_bytes.empty());
     CHECK(fs::exists(good));
     CHECK(file_bytes(good) == "tiny-file");
-    CHECK(has_line(shell.problem_lines().of(101), could_not_read("nexus-pf-missing.txt")));
+    CHECK(dropped_missing != nullptr && dropped_missing->file_error == could_not_read("nexus-pf-missing.txt"));
+    // Its reason stands above the prompt, by the chip, and nowhere else (v1.0.80 src/view.cpp attachmentStrip).
+    CHECK(shell.problem_lines().of(101).empty());
 
     draft.text = "stay";
     draft.caret = draft.selection_anchor = draft.text.size();
@@ -335,8 +337,8 @@ void draft_takes_a_file(const char* repo_root) {
             CHECK(draft.quoted_images[0].path == "pasted-image.png");
             CHECK(draft.quoted_images[0].original_bytes.empty());
         }
-        CHECK(has_line(shell.problem_lines().of(101),
-                       "The clipboard image could not be read within the 32 MiB limit."));
+        CHECK(!draft.quoted_images.empty() && draft.quoted_images[0].file_error == kImageSentence);
+        CHECK(shell.problem_lines().of(101).empty());
         CHECK(::fcntl(fd, F_GETFD) < 0);
 
         std::string png_pattern = (dir / "nexus-png-XXXXXX").string();
@@ -460,9 +462,9 @@ void gone_too_large_and_one_good(const char* repo_root, ae::AnimationClock::Cloc
     CHECK(good_chip != nullptr && bytes_of(chip_bytes(*good_chip)) == "good-bytes");
     CHECK(big_chip != nullptr && big_chip->original_bytes.empty());
     CHECK(gone_chip != nullptr && gone_chip->original_bytes.empty());
-    const std::string said = shell.problem_lines().of(101);
-    CHECK(has_line(said, kSizeSentence));
-    CHECK(has_line(said, could_not_read("nexus-pf-gone.txt")));
+    CHECK(big_chip != nullptr && big_chip->file_error == kSizeSentence);
+    CHECK(gone_chip != nullptr && gone_chip->file_error == could_not_read("nexus-pf-gone.txt"));
+    CHECK(shell.problem_lines().of(101).empty());
     CHECK(draft.text == "keep");
     CHECK(fs::exists(good) && file_bytes(good) == "good-bytes");
     CHECK(!fs::exists(gone));
@@ -495,7 +497,8 @@ void directory_is_refused(const char* repo_root, ae::AnimationClock::Clock::time
     engine.finish_prompt_files(at);
     chip = find_chip(draft.quoted_images, "nexus-pf-dir");
     CHECK(chip != nullptr && chip->original_bytes.empty());
-    CHECK(shell.problem_lines().of(101) == kSizeSentence);
+    CHECK(chip != nullptr && chip->file_error == kSizeSentence);
+    CHECK(shell.problem_lines().of(101).empty());
     CHECK(draft.quoted_images.size() == 1);
     CHECK(fs::is_directory(dir));
 }
@@ -661,7 +664,7 @@ void png_rule_and_a_dropped_picture(const char* repo_root, ae::AnimationClock::C
         CHECK(draft.quoted_images[0].file_state == nexus::app::window::QuotedFileState::Failed);
         CHECK(draft.quoted_images[0].file_error == kImageSentence);
     }
-    CHECK(has_line(shell.problem_lines().of(101), kImageSentence));
+    CHECK(shell.problem_lines().of(101).empty());
 
     const unsigned char signature[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
     paste_bytes(signature, sizeof signature);
@@ -677,16 +680,6 @@ void png_rule_and_a_dropped_picture(const char* repo_root, ae::AnimationClock::C
     draft.text.clear();
     draft.caret = draft.selection_anchor = 0;
     draft.quoted_images.clear();
-    ci::Input dropped{};
-    dropped.kind = ci::InputKind::drop;
-    dropped.image_bytes = 8;
-    dropped.text = "PASTED-TEXT";
-    engine.take_clipboard(dropped, cp::Handle{});
-    CHECK(draft.quoted_images.empty());
-    CHECK(draft.text == "PASTED-TEXT");
-
-    draft.text.clear();
-    draft.caret = draft.selection_anchor = 0;
     ci::Input picture{};
     picture.kind = ci::InputKind::drop;
     picture.image_bytes = 8;
@@ -775,7 +768,7 @@ void unknown_size_is_reserved_by_the_job(const char* repo_root, ae::AnimationClo
     CHECK(dir_chip != nullptr && dir_chip->file_state == nexus::app::window::QuotedFileState::Failed);
     CHECK(big_chip != nullptr && big_chip->file_error == kSizeSentence);
     CHECK(dir_chip != nullptr && dir_chip->file_error == kSizeSentence);
-    CHECK(has_line(shell2.problem_lines().of(101), kSizeSentence));
+    CHECK(shell2.problem_lines().of(101).empty());
     CHECK(draft2.text == "keep");
     CHECK(fs::is_directory(dir));
     CHECK(fs::file_size(big) == kOverAttachmentCap);
@@ -1060,10 +1053,10 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
         engine.finish_prompt_files(at);
         engine.route_input(file_drop({loading.string()}));
         CHECK(draft.quoted_images.size() == 3);
-        CHECK(engine.shell().problem_lines().of(101) == kSizeSentence);     // the folder's, and nothing of what is saved
+        CHECK(engine.shell().problem_lines().of(101).empty());
         CHECK(engine.flush_composer_checkpoint_for_test().ok());
         CHECK(engine.save_handover(handover).ok());
-        CHECK(engine.shell().problem_lines().of(101) == kSizeSentence);
+        CHECK(engine.shell().problem_lines().of(101).empty());
 
         engine.finish_prompt_files(at);
         engine.route_input(file_drop({big.string()}));
@@ -1102,6 +1095,62 @@ void what_the_next_window_has(const char* repo_root, ae::AnimationClock::Clock::
     next(&too_much, 0);
     next(&too_many, 0);
     next(nullptr, 0);
+
+    // The window that took it over has a file, as the one before it had: a restart from there lets it go, and a third window
+    // is given it again.
+    std::vector<std::uint8_t> again;
+    ae::EngineConfig second;
+    arm(second, repo_root, at);
+    second.composer_checkpoint_path = config.composer_checkpoint_path;
+    {
+        ae::UnifiedWindowEngine engine(second);
+        CHECK(engine.open().ok() && engine.restore_handover(handover).ok());
+        engine.shell().draft_for_session(101).text = "keep";
+        CHECK(engine.flush_composer_checkpoint_for_test().ok());
+        CHECK(engine.save_handover(again).ok());
+    }
+    next(nullptr, 0);
+    next(&again, 1);
+}
+
+// An update waits while what is attached is more than the next window would be given: core is told once, and once when it is
+// over. A file that still loads would be lost too.
+void an_update_waits_for_what_it_would_lose(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-update");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    CHECK(write_file(tmp.path / "big.bin", std::string(std::size_t(9) << 20, 'b')) && write_file(tmp.path / "small.txt", "s"));
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    const auto told = [&](int want) {       // 1: it holds, 0: no longer, -1: nothing new
+        const auto said = engine.take_update_hold();
+        const int got = !said ? -1 : said->name == ci::kWindowHoldsChannel && said->op == ci::ChannelOp::data && said->payload.size() == 1
+                                         ? said->payload[0] : -2;
+        return got == want;
+    };
+    CHECK(told(-1));
+    engine.route_input(file_drop({(tmp.path / "small.txt").string()}));
+    CHECK(told(1) && told(-1));             // it loads
+    engine.finish_prompt_files(at);
+    CHECK(told(0) && told(-1));             // the next window will have it
+    engine.route_input(file_drop({(tmp.path / "big.bin").string()}));
+    engine.finish_prompt_files(at);
+    CHECK(told(1) && told(-1));
+    engine.dismiss_newest_prompt_file(101);
+    CHECK(told(0));
+    engine.route_input(file_drop(std::vector<std::string>(128, (tmp.path / "small.txt").string())));
+    engine.finish_prompt_files(at);
+    CHECK(draft.quoted_images.size() == 129 && told(1));
+    engine.dismiss_newest_prompt_file(101);
+    CHECK(told(0));
+    // One that failed is nothing to lose.
+    engine.dismiss_newest_prompt_file(101);
+    engine.route_input(file_drop({tmp.path.string()}));
+    engine.finish_prompt_files(at);
+    CHECK(draft.quoted_images.size() == 128 && told(-1));
 }
 
 #if !defined(_WIN32)
@@ -1174,6 +1223,24 @@ void the_window_ends_with_a_reader_in_a_read(const char* repo_root, ae::Animatio
     }
     ::close(ends[1]);
     pool->wait_until_exited();
+}
+#endif
+
+#if !defined(_WIN32)
+// v1.0.80 src/frame_host.cpp beginAttachment: the name is the file's own, and one with a backslash is refused.
+void a_name_with_a_backslash_is_refused(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-backslash");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const std::string path = tmp.path.string() + "/a\\b.txt";
+    CHECK(write_file(path, "x"));
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    engine.route_input(file_drop({path}));
+    CHECK(engine.shell().draft_for_session(101).quoted_images.empty());
+    CHECK(engine.shell().problem_lines().of(101) == "Cannot attach a file with this filename.");
 }
 #endif
 
@@ -1406,8 +1473,7 @@ void a_later_stat_does_not_take_the_room(const char* repo_root, ae::AnimationClo
     CHECK(late_chip != nullptr && late_chip->file_state == nexus::app::window::QuotedFileState::Failed);
     CHECK(late_chip != nullptr && late_chip->file_error ==
           "Attachments support 128 MiB staged at once: send or remove some first.");
-    CHECK(has_line(engine.shell().problem_lines().of(101),
-                   "Attachments support 128 MiB staged at once: send or remove some first."));
+    CHECK(engine.shell().problem_lines().of(101).empty());
 }
 
 // A stat that is still out after a second of frame time is passed.
@@ -1473,6 +1539,10 @@ int main(int argc, char** argv) {
     lock_during_a_load_drops_the_chip(argv[1], t0 + std::chrono::seconds(160));
     what_the_next_window_has(argv[1], t0 + std::chrono::seconds(170));
     a_loading_file_follows_its_prompt(argv[1], t0 + std::chrono::seconds(175));
+    an_update_waits_for_what_it_would_lose(argv[1], t0 + std::chrono::seconds(178));
+#if !defined(_WIN32)
+    a_name_with_a_backslash_is_refused(argv[1], t0 + std::chrono::seconds(179));
+#endif
     an_empty_admission_refuses_a_file_that_grew();
 #if !defined(_WIN32)
     a_fifo_does_not_hold_the_reader(argv[1], t0 + std::chrono::seconds(180));

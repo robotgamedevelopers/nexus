@@ -803,6 +803,10 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     checkpoint_composers();
 }
 
+bool UnifiedWindowEngine::holds_an_update() const { return false; }
+
+std::optional<core::interface::Channel> UnifiedWindowEngine::take_update_hold() { return std::nullopt; }
+
 void PromptFilePool::ensure_started() {
     std::lock_guard<std::mutex> hold(mu);
     if (started || stopping) return;

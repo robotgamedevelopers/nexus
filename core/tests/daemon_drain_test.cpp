@@ -113,6 +113,7 @@ public:
     platform::Status request_handover(supervisor::PairId, std::vector<std::uint8_t>& out) override {
         out.clear();
         ++drains;
+        if (refusal.empty()) return {};
         return {Code::busy, 0, "server refused drain: " + refusal};
     }
     platform::Status request_pair_handover(supervisor::PairId pair, std::vector<std::uint8_t>& server,
@@ -239,6 +240,25 @@ void case_withdrawn() {
     need(rig.peer.starts == 1, "no candidate was started");
 }
 
+// A window that holds files the swap would lose is waited for, however long: past v1's wait for a server the claim still
+// stands, and the swap goes once they are sent.
+void case_window_holds() {
+    Rig rig("window-holds");
+    rig.peer.refusal = std::string(interface::kWindowHolds);
+    supervisor::Daemon daemon = rig.daemon();
+    daemon.start();
+    for (int i = 0; i < 4; ++i) {
+        rig.clock.now += 100;
+        daemon.step();
+    }
+    need(rig.peer.drains >= 1, "the queued swap asked");
+    rig.run_for(daemon, 3 * kV1DrainWaitMs);
+    need(!rig.queue_empty() && rig.serving_a() && rig.peer.starts == 1, "it waits, and the running build serves");
+    rig.peer.refusal.clear();
+    rig.run_for(daemon, 2000);
+    need(rig.peer.starts == 2, "and goes once nothing is held");
+}
+
 // A server that never says withdrawn (an older build) still does not hold a queued swap for ever: the daemon stops
 // asking once its drain has been refused for longer than v1's handover waited (kDrainMs + 30 s).
 void case_refused_wait() {
@@ -265,13 +285,14 @@ void case_refused_wait() {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::cerr << "usage: core_daemon_drain_test <withdrawn|refused-wait>\n";
+        std::cerr << "usage: core_daemon_drain_test <withdrawn|refused-wait|window-holds>\n";
         return 2;
     }
     const std::string which = argv[1];
     try {
         if (which == "withdrawn") case_withdrawn();
         else if (which == "refused-wait") case_refused_wait();
+        else if (which == "window-holds") case_window_holds();
         else {
             std::cerr << "unknown case\n";
             return 2;
