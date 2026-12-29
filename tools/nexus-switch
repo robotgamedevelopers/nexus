@@ -134,13 +134,13 @@ def write_json(path, value):
 # ---- the run ----
 
 def others():
-    """The machine's processes, "<pid> <command>" a line, but for this one and what started it, whatever this file is called."""
+    """The machine's processes, "<pid> <command>" a line, but for this one and the shells that name it."""
     lines = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE, text=True).stdout.splitlines()
     rows = {int(l.split()[0]): l.split(None, 2) for l in lines if len(l.split(None, 2)) == 3}
     mine, at = set(), os.getpid()
-    while at > 1 and at not in mine:
+    while at in rows and at not in mine and (at == os.getpid() or os.path.basename(sys.argv[0]) in rows[at][2]):
         mine.add(at)
-        at = int(rows[at][1]) if at in rows else 0
+        at = int(rows[at][1])
     return "\n".join("%s %s" % (r[0], r[2]) for p, r in rows.items() if p not in mine)
 
 
