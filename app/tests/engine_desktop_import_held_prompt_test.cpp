@@ -126,6 +126,8 @@ void other_conversations(const char* repo_root) {
     config.game_dir = repo_root;
     config.day1_bridge_nova_clis = false;
     config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b82d";
+    config.roster_selection_path = (state.path / "selection").string();
+    config.composer_checkpoint_path = (state.path / "composers").string();
     config.clock_override = &clock;
     config.local_roster_window = true;
     config.driver_process_host_override = &host;
@@ -228,6 +230,9 @@ void other_conversations(const char* repo_root) {
     type(kLate, true);
     require(desktop->pump_until([&] { return desktop->shell().draft_for_session(archived).held_text == kLate; }), "it is held");
     require(desktop->shell().select_session(desktop->tab("alpha").tab_id, made, 0).is_ok(), "the new one again");
+    nexus::core::interface::Input up;       // a pick is an input, after which the window keeps what is in view
+    up.kind = nexus::core::interface::InputKind::key_up;
+    desktop->window().route_input(up);
     desktop->pump();
     kept();
 
