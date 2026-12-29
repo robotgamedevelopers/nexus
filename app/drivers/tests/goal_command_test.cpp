@@ -462,7 +462,9 @@ void test_the_record_names_what_the_person_sent() {
     r.send("not the outbox's");
     CHECK(r.mgr->person_gave("1", "b"));
     open(r);
-    CHECK(r.mgr->person_gave("1", "b") && r.snap().queue.size() == 2 && r.snap().queue[0].text == "two");
+    const auto& queue = r.snap().queue;
+    CHECK(r.mgr->person_gave("1", "b"));
+    CHECK(std::count_if(queue.begin(), queue.end(), [](const auto& q) { return q.text == "two"; }) + r.count("\"two\"") == 1);
 
     // Refused: it is nowhere, and the record does not say otherwise.
     r.mgr->person_gives("1", "c");

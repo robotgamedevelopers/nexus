@@ -170,11 +170,12 @@ void test_outbox_crash_during_dispatch_recovery(const char* repo_root) {
                     is_visible_stream_prefix(ra_stream->streaming_text(), kReqAPartial),
                 "req_a, lost by the server that died, went first");
         enqueue_completion(host, "alpha", kReqASuffix, kReqAAnswer);
-        require(desktop.pump_until([&] { return req_b_sends == 1u; }), "req_b followed it");
-        const auto* rb_stream = wait_for_stream(desktop, alpha_id);
-        require(req_a_sends == 1u && rb_stream &&
-                    is_visible_stream_prefix(rb_stream->streaming_text(), kReqBPartial),
-                "each went once");
+        require(desktop.pump_until([&] {
+                    const auto* view = desktop.transcript(alpha_id);
+                    return req_b_sends == 1u && view && is_visible_stream_prefix(view->streaming_text(), kReqBPartial);
+                }),
+                "req_b followed it");
+        require(req_a_sends == 1u, "each went once");
         const auto* status = desktop.shell().session_status_for(alpha_id);
         require(status == nullptr || !status->uncertain_dispatch, "nothing is said of a delivery in doubt");
         desktop.verify_render_clean();
