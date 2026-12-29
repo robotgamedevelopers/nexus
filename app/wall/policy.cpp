@@ -2136,7 +2136,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                                                 : ((host.os == TargetOS::macos) ? fold_firmlink(real_oa_raw) : real_oa_raw);
                 auto is_forbidden_in_lh = [&](const std::string& cand, const std::string& lh) -> bool {
                     if (!under_os_path(cand, lh)) return false;
-                    for (const std::string& own : nexus_dirs(lh, {})) {
+                    for (const std::string& own : nexus_dirs(lh, spec.state_dir)) {
                         if (under_os_path(cand, own)) return !is_valid_harness_seat_shape(cand);
                     }
                     for (const char* sub : {"/Library", "/.ssh", "/.aws", "/.gnupg", "/.kube",

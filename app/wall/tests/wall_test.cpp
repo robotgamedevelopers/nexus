@@ -2405,6 +2405,7 @@ int main(int argc, char** argv) {
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/tmp");
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.claude");
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.config/claude");
+        for (const char* sub : {"tmp", ".claude", ".config/claude"}) fs::create_directories(mroot / ".nexus-v2/harness/claude/emma" / sub);
         fs::create_directories(mroot / ".nexus/harness/claude/emma/tmp");
         fs::create_directories(mroot / ".nexus/harness/claude/emma/.claude");
         fs::create_directories(mroot / ".nexus/harness/claude/emma/.config/claude");
