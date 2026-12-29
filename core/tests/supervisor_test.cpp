@@ -675,7 +675,6 @@ void test_two_updates_across_a_terminal_drain() {
         e.peer.next_window_handover = {'a'};
         std::string first, second;
         CHECK_OK(e.sup.place(make_pkg("day1"), first));
-        CHECK_OK(e.sup.place(make_pkg("day2"), second));
         auto busy = [&](Phase phase) {
             const auto before = e.sup.snapshot();
             CHECK(before.phase == phase);
@@ -703,10 +702,12 @@ void test_two_updates_across_a_terminal_drain() {
             e.peer.fail_next_start = true;
             const auto failure = e.sup.swap(first);
             CHECK_REFUSED(failure, Code::os);
+            CHECK_OK(e.sup.place(make_pkg("day2"), second));
             CHECK(failure.what.find("injected start failure") != std::string::npos);
         } else {
             CHECK_OK(e.sup.swap(first));
             const auto pair = e.sup.snapshot().candidate_pair;
+            CHECK_OK(e.sup.place(make_pkg("day2"), second));
             busy(Phase::checking);
             e.peer.pass_check(pair, 200);
             CHECK_OK(e.sup.step());
