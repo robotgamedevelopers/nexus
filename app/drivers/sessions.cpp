@@ -1162,21 +1162,47 @@ Status DriverSessionManager::in_one_commit(const std::function<Status()>& work) 
 }
 
 Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
-    if (!bus_give_ || bus_give_session_ != snap.config.session_id) return persist_session(snap);
-    const BusGive give = *bus_give_;
-    Status st = records_.commit(snap, [&](store::Transaction& tx) { return put_bus_given(tx, give, as); });
-    if (st.is_ok()) bus_give_.reset();
+    const Unspent give = unspent_give(snap.config.session_id);
+    if (!give.bus && give.person.empty()) return persist_session(snap);
+    Status st = records_.commit(snap, [&](store::Transaction& tx) -> Status {
+        if (give.bus) {
+            if (Status bs = put_bus_given(tx, *give.bus, as); !bs.is_ok()) return bs;
+        }
+        return give.person.empty() ? Status::ok() : put_person_given(tx, snap.config.session_id, give.person);
+    });
+    if (st.is_ok()) {
+        if (give.bus) bus_give_.reset();
+        if (!give.person.empty()) person_give_.clear();
+    }
     return st;
 }
 
-std::optional<BusGive> DriverSessionManager::unspent_give(const std::string& session_id) const {
-    if (bus_give_session_ != session_id) return std::nullopt;
-    return bus_give_;
+DriverSessionManager::Unspent DriverSessionManager::unspent_give(const std::string& session_id) const {
+    Unspent give;
+    if (bus_give_session_ == session_id) give.bus = bus_give_;
+    if (person_give_session_ == session_id) give.person = person_give_;
+    return give;
 }
 
-Status DriverSessionManager::take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give) {
-    if (!give) return persist_session(snap);
-    return records_.commit(snap, [&](store::Transaction& tx) { return erase_bus_given(tx, *give); });
+Status DriverSessionManager::take_back_given(const SessionSnapshot& snap, const Unspent& give) {
+    if (!give.bus && give.person.empty()) return persist_session(snap);
+    Status st = records_.commit(snap, [&](store::Transaction& tx) -> Status {
+        if (give.bus) {
+            if (Status bs = erase_bus_given(tx, *give.bus); !bs.is_ok()) return bs;
+        }
+        return give.person.empty() ? Status::ok() : erase_person_given(tx, snap.config.session_id);
+    });
+    if (st.is_ok() && person_give_session_ == snap.config.session_id) person_give_ = give.person;
+    return st;
+}
+
+void DriverSessionManager::person_gives(const std::string& session_id, const std::string& request) {
+    person_give_session_ = session_id;
+    person_give_ = request;
+}
+
+bool DriverSessionManager::person_gave(const std::string& session_id, const std::string& request) const {
+    return !request.empty() && person_given(store_, session_id) == request;
 }
 
 namespace {
@@ -2668,7 +2694,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // told (the bus sends it again later, once). If the write then fails the session is stored again as it was before,
     // so a turn that never reached the driver is not left open in the store (zero phantom open turn on
     // restart, unless that second commit fails too: then recovery's open-turn path owes the RETURNED for it).
-    const std::optional<BusGive> give = unspent_give(rt.snap.config.session_id);
+    const Unspent give = unspent_give(rt.snap.config.session_id);
     Status ps = persist_session_given(rt.snap, BusGivenAs::Sending);
     if (!ps.is_ok()) {
         restore_in_memory();
@@ -2873,7 +2899,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     const std::size_t entries = rt.snap.transcript.size();
     if (rt.start_failed) retry_failed_start(rt);
     else say_start_refused(rt, why);
-    Status ps = persist_session(rt.snap);
+    Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
     if (!ps.is_ok()) {
         if (first) rt.snap.queue.pop_front();
         else rt.snap.queue.pop_back();
@@ -2950,7 +2976,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             mine.command = rt.sending.command;
             rt.snap.queue.push_front(std::move(mine));
             if (turn_out) *turn_out = 0;
-            Status ps = persist_session(rt.snap);
+            Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
             if (!ps.is_ok()) {
                 rt.snap.queue.pop_front();
                 rt.snap.stopped_by_person = was_stopped;
@@ -3296,7 +3322,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.mcp_preempt_count = prev_mcp_preempt_count;
         rt.snap.last_mcp_yield_notice = prev_last_mcp_yield_notice;
     };
-    const std::optional<BusGive> give = unspent_give(session_id);
+    const Unspent give = unspent_give(session_id);
     if (Status cs = persist_session_given(rt.snap, BusGivenAs::Sending); !cs.is_ok()) {
         unstage();
         return cs;

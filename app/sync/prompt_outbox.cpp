@@ -457,7 +457,8 @@ ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValid
 
 store::Status recover_prompt_outbox(store::Store& store,
                                     const PromptUncertainFn& on_uncertain,
-                                    std::size_t* out_uncertain_count) {
+                                    std::size_t* out_uncertain_count,
+                                    const PromptFateFn& fate) {
     if (out_uncertain_count) *out_uncertain_count = 0;
     const auto rows = store.list(kKindPromptOutbox, kOutboxEntryPrefix);
     std::vector<PromptOutboxRecord> uncertain;
@@ -468,7 +469,12 @@ store::Status recover_prompt_outbox(store::Store& store,
         }
         rec.store_key = row.key;
         if (rec.state != PromptOutboxState::Dispatching) continue;
-        if (rec.action.empty()) {
+        const PromptFate went = !rec.action.empty() ? PromptFate::Again : fate ? fate(rec) : PromptFate::Uncertain;
+        if (went == PromptFate::Taken) {
+            if (const auto done = complete_dispatching_prompt(store, rec.store_key); !done.is_ok()) return done;
+            continue;
+        }
+        if (went == PromptFate::Uncertain) {
             uncertain.push_back(std::move(rec));
             continue;
         }

@@ -3,6 +3,8 @@
 // (drivers/rpc/fixtures). Mock processes only: no real time, sockets or network.
 #include "sessions.h"
 
+#include "bus_given.h"
+
 #include <functional>
 #include <algorithm>
 #include <cstdio>
@@ -435,7 +437,67 @@ void test_a_clear_is_no_prompt() {
     CHECK(r.count("/goal clear") == 0);
 }
 
+// What the outbox hands over is in the session's record, with the outbox's name for it, before the driver is given a byte:
+// a server that dies at any point neither loses it nor sends it twice (bus_given.h).
+void test_the_record_names_what_the_person_sent() {
+    const auto open = [](Rig& r) {
+        r.mgr->shutdown();
+        CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+    };
+    Rig r(Harness::Claude);
+    std::vector<std::string> at_line;
+    r.on_line = [&](std::string_view line) {
+        for (const char* text : {"\"one\"", "/goal clear", "/goal draw"}) {
+            if (line.find("appendSystemPrompt") == std::string_view::npos && line.find(text) != std::string_view::npos)
+                at_line.push_back(person_given(*r.store, "1"));
+        }
+    };
+    r.mgr->person_gives("1", "a");
+    r.send("one");
+    CHECK(at_line == std::vector<std::string>{"a"});
+    r.mgr->person_gives("1", "b");      // behind the open turn: in the queue
+    r.send("two");
+    CHECK(r.mgr->person_gave("1", "b") && !r.mgr->person_gave("1", "a") && !r.mgr->person_gave("1", ""));
+    r.mgr->person_gives({}, {});
+    r.send("not the outbox's");
+    CHECK(r.mgr->person_gave("1", "b"));
+    open(r);
+    CHECK(r.mgr->person_gave("1", "b") && r.snap().queue.size() == 2 && r.snap().queue[0].text == "two");
+
+    // Refused: it is nowhere, and the record does not say otherwise.
+    r.mgr->person_gives("1", "c");
+    CHECK(!r.mgr->submit_prompt("1", "", nullptr, false, ++r.now).is_ok());
+    CHECK(!r.mgr->person_gave("1", "c"));
+
+    // nexus's own clear goes before the goal: only the goal is what the person sent.
+    Rig m(Harness::Claude);
+    m.goal("win");
+    m.claude_says("Goal set: win");
+    m.say(kResult);
+    CHECK(m.mgr->blank_slate("1").is_ok());
+    CHECK(m.mgr->submit_prompt("1", "mail", nullptr, true, ++m.now).is_ok());
+    CHECK(m.mgr->end_stop_by_person("1", ++m.now).is_ok());
+    CHECK(m.snap().open_turn != 0 && m.snap().goal_clear_owed);
+    std::vector<std::string> goals;
+    m.on_line = [&](std::string_view line) {
+        if (line.find("/goal ") != std::string_view::npos) goals.push_back(person_given(*m.store, "1"));
+    };
+    m.mgr->person_gives("1", "g");
+    m.goal("draw");
+    CHECK((goals == std::vector<std::string>{"", "g"}));
+
+    // Codex's goal is written first and stored after.
+    Rig x(Harness::Codex);
+    x.send("hello");
+    for (int i = 0; i < 6 && x.snap().open_turn == 0; ++i) x.poll();
+    CHECK(x.snap().open_turn != 0);
+    x.mgr->person_gives("1", "x");
+    x.goal("win");
+    CHECK(x.count("thread/goal/set") == 1 && x.mgr->person_gave("1", "x"));
+}
+
 int main() {
+    test_the_record_names_what_the_person_sent();
     test_codex_has_it_before_the_store_forgets();
     test_a_clear_is_no_prompt();
     test_claude_is_given_the_command();

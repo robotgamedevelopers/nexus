@@ -56,7 +56,10 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
             bool written = false;
             Status ss = Status::ok();
             if (snap.goal_clear_owed && !clear && !(rt.settings.goal_turn == snap.open_turn && rt.settings.goal_clears)) {
+                // The clear is nexus's own: what the person sent is the goal after it.
+                const std::string persons = std::exchange(person_give_, {});
                 ss = goal_into_turn(rt, std::string(kGoalClear), now_ms, written);
+                person_give_ = persons;
                 if (written && ss.is_ok()) ss = goal_into_turn(rt, command, now_ms, written);
             } else {
                 ss = goal_into_turn(rt, command, now_ms, written);
@@ -197,7 +200,7 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
         rt.snap.transcript.resize(entries);
         return ws;
     }
-    const Status ps = persist_session(rt.snap);
+    const Status ps = command == kGoalClear ? persist_session(rt.snap) : persist_session_given(rt.snap, BusGivenAs::Sending);
     if (!ps.is_ok()) rt.snap.transcript.resize(entries);
     return ps;
 }

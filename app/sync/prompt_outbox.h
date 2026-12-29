@@ -208,15 +208,22 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
     PromptValidationLimits limits = {},
     ServerSync::CommandHandler fallback = {});
 
-// Startup recovery: scans kKindPromptOutbox. Any row in Dispatching state is erased and reported
-// as visibly uncertain (never auto-replayed); Queued rows are left for drain_prompt_outbox().
+// What became of a prompt that was being handed over: Taken, the driver's stored record holds it, and it is done; Again, it
+// never came that far, and goes in its place as if it had not been tried (v1 stores a prompt in the step that counts it,
+// hub.cpp applyMessage, so none is lost and none goes twice); Uncertain, nobody can say.
+enum class PromptFate { Uncertain, Taken, Again };
+using PromptFateFn = std::function<PromptFate(const PromptOutboxRecord&)>;
+
+// Startup recovery: scans kKindPromptOutbox. A prompt in Dispatching state goes as `fate` says; without one, or Uncertain,
+// it is erased and reported as visibly uncertain (never auto-replayed). `fate` settles what Taken leaves to do. Queued rows are left for drain_prompt_outbox().
 // An act on a session (PromptOutboxRecord::action) in Dispatching state goes back to Queued, in its place, and is done
 // again, before anything sent after it: a stop is never lost, and a setting or a stop set twice is as set once (v1
 // counts an action in the step that does it, so one cut short by a crash is applied again).
 // Returns count of recovered uncertain rows.
 [[nodiscard]] store::Status recover_prompt_outbox(store::Store& store,
                                                   const PromptUncertainFn& on_uncertain,
-                                                  std::size_t* out_uncertain_count = nullptr);
+                                                  std::size_t* out_uncertain_count = nullptr,
+                                                  const PromptFateFn& fate = {});
 
 // Low-level atomic two-phase steps (also useful for deterministic crash-injection tests):
 //   claim_next_queued_prompt: finds oldest Queued row and commits Queued -> Dispatching.
