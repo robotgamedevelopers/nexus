@@ -5,6 +5,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/window_facts_reader.h"
+#include "app/sync/transcript_follower.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <chrono>
@@ -33,7 +34,7 @@ struct Fixture {
 
     explicit Fixture(const char* repo_root) {
         write_roster_fixtures(state.path,
-            R"({"version":2,"ais":[{"name":"beta","accounts":["fixture"]},{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+            R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
         config.state_dir = state.path.string();
         config.game_dir = repo_root;
         config.day1_bridge_nova_clis = false;
@@ -47,13 +48,6 @@ struct Fixture {
         config.window_painter = window_prax::make_prax_painter();
         start();
     }
-    // A window that was never open: it starts on the first tab, beta's.
-    engine::EngineConfig window() {
-        auto own = config;
-        own.roster_selection_path = (state.path / ("selection-" + std::to_string(++windows))).string();
-        return own;
-    }
-    int windows = 0;
     void start() {
         server.reset();
         server = std::make_unique<engine::UnifiedServerEngine>(config);
@@ -89,9 +83,8 @@ struct Window {
     engine::WindowFactsReader facts;
     std::vector<std::uint8_t> rgba;
 
-    explicit Window(Fixture& f, const char* first = "alpha")
-        : on(f), desktop(*f.server, f.window()), alpha(desktop.tab("alpha")) {
-        desktop.select(desktop.tab(first));     // the one shown asks for its older entries
+    explicit Window(Fixture& f) : on(f), desktop(*f.server, f.config), alpha(desktop.tab("alpha")) {
+        desktop.select(alpha);
         on.sid = std::to_string(alpha.session_id);
     }
     void draw() {
@@ -175,16 +168,38 @@ void far_back(const char* root) {
         later.shows(75, 40, "far back, in a window opened later");
     }
     {
-        Window tail(f, "beta");
+        // A window's link before it has asked for the older entries, which every tab's are at once: the card is not there
+        // when it changes, and comes with its new figures.
+        const auto sid = std::stoull(f.sid);
+        sync::MemoryChannelPair pair;
+        sync::ServerSync serving(f.server->store(), pair.server_side());
+        require(serving.start().is_ok(), "a server's end");
+        sync::WindowOptions options;
+        options.history_on_request = true;
+        sync::WindowSync arriving(pair.window_side(), options);
+        const auto pump = [&] {
+            for (int i = 0; i < 40; ++i) require(arriving.tick().is_ok() && serving.tick().is_ok() && arriving.tick().is_ok(), "the link");
+        };
+        const auto holds = [&](const std::string& text) {
+            sync::TranscriptFollower follower;
+            sync::TranscriptFollower::Change all;
+            require(follower.look(arriving, sid, all) == sync::TranscriptFollower::Seen::Changed, "it is read");
+            int n = 0;
+            for (const auto& e : all.newer) n += e.text == text ? 1 : 0;
+            return n;
+        };
+        pump();
+        require(arriving.history_first(sid) > 100 && holds("**Usage**\nWeekly 75% used") == 0, "it holds the newest alone");
         f.used(81);
         f.write_again(card);
-        tail.desktop.pump();
-        require(tail.desktop.window().window_sync()->history_first(tail.alpha.session_id) > 100, "it holds the newest alone");
-        tail.desktop.select(tail.alpha);
-        tail.shows(81, 75, "changed while the window held the newest entries alone");
-        require(tail.says("Line 0 of a long conversation.").first == 1 &&
-                    tail.says("Line " + std::to_string(kLong - 1) + " of a long conversation.").first == 1,
-                "with every entry around it");
+        for (int i = 0; i < 8; ++i) f.server->pump_sync();
+        pump();
+        arriving.want_history(sid);
+        pump();
+        require(arriving.history_first(sid) == 1 && holds("**Usage**\nWeekly 81% used") == 1 && holds("**Usage**\nWeekly 75% used") == 0,
+                "changed while the window held the newest entries alone");
+        require(holds("Line 0 of a long conversation.") == 1 &&
+                    holds("Line " + std::to_string(kLong - 1) + " of a long conversation.") == 1, "with every entry around it");
     }
     f.start();
     Window restarted(f);
