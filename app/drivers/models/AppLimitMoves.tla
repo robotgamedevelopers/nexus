@@ -98,13 +98,14 @@ Stop ==
     /\ cut' = (IF Fault = "stopkeeps" THEN cut ELSE 0)
     /\ ended' = ended \cup ((InQ(q) \cup {cut}) \ (InQ(kept) \cup {0}))
     /\ UNCHANGED <<acct, sent, peer, open, held, due>>
+\* It may have answered, which says that the account has credits again.
 StopEnds ==
-    /\ doomed /\ doomed' = FALSE /\ ended' = ended \cup {open}
-    /\ Drain(cut, q, goes, ~stopped) /\ UNCHANGED <<acct, sent, peer, waits, tried, held, stopped, due>>
+    /\ doomed /\ doomed' = FALSE /\ ended' = ended \cup {open} /\ held' \in {held, FALSE}
+    /\ Drain(cut, q, goes, ~stopped) /\ UNCHANGED <<acct, sent, peer, waits, tried, stopped, due>>
 
 \* The server dies, and the next one opens. The AI of a turn that was open is told to go on with it.
 Crash ==
-    /\ open' = 0 /\ doomed' = FALSE /\ UNCHANGED <<acct, sent, peer, cut, waits, tried, held, stopped, goes, due>>
+    /\ open' = 0 /\ doomed' = FALSE /\ held' \in {held, FALSE} /\ UNCHANGED <<acct, sent, peer, cut, waits, tried, stopped, goes, due>>
     /\ q' = (IF open # 0 /\ ~doomed THEN <<open>> \o q ELSE q)
     /\ ended' = (IF doomed THEN ended \cup {open} ELSE ended)
 Poll ==
