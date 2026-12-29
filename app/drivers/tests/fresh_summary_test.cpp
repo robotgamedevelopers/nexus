@@ -374,7 +374,9 @@ void lost_by_claude(bool goal_opens) {
     CHECK(times("Water them.") == (goal_opens ? 0u : 1u) && times("And the kale.") == 1 && times("fresh harness session") == 1);
     CHECK(after.find("fresh harness session") < after.find("And the kale."));
     CHECK(goal_opens || (after.find("fresh harness session") < after.find("Water them.") && after.find("Water them.") < after.find("And the kale.")));
-    CHECK(times(R"("content":"/goal Keep the garden.")") == 1 && times("Keep the garden.") == 1);  // as Claude's command, alone
+    if (times(R"("content":"/goal Keep the garden.")") != 1) std::fprintf(stderr, "%s", after.c_str());
+    CHECK(times(R"("content":"/goal Keep the garden.")") == 1);  // as Claude's command, alone
+    CHECK(goal_opens || times("Keep the garden.") == 1);         // the summary that goes after one that opened the turn quotes it
     CHECK(mgr->session("7")->queue.empty() && mgr->session("7")->return_owed == 0);
 }
 
