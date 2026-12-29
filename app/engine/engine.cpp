@@ -991,7 +991,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         if (i < settings.size()) {
             const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
             if (!memory.empty()) roster_ctx.writers.push_back(memory);
-            for (const auto& in : roster.settings[i].instances) {
+            for (const auto& in : settings[i].instances) {
                 if (same_machine(in.machine, roster_ctx.machine, roster_ctx.host_name)) roster_ctx.writers.push_back(in.dir);
             }
         }
