@@ -254,8 +254,7 @@ std::vector<ClaudeUsageAsks::Card> ClaudeUsageAsks::over(const std::string& acco
     Account& a = accounts_[account];
     a.at = At::rest;
     std::vector<Card> cards = std::exchange(a.cards, {});
-    if (!reset_s) return {};
-    a.reset_ms = *reset_s * 1000;
+    if (reset_s) a.reset_ms = *reset_s * 1000;
     cards.erase(std::remove_if(cards.begin(), cards.end(),
                                [&](const Card& c) { return c.card == 0 && on(c.session) != account; }),
                 cards.end());

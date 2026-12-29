@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -102,10 +103,17 @@ struct EntrySign {
     std::uint64_t seq = 0;
     std::size_t bytes = 0;
     EntryKind kind = EntryKind::Ai;
+    std::size_t words = 0;      // of a notice, its text's hash: a usage card written again is often as long as it was
 
-    bool operator==(const EntrySign& o) const { return seq == o.seq && bytes == o.bytes && kind == o.kind; }
+    bool operator==(const EntrySign& o) const {
+        return seq == o.seq && bytes == o.bytes && kind == o.kind && words == o.words;
+    }
+    // The same entry, whatever it says.
+    bool same_entry(const EntrySign& o) const { return seq == o.seq && kind == o.kind; }
 };
-inline EntrySign entry_sign(const Entry& e) { return {e.entry_seq, e.text.size(), e.kind}; }
+inline EntrySign entry_sign(const Entry& e) {
+    return {e.entry_seq, e.text.size(), e.kind, e.kind == EntryKind::CommandNotice ? std::hash<std::string>{}(e.text) : 0};
+}
 // The numbers of the entries `was` signs that are the same among the first `count` of `now`; 0 for one that changed or went.
 // Both rise by number.
 std::vector<std::uint64_t> unchanged_entries(const std::vector<EntrySign>& was, const std::vector<Entry>& now,

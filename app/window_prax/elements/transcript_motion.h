@@ -58,6 +58,8 @@ public:
     virtual std::uint64_t session() const = 0;
     // Moves when the entries are no longer the last round's with more after them (/clear, an earlier entry changed).
     virtual std::uint64_t generation() const = 0;
+    // The same, but it stays when an entry only says something else now, in its place: what stands on another holds.
+    virtual std::uint64_t places() const = 0;
     virtual std::size_t entry_count() const = 0;
     virtual const sync::SyncedTranscriptEntry& entry(std::size_t index) const = 0;
     virtual bool is_ai(std::size_t index) const = 0;

@@ -257,7 +257,7 @@ public:
         const bool stood = std::exchange(moved_, false) && !came;
         shift_ = 0;
         asides_.clear();
-        selection_.begin(f.tree, session, column.generation());
+        selection_.begin(f.tree, session, column.places());
 
         TranscriptPlace at = stood ? stand_again(f, session) : keep_scroll(f, session, came);
         for (const auto& request : std::exchange(requests_, {})) {

@@ -330,6 +330,14 @@ void what_changed() {
     now.erase(now.begin());                                            // gone
     CHECK((unchanged_entries(was, now, 2) == Seqs{0, 0, 30}));
     CHECK((unchanged_entries(was, {}, 0) == Seqs{0, 0, 0}));
+    // A notice that says as much, and something else: a usage card with its new figures.
+    std::vector<Entry> card(1);
+    card[0].entry_seq = 10;
+    card[0].kind = EntryKind::CommandNotice;
+    card[0].text = "**Usage**\nWeekly 40% used";
+    const auto sign = entry_sign(card[0]);
+    card[0].text = "**Usage**\nWeekly 75% used";
+    CHECK((unchanged_entries({sign}, card, 1) == Seqs{0}) && sign.same_entry(entry_sign(card[0])));
 }
 
 // What a guess is made of before there is a layout, and what is guessed again.

@@ -129,10 +129,11 @@ int main(int argc, char** argv) {
                 const unsigned r = asks.in_flight(a) ? random.below(3) : 0;
                 if (r == 1) reset[a] = 0;
                 if (r == 2) reset[a] = now + 60000 + 1000 * random.below(600);
-                const bool figure = r != 0 && random.below(2) != 0;     // else a reading with no window in it
+                const bool read = r != 0 && random.below(2) != 0;       // else a reading with no window in it, or none
+                const bool figure = r == 0 ? known[a] : read;           // is any known now
                 std::vector<std::string> left;     // no card yet, and gone
                 for (const std::string& who : kConversations) {
-                    if (r != 0 && asks.open(a, who) && on[who] != a) left.push_back(who);
+                    if (asks.open(a, who) && on[who] != a) left.push_back(who);
                 }
                 for (const auto& [who, card] : asks.over(a, r == 0 ? std::nullopt : std::make_optional(reset[a] / 1000), where)) {
                     left.erase(std::remove(left.begin(), left.end(), who), left.end());
@@ -147,9 +148,9 @@ int main(int argc, char** argv) {
                     wrote.emplace_back(cards.at(card).first, args.faulty == "moved" ? on[who] : cards.at(card).second);
                 }
                 dropped += static_cast<int>(left.size());
-                if (r != 0) known[a] = figure;
+                if (r != 0) known[a] = read;
                 emit("end\", a |-> \"" + a + "\", r |-> \"" + (r == 0 ? "keep" : r == 1 ? "none" : "ahead") +
-                     "\", f |-> " + walk::boolean(figure));
+                     "\", f |-> " + walk::boolean(read));
                 break;
             }
             case 6:

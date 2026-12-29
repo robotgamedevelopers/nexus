@@ -257,6 +257,7 @@ public:
     }
     std::uint64_t session() const override { return spec_.session; }
     std::uint64_t generation() const override { return held_->generation; }
+    std::uint64_t places() const override { return held_->places; }
     std::size_t entry_count() const override { return whole_; }
     const Entry& entry(std::size_t index) const override { return (*entries_)[index]; }
     bool is_ai(std::size_t index) const override { return entry(index).kind == EntryKind::Ai; }
@@ -272,6 +273,7 @@ private:
         std::uint64_t revision = 0;
         std::uint64_t sealed_revision = 0;
         std::uint64_t generation = 1;
+        std::uint64_t places = 1;                // moves with it, but for an entry that only says something else now
         TranscriptItems all, hidden;             // hide mode off, and on
         std::vector<window::EntrySign> signs;    // the entries as they were grouped
         // `below`: past every item, in what is drawn under them (a reply still growing, a bubble being sent): `seq` is the
@@ -379,7 +381,7 @@ private:
     GoalBox goal_;
     struct Flash {
         std::string text;
-        std::uint64_t session = 0, generation = 0;
+        std::uint64_t session = 0, places = 0;
         std::size_t first = 0;   // the entry it can be, and those after
         double since = 0;
     };
@@ -410,7 +412,7 @@ private:
 
     // The light of the text that just came, in the entry it came to.
     GlyphTrail trail_;
-    std::uint64_t trail_session_ = 0, trail_generation_ = 0;
+    std::uint64_t trail_session_ = 0, trail_places_ = 0;
     std::size_t trail_entry_ = 0, trail_bytes_ = 0;
 };
 
@@ -572,7 +574,7 @@ void Transcript::take_sent(Frame& f) {
         auto known = sending_;
         for (const auto& text : spec_.sending) {
             if (const auto old = std::find(known.begin(), known.end(), text); old != known.end()) known.erase(old);
-            else flashes_.push_back({text, spec_.session, held_->generation, whole_, f.time_s});
+            else flashes_.push_back({text, spec_.session, held_->places, whole_, f.time_s});
         }
     }
     sending_ = spec_.sending;
@@ -583,7 +585,7 @@ void Transcript::take_sent(Frame& f) {
 double Transcript::flash_of(const Frame& f, std::size_t entry, const std::string& text) const {
     double gain = 1;
     for (const auto& flash : flashes_) {
-        if (flash.session != spec_.session || flash.generation != held_->generation || entry < flash.first || flash.text != text) continue;
+        if (flash.session != spec_.session || flash.places != held_->places || entry < flash.first || flash.text != text) continue;
         const double peak = std::clamp(static_cast<double>(prUiDisplay(f.ui).headroom), 1.0, spec_.flash_peak);
         const double left = std::clamp(1 - (f.time_s - flash.since) / spec_.flash_seconds, 0.0, 1.0);
         gain = std::round(128 * (1 + (peak - 1) * left * left)) / 128;
@@ -647,8 +649,13 @@ bool Transcript::take(Held& held, const Entries& now) {
     if (now.sealed_revision != 0 && held.sealed_revision == now.sealed_revision && signs.size() == now.whole) return false;
     held.sealed_revision = now.sealed_revision;
     const auto sign = [&](std::size_t i) { return window::entry_sign((*now.all)[i]); };
-    bool same = signs.size() <= now.whole;
-    for (std::size_t i = 0; same && i < signs.size(); ++i) same = signs[i] == sign(i);
+    bool same = signs.size() <= now.whole, stand = same;
+    for (std::size_t i = 0; stand && i < signs.size(); ++i) {
+        const auto now_is = sign(i);
+        same = same && signs[i] == now_is;
+        stand = signs[i].same_entry(now_is);
+    }
+    same = same && stand;
     if (!same) {
         // What still reads as it did keeps the height it had; an entry whose text changed is laid out again.
         const auto seqs = window::unchanged_entries(signs, *now.all, now.whole);
@@ -656,6 +663,7 @@ bool Transcript::take(Held& held, const Entries& now) {
         held.hidden.clear_for(seqs, spec_.sizes);
         signs.clear();
         ++held.generation;
+        if (!stand) ++held.places;
         if (&held == held_) declared_.clear();
     }
     for (std::size_t i = signs.size(); i < now.whole; ++i) signs.push_back(sign(i));
@@ -693,6 +701,7 @@ void Transcript::refresh(Frame& f) {
             held.all.clear();
             held.hidden.clear();
             ++held.generation;
+            ++held.places;
         }
         declared_.clear();
         kept_->rules = spec_.rules;
@@ -964,10 +973,10 @@ void Transcript::declare(Frame& f, PrLayoutNode parent) {
     declared_.clear();
 
     // The growing text's light, before the items, since the last of them may draw it.
-    if (trail_session_ != spec_.session || trail_generation_ != held_->generation) {
+    if (trail_session_ != spec_.session || trail_places_ != held_->places) {
         trail_ = {};
         trail_session_ = spec_.session;
-        trail_generation_ = held_->generation;
+        trail_places_ = held_->places;
         trail_entry_ = whole_;
         trail_bytes_ = growing_ != nullptr ? growing_->text.size() : 0;
     }

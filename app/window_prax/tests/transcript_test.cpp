@@ -1215,6 +1215,47 @@ void cross_message_drag() {
     check(!drag(true, false, true).selected, "a finger drag across messages never selects");
 }
 
+// A usage card that gets its new figures leaves what the person selected in other entries, in its place or not as long.
+void a_selection_outlives_a_card_written_again() {
+    Rig r;
+    r.add(Kind::CommandNotice, "**Usage**\nWeekly 9% used");
+    r.add(Kind::Ai, "alpha");
+    r.add(Kind::Person, "bravo");
+    r.look();
+    const auto first = need("alpha").at, last = need("bravo").at;
+    PrAppEvent e{};
+    e.pointer.type = static_cast<PrAppPointerType>(PrAppPointerType_Mouse);
+    e.pointer.primary = true;
+    e.pointer.clicks = 1;
+    const auto send = [&](PrAppEventKind kind, PrVec2 point) {
+        e.kind = kind;
+        e.pointer.position = point;
+        check(transcript_element->event(*drawn_frame, e), "the drag reaches the transcript");
+        e.pointer.clicks = 0;
+    };
+    send(PrAppEventKind_PointerDown, {first.left + 1, (first.top + first.bottom) / 2});
+    send(PrAppEventKind_PointerMove, {last.left + 24, (last.top + last.bottom) / 2});
+    send(PrAppEventKind_PointerUp, {last.left + 24, (last.top + last.bottom) / 2});
+    r.frames();
+    r.window.take_events();
+    const auto dropped = [&] {
+        r.frames();
+        for (const auto& event : r.window.take_events()) {
+            if (event == R"({"kind":"transcript_selection","selected":false})") return true;
+        }
+        return false;
+    };
+    for (const char* now : {"**Usage**\nWeekly 10% used", "**Usage**\nWeekly 75% used", "**Usage**\nWeekly 75% used\nFable 5% used"}) {
+        r.facts.sessions[7][0].text = now;
+        ++r.facts.revision;
+        check(!dropped(), std::string("the selection stays: ") + now);
+        check(shows(std::string(now).substr(std::string(now).find("Weekly") + 7, 3)), std::string("the card says it: ") + now);
+    }
+    r.facts.sessions[7].erase(r.facts.sessions[7].begin());
+    ++r.facts.revision;
+    check(dropped(), "an entry that goes takes it along");
+}
+
 void short_link_drag() {
     const auto mouse = drag(false, true, false);  // the first changed position arrives with the lift
     check(mouse.selected, "the mouse release selects a character");
@@ -1237,6 +1278,7 @@ void run(void (*test)(), const char* name) {
 int main() {
     using namespace nexus::app::window_prax;
     run(cross_message_drag, "cross_message_drag");
+    run(a_selection_outlives_a_card_written_again, "a_selection_outlives_a_card_written_again");
     run(short_link_drag, "short_link_drag");
     run(each_kind_has_its_bubble, "each_kind_has_its_bubble");
     run(the_shipped_looks_are_v1s, "the_shipped_looks_are_v1s");
