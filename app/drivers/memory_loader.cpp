@@ -697,8 +697,6 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
         out += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
                "conversation unless the person asks.";
     }
-    // Muse's sub-agent line is hers whenever she is the harness (v1 driver.py:1780-1781), project tools or not.
-    if (harness == Harness::Muse) out += muse_subagent_instructions(child_models);
     // v1 driver.py:1766-1809, in its order. Claude and Codex work with their own shells, so none of it is theirs.
     if (include_project_tools && uses_project_shell(harness)) {
         std::string project(project_dir);
@@ -711,6 +709,7 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
         if (harness == Harness::Muse) {
             out += "\nMuse's own shell and file tools are off here by design: your shell is the nexus MCP tool "
                    "mcp__nexus__project_shell.";
+            out += muse_subagent_instructions(child_models);
         } else if (harness == Harness::Grok) {
             out += "\nFind nexus_project tools with search_tool. Only use_tool with listed names. Board actions use "
                    "nexus_project__nexus_bus_status. A refused call can cancel all children. Tell workers too. Direct "
