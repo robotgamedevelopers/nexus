@@ -107,6 +107,9 @@ struct BrokerDirectory {
     // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).
     std::string github_program;
     std::vector<std::string> known_secret_names;
+    // The names of the caller's own secrets, never a value, and never an account's login or a key nexus made (nexus_secrets
+    // names). False when its vault could not be read. Unset: known_secret_names.
+    std::function<bool(const CallerContext&, std::vector<std::string>&)> own_secret_names;
     // v1: every AI does the work of pull requests, issues, reviews and runs, on the closed lists (github_security_floor,
     // github_api_rule.h). The engine sets it; unset, a write needs the admin or one of the grants below.
     bool github_every_ai_writes = false;

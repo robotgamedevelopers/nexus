@@ -1616,8 +1616,16 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     if (!dec.allowed) return make_refusal(action, target, dec.capability, dec.domain, dec.key_names, dec.reason);
 
     if (action == "names") {
+        std::vector<std::string> held = dir.known_secret_names;
+        if (dir.own_secret_names && !dir.own_secret_names(caller, held)) {
+            return make_refusal(action, "", dec.capability, dec.domain, {}, "nexus_secrets names: the vault could not be read");
+        }
+        // v1's words for an empty one (tools/secrets/mcp.go emptyNames), so that it reads as empty; here an AI has one vault.
         return make_ok(action, "", dec.capability, dec.domain, {},
-                       dir.known_secret_names.empty() ? "(no configured secret names)" : join_strings(dir.known_secret_names, "\n"));
+                       held.empty() ? "None. The vault this session reads, AI " + caller.ai_name + "'s, holds no secret. The owner "
+                                      "stores one with /secrets set NAME in this AI's tab. nexus_secrets exec reads the server's own "
+                                      "secrets, then this vault for a name they lack."
+                                    : join_strings(held, "\n"));
     }
 
     if (action == "exec") {

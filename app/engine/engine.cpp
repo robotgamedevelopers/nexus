@@ -2743,6 +2743,9 @@ Status UnifiedServerEngine::open_components(
         }
         return out;
     };
+    bcfg.directory.own_secret_names = [this](const broker::CallerContext& caller, std::vector<std::string>& names) {
+        return secrets_ && secrets_->own_names(caller.ai_name, caller.account, names);
+    };
     // A secret a call names for a play (nexus_fleet secrets): where nexus_secrets exec finds it, the server's seat and then
     // the calling AI's own, and never an account's sign-in.
     bcfg.directory.handed_secret = [this](const broker::CallerContext& caller, std::string_view name, std::string& out) {

@@ -302,6 +302,14 @@ void SecretService::detach(std::uint64_t window) {
     links_.erase(it);
 }
 
+bool SecretService::own_names(const std::string& ai, const std::string& account, std::vector<std::string>& names) const {
+    names.clear();
+    if (!keeper_) return false;
+    vault::PqIdentity own;
+    if (env_.vault->load_local_identity(ai, own).code == vault::ErrorCode::unknown_seat) return true;
+    return keeper_->entries(ai, account, names);
+}
+
 // v1.0.80's `vault-window` and `vault-scope` (src/server/server.cpp:1511, :3885): only for a session that is, now, that
 // AI's on that account. The seat is the session's AI's, whatever the window names.
 std::string SecretService::vault_page(const signin::PrivateAction& action, signin::SecretValue& reply) {

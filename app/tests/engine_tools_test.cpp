@@ -10,6 +10,7 @@
 #include "app/broker/json.h"
 #include "app/drivers/startup_text.h"
 #include "app/engine/engine.h"
+#include "app/engine/secret_service.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
@@ -224,6 +225,31 @@ std::size_t tells(engine::UnifiedServerEngine& eng) {
         ++n;
     }
     return n;
+}
+
+// v1 tools/secrets/mcp.go names: the AI's own secrets by name, never a value, never another AI's, and never the login or
+// the keys that lie beside them; an empty vault reads as empty.
+void test_an_ai_is_told_the_names_of_its_own_secrets() {
+    Rig rig;
+    rig.place("build-7", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const auto names = [&](std::uint64_t from) { return rig.call(eng, from, "nexus_secrets", {{"action", "names"}}); };
+    CHECK(names(rig.emma).rfind("None. The vault this session reads, AI emma's, holds no secret.", 0) == 0);
+    for (const char* name : {"FIRST_KEY", "SECOND_KEY"}) {
+        nexus::app::signin::PrivateAction set;
+        set.kind = nexus::app::signin::PrivateActionKind::VaultSet;
+        set.session = rig.emma;
+        set.ai = "emma";
+        set.account = "fixture";
+        set.name = name;
+        set.secret = nexus::app::signin::SecretValue("a-made-up-value");
+        nexus::app::signin::SecretValue reply;
+        CHECK(eng.secrets()->vault_page(set, reply).empty());
+    }
+    CHECK(names(rig.emma) == "FIRST_KEY\nSECOND_KEY");
+    CHECK(names(rig.rowan).rfind("None. The vault this session reads, AI rowan's, holds no secret.", 0) == 0);
 }
 
 void test_a_fixed_rough_edge_is_told_once() {
@@ -620,6 +646,7 @@ int main() {
     test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();
     test_tools_from_a_session();
+    test_an_ai_is_told_the_names_of_its_own_secrets();
     test_a_fixed_rough_edge_is_told_once();
     test_a_build_that_stops_an_ai_is_asked_about();
     return check::finish("app_engine_tools_test");
