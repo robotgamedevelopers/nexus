@@ -1007,6 +1007,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     const bool changed_view = client.view != view;
     client.view = view;
     client.tails = tails;
+    client.app_version.clear();
     client.last_transcript.reset();
     bool need_snap = changed_view || force_resync || applied_seq > head ||
                      (!already_known && applied_seq == 0 && head > 0) ||
@@ -1046,6 +1047,24 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     if (client.client_epoch == 0 || has_watermark) client.hello_seen = true;
     if (client.hello_seen) stream_client_ = client_id;
     return replay_parked_unlocked(client);
+}
+
+// Shown to an AI as it is (nexus_version), so it is a version's letters and no more.
+Status ServerSync::handle_window_version(store::ByteSpan body) {
+    store::Reader r(body);
+    const std::string client_id = r.str();
+    std::string version = r.str();
+    const bool plain = !version.empty() && version.size() <= kMaxWindowVersionBytes &&
+                       std::all_of(version.begin(), version.end(), [](unsigned char c) {
+                           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' ||
+                                  c == '-' || c == '+' || c == '_';
+                       });
+    if (!r.ok() || !r.done() || client_id.empty() || !plain) return Status::make(Code::Refused, "malformed WindowVersion");
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
+    const auto it = clients_.find(client_id);
+    if (stream_client_ == client_id && it != clients_.end()) it->second.app_version = std::move(version);
+    return Status::ok();
 }
 
 // Run a session's held commands, oldest first, now that its hello is in. Each leaves the queue as
@@ -1516,6 +1535,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
             case wire::MsgType::BlobRequest: hs = handle_blob_request(body, hdr.version); break;
             case wire::MsgType::UploadChunk: hs = handle_upload_chunk(body); break;
             case wire::MsgType::CommandWatermark: hs = handle_watermark(body); break;
+            case wire::MsgType::WindowVersion: hs = handle_window_version(body); break;
             case wire::MsgType::ServerHello:
             case wire::MsgType::SnapshotBegin:
             case wire::MsgType::SnapshotChunk:
@@ -1809,14 +1829,16 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
 }
 
 bool ServerSync::has_client(const std::string& id) const { std::lock_guard<std::mutex> g(mu_); return clients_.count(id) > 0; }
-std::vector<std::string> ServerSync::connected_client_ids() const {
+std::vector<ServerSync::ConnectedClient> ServerSync::connected_clients() const {
     std::lock_guard<std::mutex> g(mu_);
-    std::vector<std::string> ids;
-    ids.reserve(live_client_to_conn_.size());
+    std::vector<ConnectedClient> out;
+    out.reserve(live_client_to_conn_.size());
     for (const auto& [id, conn] : live_client_to_conn_) {
-        if (!id.empty() && conn != 0) ids.push_back(id);
+        if (id.empty() || conn == 0) continue;
+        const auto it = clients_.find(id);
+        out.push_back({id, it == clients_.end() ? std::string() : it->second.app_version});
     }
-    return ids;
+    return out;
 }
 std::uint64_t ServerSync::client_stream_seq(const std::string& id) const {
     std::lock_guard<std::mutex> g(mu_);

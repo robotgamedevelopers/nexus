@@ -201,6 +201,22 @@ void test_tools_from_a_session() {
 
     const std::string version = rig.call(eng, rig.emma, "nexus_version", {});
     CHECK(has(version, "server: ") && has(version, "(build build-7") && has(version, "\nclient: none connected"));
+    for (const bool tells : {true, false}) {  // a window of this build, and one from before a window told its version
+        nexus::app::sync::MemoryChannelPair link;
+        CHECK(eng.start_sync_channel(link.server_side()).ok());
+        nexus::app::sync::WindowOptions options;
+        options.client_id = tells ? "win-new" : "win-old";
+        if (tells) options.app_version = "2.0.1";
+        else options.version.wire_minor = 3;
+        nexus::app::sync::WindowSync window(link.window_side(), options);
+        for (int i = 0; i < 8; ++i) {
+            CHECK(window.tick().is_ok());
+            eng.pump_sync();
+        }
+        const std::string said = rig.call(eng, rig.emma, "nexus_version", {});
+        CHECK(said.substr(said.find('\n')) == (tells ? "\nclient: 2.0.1 (win-new)" : "\nclient: version not reported (win-old)"));
+        eng.stop_sync_channel();
+    }
 
     CHECK(has(rig.call(eng, rig.emma, "nexus_tools", {{"action", "help"}}), "nexus tools: every nova-tools"));
 

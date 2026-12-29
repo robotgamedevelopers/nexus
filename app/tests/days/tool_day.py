@@ -22,7 +22,7 @@ prose_checks = 0
 # in v2, which must stay so. A repair adds its keys here; when none is left to add, "all" becomes the default.
 focus = os.environ.get("TOOL_DAY_FOCUS", "mended")
 mended = {"nexus_github/ordinary", "nexus_ssh/ordinary", "nexus_fleet/wrong", "nexus_sandbox/wrong",
-          "nexus_go_cache_clean/wrong",
+          "nexus_go_cache_clean/wrong", "client/version",
           "project_shell/ordinary/prose", "nexus_source/ordinary/prose", "reply/prose", "note/prose", "timer/prose",
           "peer/prose", "batch/prose"}
 

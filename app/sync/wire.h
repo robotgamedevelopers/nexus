@@ -47,6 +47,8 @@ enum class MsgType : std::uint8_t {
     // it first), session_id, before (as asked), first, count, then key, version, schema and value of each entry
     // record in first..before-1 its view shows. An empty page with first = before: there is nothing to give.
     HistoryPage = 19,
+    // window -> server (wire 2.4), on sync.state behind the hello: client_id, the version of the window's build.
+    WindowVersion = 20,
 };
 
 inline constexpr std::uint8_t kUploadMore = 0;
