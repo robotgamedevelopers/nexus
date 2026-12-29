@@ -637,6 +637,12 @@ void another_server(const char* repo_root) {
     };
     const std::string old_words = "for studio alone", own_words = "for the other one";
 
+    // A window whose server is this machine's opens a provider's own local page (window_secret_card.cpp), and one of a server
+    // elsewhere does not.
+    for (const auto& [line, here] : {std::pair{"", true}, {"server localhost\n", true}, {"server two words\n", true}, {"server studio\n", false}}) {
+        require(named(line).local_roster_window == here, here ? "a window of this machine's server" : "a window of a server elsewhere");
+    }
+
     // What the other server's window left behind.
     {
         Window other(named("server other\n"), false);
