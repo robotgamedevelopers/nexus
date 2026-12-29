@@ -254,6 +254,8 @@ public: explicit Session(Role role, Limits limits = Limits{});
     bool has_peer() const { return has_peer_.load(std::memory_order_acquire); }
     Side peer_side() const { return peer_side_.load(std::memory_order_acquire); }
     const Hello& peer_hello() const { return peer_hello_; }
+    // From here on, for each message: a hello may be given longer.
+    void set_io_timeout(int ms) { limits_.io_timeout_ms = ms; }
     // The minor both sides speak: the lower of the two, 0 before the handshake.
     std::uint32_t agreed_minor() const { return minor_.load(std::memory_order_acquire); }
     std::uint64_t hello_count() const { return hello_count_.load(std::memory_order_acquire); }

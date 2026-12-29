@@ -15,7 +15,11 @@ namespace {
 
 // How long a child has to load its application and say IFACE.
 constexpr int kStartupHandshakeMs = 5000;
-// How long its hello, or any one message to or from it, may take: a side that does not read holds a send this long.
+// How long its hello may take after that. The window loads its drawing module first, which on a busy machine takes
+// seconds, and a build given up on here is shunned: so as long as Nexus.app gives a window to start (app/engine/app_keeper.h
+// kWindowStartSeconds). One that ends before its hello is seen at once, by its connection.
+constexpr int kHelloMs = 20000;
+// How long any other message to or from it may take: a side that does not read holds a send this long.
 constexpr int kMessageTimeoutMs = 2000;
 constexpr std::size_t kMostUnsent = std::size_t(64) << 20;  // twice the largest frame of the sync between the two sides
 // With this much on its way to the server unread, the window is not read: what it sends waits in its own connection, and
@@ -179,10 +183,11 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     }
     if (const std::size_t eol = line.find('\n'); eol != std::string::npos) side.said_text = line.substr(eol + 1);
     interface::Limits il;
-    il.io_timeout_ms = kMessageTimeoutMs;
+    il.io_timeout_ms = kHelloMs;
     side.session = std::make_unique<interface::Session>(interface::Role::core, il);
     interface::Hello hello{};
     if (Status s = side.session->accept_hello(side.conn, hello); !s.ok()) return s;
+    side.session->set_io_timeout(kMessageTimeoutMs);
     if (hello.side != side_of(r)) {
         return refuse(std::string("application ") + name_of(r) + " said hello as the other side");
     }
