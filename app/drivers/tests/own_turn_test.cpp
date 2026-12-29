@@ -328,6 +328,36 @@ void antigravity_ignores_an_old_steer_success() {
     CHECK(r.count("SECOND-MAIL") == 0 && r.snap().pending_steers.size() == 1);
 }
 
+// A duplicate numeric answer from the last prompt must not erase an unanswered peer steer.
+void antigravity_ignores_an_old_prompt_end() {
+    Rig r(Harness::Antigravity);
+    r.person("previous");
+    const auto done = [](const std::string& id) {
+        return R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"stopReason":"end_turn"}})";
+    };
+    const auto old = r.last("session/prompt").get_u64("id");
+    CHECK(old.has_value());
+    r.out(done(std::to_string(*old)));
+    CHECK(r.snap().open_turn == 0);
+    const auto fresh = r.person("work");
+    const auto parent = r.last("session/prompt").get_u64("id");
+    CHECK(parent && *parent > *old);
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+    r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+    r.poll();
+    CHECK(r.count("MAIL-FROM-BO") == 1 && r.snap().in_flight_steers.size() == 1);
+    r.out(done(std::to_string(*old)));
+    CHECK(r.snap().open_turn == fresh && r.snap().in_flight_steers.size() == 1);
+    r.out(done(std::to_string(*parent)));
+    CHECK(r.snap().open_turn == fresh);
+    r.refuse("session/prompt", R"({"code":-32000,"message":"no"})");
+    CHECK(r.snap().open_turn == fresh + 1 && r.snap().open_turn_is_peer && r.snap().opening_give == 42);
+    CHECK(r.count("MAIL-FROM-BO") == 2 && r.snap().queue.empty());
+    r.ends("retry");
+    CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 2);
+}
+
 // v1 supervisor.cpp:1684-1728: what Claude never took in goes back as whose words it is.
 void a_message_claude_never_took_stays_another_ais() {
     Rig r(Harness::Claude);
@@ -780,6 +810,7 @@ int main(int argc, char** argv) {
     RUN(a_steer_antigravity_refuses_goes_back(true));
     RUN(a_steer_antigravity_refuses_goes_back(true, "The driver failed the turn: late"));
     RUN(antigravity_ignores_an_old_steer_success());
+    RUN(antigravity_ignores_an_old_prompt_end());
     RUN(a_message_claude_never_took_stays_another_ais());
     RUN(a_stops_answer_is_no_event_of_the_turn());
     RUN(codex_drops_a_stopped_result());
