@@ -591,6 +591,41 @@ void test_a_snapshot_that_cannot_be_read_empties_no_log() {
     std::printf("  PASS test_a_snapshot_that_cannot_be_read_empties_no_log\n");
 }
 
+// A log the snapshot has, and no room on the disk for the empty one that takes its place: it is cut in its own file. When that
+// fails too the store opens all the same, for the log is whole and what is saved next follows it. A torn end behind it is
+// another matter: nothing may be saved after that, and the open says so.
+void test_a_covered_log_and_a_full_disk() {
+    for (const bool cut_fails : {false, true}) {
+        for (const bool torn : {false, true}) {
+            std::vector<std::uint64_t> ends;
+            Bytes log;
+            CHECK(four_changes(0, ends).read_whole(kDir + "/log", log).is_ok());
+            if (torn) log.insert(log.end(), 20, 0x5A);
+            std::vector<std::uint64_t> none;
+            MemFs mem = four_changes(4, none);
+            CHECK(mem.write_new(kDir + "/log", log).is_ok() && mem.sync_dir(kDir).is_ok());
+            mem.fail_next_write();
+            mem.fail_next_truncate(cut_fails);
+            std::unique_ptr<Store> s;
+            const Status st = Store::open(mem, kDir, OpenOptions{}, s);
+            CHECK(st.is_ok() == !(cut_fails && torn));
+            if (!st.is_ok()) {
+                Bytes is;
+                CHECK(mem.read_whole(kDir + "/log", is).is_ok() && is == log);
+                continue;
+            }
+            CHECK((mem.durable_size(kDir + "/log") == 0) == !cut_fails);
+            CHECK(s->transact([](Transaction& tx) { return tx.put("made", "5", bytes_of("change")); }).is_ok());
+            s.reset();
+            mem.crash(MemFs::CrashPlan{});
+            RecoveryReport rep;
+            CHECK(Store::open(mem, kDir, OpenOptions{}, s, &rep).is_ok() && rep.notice.empty());
+            for (int i = 1; i <= 5; ++i) CHECK(s->get("made", std::to_string(i)));
+        }
+    }
+    std::printf("  PASS test_a_covered_log_and_a_full_disk\n");
+}
+
 // Nothing in the log can be read, and the floor is not there either. It is no refusal, for a first write cut short looks the
 // same; it is kept and told.
 void test_a_missing_floor_is_told() {
@@ -693,6 +728,7 @@ int main() {
     test_a_log_the_snapshot_has_is_emptied();
     test_a_snapshot_that_is_only_seen_empties_no_log();
     test_a_snapshot_that_cannot_be_read_empties_no_log();
+    test_a_covered_log_and_a_full_disk();
     test_a_missing_floor_is_told();
     test_a_later_change_alone_is_no_new_store();
     test_a_missing_snapshot_is_refused();
