@@ -87,7 +87,12 @@ jobs:
             app/vault
             app/bus
             app/drivers
+            app/jobs
+            app/broker
+            app/starlark
+            app/engine
             app/migration
+            policy/rules
             .github
       - name: Build app/migration (${{ matrix.name }})
         run: |
@@ -139,7 +144,12 @@ jobs:
             app/vault
             app/bus
             app/drivers
+            app/jobs
+            app/broker
+            app/starlark
+            app/engine
             app/migration
+            policy/rules
             .github
       - name: Build app/migration (macos)
         run: |
