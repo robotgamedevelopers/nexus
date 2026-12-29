@@ -6677,16 +6677,17 @@ std::string DriverSessionManager::usage_report(const std::string& session_id) co
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return {};
     const auto& s = it->second.snap;
-    if (s.config.account.empty()) return {};
+    if (s.shown_account().empty()) return {};
     // The account's readings, whichever of its sessions or lookups they came from (v1 Hub::quota_).
-    if (const auto known = usage_book_.account(s.config.account)) {
+    if (const auto known = usage_book_.account(s.shown_account())) {
         SessionMeter account;
         for (const UsageWindow& w : known->windows) {
             if (w.minutes != UsageBook::kLimitMinutes) account.quota.push_back({w.minutes, double(w.used_percent), w.model});
         }
-        if (auto card = format_usage_report(s.config.harness, account); !card.empty()) return card;
+        if (auto card = format_usage_report(s.shown_harness(), account); !card.empty()) return card;
     }
-    return format_usage_report(s.config.harness, s.meter);
+    // The meter is of the account the driver runs on: it says nothing of one that waits.
+    return s.next_account ? std::string() : format_usage_report(s.config.harness, s.meter);
 }
 
 Status DriverSessionManager::usage_looked_up(const std::string& account, int weekly, int fable, int short_window,

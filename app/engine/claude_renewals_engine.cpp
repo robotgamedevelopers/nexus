@@ -79,6 +79,11 @@ struct NoTokenEndpoint final : TokenEndpoint {
         return none;
     }
 };
+struct NoCloudCodeEndpoint final : CloudCodeEndpoint {
+    Answer post(const std::string&, const vault::SecretBytes&, const std::string&, std::uint64_t, const std::atomic<bool>&) override {
+        return {0, {}, kNoProvider};
+    }
+};
 struct NoUsageEndpoint final : UsageEndpoint {
     Answer usage(const vault::SecretBytes&, const std::atomic<bool>&) override { return {0, {}, kNoProvider}; }
 };
@@ -309,7 +314,7 @@ bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_
     if (claude_desk_) claude_desk_->asks.asks_anew(sid);
     account_chosen(sid);
     const auto* snap = drivers_->session(sid);
-    if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->config.account)) return false;
+    if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->shown_account())) return false;
     claude_desk_->asks.waits(sid, now_ms);
     return true;
 }
@@ -317,22 +322,21 @@ bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_
 std::function<std::string(const std::string&)> UnifiedServerEngine::session_account() const {
     return [this](const std::string& sid) {
         const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-        return snap != nullptr ? snap->config.account : std::string();
+        return snap != nullptr ? snap->shown_account() : std::string();
     };
 }
 
 void UnifiedServerEngine::account_chosen(const std::string& sid) {
     const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-    // The account is the one shown: a turn may still run on the one before.
-    const bool billed = snap != nullptr && (snap->next_account ? snap->next_account->api_billed : snap->config.api_billed);
-    if (snap == nullptr || !claude_desk_ || billed || snap->shown_account().empty()) return;
-    // Which have a lookup (v1 Server::usageCommand): a verified Claude subscription, a Codex one, an Antigravity one. The
-    // last two are asked through the session's own home, which is the shown account's once the session has taken it.
-    const drivers::Harness harness = snap->shown_harness();
-    const bool claude = harness == drivers::Harness::Claude && roster_account_emails_.count(snap->shown_account()) != 0;
-    if (!claude && (snap->next_account || (harness != drivers::Harness::Codex && harness != drivers::Harness::Antigravity))) return;
+    if (snap == nullptr || !claude_desk_) return;
+    // Of the account shown: a turn may still run on the one before.
+    const drivers::SessionConfig shown = snap->shown_config();
+    if (shown.api_billed || shown.account.empty()) return;
+    // Which have a lookup (v1 Server::usageCommand): a verified Claude subscription, a Codex one, an Antigravity one.
+    const bool claude = shown.harness == drivers::Harness::Claude && roster_account_emails_.count(shown.account) != 0;
+    if (!claude && shown.harness != drivers::Harness::Codex && shown.harness != drivers::Harness::Antigravity) return;
     const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-    const std::string account = snap->shown_account();
+    const std::string& account = shown.account;
     if (!claude_desk_->asks.ask(account, now_ms)) return;
     if (claude) begin_claude_usage(account, now_ms);
     else begin_vendor_usage(sid, now_ms);

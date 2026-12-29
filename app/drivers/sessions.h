@@ -301,6 +301,8 @@ struct SessionSnapshot {
     bool summary_carried = false;       // told_turn's line had it
     std::string summary_text;
     // The account the person sees: the chosen one, even before it is taken.
+    // What a driver of it is started with (account_is_now, session_account.cpp).
+    SessionConfig shown_config() const;
     const std::string& shown_account() const { return next_account ? next_account->account : config.account; }
     bool harness_changes() const { return next_account && next_account->harness != config.harness; }
     // The harness, model and effort that go with it.
