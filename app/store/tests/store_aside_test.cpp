@@ -815,6 +815,49 @@ void test_a_damaged_log_is_cut_after_the_snapshot_is_read() {
     std::printf("  PASS test_a_damaged_log_is_cut_after_the_snapshot_is_read\n");
 }
 
+void test_unreadable_floor_warns_for_damaged_header_after_covered_prefix() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(0, ends);
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, kDir, opts, s).is_ok());
+    CHECK(save(*s, "5").is_ok() && s->seq() == 5);
+    CHECK(s->close().is_ok());
+    s.reset();
+
+    // Restore a snapshot covering the first four batches beside the original five-batch log.
+    std::vector<std::uint64_t> snapshot_ends;
+    MemFs compacted = four_changes(4, snapshot_ends);
+    Bytes snapshot, log, floor;
+    CHECK(compacted.read_whole(kDir + "/snapshot", snapshot).is_ok());
+    CHECK(snapshot.size() >= 16 && get_u64(snapshot.data() + 8) == 4);
+    CHECK(mem.write_new(kDir + "/snapshot", snapshot).is_ok() && mem.sync_dir(kDir).is_ok());
+    CHECK(mem.read_whole(kDir + "/log", log).is_ok());
+    const std::size_t fifth = static_cast<std::size_t>(ends[4]);
+    CHECK(whole_batch_at(log, fifth) && get_u64(log.data() + fifth + 8) == 5);
+    CHECK(mem.read_whole(kDir + "/log.floor", floor).is_ok());
+    CHECK(floor.size() == 24 && get_u64(floor.data() + 4) == 5);
+    CHECK(get_u32(floor.data() + 20) == crc32c(ByteSpan(floor.data(), 20)));
+
+    mem.corrupt_durable(kDir + "/log", fifth + 28, 0x5Au);
+    mem.corrupt_durable(kDir + "/log.floor", 20, 0x5Au);
+    CHECK(mem.read_whole(kDir + "/log", log).is_ok() && !whole_batch_at(log, fifth));
+    CHECK(mem.read_whole(kDir + "/log.floor", floor).is_ok() && floor.size() == 24);
+    CHECK(get_u32(floor.data() + 20) != crc32c(ByteSpan(floor.data(), 20)));
+
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, opts, s, &rep).is_ok());
+    for (int i = 1; i <= 4; ++i) CHECK(s->get("made", std::to_string(i)));
+    CHECK(!s->get("made", "5"));
+    CHECK(rep.notice.find("may be missing") != std::string::npos);
+    Bytes aside;
+    CHECK(mem.read_whole(kDir + "/aside-log-" + std::to_string(fifth), aside).is_ok());
+    CHECK(aside == Bytes(log.begin() + static_cast<Bytes::difference_type>(fifth), log.end()));
+    CHECK(save(*s, "6").is_ok() && s->seq() > 5);
+    std::printf("  PASS test_unreadable_floor_warns_for_damaged_header_after_covered_prefix\n");
+}
+
 // A floor that cannot be read is written anew behind the snapshot. The power goes at each step of that open, with every choice
 // of the names that had reached the disk: the four changes are there, and never is the log empty beside the floor that cannot be
 // read, which would be a damage found again with nothing left to look at.
@@ -975,6 +1018,8 @@ int main(int argc, char** argv) {
     run("test_a_snapshot_whose_log_stays_saves_nothing_more", test_a_snapshot_whose_log_stays_saves_nothing_more);
     run("test_an_open_that_cannot_empty_the_log", test_an_open_that_cannot_empty_the_log);
     run("test_a_damaged_log_is_cut_after_the_snapshot_is_read", test_a_damaged_log_is_cut_after_the_snapshot_is_read);
+    run("test_unreadable_floor_warns_for_damaged_header_after_covered_prefix",
+        test_unreadable_floor_warns_for_damaged_header_after_covered_prefix);
     run("test_a_floor_written_anew_is_on_the_disk_before_the_log_goes", test_a_floor_written_anew_is_on_the_disk_before_the_log_goes);
     run("test_a_missing_floor_is_told", test_a_missing_floor_is_told);
     run("test_a_later_change_alone_is_no_new_store", test_a_later_change_alone_is_no_new_store);
