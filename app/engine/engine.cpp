@@ -3428,10 +3428,10 @@ Status UnifiedServerEngine::open_components(
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);
-    // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
-    // restart_driver, which do not keep the person's stop as v1's adminRestart does.
     session_tools_ = std::make_unique<broker::BusSessionTools>(
-        *bus_, tab_settings, broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
+        *bus_, tab_settings,
+        [this](const broker::CallerContext& caller, const std::string& name) { return ask_admin_start(caller.ai_name, name); },
+        [this](const broker::CallerContext& caller, const std::string& name) { return ask_admin_restart(caller.ai_name, name); });
     bcfg.session_tools = session_tools_.get();
     bcfg.async_nova_bridge = [this](const broker::CallerContext& caller,
                                     const std::string& tool_name,
@@ -5401,6 +5401,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
+        serve_admin_asks(now_ms);
         const auto local_routes = window_prompt_routes();
         // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
         // server.cpp:124); a test's clock is both.

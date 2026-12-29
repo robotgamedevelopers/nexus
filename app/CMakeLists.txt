@@ -432,6 +432,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/secret_service.cpp
         engine/session_life.cpp
         engine/limit_moves.cpp
+        engine/admin_mend.cpp
         engine/session_goal_person.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
