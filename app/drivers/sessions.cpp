@@ -3397,6 +3397,9 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
         rt.snap.held_wake = std::move(held_wake);
         return ps;
     }
+    // Its prompt went with the stop, so its pass goes too: a sibling's later lift must not spend it on what
+    // stayed. A refused stop restores the queue above, and the pass with it.
+    if (rep.prompts_dropped > 0) rt.no_reset_pass = false;
     rt.recovery.work = false;  // a recovery still owed tells the AI nothing to go on (v1 blankSlate)
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
     rt.take = {};
