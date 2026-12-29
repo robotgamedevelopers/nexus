@@ -1552,8 +1552,13 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         for (const std::string& ko : seat.keep_out) {
             const std::string c = canonical_or_weak(ko);
             if (c.empty()) continue;
-            const bool around = std::any_of(own_roots.begin(), own_roots.end(),
-                                            [&](const std::string& o) { return !o.empty() && is_same_or_under(o, c); });
+            // Inside another of them it is not let through: the wall refuses it, for that one's grant would open all of it.
+            const bool within = std::any_of(own_roots.begin(), own_roots.end(), [&](const std::string& o) {
+                                    return !o.empty() && o != c && is_same_or_under(c, o);
+                                }) && std::find(own_roots.begin(), own_roots.end(), c) == own_roots.end();
+            const bool around = !within && std::any_of(own_roots.begin(), own_roots.end(), [&](const std::string& o) {
+                                    return !o.empty() && is_same_or_under(o, c);
+                                });
             (around ? keep_out_around : keep_out_clean).push_back(c);
             if (!around) keep_out_kept.push_back(ko);
         }

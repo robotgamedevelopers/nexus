@@ -315,6 +315,7 @@ core/**
 app/store/**
 app/common/**
 app/drivers/**
+app/wall/**
 drivers/rpc/fixtures/**
 tests/driver/**
 drivers/rpc/fixtures/**

@@ -882,7 +882,8 @@ void run_functional_suite() {
             write_text_file(home9 / ".ssh" / "id_ed25519", "KEPT\n");
 
             engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
-            std::vector<std::string> configured;
+            std::vector<std::string> configured, more_roots, kept_out = {home9.string()};
+            bool kept_right = true;
             engine::WalledRunnerConfig wcfg;
             wcfg.state_dir = at.string();
             wcfg.wall_builder = &walls;
@@ -894,8 +895,9 @@ void run_functional_suite() {
                 sc.session_id = "desk-antigravity";
                 sc.account_home = agy.string();
                 sc.rw_roots = {project.string()};
+                sc.rw_roots.insert(sc.rw_roots.end(), more_roots.begin(), more_roots.end());
                 sc.ro_roots = configured;
-                sc.keep_out = {home9.string()};
+                sc.keep_out = kept_out;
                 return sc;
             };
             engine::WalledProcessRunner runner(coord, wcfg);
@@ -951,7 +953,7 @@ void run_functional_suite() {
             // No folder of an account's home is the AI's configuration's to give its shell.
             configured = {(state / "harness-accounts" / "codex" / "emma" / "spare" / ".codex").string()};
             CHECK_F(!shell().ok);
-            coord.shutdown();
+            configured.clear();
             // A place the server names is never a credential's, nor the kept-out place itself.
             for (const fs::path& named : {home9 / ".ssh", home9}) {
                 engine::SeatWallRequest direct;
@@ -964,6 +966,53 @@ void run_functional_suite() {
                 std::vector<int> fds;
                 CHECK_F(!walls.wrap_seat_argv(direct, argv, env, fds).ok());
                 close_all(fds);
+            }
+            // Nor does the AI's own memory, in a kept-out place inside its project: the project's grant would open all of
+            // the place. The memory's directory itself, kept out by its own name, holds nothing but what is its own.
+            {
+                const fs::path kept = project / "kept", memory = kept / "memory";
+                fs::create_directories(memory, ec);
+                for (const fs::path& out : {kept, memory}) {
+                    engine::SeatWallRequest direct;
+                    direct.seat_name = "emma";
+                    direct.account_home = agy.string();
+                    direct.rw_paths = {project.string(), memory.string()};
+                    direct.keep_out = {out.string()};
+                    std::vector<std::string> argv = {"/bin/echo", "ok"}, env = {"PATH=/usr/bin:/bin"};
+                    std::vector<int> fds;
+                    const bool seat_ok = walls.wrap_seat_argv(direct, argv, env, fds).ok();
+                    close_all(fds);
+                    drv::SessionConfig dc;
+                    dc.session_id = "desk-kept";
+                    dc.ai_name = "emma";
+                    dc.harness = drv::Harness::Claude;
+                    dc.account_home = (at / "harness" / "claude" / "emma").string();
+                    fs::create_directories(dc.account_home, ec);
+                    CHECK_F(::chmod(dc.account_home.c_str(), 0700) == 0);
+                    dc.project_dir = project.string();
+                    dc.memory_dir = memory.string();
+                    dc.keep_out = {out.string()};
+                    drv::HarnessLaunchOptions lo;
+                    lo.wall.admin = false;
+                    std::vector<std::string> driver_argv = {"/bin/echo", "ok"};
+                    std::vector<int> driver_fds;
+                    const bool driver_ok = walls.wrap_driver(dc, lo, driver_argv, driver_fds).is_ok();
+                    close_all(driver_fds);
+                    kept_out = {out.string()};
+                    more_roots = {memory.string()};
+                    engine::WalledRunRequest req;
+                    req.mode = engine::WalledRunMode::SeatWorkspace;
+                    req.own_command = true;
+                    req.working_directory = project.string();
+                    req.argv = {"/bin/echo", "ok"};
+                    const bool runner_ok = run(std::move(req)).ok;
+                    kept_out = {home9.string()};
+                    more_roots.clear();
+                    const bool may = out == memory;
+                    std::fprintf(stderr, "9 kept out %s: seat %d, driver %d, runner %d\n", out.c_str(), seat_ok, driver_ok, runner_ok);
+                    kept_right = kept_right && (may || (!seat_ok && !driver_ok && !runner_ok)) && (!may || (driver_ok && runner_ok));
+                }
+                fs::remove_all(kept, ec);
             }
             // Nor does one open the kept-out place it is in, when that lies in a directory the run may write.
             const fs::path second = base / "desk_second";
@@ -984,6 +1033,8 @@ void run_functional_suite() {
                 CHECK_F(!st.ok());
                 fs::remove_all(kept, ec);
             }
+            CHECK_F(kept_right);
+            coord.shutdown();
         }
     }
 }

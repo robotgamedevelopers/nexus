@@ -5,6 +5,7 @@
 #include "muse_resume_read.h"
 
 #include "common/ai_name.h"
+#include "wall/nexus_dirs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -165,6 +166,19 @@ bool is_default_memory_place(std::string_view norm_mem, std::string_view norm_ho
         const std::string_view ai = rest.substr(0, slash);
         const std::string_view tail = rest.substr(slash + 1);
         if (is_valid_ai_name(ai) && tail == "memory") return true;
+    }
+    // A server that keeps its state in a directory of its own beside the first one's: where an import brought an AI's memory
+    // (engine/imported_memory.h), or below the directory the AI works in there.
+    for (const std::string_view name : wall::kNexusDirs) {
+        if (name == ".nexus" || wall::is_wrap_dir_name(name)) continue;
+        for (const std::string_view in : {std::string_view("/ais/"), std::string_view("/work/")}) {
+            const std::string top = join_root(norm_home, "/" + std::string(name) + std::string(in));
+            if (!path_prefix_match(norm_mem, top)) continue;
+            const std::string_view rest = norm_mem.substr(top.size());
+            const std::size_t slash = rest.find('/');
+            if (slash == std::string_view::npos || !is_valid_ai_name(rest.substr(0, slash)) || slash + 1 >= rest.size()) continue;
+            if (in == "/work/" || rest.substr(slash + 1) == "memory") return true;
+        }
     }
     return false;
 }
@@ -728,9 +742,11 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
         if (is_under_or_equal(mem, nova_bus_dir) || is_under_or_equal(nova_bus_dir, mem)) {
             return Status::refused("AI memory directory cannot touch ~/.config/nova-bus: " + exact_mem);
         }
-        const std::string nexus_dir = join_root(home, "/.nexus");
-        if (is_under_or_equal(mem, nexus_dir) && !is_default_memory_place(exact_mem, exact_home)) {
-            return Status::refused("AI memory directory inside ~/.nexus must match ~/.nexus/server/ais/<AI>/memory: " + exact_mem);
+        for (const std::string& own : wall::nexus_dirs(home, {})) {
+            if (is_under_or_equal(mem, own) && !is_default_memory_place(exact_mem, exact_home)) {
+                return Status::refused("AI memory directory inside Nexus's own (" + own +
+                                       ") must be the place the server gives it, ais/<AI>/memory: " + exact_mem);
+            }
         }
         auto check_core_overlap = [&](std::string_view raw_core) -> Status {
             if (raw_core.empty() || !is_abs_path(raw_core)) return Status::ok();
