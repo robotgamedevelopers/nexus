@@ -11,7 +11,9 @@
 #include "app/drivers/startup_text.h"
 #include "app/engine/engine.h"
 #include "core/platform/platform.h"
+#include "app/store/fs.h"
 #include "tests/check.h"
+#include "../../core/tests/cases.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -76,6 +78,7 @@ struct Rig {
     fs::path root = fs::absolute("engine-tools");
     TestClock clock;
     drivers::MockProcessHost host;
+    nexus::app::store::MemFs disk;  // the store's: nothing here asks anything of a real one
     engine::EngineConfig cfg;
     std::uint64_t emma = 0, rowan = 0;  // each AI's conversation
 
@@ -95,6 +98,7 @@ struct Rig {
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.clock_override = &clock;
         cfg.driver_process_host_override = &host;
+        cfg.store_fs_override = &disk;
         cfg.async_jobs_manual_executor = true;
     }
     ~Rig() { (void)cp::remove_tree(root.string()); }
@@ -347,9 +351,9 @@ void test_every_field_v1_had_reaches_its_handler() {
             }
         }
     }
-    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), the secret
-    // dialog (a row of its own), and tools.json's form for a peer, which was never a tool.
-    const std::set<std::string> absent = {"project_shell", "nexus_ask_secret", "nexus_child_batch", "nexus_bus_send.peer",
+    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), and
+    // tools.json's form for a peer, which was never a tool.
+    const std::set<std::string> absent = {"project_shell", "nexus_child_batch", "nexus_bus_send.peer",
                                           "nexus_board"};
     for (const auto& tool : had.object_val) {
         if (offered.count(tool.first) + absent.count(tool.first) != 1u) {
@@ -595,7 +599,7 @@ void test_each_harness_is_offered_v1s_tools() {
         if (!drivers::uses_project_shell(harness)) v1.erase("project_shell");
         if (harness != H::Grok) v1.erase("nexus_child_batch");
         if (harness != H::Grok) v1.erase("nexus_board");  // v1's words for a Grok that misspells nexus_bus_status
-        for (const char* missing : {"nexus_ask_secret", "nexus_child_batch", "nexus_board"}) {
+        for (const char* missing : {"nexus_child_batch", "nexus_board"}) {
             CHECK(offered.count(missing) == 0u);
             v1.erase(missing);
         }
@@ -613,14 +617,17 @@ void test_each_harness_is_offered_v1s_tools() {
 
 }  // namespace
 
-int main() {
-    test_a_closed_tab_is_no_choice();
-    test_the_boards_files_are_the_ais_own();
-    test_what_an_ai_declared_is_there_after_a_restart();
-    test_each_harness_is_offered_v1s_tools();
-    test_every_field_v1_had_reaches_its_handler();
-    test_tools_from_a_session();
-    test_a_fixed_rough_edge_is_told_once();
-    test_a_build_that_stops_an_ai_is_asked_about();
+int main(int argc, char** argv) {
+    const int asked = cases::run(argc, argv, {
+        {"a_closed_tab_is_no_choice", test_a_closed_tab_is_no_choice},
+        {"the_boards_files_are_the_ais_own", test_the_boards_files_are_the_ais_own},
+        {"what_an_ai_declared_is_there_after_a_restart", test_what_an_ai_declared_is_there_after_a_restart},
+        {"each_harness_is_offered_v1s_tools", test_each_harness_is_offered_v1s_tools},
+        {"every_field_v1_had_reaches_its_handler", test_every_field_v1_had_reaches_its_handler},
+        {"tools_from_a_session", test_tools_from_a_session},
+        {"a_fixed_rough_edge_is_told_once", test_a_fixed_rough_edge_is_told_once},
+        {"a_build_that_stops_an_ai_is_asked_about", test_a_build_that_stops_an_ai_is_asked_about},
+    });
+    if (asked != 0) return asked;
     return check::finish("app_engine_tools_test");
 }
