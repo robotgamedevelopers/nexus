@@ -78,6 +78,7 @@ struct Rig {
     bool hold_open = false;              // the session/new|load answer is withheld: the session loads
     bool never_answer_settings = false;  // session/set_config_option and session/set_model go unanswered
     bool never_answer_billing = false;   // _x.ai/billing goes unanswered: the account check fails the turn first
+    bool refuse_billing = false;         // _x.ai/billing reports an unsupported plan: the refused check fails the turn
     bool omit_acp_model = false;         // the session lists no model option: the model goes by session/set_model
     // A different effort level list per model: with narrow_fast_efforts the fast model offers only low.
     bool narrow_fast_efforts = false;
@@ -130,6 +131,9 @@ struct Rig {
             // never_answer_billing: the account check, not the setting, fails the turn.
             if (method == "_x.ai/billing" && harness == Harness::Grok) {
                 if (never_answer_billing) return std::vector<std::string>{};
+                if (refuse_billing)
+                    return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                    R"(,"result":{"subscription_tier":"Expired"}})"};
                 return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
                                                 R"(,"result":{"subscription_tier":"SuperGrok Heavy"}})"};
             }
@@ -824,6 +828,25 @@ void test_acp_unanswered_setting_goes_back_when_the_account_check_fails() {
     CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
 }
 
+// Billing refused while the prompt waits for the setting: begun_turn is 0, so the refused check's Error names
+// no turn, yet with a turn open it is that turn's failure (sessions.cpp) — the unanswered setting goes back, no
+// prompt is ever written, and the driver ends on its failed check.
+void test_acp_refused_billing_during_the_wait_ends_the_driver() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    r.refuse_billing = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    for (int i = 0; i < 12 && r.snap().open_turn != 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // v1 checks billing before it sends anything
+    CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+    CHECK(r.snap().driver_down);                  // the driver ended on its failed check
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
+}
+
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
 // nothing, and the choice stays back; the next turn still opens and runs.
 void test_acp_late_answer_after_give_up_is_ignored() {
@@ -853,6 +876,7 @@ void test_acp_late_answer_after_give_up_is_ignored() {
     open_acp_turn(r, "two");
     CHECK(r.shown().find("P:two|") != std::string::npos);
     end_acp_turn(r);
+    CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; "two" runs on the second
 }
 
 // Changed twice, the last wins: one set carries the last choice, judged once, ahead of the prompt.
@@ -1108,6 +1132,7 @@ int main(int argc, char** argv) {
     test_acp_change_during_load_waits_for_options();
     test_acp_unanswered_setting_gives_up();
     test_acp_unanswered_setting_goes_back_when_the_account_check_fails();
+    test_acp_refused_billing_during_the_wait_ends_the_driver();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();
