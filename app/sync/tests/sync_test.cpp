@@ -2317,6 +2317,47 @@ void test_failed_close_keeps_memory_and_disk_agreeing() {
     CHECK(engine->primary_of("alpha") == 2);
 }
 
+// The same of everything else that changes a session: a write that fails changes neither, and one done again is done.
+void test_failed_session_writes_keep_memory_and_disk_agreeing() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-failed-writes", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open(false).is_ok());
+    CHECK(engine.register_session("alpha", 1, true).is_ok());
+    const auto fails = [&](auto&& write) {
+        fs.fail_next_write(16);
+        const bool ok = write().is_ok();
+        fs.clear_faults();
+        return !ok;
+    };
+
+    CHECK(fails([&] { return engine.register_session("alpha", 2, true); }));
+    CHECK(!engine.is_open(2) && !engine.inputs_for(2) && engine.primary_of("alpha") == 1);
+
+    sync_ns::SessionActivityInputs busy;
+    busy.session_id = 1;
+    busy.ai = "alpha";
+    busy.open_turn = true;
+    CHECK(fails([&] { return engine.set_session_state(busy); }));
+    CHECK(!engine.inputs_for(1)->open_turn && engine.activity_for(1) == sync_ns::Activity::Idle);
+
+    CHECK(engine.declare_ownership({"own-1", "alpha", 1, "a bench", false}).is_ok());
+    CHECK(engine.activity_for(1) == sync_ns::Activity::Working);
+    CHECK(fails([&] { return engine.blank_slate("alpha"); }));
+    CHECK(!engine.stopped("alpha") && engine.activity_for(1) == sync_ns::Activity::Working);
+    CHECK(engine.blank_slate("alpha").is_ok());
+    CHECK(engine.stopped("alpha") && engine.activity_for(1) == sync_ns::Activity::Idle);
+
+    // Done again it is written: with memory changed by the one that failed, the next found nothing left to write.
+    CHECK(fails([&] { return engine.prompted_by_person("alpha"); }));
+    CHECK(engine.stopped("alpha"));
+    CHECK(engine.prompted_by_person("alpha").is_ok());
+    sync_ns::SessionCursorEngine reopened(*store);
+    CHECK(reopened.open(true).is_ok());
+    CHECK(!reopened.stopped("alpha") && !reopened.is_open(2));
+}
+
 // open() repairs a stored primary that names a session with no record, and writes the repair: a second
 // open without any close reads the repaired primary from the store.
 void test_open_writes_the_repaired_primary() {
@@ -4251,6 +4292,7 @@ int main(int argc, char** argv) {
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
         test_failed_close_keeps_memory_and_disk_agreeing();
+        test_failed_session_writes_keep_memory_and_disk_agreeing();
         test_open_writes_the_repaired_primary();
         test_session_meter_replication();
         test_config_dashboards();

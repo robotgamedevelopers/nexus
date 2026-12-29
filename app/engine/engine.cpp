@@ -5252,6 +5252,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
             return store::Status::failed("cursor registration failed");
         published_activity_.erase(sid);
     }
+    // A stop the cursor could not write, or the end of one, is owed until it can: what the bus holds is what is so.
+    if (const std::string& ai = snap.config.ai_name; bus_ && cursor_->stopped(ai) != bus_->stopped(bus::ascii_lower(ai))) {
+        const auto told = cursor_->stopped(ai) ? cursor_->prompted_by_person(ai) : cursor_->blank_slate(ai);
+        if (!told.is_ok()) return store::Status::failed("cursor stop failed");
+    }
     if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid, account_texts_); !facts.is_ok()) return facts;
     sync::SessionActivityInputs activity;
     activity.session_id = sid;
