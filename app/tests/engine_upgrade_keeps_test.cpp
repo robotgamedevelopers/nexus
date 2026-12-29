@@ -736,17 +736,87 @@ void case_background(const char* repo_root) {
     step(name, "agent ended, drain answered");
 }
 
+// The drain arrives just after Enter, then tries again when the account runs out.
+// Use the same Desktop inputs as credits_queued_prompt, and actually replace both
+// engines before the reset. The second prompt belongs to exactly one queue.
+void case_limit(const char* repo_root) {
+    LocalState state("limit");
+    write_roster_fixtures(state.path, kOneAi);
+    bus::ManualClock clock;
+    clock.set(1'700'000'000'000ULL);
+    constexpr std::uint64_t reset = 1'700'000'300ULL;
+    auto cfg = make_config(state, clock, repo_root, "0193a6f2-4c1e-7d3b-9a52-61f0c8e2c309");
+    const std::string first = "Check the agenda.", second = "Bring the minutes.";
+    Script wire;
+    wire.on("alpha", first, opening("vendor-day", "agenda", "Looking at "));
+    wire.on("alpha", "Credits have reset", opening("vendor-day", "resumed", "Resumed "));
+    wire.on("alpha", second, opening("vendor-day", "minutes", "Here "));
+    std::vector<std::uint8_t> server_blob, window_blob;
+    std::string sid;
+    {
+        PerSessionMockHost host(wire.fn());
+        cfg.driver_process_host_override = &host;
+        engine::UnifiedServerEngine server(cfg);
+        require(server.open().ok(), "open before limit");
+        Desktop desk(server, cfg);
+        const auto a = desk.tab("alpha");
+        sid = sid_of(a);
+        desk.type_and_submit(a, first);
+        desk.type_and_submit(a, second);
+        require(settle(desk, server, [&] {
+            return snap(server, sid).open_turn && snap(server, sid).queue.size() == 1;
+        }), "turn in progress, one more prompt queued");
+        require(drain_once(server, server_blob).code == cp::Code::busy && server_blob.empty() &&
+                wire.sends(first) == 1 && !wire.sends(second), "update waits for open turn");
+        host.enqueue_stdout("alpha", R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h usage limit reached","resetsAt":1700000300}})");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
+        require(settle(desk, server, [&] {
+            const auto& s = snap(server, sid);
+            return !s.open_turn && s.credits.out() && s.credits.reset_at() == reset && s.queue.size() == 1;
+        }), "second prompt still waits at the limit");
+        require(drain_at_quiet_point(desk, server, clock, server_blob).ok(), "upgrade while held");
+        require(desk.window().save_handover(window_blob).ok(), "window gives its state");
+    }
+    PerSessionMockHost next_host(wire.fn());
+    cfg.driver_process_host_override = &next_host;
+    auto next = open_next_build(cfg, server_blob);
+    Desktop desk(*next, cfg, &window_blob);
+    const auto a = desk.tab("alpha");
+    require(sid_of(a) == sid, "same tab after upgrade");
+    clock.set(reset * 1000 - 1);
+    pump_quiet(desk, *next);
+    const auto& s = snap(*next, sid);
+    const auto* status = desk.shell().session_status_for(a.session_id);
+    std::cout << "before reset: credits=" << s.credits.out() << " queued=" << s.queue.size()
+              << " driver starts=" << next_host.spawned_specs().size() << " second writes=" << wire.sends(second) << "\n";
+    require(status && status->credits_out && s.credits.out() && s.queue.size() == 1 &&
+            !wire.sends(second) && next_host.spawned_specs().empty(), "no dispatch through the last held millisecond");
+    clock.advance(1);
+    require(settle(desk, *next, [&] { return wire.sends("Credits have reset") == 1 || wire.sends(second); }),
+            "reset resumes work");
+    if (!wire.sends(second)) enqueue_completion(next_host, "alpha", "work.", "Resumed work.");
+    require(settle(desk, *next, [&] { return wire.sends(second) == 1; }), "queued prompt reached the new build");
+    enqueue_completion(next_host, "alpha", "they are.", "Here they are.");
+    require(settle(desk, *next, [&] {
+        return !snap(*next, sid).open_turn && snap(*next, sid).queue.empty() && transcript_has(desk, a, "Here they are.");
+    }), "the answer returned to the same tab");
+    pump_quiet(desk, *next);
+    require(wire.sends(first) == 1 && wire.sends(second) == 1 && wire.sends("Credits have reset") <= 1,
+            "no repeat after settlement");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 3) {
         std::cerr << "usage: app_engine_upgrade_keeps_test <nexus source root> "
-                     "<rig|idle|open-turn|endless|queued-mail|background>\n";
+                     "<rig|idle|open-turn|endless|queued-mail|background|limit>\n";
         return 2;
     }
     const std::string which = argv[2];
     try {
-        if (which == "rig") case_rig(argv[1]);
+        if (which == "limit") case_limit(argv[1]);
+        else if (which == "rig") case_rig(argv[1]);
         else if (which == "idle") case_idle(argv[1]);
         else if (which == "open-turn") case_open_turn(argv[1]);
         else if (which == "endless") case_endless(argv[1]);
