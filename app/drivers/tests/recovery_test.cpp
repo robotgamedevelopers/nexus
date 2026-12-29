@@ -337,6 +337,19 @@ void a_child_deadline_cannot_end_fresh_work() {
     }
 }
 
+void a_child_first_reported_after_done_while_stopped_has_a_deadline() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.say(done(r, proto::Outcome::Stopped), 11'000));
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0 && r.snap().stopped_by_person);
+    CHECK(r.say(children(1), 13'000) && r.snap().stopped_children);
+    CHECK(r.say(children(1), 18'000));  // a repeated report cannot extend the wait
+    CHECK(poll(r, 22'999) && r.snap().driver_alive);
+    CHECK(poll(r, 23'000) && !r.snap().driver_alive && r.snap().child_count == 0);
+    CHECK(poll(r, 30'000) && r.snap().stopped_by_person && r.host.running() == 0 && r.count(kGoOn) == 0);
+}
+
 void a_refused_turn_end_keeps_the_stop_deadline() {
     for (bool error : {false, true}) {
         ServerRig r(Harness::Mock);
@@ -535,6 +548,7 @@ int main() {
     a_hung_stop_ends_the_driver();
     stopped_children_share_the_original_deadline();
     a_child_deadline_cannot_end_fresh_work();
+    a_child_first_reported_after_done_while_stopped_has_a_deadline();
     a_refused_turn_end_keeps_the_stop_deadline();
     a_stop_before_the_first_clock_sample_gets_the_full_grace();
     a_boot_that_fails_is_tried_again();
