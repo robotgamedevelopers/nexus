@@ -985,6 +985,8 @@ void child_agents_do_not_keep_an_account(Harness h, bool in_turn) {
         change.go_on = "Switched to another account. Please continue";
         CHECK(r.mgr->set_account("s", std::move(change), ++r.now).is_ok());
     };
+    // Antigravity's end with its turn (clear_antigravity_turn_children): it is never idle with one.
+    const std::uint32_t left = h == Harness::Antigravity ? 0 : 1;
     const std::size_t started = r.host.spawned_specs().size();
     if (in_turn) {
         choose();
@@ -993,11 +995,11 @@ void child_agents_do_not_keep_an_account(Harness h, bool in_turn) {
         end();
     } else {
         end();
-        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == left);
         choose();
     }
     CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().child_count == 0);
-    CHECK(r.snap().last_return_notice == "RETURNED: your driver was ended with its child agents: the session went to another account.");
+    CHECK(left == 0 || r.snap().last_return_notice == "RETURNED: your driver was ended with its child agents: the session went to another account.");
     // Only the switch of an idle AI asks it to go on.
     CHECK((r.snap().open_turn != 0 || !r.snap().queue.empty()) == !in_turn);
     r.person("the person's next");
