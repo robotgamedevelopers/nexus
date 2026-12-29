@@ -215,7 +215,7 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
 // never came that far, and goes in its place as if it had not been tried (v1 stores a prompt in the step that counts it,
 // hub.cpp applyMessage, so none is lost and none goes twice), but once only: one that is caught there a second time may be
 // what ends the server, and is Uncertain; Uncertain, nobody can say.
-enum class PromptFate { Uncertain, Taken, Again };
+enum class PromptFate { Uncertain, Taken, Again, Always };
 using PromptFateFn = std::function<PromptFate(const PromptOutboxRecord&)>;
 
 // Startup recovery: scans kKindPromptOutbox. A prompt in Dispatching state goes as `fate` says; without one, or Uncertain,
