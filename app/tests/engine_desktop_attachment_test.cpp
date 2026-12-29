@@ -296,6 +296,55 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
             if (alpha_lines[i].find(words) != std::string::npos) return static_cast<int>(i);
         return -1;
     };
+    // Command-Backspace stops a goal at once. A message whose files are already going up stays on its way,
+    // and so does a command waiting behind those files. What is still above the prompt leaves.
+    {
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
+        require(desktop.pump_until([&] { return snap()->open_turn == 0; }), "the turn ends");
+        host.enqueue_stdout(
+            "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal set: ship the window"})");
+        require(desktop.pump_until([&] {
+                    const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+                    return held && held->goal == "ship the window";
+                }),
+                "the goal is shown");
+        with_image("keep this message");
+        type("/model haiku");
+        press_enter(desktop);
+        require(draft().text.empty() && snap()->config.model != "haiku", "the setting waits for the files");
+        window::QuotedImageRef above;
+        above.path = "/somewhere/above.png";
+        above.original_bytes = one_pixel_png();
+        draft().quoted_images.push_back(above);
+        type("scratch");
+        command_backspace(desktop);
+        require(draft().text.empty() && draft().quoted_images.empty() && draft().held_text.empty(),
+                "what is above the prompt leaves");
+        require(desktop.window().draft_upload_pending(alpha), "the message already on its way stays");
+        require(desktop.pump_until([&] { return given("/goal clear") >= 0; }),
+                "the goal is stopped without waiting for the files");
+        require(given("keep this message") < 0 && snap()->config.model != "haiku",
+                "the message and the setting are still waiting");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
+        require(desktop.pump_until([&] { return snap()->open_turn == 0; }), "the clear's turn ends");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] {
+                    return !desktop.window().draft_upload_pending(alpha) && given("keep this message") >= 0 &&
+                           snap()->config.model == "haiku";
+                }),
+                "the message goes, and then the setting");
+        require(given("/goal clear") < given("keep this message"), "the goal was stopped first");
+        host.enqueue_stdout(
+            "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal cleared"})");
+        require(desktop.pump_until([&] {
+                    const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
+                    return !held || held->goal.empty();
+                }),
+                "the goal is gone");
+        require(draft().text.empty() && draft().quoted_images.empty() && !desktop.window().draft_upload_pending(alpha),
+                "the prompt is clear");
+    }
+
     {
         require(snap()->open_turn != 0, "alpha works");
         with_image("with a picture");
@@ -531,42 +580,6 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 "and its image waits");
         require(notice_says(desktop, alpha, "Could not send prompt: the conversation is closed"), "and why");
     }
-    // Command-Backspace stops a goal at once. A message whose files are already going up stays on its way,
-    // and so does a command waiting behind those files. What is still above the prompt leaves.
-    {
-        host.enqueue_stdout(
-            "alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal set: ship the window"})");
-        require(desktop.pump_until([&] {
-                    const auto held = sync::read_replicated_session_goal(*desktop.window_sync(), alpha);
-                    return held && held->goal == "ship the window";
-                }),
-                "the goal is shown");
-        with_image("keep this message");
-        type("/model haiku");
-        press_enter(desktop);
-        require(draft().text.empty() && snap()->config.model != "haiku", "the setting waits for the files");
-        window::QuotedImageRef above;
-        above.path = "/somewhere/above.png";
-        above.original_bytes = one_pixel_png();
-        draft().quoted_images.push_back(above);
-        type("scratch");
-        command_backspace(desktop);
-        require(draft().text.empty() && draft().quoted_images.empty() && draft().held_text.empty(),
-                "what is above the prompt leaves");
-        require(desktop.window().draft_upload_pending(alpha), "the message already on its way stays");
-        require(desktop.pump_until([&] { return given("/goal clear") >= 0; }),
-                "the goal is stopped without waiting for the files");
-        require(given("keep this message") < 0 && snap()->config.model != "haiku",
-                "the message and the setting are still waiting");
-        run_placement(desktop, server);
-        require(desktop.pump_until([&] {
-                    return !desktop.window().draft_upload_pending(alpha) && given("keep this message") >= 0 &&
-                           snap()->config.model == "haiku";
-                }),
-                "the message goes, and then the setting");
-        require(given("/goal clear") < given("keep this message"), "the goal was stopped first");
-    }
-
 #else
     (void)host;
     // v1's receiver never ran on a Windows server: an upload is refused there, and said so.
