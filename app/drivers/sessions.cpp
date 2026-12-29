@@ -4092,6 +4092,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // (v1 supervisor.cpp:1416, phase_ != Phase::Stopping).
         // The empty Enter's stop is one too (take_queue.cpp); what it gives back is give_back_steers' to say, below.
         const bool stopped_turn = turn_stopping(rt);
+        // Told but never answered is never confirmed: whatever fails the turn puts it back, not only the setting's
+        // own 45 s limit (session_settings.cpp). Asked is cleared on the first revert, so this never reverts twice.
+        if (failed_turn != 0) refuse_unanswered_acp_settings(rt, "the turn failed before the session answered");
         // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165).
         if (failed_turn != 0) {
             rt.finished_since_start = true;

@@ -355,14 +355,19 @@ Status DriverSessionManager::end_unbegun_acp_turn(Runtime& rt, std::string why, 
     return apply_driver_message(rt, failed, now_ms);
 }
 
+void DriverSessionManager::refuse_unanswered_acp_settings(Runtime& rt, const std::string& message) {
+    if (!acp_settings_wait(rt)) return;
+    const auto pending = rt.settings.asked;
+    rt.settings.asked.clear();
+    for (const auto& kv : pending) refuse_acp_setting(rt, kv.second, message);
+}
+
 // v1's 45 s for a call (driver.py Rpc._call): a setting the harness never answers goes back, and the turn that
 // never began ends, so no unconfirmed model is left shown past it.
 Status DriverSessionManager::check_settings_deadline(Runtime& rt, std::uint64_t now_ms) {
     if (!acp_settings_wait(rt) || !rt.settings.since_ms || rt.closing_since_ms) return Status::ok();
     if (now_ms < *rt.settings.since_ms + kCodexBootStepTimeoutMs) return Status::ok();
-    const auto pending = rt.settings.asked;
-    rt.settings.asked.clear();
-    for (const auto& kv : pending) refuse_acp_setting(rt, kv.second, "no answer within 45 s");
+    refuse_unanswered_acp_settings(rt, "no answer within 45 s");
     rt.refused_login = true;  // end_refused_driver: no turn opens on this driver any more (muse_host.cpp:185)
     return end_unbegun_acp_turn(
         rt, "The harness failed to start or returned an invalid or late RPC response (no answer to the session's "

@@ -77,6 +77,7 @@ struct Rig {
     bool refuse_acp_set = false;
     bool hold_open = false;              // the session/new|load answer is withheld: the session loads
     bool never_answer_settings = false;  // session/set_config_option and session/set_model go unanswered
+    bool never_answer_billing = false;   // _x.ai/billing goes unanswered: the account check fails the turn first
     bool omit_acp_model = false;         // the session lists no model option: the model goes by session/set_model
     // A different effort level list per model: with narrow_fast_efforts the fast model offers only low.
     bool narrow_fast_efforts = false;
@@ -123,6 +124,14 @@ struct Rig {
                                                 acp_config_options(harness, acp_model, acp_effort, !omit_acp_model,
                                                                    effort_levels_for(acp_model)) +
                                                 R"(}})"};
+            }
+            // Grok reads its billing once the session is answered (adapters.cpp): a paid tier signs the
+            // account in, so only the setting under test stays silent. Billing silent instead is
+            // never_answer_billing: the account check, not the setting, fails the turn.
+            if (method == "_x.ai/billing" && harness == Harness::Grok) {
+                if (never_answer_billing) return std::vector<std::string>{};
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                R"(,"result":{"subscription_tier":"SuperGrok Heavy"}})"};
             }
             if (method == "session/set_model") {
                 if (never_answer_settings) return std::vector<std::string>{};
@@ -796,6 +805,25 @@ void test_acp_unanswered_setting_gives_up() {
           std::string::npos);
 }
 
+// The billing answer never comes either: the account check, not the setting, fails the unbegun turn, and the
+// unanswered setting goes back all the same (sessions.cpp: the failed-turn path reverts what was never confirmed).
+void test_acp_unanswered_setting_goes_back_when_the_account_check_fails() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    r.never_answer_billing = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the answer
+    r.now += 46'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast") != std::string::npos);
+}
+
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
 // nothing, and the choice stays back; the next turn still opens and runs.
 void test_acp_late_answer_after_give_up_is_ignored() {
@@ -864,7 +892,8 @@ void test_acp_stop_during_the_wait_drops_the_prompt() {
     CHECK(r.count("\"session/prompt\"") == 0);  // never written
     CHECK(r.count("\"session/cancel\"") == 0);
     CHECK(r.snap().queue.empty());
-    CHECK(r.shown() == "P:one|");
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") !=
+          std::string::npos);
 }
 
 // /clear during the wait: everything about the wait goes with the old driver; the prompt never leaves.
@@ -1078,6 +1107,7 @@ int main(int argc, char** argv) {
     test_acp_resumed_session_is_told();
     test_acp_change_during_load_waits_for_options();
     test_acp_unanswered_setting_gives_up();
+    test_acp_unanswered_setting_goes_back_when_the_account_check_fails();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();

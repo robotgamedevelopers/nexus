@@ -947,6 +947,9 @@ private:
     Status tell_acp_effort(Runtime& rt);
     // A refused ACP set goes back with v1's words, as Claude's refusal does.
     void refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was, const std::string& message);
+    // Every asked-but-unanswered ACP setting goes back with refuse_acp_setting's words: at the turn's end,
+    // not only at the setting's own 45 s limit (sessions.cpp: the failed-turn path).
+    void refuse_unanswered_acp_settings(Runtime& rt, const std::string& message);
     // The open turn ends with its prompt never written: failed (why), or stopped before its setting answered.
     Status end_unbegun_acp_turn(Runtime& rt, std::string why, std::uint64_t now_ms);
     // The setting's answer never came: what was told goes back, and the unbegun turn ends, as at Muse's 45 s limit.
