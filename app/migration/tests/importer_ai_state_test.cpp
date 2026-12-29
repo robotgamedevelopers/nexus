@@ -127,7 +127,9 @@ struct Opened {
 void whole() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
-    make_v1_whole(v1);
+    V1StoreState whole_state = fixture_store_whole();
+    whole_state.raw_applied["nexus:fresh:1:" + std::to_string(kT0 + 1600)] = 1;  // its session was cleared after they were made
+    make_v1_whole(v1, whole_state);
     ImportReport rep;
     const Status st = import(v1, to, rep);
     check(st.ok(), "the import succeeds: " + st.message);
