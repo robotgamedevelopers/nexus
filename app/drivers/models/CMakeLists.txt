@@ -484,6 +484,20 @@ foreach(fault unread noend)
                     WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData SEED 1 STEPS 200 FAULTY ${fault})
 endforeach()
 
+# Both sides of parent completion and stop, then mixed stopped/live batches.
+foreach(seed RANGE 1 7)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_muse_result_${seed} MuseResultTrace MuseResultTrace.cfg pass
+                    WALK app_drivers_muse_result_walk DATA MuseResultTraceData SEED ${seed} STEPS 1)
+endforeach()
+foreach(pair lostready:1 nointerrupt:3)
+    string(REPLACE ":" ";" parts "${pair}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_muse_result_faulty_${fault} MuseResultTrace MuseResultTrace.cfg
+                    invariant PROPERTY TraceMatches WALK app_drivers_muse_result_walk DATA MuseResultTraceData
+                    SEED ${seed} STEPS 1 FAULTY ${fault})
+endforeach()
+
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
 # A server that stops ends its drivers (app/drivers/driver_ending.h).

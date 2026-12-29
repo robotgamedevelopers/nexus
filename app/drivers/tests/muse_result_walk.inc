@@ -1,0 +1,68 @@
+// Each scenario supplies only the harness inputs. The walk records the manager's
+// state at every boundary, including the interval between a stop and its lift.
+bool play_muse_results(rpc_rig::Rig& r, int scenario, const std::function<void(const char*)>& record) {
+    const auto step = [&](const char* op, bool ok) {
+        if (ok) record(op);
+        return ok;
+    };
+    const auto spawn = [&](int n) {
+        const std::string child = std::to_string(n);
+        const std::string turn = "mine-" + child;
+        if (!step("submit", r.submit("PROMPT " + child, false)) || r.starts.size() < static_cast<std::size_t>(n))
+            return false;
+        if (!step("minebegins", r.say(r.start_answer(r.starts[n - 1].id, turn)) && r.say(r.started(turn))))
+            return false;
+        return step("agentstarts", r.say(
+            R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c)" + child +
+            R"(","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/)" + child +
+            R"(","turnId":")" + turn + R"("}}})"));
+    };
+    const auto ready = [&](int n) {
+        const std::string child = std::to_string(n);
+        return step("agentends", r.say(
+            R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c)" + child +
+            R"(","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark",)" +
+            R"("result":{"summary":"RESULT-)" + child + R"("},"turnId":"mine-)" + child + R"("}}})"));
+    };
+    const auto finish = [&](int n) {
+        return step("mineends", r.say(r.completed("mine-" + std::to_string(n))) && r.poll());
+    };
+    const auto stop_and_lift = [&] {
+        return step("stop", r.mgr->blank_slate("s").is_ok() && r.poll()) &&
+               step("lift", r.mgr->end_stop_by_person("s", r.now += 10).is_ok() && r.poll());
+    };
+    const auto hold = [&] {
+        if (!step("submit", r.submit("PROMPT 3", false)) || r.starts.size() < 3) return false;
+        return step("minerefused", r.say(R"({"jsonrpc":"2.0","id":)" + r.starts[2].id +
+                    R"(,"error":{"code":-32000,"message":"rate limit","data":{"resetsAt":)" +
+                    std::to_string(r.now / 1000 + 100) + "}}}") && r.poll());
+    };
+
+    if (!spawn(1)) return false;
+    switch (scenario) {
+        case 1:
+            if (!ready(1) || !finish(1) || !stop_and_lift()) return false;
+            break;
+        case 2:
+            if (!stop_and_lift() || !ready(1) || !finish(1)) return false;
+            break;
+        case 3:
+            if (!finish(1) || !stop_and_lift() || !ready(1)) return false;
+            break;
+        case 5:
+            if (!finish(1) || !ready(1) || !stop_and_lift()) return false;
+            break;
+        case 4:
+        case 6:
+        case 7:
+            if (!finish(1) || !stop_and_lift() || !spawn(2)) return false;
+            if (scenario != 6 && !finish(2)) return false;
+            if (scenario == 7 && !hold()) return false;
+            if (!ready(1) || !ready(2)) return false;
+            if (scenario == 6 && !finish(2)) return false;
+            break;
+        default:
+            return false;
+    }
+    return step("ownbegins", r.say(r.started("own-1")));
+}

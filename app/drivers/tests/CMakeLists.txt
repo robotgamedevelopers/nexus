@@ -56,7 +56,7 @@ target_compile_options(app_drivers_muse_host_walk PRIVATE ${app_drivers_test_war
 
 # Codex, Grok and Muse: messages steered into a turn that may be over, and the turns Codex and Muse begin themselves
 # (harness_own_turn.cpp): their trace walks (models/HarnessSteersTrace.tla, HarnessOwnTurnTrace.tla).
-foreach(walk harness_steers harness_own_turn)
+foreach(walk harness_steers harness_own_turn muse_result)
     add_executable(app_drivers_${walk}_walk ${walk}_walk.cpp)
     target_link_libraries(app_drivers_${walk}_walk PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_${walk}_walk PRIVATE ${app_drivers_test_warnings})
