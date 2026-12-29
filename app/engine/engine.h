@@ -924,9 +924,9 @@ private:
     void open_claude_renewals();
     [[nodiscard]] std::shared_ptr<std::atomic<int>> claude_sign_ins_saving() const;
     void open_login_reach();
-    // A person's look at an account's usage (claude_usage.h, vendor_usage.h). usage_waits: /usage in `sid`; true when it is answered
-    // once the lookup ends.
-    bool usage_waits(const std::string& sid, std::uint64_t now_ms);
+    // A person's look at an account's usage (claude_usage.h, vendor_usage.h). usage_asked: /usage in `sid`,
+    // answered at once; usage_over writes that card again.
+    drivers::Status usage_asked(const std::string& sid);
     void begin_claude_usage(const std::string& account, std::uint64_t now_ms);
     void begin_vendor_usage(const std::string& sid, std::uint64_t now_ms);  // Codex's and Antigravity's (vendor_usage_engine.cpp)
     void run_vendor_usage(const std::string& sid, std::shared_ptr<struct VendorLookup> lookup);
@@ -934,7 +934,6 @@ private:
     void log_usage(const std::string& account, const std::string& text) const;
     void usage_after_renewal(const std::string& account);
     void usage_over(const std::string& account, std::optional<std::uint64_t> reset_s);
-    void answer_usage(const std::vector<std::string>& sessions);
     [[nodiscard]] std::function<std::string(const std::string&)> session_account() const;
     void tick_claude_renewals(std::uint64_t now_ms);
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);

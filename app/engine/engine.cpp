@@ -4856,8 +4856,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? goal_command(row.session_id, route->args[0], now_ms, goal_set)
                 : refusal
                 ? drivers_->append_answer(row.session_id, *refusal)
-                : route && route->op == "usage" && route->args.empty() && usage_waits(row.session_id, now_ms)
-                ? drivers::Status::ok()
+                : route && route->op == "usage" && route->args.empty()
+                ? usage_asked(row.session_id)
                 : route && route->op == "name"
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : route && answers_command(route->op)
