@@ -14,6 +14,10 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ends_with_test import watch
+
 APP, ROOT = Path(sys.argv[1]), Path(sys.argv[2])
 TOOL = ROOT / "tools/nexus-update"
 
@@ -34,6 +38,7 @@ def variant(place, version, spoil=None):
 def main():
     with tempfile.TemporaryDirectory(dir=sys.argv[3]) as scratch:
         scratch = Path(scratch).resolve()
+        _end = watch(scratch)
         (scratch / "home").mkdir()
         installed, state, kept = scratch / "apps/nexus.app", scratch / "state", scratch / "kept"
         installed.parent.mkdir()

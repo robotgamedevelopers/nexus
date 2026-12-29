@@ -1143,6 +1143,10 @@ if(NEXUS_UNIFIED_ENGINE)
                 endif()
                 set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
             endforeach()
+            # What these tests and the app's own start ends with them, however they end.
+            add_test(NAME app_test_programs_end_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/ends_with_test.py" --check /tmp)
+            set_tests_properties(app_test_programs_end_test PROPERTIES LABELS "functional" TIMEOUT 120)
             # The order of tools/nexus-update once nexus has ended, with stand-ins for all it calls. The real app: macos_nexus_update.
             add_test(NAME app_nexus_update_faults_test
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"

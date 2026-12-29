@@ -17,7 +17,12 @@ import sys
 import tempfile
 import time
 
-KNOWN = ("left-over window other-app no-definition no-server-config no-mas-bandwidth no-program sign-in-again starts-afresh "
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ends_with_test import watch
+
+# left-over: the made-up v1 is one. disk: the room it asks for is for a real directory.
+KNOWN = ("left-over disk no-definition no-server-config no-mas-bandwidth no-program sign-in-again starts-afresh "
          "start-afresh walls").split()
 
 
@@ -122,6 +127,18 @@ def v2(root):
 def main(engine, accept, source, scratch, *names):
     with tempfile.TemporaryDirectory(dir=scratch) as at:
         root = Path(at).resolve()
+        _end = watch(root)
+        # The machine as these tests have it: their own processes, a home and an environment of their own, whatever else runs there.
+        (root / "ps").mkdir()
+        (root / "ps/ps").write_text(f"""#!/bin/sh
+case " $* " in *" -p "*) exec /bin/ps "$@";; esac
+all=$(/bin/ps "$@")
+printf '%s\\n' "$all" | grep -F -e '{root}/'
+""")
+        (root / "ps/ps").chmod(0o700)
+        kept = {name: os.environ[name] for name in ("PATH", "LANG", "TMPDIR", "USER", "LOGNAME", "SHELL") if name in os.environ}
+        os.environ.clear()
+        os.environ.update(kept, PATH=f"{root}/ps:{kept.get('PATH', '/usr/bin:/bin')}", HOME=str(root / "home"))
         for folder in ("bin", "home/Applications", "client", "built", "guard/git-hooks"):
             (root / folder).mkdir(parents=True)
         for program in (engine, accept, source / "app/tests/engine_import_accept.py"):
@@ -335,17 +352,22 @@ def main(engine, accept, source, scratch, *names):
 
         def old_copy():
             """A window of v1 from an old copy of the app: it would start v1's server again."""
-            old = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)",
-                                    str(installed.parent / ".nexus-prev-1.app/Contents/MacOS/nexus")])
-            at = begin.index("other-app")
-            del begin[at - 1:at + 1]
-            result = switch("go")
-            stops(result, "other-app: another nexus runs (pids ", "one of v1 could start v1's server again")
-            assert str(old.pid) in re.search(r"another nexus runs \(pids ([0-9 ]+)\)", result[1])[1].split(), result[1]
-            assert held(root / "v1/store") and held(root / "client"), "v1 was ended"
-            begin.extend(["--accept", "other-app"])
-            old.kill()
-            old.wait()
+            def copy(of):
+                return subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)", f"{of}/.nexus-prev-1.app/Contents/MacOS/nexus"])
+            others = [copy("/elsewhere") for _ in range(14)]    # as another test on this machine may have
+            olds = [copy(installed.parent)]
+            try:
+                for more in (0, 13):
+                    olds += [copy(installed.parent) for _ in range(more)]
+                    result = switch("go")
+                    stops(result, "other-app: another nexus runs (pids ", "one of v1 could start v1's server again")
+                    named, _, left = re.search(r"another nexus runs \(pids ([0-9 ]+?)( and ([0-9]+) more)?\)", result[1]).groups()
+                    assert set(named.split()) <= {str(old.pid) for old in olds} and len(named.split()) + int(left or 0) == len(olds), result[1]
+                    assert held(root / "v1/store") and held(root / "client"), "v1 was ended"
+            finally:
+                for p in others + olds:
+                    p.kill()
+                    p.wait()
             print("ok   a window of an old copy of v1 is named before v1 is ended", flush=True)
 
         def again():
@@ -492,7 +514,7 @@ def main(engine, accept, source, scratch, *names):
                 (root / name).unlink(missing_ok=True)
             out = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
             for line in out.splitlines():
-                if str(root) in line and int(line.split()[0]) != os.getpid():
+                if f"{root}/" in line and int(line.split()[0]) != os.getpid():
                     try:
                         os.kill(int(line.split()[0]), signal.SIGKILL)
                     except ProcessLookupError:
