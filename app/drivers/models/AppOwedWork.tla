@@ -56,7 +56,8 @@
 (* leaves it waiting for the next), "neverdue" (a recovery whose time has  *)
 (* come does not run), "losesqueue" (a dead driver takes what waits),      *)
 (* "refusalcounts" (a refused start is a failed one), "failurewaits" (a    *)
-(* failed start waits as a refused one does).                              *)
+(* failed start waits as a refused one does), "dropspass" (a start that    *)
+(* fails drops the pass).                                                 *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -64,7 +65,7 @@ CONSTANTS MaxQueue, MaxFails, Backoff, Window, StopWait, Passes, Fault
 
 ASSUME Fault \in {"none", "neverstarts", "startsstopped", "toldtwice", "forgetschildren", "startsforever",
                   "norecovery", "atonce", "recoversforever", "forgetsgoon", "idledown", "hungstop", "strands",
-                  "neverdue", "losesqueue", "refusalcounts", "failurewaits"}
+                  "neverdue", "losesqueue", "refusalcounts", "failurewaits", "dropspass"}
 
 EndWait == 1
 MaxRuns == Len(Backoff)
@@ -175,10 +176,13 @@ Recover(t) ==
 StartOwed(t, starts) ==
     IF ~t.owed \/ t.refused THEN t
     ELSE IF ~t.seen THEN [t EXCEPT !.seen = TRUE]
-    ELSE LET due == t.queue # <<>> /\ ~t.held /\ ~t.stopped /\ (~t.out \/ t.pass) IN
-         IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held) THEN [t EXCEPT !.owed = FALSE]
+    ELSE LET pass == IF Fault = "dropspass" THEN FALSE ELSE t.pass
+             due == t.queue # <<>> /\ ~t.held /\ ~t.stopped /\ (~t.out \/ pass) IN
+         IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held)
+         THEN IF t.held /\ t.queue # <<>> /\ ~t.stopped /\ (~t.out \/ pass) THEN [t EXCEPT !.pass = pass]
+              ELSE [t EXCEPT !.owed = FALSE, !.pass = pass]
          ELSE IF Fault = "neverstarts" THEN t
-         ELSE LET d == Drain([t EXCEPT !.down = FALSE], starts) IN
+         ELSE LET d == Drain([t EXCEPT !.down = FALSE, !.pass = pass], starts) IN
               \* A start that fails leaves the session down.
               IF d.alive \/ d.refused THEN d ELSE [d EXCEPT !.down = TRUE]
 
@@ -206,7 +210,7 @@ Polled(t0, starts) ==
 Poll(n, starts) ==
     s' = LET t == Polled(Aged(s, n), starts) IN
          [t EXCEPT !.missed = s.missed \/ (starts /\ ~s.missing /\ ~s.refused /\ ~s.alive /\ s.seen /\ s.queue # <<>>
-                                          /\ ~s.stopped /\ ~s.held /\ ~s.out /\ t.turn = "none"),
+                                          /\ ~s.stopped /\ ~s.held /\ (~s.out \/ s.pass) /\ t.turn = "none"),
                    !.pushed = s.pushed \/ (s.refused /\ ~t.refused),
                    !.late = s.late \/ Due(t)]
 
@@ -219,11 +223,8 @@ Person ==
        s' = IF s.turn # "none" \/ s.ending
             THEN [t EXCEPT !.queue = IF s.stopped THEN <<"p">> \o s.queue ELSE Append(s.queue, "p"),
                             !.pass = s.pass \/ s.out]
-            ELSE IF s.out /\ s.queue # <<>>
-            THEN [t EXCEPT !.queue = IF s.stopped THEN <<"p">> \o s.queue ELSE Append(s.queue, "p"),
-                            !.pass = TRUE]
             ELSE IF s.stopped \/ s.queue = <<>> THEN Open(Start(t), "p")
-            ELSE Drain([t EXCEPT !.queue = Append(s.queue, "p"), !.down = FALSE], TRUE)
+            ELSE Drain([t EXCEPT !.queue = Append(s.queue, "p"), !.down = FALSE, !.pass = s.pass \/ s.out], TRUE)
 
 \* The same behind what waits already, when no driver runs and none can start: it is kept, and the start is tried again
 \* by the polls.
@@ -239,7 +240,7 @@ PersonRefused ==
     /\ Len(s.queue) < MaxQueue
     /\ s.turn = "none" /\ ~s.alive /\ s.missing
     /\ LET q == IF s.stopped THEN <<"p">> \o s.queue ELSE Append(s.queue, "p")
-       IN s' = RefusedStart([s EXCEPT !.stopped = FALSE, !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails, !.queue = q])
+       IN s' = RefusedStart([s EXCEPT !.stopped = FALSE, !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails, !.queue = q, !.pass = s.out])
 
 \* What a start needs goes, and comes back. A login that lands says so (clear_account_sign_in_hold): a start it refused,
 \* or that was held after its failures, is made again. Of anything else nobody hears, and the next prompt tries.
@@ -311,7 +312,7 @@ Restart ==
         q == IF ~s.stopped /\ ((marked /\ ~Told(s.queue)) \/ again) THEN <<"w">> \o s.queue ELSE s.queue
     IN s' = [Settled(Gone(s)) EXCEPT !.queue = q, !.owed = q # <<>>, !.seen = FALSE, !.fails = 0, !.held = FALSE,
                                      !.done = FALSE, !.runs = 0, !.window = 0, !.lost = cut /\ ~s.stopped,
-                                     !.err = FALSE, !.refused = FALSE, !.pass = FALSE,
+                                     !.err = s.err /\ s.out, !.refused = FALSE, !.pass = FALSE,
                                      !.down = Fault = "idledown" /\ s.alive]
 
 Next == \/ Person \/ PersonFail \/ PersonRefused \/ Lacks \/ Found \/ Landed \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ LimitNoReset \/ Crash \/ Kids \/ Stop \/ Restart
@@ -333,7 +334,7 @@ TypeOK ==
 OwedStarts == ~s.missed
 StoppedOpensNothing == ~s.broke
 \* What waits with no driver is owed a start: no prompt is accepted and then left to the next one.
-WaitingIsOwed == s.queue # <<>> /\ ~s.alive /\ ~s.stopped /\ ~s.held => s.owed \/ s.refused \/ s.out
+WaitingIsOwed == s.queue # <<>> /\ ~s.alive /\ ~s.stopped /\ ~s.held => s.owed \/ s.refused \/ (s.out /\ ~s.pass)
 \* The rule of the two. A start is called refused only where something was missing: a failed one is owed its next try
 \* (WaitingIsOwed) and is made (OwedStarts).
 FailedIsTried == ~s.wrongly
