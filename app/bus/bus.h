@@ -132,6 +132,10 @@ public:
     // The friend-note kinds an AI turned off, kept in the store. Turning one off lets go what is held of it.
     KindsOff notify_off(std::string_view ai_name) const;
     Status set_notify_off(std::string_view ai_name, KindsOff off);
+    // The choices the store has (muted.h), and how one is kept there before it counts; without it they last this run. Called
+    // with the bus locked: it may not call the bus.
+    using KeepMutedFn = std::function<Status(const std::string& ai_low, KindsOff off)>;
+    void set_muted(std::map<std::string, KindsOff> kept, KeepMutedFn keep);
     // The whole of nexus_bus_status notify: a comma list of kinds to turn on or off, or neither to be told the choice.
     // The answer is v1's text.
     std::string notify(std::string_view ai_name, const std::string* on, const std::string* off);
@@ -367,6 +371,8 @@ private:
     std::set<std::string> stuck_told_;                   // those told stuck and still so
     std::map<std::string, SaidStatus> said_;             // lower(ai)
     OutsideNamesFn outside_names_fn_;
+    std::map<std::string, KindsOff> muted_;              // lower(ai) -> the kinds it turned off
+    KeepMutedFn keep_muted_fn_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;

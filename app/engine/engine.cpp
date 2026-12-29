@@ -2519,6 +2519,7 @@ Status UnifiedServerEngine::open_components(
             if (!before_roster.ais.empty() && (known == nullptr || known->removed)) added.insert(ai_name);
         }
         bus_->new_at_start(std::move(added));
+        open_muted();
         for (const std::string& ai_name : roster_ais_) {
             { auto _s = bus_->add_ai(ai_name); (void)_s; }
             if (!has_live(ai_name)) {
@@ -4292,6 +4293,7 @@ void UnifiedServerEngine::close() {
     if (drivers_) drivers_->set_turn_rider({});
     friend_turns_.reset();
     friend_facts_.reset();
+    friends_seeded_ = false;
     ai_facts_.reset();
     attention_.reset();
     picker_facts_.reset();

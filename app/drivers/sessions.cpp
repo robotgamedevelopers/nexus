@@ -3916,7 +3916,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         }
     } at_limit{rt, rt.snap.limit, rt.snap.queue.size()};
     const bool left = rt.snap.limit.waits == SessionSnapshot::Limit::Waits::Left;
-    if (left && [&] { const auto g = unspent_give(session_id).bus; return g && !g->contains_mail; }()) return Status::refused("held at a usage limit: a timer waits");
+    if (left && [&] { const auto g = unspent_give(session_id).bus; return g && (!g->contains_mail || g->attempt == 0); }()) return Status::refused("held at a usage limit: a timer waits");
     if (!is_peer || (!rt.snap.stopped_by_person && !rt.snap.await_person && !(ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) &&
                      !held_for_sign_in(rt) &&
                      rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness, rt.snap.config.account_has_fallback))) {
@@ -5491,8 +5491,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (tl) {
         if (rt.snap.open_turn == 0 || tl->turn != rt.snap.open_turn) return Status::ok();
-        rt.snap.tool = scrub_text(tl->name);
-        rt.snap.tool_at_ms = now_ms;
         if (harness_queues(rt.snap.config.harness) &&
             (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||
              tl->name.rfind("nexus_", 0) == 0)) {
@@ -5504,6 +5502,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // write no tool lines, so only Claude's (and a Mock driver's) are shown.
         const Harness h = rt.snap.config.harness;
         if (h == Harness::Claude || h == Harness::Mock) {
+            // Friends read its name too; Grok's and Antigravity's is a title the model wrote, which may hold anything.
+            rt.snap.tool = scrub_text(tl->name);
+            rt.snap.tool_at_ms = now_ms;
             seal_growing_internal(rt, false);
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Tool, rt.snap.open_turn, 

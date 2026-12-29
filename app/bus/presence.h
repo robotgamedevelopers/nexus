@@ -35,9 +35,8 @@ bool relies_on_mention(std::string_view text, std::string_view collaborator);
 const char* kind_name(NoteKind kind);
 std::optional<NoteKind> kind_named(std::string_view name);
 
-// The kinds an AI turned off: what the store keeps (BusState::notify_off), and what a caller set for this run.
-KindsOff kinds_off_of(const BusState& state, const std::map<std::string, RuntimeAvailability>& avail_map,
-                      std::string_view ai_name);
+// The kinds an AI turned off (kept in the store by muted.h; here as the bus holds them).
+KindsOff kinds_off_of(const std::map<std::string, RuntimeAvailability>& avail_map, std::string_view ai_name);
 
 // Whether an AI waits on another: a message, a wake or a note of its that the other has not taken (bus.cpp).
 bool relies_on_by_mail(const BusState& state, const std::string& ai, const std::string& collaborator);

@@ -981,7 +981,7 @@ Status BusEngine::remove_ai(std::string name) {
                 m.hold_reason = "recipient AI '" + ai->name + "' removed";
                 const auto* from = find_ai(st, m.from_ai);
                 if (from != nullptr && !from->removed && from != ai &&
-                    (kinds_off_of(st, avail_, m.from_ai) & bit(NoteKind::AiRemoved)) == 0) {
+                    (kinds_off_of(avail_, m.from_ai) & bit(NoteKind::AiRemoved)) == 0) {
                     returned_to.push_back(from->name);
                 }
             }
@@ -2032,7 +2032,9 @@ std::optional<DriverSessionState> BusEngine::driver_state(std::uint64_t session_
 void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
-    avail_[ascii_lower(ai_name)] = std::move(avail);
+    const std::string key = ascii_lower(ai_name);
+    if (const auto muted = muted_.find(key); muted != muted_.end()) avail.kinds_off |= muted->second;
+    avail_[key] = std::move(avail);
     // Availability state updated in memory; persist held-message release best-effort within void contract.
     (void)mutate([&](BusState& st) {
         release_held_if_ready_locked(st, now_ms);

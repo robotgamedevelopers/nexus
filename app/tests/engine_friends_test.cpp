@@ -7,6 +7,7 @@
 #include "friends_rig.h"
 
 #include "app/broker/mcp_server.h"
+#include "app/bus/muted.h"
 #include "app/engine/engine.h"
 
 #include <filesystem>
@@ -529,7 +530,11 @@ void a_kind_turned_off_stays_off() {
     w.add("bo");
     w.run();
     const std::string off = "turn-ended,working";
+    // The bus's own record keeps the shape an older build reads: the choice has a record of its own.
+    const auto meta = [&] { return w.eng->store().get("bus.meta", "state")->value; };
+    const auto before = meta();
     const std::string said = w.eng->bus().notify("ada", nullptr, &off);
+    check(meta() == before && w.eng->store().get(bus::kMutedKind, "ada").has_value(), "a choice leaves the bus's record as it was");
     check(has(said, "\nOff: working, turn-ended."), "notify answers as v1", said);
     (void)w.person("bo", "work");
     w.run();

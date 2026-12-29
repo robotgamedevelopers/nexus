@@ -435,9 +435,6 @@ struct BusState {
     /* After a ready restart the stop flag is clear and mail stays held until the person prompts.
        Not a stop flag. Lowercased AI names. Omitted from the durable log when empty. */
     std::set<std::string> await_person;
-    // The friend-note kinds an AI turned off (nexus_bus_status notify): lower(ai) -> their bits. Durable, by name; an AI
-    // with every kind on has no entry.
-    std::map<std::string, KindsOff> notify_off;
 };
 
 // What the bus half of the person's blank slate did (BusEngine::stop_by_person; v1 Hub::blankSlate).

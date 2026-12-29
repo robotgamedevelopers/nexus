@@ -30,6 +30,7 @@
 #include "../v1_parsers.h"
 #include "importer_v1_fixture.h"
 
+#include "../../bus/muted.h"
 #include "../../bus/types.h"
 #include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
@@ -410,12 +411,16 @@ void stopped_stays_stopped() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
     V1StoreState st = fixture_store_for_gate();
+    st.raw_applied["nexus:notify:cedar:goal"] = 1;     // of an AI with no session
     st.raw_applied["nexus:stopped:birch"] = 3;  // stopped, prompted, stopped again
     st.raw_applied["nexus:stopped:alder"] = 2;  // stopped, then prompted
     st.raw_applied["nexus:notify:alder:goal"] = 3;     // off, on, off again
     st.raw_applied["nexus:notify:alder:model"] = 2;    // off, then on
     st.raw_applied["nexus:notify:birch:stopped"] = 1;  // from before v1 split that kind, never carried
     make_v1_from(v1, st);
+    std::string ais = fixture_ais();
+    ais.insert(ais.rfind("]}"), R"(,{"name":"cedar","accounts":["acct-north"],"admin":false})");
+    fixture_put(v1 + "/nexus-config/ais.json", ais);
     ImportReport rep;
     const Status imported = import(v1, to, rep);
     check(imported.ok(), "a v1 with a stopped AI imports: " + imported.message);
@@ -437,12 +442,18 @@ void stopped_stays_stopped() {
     check(v2->get_into("bus.meta", "state", rec) &&
               bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), bs).ok,
           "the registry decodes");
+    const auto cedar = std::find_if(bs.ais.begin(), bs.ais.end(), [](const auto& ai) { return ai.name == "cedar"; });
+    check(cedar != bs.ais.end() && !cedar->removed && cedar->ai_uid != 0, "an AI with no session is known to the bus: it is not new to its friends");
     check(bs.stopped.count("birch") == 1 && bs.stopped["birch"] == 0, "birch is stopped, since when not known");
     check(bs.stopped.count("alder") == 0, "alder, prompted since, is not");
-    check(bs.notify_off["alder"] == bus::bit(bus::NoteKind::Goal), "alder's friend notes: goal is off, model on again");
-    check(bs.notify_off["birch"] == (bus::bit(bus::NoteKind::TurnEnded) | bus::bit(bus::NoteKind::SessionBroke) |
+    const auto muted = [&](const char* ai) {
+        return v2->get_into(bus::kMutedKind, ai, rec) ? bus::decode_muted(std::string(rec.value.begin(), rec.value.end())) : 0;
+    };
+    check(muted("alder") == bus::bit(bus::NoteKind::Goal), "alder's friend notes: goal is off, model on again");
+    check(muted("birch") == (bus::bit(bus::NoteKind::TurnEnded) | bus::bit(bus::NoteKind::SessionBroke) |
                                      bus::bit(bus::NoteKind::OffDuty)),
           "birch's old stopped is what it meant then");
+    check(muted("cedar") == bus::bit(bus::NoteKind::Goal), "and what it turned off is kept");
     for (const auto& [sid, want] : {std::pair<const char*, bool>{"1", false}, {"2", true}}) {
         drivers::SessionSnapshot s;
         check(v2->get_into(drivers::DriverSessionManager::kSessionKind, sid, rec) &&

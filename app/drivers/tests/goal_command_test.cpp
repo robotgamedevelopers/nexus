@@ -312,6 +312,21 @@ void test_a_waiting_goal_and_another_harness() {
     CHECK(r.lines.back().find("win") != std::string::npos);
 }
 
+// The tool friends read of an AI is a tool's name: Claude's is one; Grok's call names itself by a title its model wrote.
+void test_a_title_is_no_tools_name() {
+    Rig g(Harness::Grok, "goal-command-title");
+    g.send("one");
+    for (int i = 0; i < 8 && g.snap().open_turn == 0; ++i) g.poll();
+    CHECK(g.snap().open_turn != 0);
+    const auto heard = g.snap().heard;
+    g.say(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"execute","title":"cat /work/private.txt"}}})");
+    CHECK(g.snap().heard > heard && g.snap().tool.empty());
+    Rig c(Harness::Claude);
+    c.send("one");
+    c.say(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cat /work/private.txt"}}]}})");
+    CHECK(c.snap().tool == "Bash");
+}
+
 // Taken by the harness, and stopped before it said so: the goal may stand there, and is cleared all the same.
 void test_a_stop_while_it_is_set() {
     Rig r(Harness::Claude);
@@ -678,6 +693,7 @@ void test_a_wake_that_waits_is_told_once() {
 }
 
 int main() {
+    test_a_title_is_no_tools_name();
     test_a_wake_waits_for_the_clear();
     test_a_wake_that_waits_is_told_once();
     test_an_unwritten_command_comes_back_as_one();

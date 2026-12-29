@@ -171,6 +171,9 @@ void test_left() {
         r.poll(20);
         CHECK(r.lines.size() == before && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
         CHECK(r.mgr->session_activity("1", r.now) == SessionActivity::Down);
+        // nexus's own word of its friends is no reason to try the account again.
+        CHECK(!r.mgr->submit_bus_prompt("1", "New AI joined", BusGive{1, 0, true}).is_ok());
+        CHECK(r.lines.size() == before && r.snap().limit.waits == Waits::Left && r.snap().queue.size() == 1);
         if (by == "person") {
             r.send("words-two");
             CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "words-two");

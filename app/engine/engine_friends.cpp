@@ -3,6 +3,7 @@
 // (v1 Hub::deliverBus and apply, notesBlock) and opens the turn a new AI's note is worth (v1 Hub::wakeFriends).
 #include "app/engine/engine.h"
 
+#include "app/bus/muted.h"
 #include "app/bus/presence.h"
 
 #include <charconv>
@@ -18,6 +19,21 @@ std::uint64_t session_number(const std::string& id) {
 }
 
 }  // namespace
+
+// What each AI turned off, as the store has it (app/bus/muted.h).
+void UnifiedServerEngine::open_muted() {
+    std::map<std::string, bus::KindsOff> kept;
+    for (const auto& record : store_->list(bus::kMutedKind, "")) {
+        kept[record.key] = bus::decode_muted(std::string(record.value.begin(), record.value.end()));
+    }
+    bus_->set_muted(std::move(kept), [this](const std::string& ai, bus::KindsOff off) {
+        const std::string names = bus::encode_muted(off);
+        const auto st = store_->transact([&](store::Transaction& tx) {
+            return names.empty() ? tx.erase(bus::kMutedKind, ai) : tx.put(bus::kMutedKind, ai, store::Bytes(names.begin(), names.end()));
+        });
+        return st.is_ok() ? bus::Status::Ok() : bus::Status::Refused("store_write", st.message(), "retry");
+    });
+}
 
 void UnifiedServerEngine::open_friend_facts(const migration::V1Registry& registry,
                                             const std::vector<RosterAiSettings>& settings) {

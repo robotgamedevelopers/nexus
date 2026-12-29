@@ -274,13 +274,9 @@ std::optional<NoteKind> kind_named(std::string_view name) {
     return std::nullopt;
 }
 
-KindsOff kinds_off_of(const BusState& state, const std::map<std::string, RuntimeAvailability>& avail_map,
-                      std::string_view ai_name) {
-    const std::string low = ascii_lower(ai_name);
-    KindsOff off = 0;
-    if (const auto it = state.notify_off.find(low); it != state.notify_off.end()) off |= it->second;
-    if (const auto it = avail_map.find(low); it != avail_map.end()) off |= it->second.kinds_off;
-    return off;
+KindsOff kinds_off_of(const std::map<std::string, RuntimeAvailability>& avail_map, std::string_view ai_name) {
+    const auto it = avail_map.find(ascii_lower(ai_name));
+    return it == avail_map.end() ? 0 : it->second.kinds_off;
 }
 
 std::string friend_notes_block(const std::vector<std::string>& notes) {
@@ -342,7 +338,7 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
             return sess.ai_name + " has queued person prompts ahead; delivered after them.";
     }
     if (from_timer && !timer_author.empty() && ascii_lower(timer_author) != ai_low &&
-        (kinds_off_of(state, avail_map, ai_low) & bit(NoteKind::WakeFromOthers)) != 0) {
+        (kinds_off_of(avail_map, ai_low) & bit(NoteKind::WakeFromOthers)) != 0) {
         return sess.ai_name + " disabled wake-from-others; held until next turn.";
     }
     if (older_held) return "older messages to " + sess.ai_name + " wait ahead of it; delivered in order.";
@@ -709,7 +705,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     }
 
     std::vector<std::string> unavailable;
-    const KindsOff muted = kinds_off_of(state, avail_map, sess->ai_name);
+    const KindsOff muted = kinds_off_of(avail_map, sess->ai_name);
     for (const auto& f : friends) {
         if (ascii_lower(f.name) == ascii_lower(sess->ai_name) || !friend_unavailable(f)) continue;
         const bool relied = relies_on && relies_on(sess->ai_name, f.name);

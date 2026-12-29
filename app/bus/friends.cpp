@@ -141,7 +141,7 @@ void BusEngine::update_friends(const std::vector<FriendStatus>& read) {
     std::vector<Undelivered> stuck, landed;
     read_undelivered(*st, now_ms, stuck, landed);
     friend_notes_.observe(
-        now_ms, all_friends(*st, read), stuck, [&](const std::string& ai) { return kinds_off_of(*st, avail_, ai); },
+        now_ms, all_friends(*st, read), stuck, [&](const std::string& ai) { return kinds_off_of(avail_, ai); },
         landed, [&](const std::string& recipient, const std::string& about) {
             return (relies_on_fn_ && relies_on_fn_(recipient, about)) || relies_on_by_mail(*st, recipient, about);
         });
@@ -215,29 +215,34 @@ BusEngine::SaidStatus BusEngine::said_status(std::string_view ai_name) const {
 
 KindsOff BusEngine::notify_off(std::string_view ai_name) const {
     std::lock_guard<std::mutex> lock(mu_);
-    BusState scratch;
-    const BusState* st = read_unlocked(scratch);
-    return st == nullptr ? 0 : kinds_off_of(*st, avail_, ai_name);
+    return kinds_off_of(avail_, ai_name);
+}
+
+void BusEngine::set_muted(std::map<std::string, KindsOff> kept, KeepMutedFn keep) {
+    std::lock_guard<std::mutex> lock(mu_);
+    muted_ = std::move(kept);
+    keep_muted_fn_ = std::move(keep);
+    for (const auto& [ai, off] : muted_) avail_[ai].kinds_off = off;
 }
 
 Status BusEngine::set_notify_off(std::string_view ai_name, KindsOff off) {
     const std::string low = ascii_lower(ai_name);
     std::lock_guard<std::mutex> lock(mu_);
-    std::string name;
-    const Status kept = mutate_writable([&](BusState& st) {
-        const auto* ai = find_ai(st, ai_name);
-        if (ai == nullptr || ai->removed) {
-            return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
-        }
-        name = ai->name;
-        if (off == 0) st.notify_off.erase(low);
-        else st.notify_off[low] = off;
-        return Status::Ok();
-    });
-    if (!kept.ok) return kept;
-    if (const auto it = avail_.find(low); it != avail_.end()) it->second.kinds_off = 0;  // the store's word is the one
+    BusState scratch;
+    const BusState* st = read_unlocked(scratch);
+    if (st == nullptr) return Status::Refused("store_read", "the bus cannot be read", "retry");
+    const auto* ai = find_ai(*st, ai_name);
+    if (ai == nullptr || ai->removed) {
+        return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
+    }
+    const std::string name = ai->name;
+    if (keep_muted_fn_) {
+        if (const Status kept = keep_muted_fn_(low, off); !kept.ok) return kept;
+    }
+    muted_[low] = off;
+    avail_[low].kinds_off = off;
     friend_notes_.turned_off(name, off);
-    return kept;
+    return Status::Ok();
 }
 
 std::string BusEngine::notify(std::string_view ai_name, const std::string* on, const std::string* off) {
