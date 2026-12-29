@@ -161,6 +161,7 @@ done
     nexus::app::bus::ManualClock clock(t0 + 90'000);  // no real time: the clock is an argument
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = to;
+    cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
     cfg.clock_override = &clock;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     const auto st = eng.open(false);

@@ -577,8 +577,9 @@ void by_their_entries() {
     drivers::SessionSnapshot s;
     const auto rec = drivers::whole_session_record(*v2, "2");
     check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), s).is_ok(), "birch's record decodes");
-    check(s.transcript.size() == 6 && s.queue.size() == 4, "six entries, and four that wait (" + std::to_string(s.queue.size()) + ")");
-    if (s.transcript.size() != 6 || s.queue.size() != 4) return;
+    check(s.transcript.size() == 7 && s.queue.size() == 4, "six entries and the log's one, and four that wait (" +
+                                                               std::to_string(s.transcript.size()) + ", " + std::to_string(s.queue.size()) + ")");
+    if (s.transcript.size() < 6 || s.queue.size() != 4) return;
     for (std::size_t i = 0; i < 4; ++i) {   // each by the entry it stands at, the third and those after it
         const auto& q = s.queue[i];
         const std::vector<drivers::SessionSnapshot::TranscriptItem> before(s.transcript.begin(), s.transcript.begin() + 2 + static_cast<std::ptrdiff_t>(i));

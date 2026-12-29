@@ -75,6 +75,7 @@ void given_to_a_window(const std::string& base) {
     nexus::app::bus::ManualClock clock(mig::testing::kT0 + 20'000'000);
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = to;  // held, as at the switch: no AI starts
+    cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
     cfg.clock_override = &clock;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     const auto opened = eng.open(false);
