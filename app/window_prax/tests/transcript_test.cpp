@@ -1302,26 +1302,26 @@ void a_copy_across_pieces_is_the_text() {
               "copied: [" + copied.substr(0, 600) + "]");
     };
     // 10 bytes a line, 205 lines a piece: the last has 10 of them.
-    // The prose, under a line of its own (a reply of one plain run is not cut), is cut after 228 words: the last has 76.
+    // The prose, under a line of its own (a reply of one plain run is not cut), is cut after 228 words: the last has 30.
     std::string code, prose = "Words:\n\n";
     for (int i = 1000; i < 1625; ++i) code += "line " + std::to_string(i) + "\n";
     across("```\n" + code + "```", "line 1624", "line 1614\nline 1615");
-    for (int i = 1000; i < 1760; ++i) prose += (i != 1000 ? " word" : "word") + std::to_string(i);
-    across(prose, "word1759", "word1683 word1684");
+    for (int i = 1000; i < 1714; ++i) prose += (i != 1000 ? " word" : "word") + std::to_string(i);
+    across(prose, "word1713", "word1683 word1684");
 }
 
 // The part of a long table has rows nobody sees, which size its columns as the whole table's are.
 void a_copy_of_a_table_is_its_rows() {
     Rig r;
-    // 98 bytes a row, 20 rows a piece: the last has 5 of them.
+    // 48 bytes a row: the last piece begins with row 1126.
     std::string text = "| name | what |\n|---|---|\n| the widest name of them all | short |\n";
-    for (int i = 1002; i < 1065; ++i) text += "| row " + std::to_string(i) + " | " + std::string(90, 'x') + " |\n";
+    for (int i = 1002; i < 1132; ++i) text += "| row " + std::to_string(i) + " | " + std::string(40, 'x') + " |\n";
     r.add(Kind::Ai, text);
     r.look();
     r.frames(30);
-    const auto end = need("row 1064").at;
-    const std::string copied = dragged(r, {end.left + 1, end.top - 320}, {end.right - 1, end.bottom - 3});
-    check(copied.find("row 1058") != std::string::npos && copied.find("row 1064") != std::string::npos &&
+    const auto start = need("row 1124").at, end = need("row 1131").at;
+    const std::string copied = dragged(r, {start.left + 1, start.top + 3}, {end.right - 1, end.bottom - 3});
+    check(copied.find("row 1125") != std::string::npos && copied.find("row 1131") != std::string::npos &&
               copied.find("widest") == std::string::npos,
           "copied: [" + copied + "]");
 }
