@@ -1942,6 +1942,7 @@ if(NEXUS_UNIFIED_ENGINE)
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
         foreach(name
+                parity_item05b_account_switch_notice
                 parity_item14a_reserve_config_tools
                 parity_item14b_bus_start_restart)
             add_executable(app_${name}_test tests/${name}_test.cpp)
