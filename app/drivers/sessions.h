@@ -124,6 +124,7 @@ struct SessionSnapshot {
     // A recovery is owed for work a failure cut (recovery.h): the server after this one tells the AI to go on (v1
     // DriverState::working, supervisor.cpp markWorking).
     bool go_on_owed = false;
+    bool sign_in_go_on_owed = false; // work cut by a confirmed login refusal; the login hold itself is transient
     bool wake_pending = false;
     std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
     // The driver's own wake (a Wake, or its children ending with wakeRequired) kept through a credits hold, its

@@ -173,6 +173,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     if (s.child_count > 0) o["child_count"] = JsonValue(static_cast<std::uint64_t>(s.child_count));
     if (s.child_count > 0 && s.stopped_children) o["stopped_children"] = true;
     if (s.go_on_owed) o["go_on_owed"] = true;
+    if (s.sign_in_go_on_owed) o["sign_in_go_on_owed"] = true;
     if (s.last_driver_pid > 1) o["last_driver_pid"] = JsonValue(static_cast<std::uint64_t>(s.last_driver_pid));
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
@@ -399,6 +400,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.child_count = static_cast<std::uint32_t>(
         std::min<std::uint64_t>(doc.get_u64("child_count").value_or(0), std::numeric_limits<std::uint32_t>::max()));
     out.go_on_owed = doc.get_bool("go_on_owed").value_or(false);
+    out.sign_in_go_on_owed = doc.get_bool("sign_in_go_on_owed").value_or(false);
     if (const auto lp = doc.get_u64("last_driver_pid")) out.last_driver_pid = static_cast<std::int64_t>(*lp);
     out.last_turn_errored = doc.get_bool("last_turn_errored").value_or(false);
     if (out.last_turn_errored) {
@@ -1769,17 +1771,22 @@ Status DriverSessionManager::recover_from_store(
             s.deferred_write_turn = 0;
             const bool cut_prompt = s.open_turn != 0 && !stopped_turn && !deferred && !replays_opener;
             const bool cut_children = s.child_count != 0 && !stopped_turn && !s.stopped_children && !faults_.forget_children;
+            const bool login_cut = s.sign_in_go_on_owed &&
+                std::none_of(s.queue.begin(), s.queue.end(), [](const auto& prompt) {
+                    return !prompt.is_peer && !prompt.is_wake;
+                });
             const bool cut = cut_prompt || cut_children ||
-                             (s.go_on_owed && !faults_.forget_go_on);
+                             ((s.go_on_owed || login_cut) && !faults_.forget_go_on);
             const bool told = !s.queue.empty() && s.queue.front().is_wake;
             if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
                 s.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true});
                 mutated = true;
             }
-            mutated = mutated || s.child_count != 0 || s.go_on_owed;
+            mutated = mutated || s.child_count != 0 || s.go_on_owed || s.sign_in_go_on_owed;
             s.child_count = 0;
             s.stopped_children = false;
             s.go_on_owed = false;
+            s.sign_in_go_on_owed = false;
         }
         const bool idle_live = s.durable_live && s.open_turn == 0;
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
@@ -2129,6 +2136,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
             // What waited for the old account's login asks for the new one's, at the next poll.
             it->second.reach = {};
             it->second.go_on_owed = false;
+            it->second.snap.sign_in_go_on_owed = false;
             if (std::exchange(it->second.login_wait, false)) {
                 it->second.start_owed = true;
                 it->second.start_owed_since_ms.reset();
@@ -3070,6 +3078,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::string prev_mcp_wait_nonce = rt.snap.mcp_wait_nonce;
     const std::string prev_mcp_wait_tool = rt.snap.mcp_wait_tool;
     const bool prev_go_on_owed = rt.snap.go_on_owed;
+    const bool prev_sign_in_go_on_owed = rt.snap.sign_in_go_on_owed;
     const bool prev_wake_pending = rt.snap.wake_pending;
     std::string prev_held_wake = rt.snap.held_wake;
     const std::size_t prev_transcript_size = rt.snap.transcript.size();
@@ -3113,6 +3122,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.mcp_wait_nonce = prev_mcp_wait_nonce;
         rt.snap.mcp_wait_tool = prev_mcp_wait_tool;
         rt.snap.go_on_owed = prev_go_on_owed;
+        rt.snap.sign_in_go_on_owed = prev_sign_in_go_on_owed;
         rt.snap.wake_pending = prev_wake_pending;
         rt.snap.held_wake = std::move(prev_held_wake);
         rt.snap.transcript.resize(prev_transcript_size);
@@ -3168,6 +3178,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
     rt.snap.go_on_owed = false;  // a turn opens: what was owed is settled (v1 writeNext)
+    rt.snap.sign_in_go_on_owed = false;
     if (is_wake) rt.snap.wake_pending = false;
     // A held wake is settled by whatever turn opens: the driver gives that turn what it held (v1 supervisor.cpp:2441-2443).
     if (!rt.snap.held_wake.empty()) {
@@ -4246,6 +4257,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
     const auto stopped_open_turn = std::exchange(rt.snap.stopped_open_turn, rt.snap.open_turn);
     const bool stopped_children = std::exchange(rt.snap.stopped_children, rt.snap.child_count != 0);
     const bool go_on_owed = std::exchange(rt.snap.go_on_owed, false);
+    const bool sign_in_go_on_owed = std::exchange(rt.snap.sign_in_go_on_owed, false);
     std::string held_wake = std::move(rt.snap.held_wake);
     auto previous_queue = std::move(rt.snap.queue);
     auto previous_steers = std::move(rt.snap.pending_steers);
@@ -4300,6 +4312,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         rt.snap.unwritten_turn_gives = previous_unwritten;
         rt.snap.wake_pending = wake_pending;
         rt.snap.go_on_owed = go_on_owed;
+        rt.snap.sign_in_go_on_owed = sign_in_go_on_owed;
         rt.snap.held_wake = std::move(held_wake);
         return ps;
     }
