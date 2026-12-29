@@ -58,6 +58,21 @@ struct WalkHost : drivers::MockProcessHost {
     }
 };
 
+// Fail just the first singleton's session commit. Its bus take is already durable.
+struct WalkSink final : engine::EngineBusWakeSink {
+    using engine::EngineBusWakeSink::EngineBusWakeSink;
+    store::MemFs* fail_stage = nullptr;
+    std::uint64_t failed_attempt = 0;
+    bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
+        if (fail_stage && req.replay_order && req.message_ids.size() == 1) {
+            failed_attempt = req.expected_attempt;
+            fail_stage->fail_next_write();
+            fail_stage = nullptr;
+        }
+        return engine::EngineBusWakeSink::deliver(req);
+    }
+};
+
 struct World {
     store::MemFs fs;
     std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
@@ -90,7 +105,7 @@ struct World {
     std::unique_ptr<store::Store> st;
     std::unique_ptr<drivers::DriverSessionManager> mgr;
     std::unique_ptr<engine::A2StoreBusBackend> backend;
-    std::unique_ptr<engine::EngineBusWakeSink> sink;
+    std::unique_ptr<WalkSink> sink;
     std::unique_ptr<bus::BusEngine> bus;
     std::uint64_t from = 0, to = 0;
     std::string sid;
@@ -129,7 +144,7 @@ struct World {
         mgr->set_wall_wrapper([](const drivers::SessionConfig&, const drivers::HarnessLaunchOptions&,
                                  std::vector<std::string>&, std::vector<int>&) { return drivers::Status::ok(); });
         mgr->set_admin_authority([](const std::string&) { return true; });
-        sink = std::make_unique<engine::EngineBusWakeSink>(*mgr, clock);
+        sink = std::make_unique<WalkSink>(*mgr, clock);
         bus::BusOptions opts;
         opts.auto_dispatch = true;
         bus = std::make_unique<bus::BusEngine>(*backend, clock, scanner, *sink, opts);
@@ -288,7 +303,7 @@ std::vector<std::size_t> order_case(bool held) {
 
 // Both writes fit Mock separately. The cut gives them one replay rank, but
 // their combined line cannot fit. Keep the later person's prompt behind both.
-int large_replay_case() {
+int large_replay_case(bool cut_timer) {
     World w;
     const auto fail = [](const char* why) {
         std::fprintf(stderr, "cut_mail_walk: %s\n", why);
@@ -306,6 +321,22 @@ int large_replay_case() {
         w.settle();
         return receipt.status.ok ? receipt.message_id : std::string{};
     };
+    constexpr auto timer = "TIMER-BEFORE-LARGE-STEERS";
+    constexpr auto wake = "The session was interrupted. Please continue";
+    if (cut_timer) {
+        bus::ScheduleRequest request;
+        request.from_session = w.to;
+        request.to = "wren";
+        request.subject = "self timer";
+        request.body = timer;
+        request.in = "5m";
+        if (!w.bus->schedule(request).status.ok) return fail("cannot schedule timer opener");
+        w.clock.advance(6 * 60 * 1000);
+        w.settle();
+        if (w.prompts.size() != 1 || w.prompts.front().find(timer) == std::string::npos ||
+            !w.mgr->session(w.sid)->turn_gives.empty()) return fail("timer must open without a peer claim");
+    }
+    const std::size_t prefix = cut_timer ? 1 : 0;
     const auto a = "LARGE-OPENER " + std::string(600 * 1024, 'a');
     const auto b = "LARGE-STEER " + std::string(600 * 1024, 'b');
     const auto first = send(a);
@@ -313,17 +344,31 @@ int large_replay_case() {
     const auto second = send(b);
     const auto* s = w.mgr->session(w.sid);
     if (first.empty() || second.empty() || first == second || !turn || s->open_turn != turn ||
-        s->turn_gives.size() != 2 || w.prompts.size() != 2 ||
-        w.prompts[0].find(a) == std::string::npos || w.prompts[1].find(b) == std::string::npos)
+        s->turn_gives.size() != 2 || w.prompts.size() != prefix + 2 ||
+        w.prompts[prefix].find(a) == std::string::npos || w.prompts[prefix + 1].find(b) == std::string::npos)
         return fail("expected separate opener and steer in one turn");
     constexpr auto person = "PERSON-AFTER-LARGE-REPLAY";
     if (!w.mgr->submit_prompt(w.sid, person, nullptr, false, w.clock.now_ms()).is_ok() ||
-        w.prompts.size() != 2 || !w.restart(true)) return fail("failed to cut large turn");
+        w.prompts.size() != prefix + 2 || !w.restart(true)) return fail("failed to cut large turn");
+    std::uint64_t failed = 0;
+    if (cut_timer) {
+        w.sink->fail_stage = &w.fs;
+        w.offer_startup_replay();
+        failed = w.sink->failed_attempt;
+        const auto& pending = w.mgr->session(w.sid)->queue;
+        if (!failed || !w.st->failed() || w.prompts.size() != 3 || pending.size() != 2 ||
+            !pending.front().is_wake || pending.back().text != person)
+            return fail("failed singleton stage must leave only the wake and person");
+        if (!w.restart(false)) return fail("cannot reopen after failed singleton stage");
+    }
     w.offer_startup_replay();
     const auto& q = w.mgr->session(w.sid)->queue;
-    if (w.prompts.size() != 2 || q.size() != 3 || !q[0].give || !q[1].give || q[0].give == q[1].give ||
-        !q[0].replay_order || q[0].replay_order != q[1].replay_order ||
-        q[0].text.find(a) == std::string::npos || q[1].text.find(b) == std::string::npos || q[2].text != person)
+    if (w.prompts.size() != prefix + 2 || q.size() != prefix + 3 || (cut_timer && !q.front().is_wake) ||
+        !q[prefix].give || !q[prefix + 1].give || q[prefix].give == q[prefix + 1].give ||
+        q[prefix].give == failed || q[prefix + 1].give == failed ||
+        !q[prefix].replay_order || q[prefix].replay_order != q[prefix + 1].replay_order ||
+        q[prefix].text.find(a) == std::string::npos || q[prefix + 1].text.find(b) == std::string::npos ||
+        q.back().text != person)
         return fail("expected two separate startup claims ahead of the person before any poll");
     w.settle();
     for (int i = 0; i < 4; ++i) {
@@ -340,10 +385,20 @@ int large_replay_case() {
         const auto notice = line.find("(From nexus: this message is given to you again");
         return header < at && at < notice && notice != std::string::npos;
     };
-    if (w.prompts.size() != 5 || !marked(w.prompts[2], first, a) || !marked(w.prompts[3], second, b) ||
-        w.prompts[2].find("nexus restarted or your driver started fresh while you were away.") == std::string::npos ||
-        w.prompts[4].find(person) == std::string::npos)
-        return fail("expected exactly the marked opener, marked steer, then person");
+    const auto replay = 2 + 2 * prefix;
+    if (w.prompts.size() != replay + 3 || !marked(w.prompts[replay], first, a) ||
+        !marked(w.prompts[replay + 1], second, b) ||
+        w.prompts[replay].find("nexus restarted or your driver started fresh while you were away.") == std::string::npos ||
+        w.prompts.back().find(person) == std::string::npos)
+        return fail("expected exactly two marked replays then the person");
+    for (std::size_t i = prefix + 2; i < w.prompts.size(); ++i) {
+        const auto& line = w.prompts[i];
+        if (line.find(timer) != std::string::npos ||
+            (line.find(wake) != std::string::npos) != (cut_timer && i == 3) ||
+            (line.find("this message is given to you again") != std::string::npos) !=
+                (i == replay || i == replay + 1))
+            return fail("timer redelivery, misplaced wake or incorrect resend notice");
+    }
     return 0;
 }
 
@@ -562,7 +617,8 @@ const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::strcmp(argv[1], "--large-replay") == 0) return large_replay_case();
+    if (argc == 2 && std::strcmp(argv[1], "--large-replay") == 0) return large_replay_case(false);
+    if (argc == 2 && std::strcmp(argv[1], "--timer-stage-failure") == 0) return large_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
         return held_replay_case(false) || held_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--bus-owned-held-replay") == 0)
