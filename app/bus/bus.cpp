@@ -2138,7 +2138,7 @@ std::string BusEngine::return_summary(std::uint64_t session_id) const {
     BusState st;
     if (const Status ls = load_checked_unlocked(st); !ls.ok) return {};
     const auto relies = [&](const std::string& r, const std::string& c) {
-        return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
+        return (relies_on_fn_ && relies_on_fn_(r, c)) || relies_on_by_mail(st, r, c);
     };
     std::vector<std::string> named;
     std::string text = return_summary_locked(st, session_id, relies, woke_from_off_.count(session_id) != 0, clock_.now_ms(), named);
@@ -2150,7 +2150,7 @@ Status BusEngine::return_summary_given(std::uint64_t session_id) {
     BusState st;
     if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
     const auto relies = [&](const std::string& r, const std::string& c) {
-        return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
+        return (relies_on_fn_ && relies_on_fn_(r, c)) || relies_on_by_mail(st, r, c);
     };
     std::vector<std::string> named;
     (void)return_summary_locked(st, session_id, relies, woke_from_off_.erase(session_id) != 0, clock_.now_ms(), named);
