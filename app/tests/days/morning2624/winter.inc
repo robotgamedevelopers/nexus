@@ -61,7 +61,8 @@ auto release = [&] {
     advance(1200);
     require(!server.import_held(), "release made-up AIs");
 };
-if (scenario == "twice" || scenario == "stale" || scenario == "later" || scenario == "running") {
+if (scenario == "twice" || scenario == "stale" || scenario == "later" ||
+    scenario == "running" || scenario == "listed" || scenario == "again" || scenario == "change") {
 #include "paired.inc"
 }
 require(session(field) && session(winter), "both imported sessions");

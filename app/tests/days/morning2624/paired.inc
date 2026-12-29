@@ -1,6 +1,6 @@
 // Two independent composers on the same imported AI. The first carries a
 // clipboard image, the second submits text only. No real accounts or files.
-const bool paused = scenario != "running";
+const bool paused = scenario != "running" && scenario != "change";
 const S other_line = "FROM_B_" + suffix;
 const S other_draft = "PARKED_B_" + suffix;
 const S png = "pasted-image.png";
@@ -32,6 +32,7 @@ auto trace = [&](const S& at) {
               << " A=" << writes(seat, token) << " B=" << writes(seat, other_line)
               << " png=" << writes(seat, png) << " kept=" << shell.draft_for_session(field).text
               << " queued=" << queued_on(winter, token) << "/" << queued_on(winter, other_line)
+              << " dir=" << session(winter)->config.project_dir << " instance=" << session(winter)->config.instance
               << " uploads=" << win->window().draft_upload_pending(winter)
               << " issue=[" << shell.problem_lines().of(winter) << "]" << std::endl;
 };
@@ -46,7 +47,15 @@ if (!after) {
         release();
         require(check(seat, "primary_ready", [&] { return idle(seat) && !io(seat).empty(); }), "first seat settled");
     }
+    if (scenario == "change") {
+        // A second choice for this AI, with a different session id.
+        require(win->window().send_session_action(sync::kCmdSessionClose, seed).is_ok(), "archive Garden");
+        require(win->pump_until([&] {
+            return sync::read_replicated_archived_sessions(*win->window_sync(), "ai-" + seat).size() == 2;
+        }), "two choices");
+    }
     auto second = cfg;
+    second.window_painter = window_prax::make_prax_painter();
     second.sync_client_id = "winter-second";
     second.roster_selection_path = (state / "b-selection").string();
     second.composer_checkpoint_path = (state / "b-composer").string();
@@ -103,7 +112,13 @@ if (!after) {
     type_b(other_draft);
     keep(win->window());
     keep(b);
+    require(shell.draft_for_session(field).text == draft &&
+            b.shell().draft_for_session(field).text == other_draft, "two separate drafts before opening the picker");
     require(pick(win->window()) && pick(b), "Winter in both lists");
+    if (scenario == "change") {
+        require(contains(shell.picker()->rows, label(seed)) && shell.point_picker(std::to_string(seed)), "A points to Garden");
+        require(b.shell().point_picker(std::to_string(winter)), "B points to Winter");
+    }
     ci::Input ret;
     ret.kind = ci::InputKind::key_down;
     ret.key_sym = 0xff0d;
@@ -114,21 +129,39 @@ if (!after) {
     ret.kind = ci::InputKind::key_down;
     ret.key_sym = 13;
     send_with_enter(b, ret);
-    if (scenario == "stale") {
-        for (int i = 0; i < 24; ++i) pump(false);
+    if (scenario == "stale" || scenario == "listed") {
+        for (int i = 0; i < 24; ++i) pump(scenario == "listed");
         require(queued_on(winter, other_line) == 1 && shell.picker(), "B already done, A still choosing");
     }
     key(0xff0d);
     require(!shell.picker() && win->selected_session() != field, "first selection takes focus");
+    if (scenario == "listed") require(win->selected_session() == winter, "already open on this link");
+    if (scenario == "again" || scenario == "change") {
+        const auto first_page = win->selected_session();
+        if (scenario == "again") {
+#if defined(__APPLE__)
+            key('w', ci::mod::super);
+#else
+            key('w', ci::mod::alt);
+#endif
+            require(win->selected_session() == field, "closed the pending page");
+        }
+        require(pick(win->window()) && shell.point_picker(std::to_string(winter)), "next choice is Winter");
+        key(0xff0d);
+        require(win->selected_session() != first_page && win->selected_session() != field, "new page in front");
+    }
     const auto page = win->selected_session();
     const auto seq = win->window_sync()->command_checkpoint_range().last_sequence;
     picture();
     if (scenario != "later") win->window().finish_prompt_files({});
     type(token);
+    require(shell.draft_for_session(page).text == token, "caption typed on chosen page");
     const bool offered = pick(win->window());
     std::cerr << "REPEAT " << scenario << " " << seat << " offered=" << offered << std::endl;
-    if (offered) key(0xff0d);
-    else if (shell.picker()) key(0xff1b);
+    if (offered) {
+        require(shell.point_picker(std::to_string(winter)), "choose Winter again");
+        key(0xff0d);
+    } else if (shell.picker()) key(0xff1b);
     expect(win->selected_session() == page && !shell.picker(), "same_page");
     expect(win->window_sync()->command_checkpoint_range().last_sequence == seq, "one_load_in_A");
     if (scenario == "later") {
