@@ -108,6 +108,12 @@ int main() {
     bo.turn("Shall I?", 1'000);
     CHECK(!mark(*st, 2));
     CHECK(view("studio", 0) && viewed(*st, "studio") == 0);
+    // The question was read. A turn of another AI's message, or of a timer, in which the AI writes nothing asks nothing anew.
+    ++bo.snap.next_turn;
+    bo.say(Item::Kind::Bus, "nexus/ada\nLanded.");
+    bo.poll(drivers::SessionActivity::Busy);
+    bo.poll(drivers::SessionActivity::Idle);
+    CHECK(!mark(*st, 2));
 
     // A long turn without a question.
     bo.turn("Done: all green.", 121'000);

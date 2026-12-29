@@ -10,12 +10,12 @@ namespace {
 
 using sync::AttentionReason;
 
-// The AI's last text since the last prompt: empty when it said nothing after it (v1 Hub::lastReply).
+// The AI's last text since the last prompt, the person's or the bus's: empty when it said nothing after it (v1 Hub::lastReply).
 std::string last_reply(const drivers::SessionSnapshot& snap) {
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
         if (it->kind == Kind::AiText) return it->text;
-        if (it->kind == Kind::UserPrompt) return {};
+        if (it->kind == Kind::UserPrompt || it->kind == Kind::Bus) return {};
     }
     return {};
 }

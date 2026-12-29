@@ -65,7 +65,9 @@ void WindowNotices::report(sync::WindowSync& sync, std::uint64_t looks_at, bool 
     }
     const auto record = name_.empty() ? std::nullopt : sync.get(sync::kKindWindowView, name_);
     const std::uint64_t version = record ? record->version : 0;
-    std::uint64_t believed = 0;
+    // Until the server has answered this window, what it holds is not known: a view of the window before may still be on its
+    // way. So the first is always said, even of no session.
+    std::uint64_t believed = name_.empty() ? ~std::uint64_t{0} : 0;
     if (record) (void)sync::decode_attention_number(record->value, believed);
     // A link that ended took the view with it, whatever was on its way.
     if (!connected || (taken_ && taken_->version != version)) taken_.reset();

@@ -98,6 +98,11 @@ void test_attention(const char* repo_root) {
         client = desktop.window_sync()->client_id();
         require(desktop.pump_until([&] { return call(desktop, "runs") == "[true]"; }), "the window reads the server's run");
         require(call(desktop, "marks") == "[]" && call(desktop, "views") == "[]", "no mark and no view at first");
+        // It says so too: a view of the window before it may still be on its way to the server.
+        require(desktop.pump_until([&] { return desktop.window_sync()->acked_command_watermark() == 1; }),
+                "a window that nobody looks at says that once");
+        desktop.pump(16);
+        require(desktop.window_sync()->acked_command_watermark() == 1, "and no more");
 
         // A mark of a session that no window has holds up no other's.
         require(server.store().transact([](store::Transaction& tx) {
