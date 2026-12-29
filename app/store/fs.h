@@ -19,8 +19,15 @@ public:
     virtual ~AppendFile() = default;
     // Check the current length of the file this handle still names.
     virtual Status size(std::uint64_t& bytes) const = 0;
+    // Advisory capacity check for optional automatic snapshots only.
+    virtual Status check_disk_headroom(std::uint64_t, std::uint64_t) const { return Status::ok(); }
     virtual Status append(ByteSpan data) = 0;
     virtual Status sync() = 0;
+
+protected:
+    static Status check_disk_blocks(const std::string& path, std::uint64_t available_blocks,
+                                    std::uint64_t block_bytes, std::uint64_t data_bytes,
+                                    std::uint64_t scratch_bytes);
 };
 
 // A file read by position, a piece at a time (a snapshot of any size is never read whole).
@@ -165,6 +172,8 @@ public:
     void fail_sync_at(std::uint64_t call_no) { fail_sync_at_ = call_no; }
     void fail_next_sync(int count = 1) { fail_sync_ = count; }
     void fail_next_truncate(bool fail = true) { fail_truncate_ = fail; }
+    // Every step this says yes to fails, with nothing of it done.
+    void set_fail(std::function<bool(const char*, const std::string&)> fails) { fails_ = std::move(fails); }
     void mark_dir_removed(const std::string& dir);
     void set_unlockable(bool v) { unlockable_ = v; }
     void clear_faults();
@@ -209,6 +218,7 @@ private:
     std::uint64_t calls_ = 0;
     std::uint64_t fail_sync_at_ = 0;
     bool fail_truncate_ = false;
+    std::function<bool(const char*, const std::string&)> fails_;
     std::function<void(const char*, const std::string&)> on_step_;
 };
 

@@ -312,7 +312,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     spec.started_at_ms = env_.now_ms ? env_.now_ms() : 0;
     spec.on_cancel = [inbox = run.inbox] { inbox->stop(); };
     spec.on_reply = [](std::string) {};
-    spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>& cancel) {
+    spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>& cancel) mutable {
 #if !defined(_WIN32)
         // The harness's own directory, when no driver of its has started here yet.
         (void)::mkdir(root.c_str(), 0700);
@@ -327,6 +327,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         } catch (...) {     // out of memory, most likely: an end all the same, or the account would wait for it for ever
             end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "it could not be run"};
         }
+        takers.clear();     // nothing is left to keep: a stop no longer waits for this run
         const std::lock_guard<std::mutex> lock(heard->mu);
         heard->end = std::move(end);
         return std::string();

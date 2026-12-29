@@ -4673,6 +4673,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 !vendor_sid_.empty() && *session == vendor_sid_ && !muse_reply_turn_id_.empty() &&
                 item->get_str("turnId") == muse_reply_turn_id_) {
                 events_out.push_back(proto::Tool{active_turn, {}, {}, true});
+                if (!predates_prompt && method == "item/completed" && item->get_str("status") == "completed" &&
+                    item->get_str("tool") == "subagent_send_message") {
+                    retask_muse_child(*item);
+                }
             }
             if (method == "item/completed" && ikind == "agentMessage") {
                 // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
@@ -4694,9 +4698,15 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             } else if (ikind == "subagent" || ikind == "reminderChild") {
                 if (const auto key_opt = item->get_str("itemId"); key_opt && !key_opt->empty()) {
                     const std::string& key = *key_opt;
-                    if (const auto parent = item->get_str("turnId"); parent && session && *session == vendor_sid_ &&
-                        stopped_muse_parent_ids_.count(*parent) != 0) {
-                        stopped_result_ids_.insert(key);
+                    if (session && *session == vendor_sid_) {
+                        if (ikind == "subagent") {
+                            if (const auto child = item->get_str("subagentId"); child && !child->empty())
+                                muse_child_items_[*child] = key;
+                        }
+                        const auto reassigned = muse_retask_parents_.find(key);
+                        const auto parent = reassigned == muse_retask_parents_.end()
+                                                ? item->get_str("turnId").value_or("") : reassigned->second;
+                        if (stopped_muse_parent_ids_.count(parent) != 0) stopped_result_ids_.insert(key);
                     }
                     bool live = (method != "item/completed") &&
                                 (item->get_str("status").value_or("inProgress") == "inProgress");

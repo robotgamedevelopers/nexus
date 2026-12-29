@@ -348,6 +348,22 @@ Status UsageBook::set_verified(const std::string& account, bool subscription, in
     return Status::ok();
 }
 
+Status UsageBook::replace_models(const std::string& account, bool subscription, const std::vector<proto::Quota>& models,
+                                 std::uint64_t now_ms) {
+    if (!valid_account(account)) return Status::refused("invalid account name");
+    if (!subscription || !known(account)) return Status::ok();
+    AccountUsage& u = account_for(account);
+    const auto before = u.windows.size();
+    u.windows.erase(std::remove_if(u.windows.begin(), u.windows.end(), [&](const UsageWindow& w) {
+        return !w.model.empty() && std::none_of(models.begin(), models.end(), [&](const proto::Quota& q) {
+            return q.model == w.model && q.minutes == w.minutes;
+        });
+    }), u.windows.end());
+    if (u.windows.size() != before) dirty_accounts_.insert(account);
+    for (const proto::Quota& q : models) (void)report_quota(account, true, q.minutes, q.used_percent, q.model, now_ms);
+    return Status::ok();
+}
+
 Status UsageBook::set_fallback(const std::string& account, bool subscription, bool fallback_credits) {
     if (!valid_account(account)) return Status::refused("invalid account name");
     if (!subscription || !known(account)) return Status::ok();

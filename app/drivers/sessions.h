@@ -294,6 +294,8 @@ struct SessionSnapshot {
     bool summary_carried = false;       // told_turn's line had it
     std::string summary_text;
     // The account the person sees: the chosen one, even before it is taken.
+    // What a driver of it is started with (account_is_now, session_account.cpp).
+    SessionConfig shown_config() const;
     const std::string& shown_account() const { return next_account ? next_account->account : config.account; }
     bool harness_changes() const { return next_account && next_account->harness != config.harness; }
     // The harness, model and effort that go with it.
@@ -825,7 +827,13 @@ public:
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
     // A lookup read what `account` has used (v1 Hub::usageLooked): percentages, -1 for a window it did not say.
-    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms);
+    // `beyond`: it runs on past its included usage. `models`: the windows of one model each.
+    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms,
+                           bool beyond = false, const std::vector<proto::Quota>& models = {});
+    // The session's program, for a look at its account alone (usage_look.cpp). Nothing of the session changes.
+    Status look_launch(const std::string& session_id, LookLaunch& out) const;
+    // Why no look may read the session's home (a start's own refusal: another account's login is in it); empty: it may.
+    std::string look_refusal(const std::string& session_id) const;
 
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);
@@ -1202,7 +1210,7 @@ private:
                               const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
                               bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
-    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     bool requeue_deferred_person_prompt(Runtime& rt);
