@@ -340,7 +340,10 @@ private:
         for (const std::uint64_t id : there.sessions) {
             if (std::find(f.sessions.begin(), f.sessions.end(), id) == f.sessions.end()) f.sessions.push_back(id);
         }
-        if (!first) f.from = there.from;
+        if (!first) {
+            f.from = there.from;
+            f.link = there.link;
+        }
         there = std::move(f);
         return Status::Ok();
     }
@@ -356,7 +359,7 @@ private:
             if (e.type == V1DirEntry::Type::Other) continue;
             HomeFile one = f;
             one.tree = e.type == V1DirEntry::Type::Dir;
-            one.link = e.type == V1DirEntry::Type::Symlink;
+            one.link = e.type == V1DirEntry::Type::Symlink || e.shared;
             one.from += "/" + e.name;
             one.tail += "/" + e.name;
             if (const Status st = put(std::move(one), first); !st.ok()) return st;

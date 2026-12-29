@@ -188,26 +188,25 @@ Status canonical_dir(const std::string& path, std::string& out, bool& exists) {
     return Status::Ok();
 }
 
-// Is the directory (dev, ino) the directory open at `start`, or one of its ancestors? Walks ".." by descriptor up to
-// the file system's root, so every spelling of a directory (a link, a macOS firmlink such as
-// /System/Volumes/Data/Users for /Users, a bind mount) is compared by what it is, not by its name.
-Status is_self_or_ancestor(int start, dev_t dev, ino_t ino, bool& found) {
+// Is the directory (dev, ino) the directory open at `start` (`path`), or one of its ancestors? Walks ".." from the descriptor up
+// to the file system's root, so every spelling of a directory (a link, a macOS firmlink such as
+// /System/Volumes/Data/Users for /Users, a bind mount) is compared by what it is, not by its name. What is above is asked what it
+// is and never opened: the import has nothing to read there, and may not be allowed to (the switch's rehearsal, ~/.nexus).
+Status is_self_or_ancestor(int start, const std::string& path, dev_t dev, ino_t ino, bool& found) {
     found = false;
-    Fd cur(::fcntl(start, F_DUPFD_CLOEXEC, 0));
-    if (cur.get() < 0) return Status::IoError("import: dup: " + errno_text(errno));
-    for (;;) {
-        struct stat st{};
-        if (::fstat(cur.get(), &st) != 0) return Status::IoError("import: fstat: " + errno_text(errno));
+    struct stat st{};
+    if (::fstat(start, &st) != 0) return Status::IoError("import: fstat " + path + ": " + errno_text(errno));
+    for (std::string up = "..";; up += "/..") {
         if (st.st_dev == dev && st.st_ino == ino) {
             found = true;
             return Status::Ok();
         }
-        Fd up(::openat(cur.get(), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-        if (up.get() < 0) return Status::IoError("import: open ..: " + errno_text(errno));
-        struct stat ust{};
-        if (::fstat(up.get(), &ust) != 0) return Status::IoError("import: fstat ..: " + errno_text(errno));
-        if (ust.st_dev == st.st_dev && ust.st_ino == st.st_ino) return Status::Ok();  // the root: its .. is itself
-        cur = std::move(up);
+        struct stat above{};
+        if (::fstatat(start, up.c_str(), &above, 0) != 0) {
+            return Status::IoError("import: stat " + path + "/" + up + ": " + errno_text(errno));
+        }
+        if (above.st_dev == st.st_dev && above.st_ino == st.st_ino) return Status::Ok();  // the root: its .. is itself
+        st = above;
     }
 }
 
@@ -1662,7 +1661,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     {
         // --to inside v1 (or v1 itself): v1's root is --to's parent or one of its ancestors, or --to itself.
         bool found = false;
-        if (const Status st = is_self_or_ancestor(parent.get(), v1_st.st_dev, v1_st.st_ino, found); !st.ok()) {
+        if (const Status st = is_self_or_ancestor(parent.get(), to_parent, v1_st.st_dev, v1_st.st_ino, found); !st.ok()) {
             tell(opts.observer, "refuse");
             return st;
         }
@@ -1675,7 +1674,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             found = to_st.st_dev == v1_st.st_dev && to_st.st_ino == v1_st.st_ino;
             // v1 inside --to: --to is v1's root or one of its ancestors.
             if (!found) {
-                if (const Status st = is_self_or_ancestor(v1->root_fd(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
+                if (const Status st = is_self_or_ancestor(v1->root_fd(), v1->root(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
                     tell(opts.observer, "refuse");
                     return st;
                 }
@@ -1700,11 +1699,11 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             if (::fstat((*out)->root_fd(), &other) != 0) return Status::IoError("import: fstat " + *dir + ": " + errno_text(errno));
             bool found = false;
             if (!inside_ok) {
-                if (const Status st = is_self_or_ancestor(parent.get(), other.st_dev, other.st_ino, found); !st.ok()) return st;
+                if (const Status st = is_self_or_ancestor(parent.get(), to_parent, other.st_dev, other.st_ino, found); !st.ok()) return st;
             }
             struct stat to_st{};
             if (!found && ::fstatat(parent.get(), to_leaf.c_str(), &to_st, AT_SYMLINK_NOFOLLOW) == 0) {
-                if (const Status st = is_self_or_ancestor((*out)->root_fd(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
+                if (const Status st = is_self_or_ancestor((*out)->root_fd(), (*out)->root(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
                     return st;
                 }
             }

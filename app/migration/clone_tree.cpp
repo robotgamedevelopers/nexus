@@ -60,6 +60,9 @@ Status copy_file(int from_dir, const std::string& name, int to_dir, const std::s
     const struct timespec times[2] = {st.st_atim, st.st_mtim};
 #endif
     if (::fchmod(out.fd, st.st_mode & 0777) != 0 || ::futimens(out.fd, times) != 0) return failed("set the times of", what);
+#if defined(__APPLE__)
+    if (::fsync(out.fd) != 0) return failed("sync", what);  // sync(2) may return before it is written
+#endif
     return Status::Ok();
 }
 
@@ -132,7 +135,6 @@ Status clone_entry(int from_dir, const std::string& name, int to_dir, const std:
 
 Status sync_disk(int fd) {
 #if defined(__APPLE__)
-    ::sync();  // each file's bytes, where the copy was one: the next call is of this descriptor, and of the disk's own cache
     if (::fcntl(fd, F_FULLFSYNC) == 0) return Status::Ok();
     if (::fsync(fd) == 0) return Status::Ok();
 #elif defined(__linux__)
