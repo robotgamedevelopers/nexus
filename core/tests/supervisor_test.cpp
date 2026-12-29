@@ -918,7 +918,7 @@ void test_a_long_stop_takes_nothing_from_the_next_start() {
         e.peer.on_stop = nullptr;
         const auto next = e.sup.snapshot().last_good_pair;
         CHECK(next != failed && e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
-        e.clock.sleep_ms(e.opts.check_timeout_ms - 1);
+        e.clock.sleep_ms(static_cast<int>(e.opts.check_timeout_ms - 1));
         CHECK_OK(e.sup.step());
         CHECK(e.sup.snapshot().last_good_pair == next && e.peer.pair_alive(next));
     }
