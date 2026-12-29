@@ -228,13 +228,14 @@ struct Box {
         return eng->bus().add_ai(name).ok;
     }
     std::string open_session(const std::string& ai, const std::string& slug, const std::string& project,
-                             dr::Harness harness = dr::Harness::Mock) {
+                             dr::Harness harness = dr::Harness::Mock, const std::string& account = {}) {
         std::uint64_t sid = 0;
         if (!eng->bus().open_session(ai, sid, slug, "local", true).ok) return {};
         dr::SessionConfig c;
         c.session_id = std::to_string(sid);
         c.ai_name = ai;
         c.harness = harness;
+        c.account = account;
         c.binary = "/bin/mock";
         c.project_dir = project;
         std::error_code ec;
@@ -712,6 +713,92 @@ void test_cut_mail_precedes_the_person_prompt_queued_behind_it() {
         CHECK(replay->find(id) != std::string::npos && marked_replay(*replay, mail));
     }
     CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+}
+
+// Startup puts cut mail back into the driver's queue before later work, even
+// while the account must wait. /clear then has the same boundary as before a cut.
+void test_cut_mail_waits_in_the_queue_during_a_credit_hold(bool clear) {
+    constexpr auto account = "fixture-account";
+    constexpr auto mail = "MAIL-CUT-BEFORE-CREDIT-HOLD";
+    constexpr auto person = "PERSON-WAITING-BEHIND-CUT";
+    constexpr auto fresh = "MAIL-STILL-ON-THE-BUS";
+    store::MemFs mem;
+    Box box("cut-credits", false, &mem);
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Mock, account);
+    if (sid.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
+    const auto send = [&](const char* body) {
+        return mid_of(box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"work","body":")") + body + R"("})"));
+    };
+    const auto cut = [&] {
+        mem.kill();
+        box.eng.reset();
+        mem.clean_reboot();
+        box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+        return box.eng->open(true, nullptr).ok();
+    };
+    const auto id = send(mail);
+    box.settle();
+    CHECK(!id.empty() && box.count_from(0, mail) == 1);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, person));
+    const auto* before = box.eng->drivers().session(sid);
+    if (!before || !before->opening_give || before->queue.size() != 1) { CHECK(false); return; }
+    const auto original = before->opening_give;
+    const auto binding = before->global_id;
+    const auto reset = box.clock.now_ms() / 1000 + 300;
+    CHECK(dr::CreditsBook::record_out(box.eng->store(), account, reset).is_ok());
+    if (!cut()) { CHECK(false); return; }
+    const auto from = box.host.writes().size();
+    const auto spawns = box.host.inner().spawned_specs().size();
+    (void)box.eng->tick_bus();
+    const auto* held = box.eng->drivers().session(sid);
+    if (!held || held->queue.size() != 2) { CHECK(false); return; }
+    const auto attempt = held->queue.front().give;
+    CHECK(attempt && attempt != original && held->queue.front().replay_order != 0);
+    CHECK(held->queue.front().text.find(id) != std::string::npos && marked_replay(held->queue.front().text, mail));
+    CHECK(held->queue.back().text == person && !held->queue.back().is_peer);
+    const auto state = box.eng->bus().snapshot();
+    CHECK(std::any_of(state.messages.begin(), state.messages.end(), [&](const auto& m) {
+        return m.id == id && m.stage == bus::MessageStage::Delivered && m.attempt == attempt && m.given_again;
+    }));
+    CHECK(held->driver_down && held->credits.held_out(box.clock.now_ms()) && held->credits.reset_at() == reset);
+    CHECK(!held->driver_alive && held->open_turn == 0);
+    if (clear) {
+        // Fresh mail still belongs to the bus. Clearing a conversation must not discard it.
+        CHECK(!send(fresh).empty());
+        box.settle();
+        CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/clear"));
+    }
+    if (!cut()) { CHECK(false); return; }
+    (void)box.eng->tick_bus();
+    box.clock.set(reset * 1000 - 1);
+    box.settle();
+    held = box.eng->drivers().session(sid);
+    if (!held) { CHECK(false); return; }
+    CHECK(held->global_id == binding && held->config.account == account && held->credits.held_out(box.clock.now_ms()));
+    CHECK(dr::CreditsBook::until(box.eng->store(), account, box.clock.now_ms() / 1000) == reset);
+    CHECK(!held->driver_alive && !held->open_turn && box.host.inner().spawned_specs().size() == spawns);
+    CHECK(box.count_from(from, mail) == 0 && box.count_from(from, person) == 0 && box.count_from(from, fresh) == 0);
+    CHECK(box.eng->drivers().has_queued_bus_attempt(attempt) == !clear);
+    if (clear) CHECK(held->queue.empty());
+    else CHECK(held->queue.size() == 2 && held->queue.front().give == attempt && held->queue.back().text == person);
+
+    box.clock.advance(1);
+    box.settle();
+    if (clear) {
+        CHECK(box.count_from(from, fresh) == 1 && !saw_marked_replay(box, from, fresh));
+        CHECK(box.count_from(from, mail) == 0 && box.count_from(from, person) == 0);
+    } else {
+        CHECK(box.count_from(from, mail) == 1 && saw_marked_replay(box, from, mail));
+        CHECK(box.count_from(from, person) == 0);
+        const auto* running = box.eng->drivers().session(sid);
+        if (!running || !running->open_turn) { CHECK(false); return; }
+        CHECK(running->turn_gives == std::vector<std::uint64_t>{attempt});
+        box.done(running->open_turn);
+        box.settle();
+        CHECK(box.count_from(from, mail) == 1 && box.count_from(from, person) == 1);
+    }
 }
 
 // An orderly stop checkpoints an unwritten steer in the driver queue. Written mail goes back to the bus,
@@ -1660,6 +1747,8 @@ int main() {
     test_stop_all_stops_every_tab();
     test_a_cut_turns_mail_is_given_again();
     test_cut_mail_precedes_the_person_prompt_queued_behind_it();
+    test_cut_mail_waits_in_the_queue_during_a_credit_hold(false);
+    test_cut_mail_waits_in_the_queue_during_a_credit_hold(true);
     test_cut_mail_distinguishes_a_held_steer();
     test_muse_model_failure_keeps_accepted_mail();
     test_muse_deferred_peer_write_recovers_only_when_unwritten();
