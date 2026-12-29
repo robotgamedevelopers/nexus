@@ -1943,6 +1943,7 @@ if(NEXUS_UNIFIED_ENGINE)
 
         foreach(name
                 parity_item05b_account_switch_notice
+                parity_item08b_github_graphql_release
                 parity_item11_walled_sandbox
                 parity_item12_cairn_roadmap_helpers
                 parity_item14a_reserve_config_tools
