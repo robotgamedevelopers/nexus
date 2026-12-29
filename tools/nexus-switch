@@ -60,8 +60,9 @@ APP_ID = "com.robotgamedevelopers.nexus"
 # How a notice begins that names an item that came over with a part missing, or stayed in v1 (app/migration/importer.h). It stops
 # nothing, and is listed at the end. The counter's line that then differs, by the import's kind:
 CAME = "came over with something missing: "
-COUNTED = {"secrets": ("secrets",), "memory": ("memories",), "window": ("window", "quiet"), "cairns": ("files",), "credential_names": ("files",),
-           "fleet_config": ("files",), "services": ("files",), "registry": ("files",), "tool_grants": ("files",)}
+COUNTED = {"secrets": "secrets", "memory": "memories", "window": "window|quiet", "cairns": "files cairn",
+           "credential_names": "files nexus-config/credentials.json", "fleet_config": "files fleet-config", "services": "files services.json",
+           "registry": "files nova-registry.json", "tool_grants": "files tool-grants"}
 # Where each harness keeps its login under its home (app/migration/importer_roster.cpp).
 LOGINS = {"codex": ".codex/auth.json", "grok": ".grok/auth.json", "muse": ".config/muse/auth.json",
           "antigravity": ".gemini/antigravity-cli/antigravity-oauth-token"}
@@ -716,6 +717,25 @@ class Run:
                 out[ai] = self.put_aside(place, ai + "'s memory as v2 had it")
         return out
 
+    def held_open(self, own, rel):
+        """The directory of `rel` in `own`, made where it is not, held open; None when anything on the way from v1's directory is no
+        directory of its own. An AI writes in its memory, may run meanwhile, and this writes with the person's rights: no link is
+        followed, and what is held cannot be put in another's place."""
+        at = os.open(self.v1, os.O_RDONLY | os.O_DIRECTORY)
+        for part in os.path.relpath(os.path.dirname(os.path.join(own, rel)), self.v1).split("/"):
+            try:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=at)
+                except FileExistsError:
+                    pass
+                deeper = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+            except OSError:
+                return None
+            finally:
+                os.close(at)
+            at = deeper
+        return at
+
     def bring(self, ai, look=False):
         """The files of an AI's memory that v2 had and v1 has not so, into v1's; how many. One that v1 has as at the switch is
         replaced, and kept in WORK/aside; one that v1 changed too stays, with v2's beside it as NAME.from-v2. None is removed."""
@@ -732,16 +752,25 @@ class Run:
             n += 1
             if look:
                 continue
-            to = os.path.join(own, rel)
-            if has[1] is not None and has[1] != has[2]:
-                to += ".from-v2"
-            elif has[1] is not None:
-                keep = self.path("aside", "memories-at-the-switch", ai, rel)
-                os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
-                shutil.copy2(to, keep)
-            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
-            shutil.copy2(os.path.join(place, rel), to + ".new")
-            os.rename(to + ".new", to)
+            folder, name = self.held_open(own, rel), os.path.basename(rel)
+            if folder is None:
+                say("  %s: %s is not brought, for a link is on its way in v1's memory; v2's is in %s" % (ai, rel, os.path.join(place, rel)))
+                continue
+            try:
+                if has[1] is not None and has[1] != has[2]:
+                    name += ".from-v2"
+                elif has[1] is not None:
+                    keep = self.path("aside", "memories-at-the-switch", ai, rel)
+                    os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+                    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder), "rb") as f, open(keep, "wb") as k:
+                        shutil.copyfileobj(f, k)
+                part = ".%s.%d.new" % (name, os.getpid())
+                with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder), "wb") as f, \
+                        open(os.path.join(place, rel), "rb") as new:
+                    shutil.copyfileobj(new, f)
+                os.rename(part, name, src_dir_fd=folder, dst_dir_fd=folder)
+            finally:
+                os.close(folder)
         return n
 
     def memories(self):
@@ -774,12 +803,12 @@ class Run:
         bad, untold = {}, {}
         self.s["came"] = []
         for n in notices:
+            if CAME in n:  # an item of old, said at the end: it stops nothing, whatever its words
+                self.s.setdefault("came", []).append(n.replace(CAME, "", 1))
+                continue
             name = next((k for k, words in STOPS.items() if words in n), None)
             if name and name not in self.accept:
                 bad.setdefault(name, n)
-            if CAME in n:
-                self.s.setdefault("came", []).append(n.replace(CAME, "", 1))
-                continue
             if not name and self.quiet:
                 untold[n.split(":")[0]] = untold.get(n.split(":")[0], 0) + 1
                 continue
@@ -806,7 +835,7 @@ class Run:
                 at = next((p for p in (os.path.join(self.v1, "harness", provider, account, rel), os.path.join(self.v1, "accounts", account, rel))
                            if os.path.isfile(p) and os.path.getsize(p)), None)
                 if at:
-                    held[account] = provider, digest(at)
+                    held[account] = provider, digest(at) if os.access(at, os.R_OK) else None
         homes = {}
         for provider, rel in LOGINS.items():
             first, more = os.path.join(self.to, "harness", provider), os.path.join(self.to, "harness-accounts", provider)
@@ -814,7 +843,7 @@ class Run:
             for ai in named(more, os.path.isdir):
                 tops += named(ai, os.path.isdir)
             for top in tops:
-                if os.path.isfile(os.path.join(top, rel)):
+                if os.path.isfile(os.path.join(top, rel)) and os.access(os.path.join(top, rel), os.R_OK):
                     homes.setdefault(provider, []).append(digest(os.path.join(top, rel)))
         seeded = os.path.join(self.to, "migration/login-seeded")
         marked = {os.path.basename(p) for p in named(seeded, os.path.isfile)}
@@ -854,11 +883,22 @@ class Run:
 
     def as_said(self, x, y):
         """The counter's lines of v1 and v2 without those that differ where the import said what is missing."""
-        known = {line for n in self.s.get("came", []) for line in COUNTED.get(n.split(":")[0], ())}
-        other = {l.split(" ")[0] for l in set(x) ^ set(y)} & known
+        known = self.said_missing()
+        other = {k for k in known if [l for l in x if l.startswith(k + " ")] != [l for l in y if l.startswith(k + " ")]}
         for l in sorted(other):
             say("  %s: not equal, as the import said" % l)
-        return [l for l in x if l.split(" ")[0] not in other], [l for l in y if l.split(" ")[0] not in other]
+        kept = lambda ls: [l for l in ls if not any(l.startswith(k + " ") for k in other)]
+        return kept(x), kept(y)
+
+    def said_missing(self):
+        """How the counter's lines begin that may differ, for the import said why. A vault's: of the seats it named, and no other's."""
+        known = set()
+        for n in self.s.get("came", []):
+            kind = n.split(":")[0]
+            known.update(COUNTED[kind].split("|") if kind in COUNTED else ())
+            if kind == "secrets":
+                known.update("secrets_of " + w for w in re.findall(r"[A-Za-z0-9_-]+", n))
+        return known
 
     def counts(self):
         with concurrent.futures.ThreadPoolExecutor(2) as both:
@@ -972,7 +1012,7 @@ class Run:
             say("  %d AIs had no open conversation, and have a new, empty one" % len(given))
             b["sessions"], b["tabs"] = a["sessions"], a["tabs"]
         self.logins()
-        said = {line for n in self.s.get("came", []) for line in COUNTED.get(n.split(":")[0], ())}
+        said = self.said_missing()
         for key in ("sessions", "tabs", "notes", "wakes", "roster", "stopped", "duty", "own_work", "credits", "secrets", "memories",
                     "conversations", "identities", "left_behind"):
             if key in ("memories",) and a.get(key) != b.get(key):
@@ -1241,7 +1281,12 @@ class Run:
                 raise Stop("v2 has worked on %s since `lift`, and does not run now: start it as you would any day. This script does "
                            "nothing more to its state but by `back`" % self.to)
             self.s.pop("v2_ran", None)  # it was started and has ended: what is done is done, and it is started again
-        self.s.pop("back", None)
+        if self.s.pop("back", None):
+            for ai in sorted(self.s.get("memories", {})):  # of the last time: they are not mixed with this one's
+                n = self.bring(ai, look=True)
+                if n:
+                    say("  %s: %d files of its memory in v2 were not brought into v1 after the last `back`: they stay in %s" % (ai, n, self.s["memories"][ai]))
+            self.s["memories"] = {}
         choice = [self.profile, self.push_guard]
         if self.s.get("choice", choice) != choice:
             say("--profile or --push-guard is another than before: the import is made anew")
@@ -1403,8 +1448,10 @@ class Run:
                 say("  %s: %d entries were changed since the switch, by something else than this, and stay as they are: %s" % (n, len(c), ", ".join(c[:8])))
             # Nothing of this writes in v1's directory or the login's own store: what is new there is somebody's work. It is asked
             # only that v1 can start on what is there.
+            # Not asked when nothing of it was changed: v1 started on it before.
             try:
-                self.count_v1()
+                if "v1" in changed:
+                    self.count_v1()
             except Stop as e:
                 if not restore:
                     raise Stop("%s. --restore puts v1's directory back as it was at the switch, and keeps this one" % e)

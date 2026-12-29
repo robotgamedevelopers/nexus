@@ -841,6 +841,8 @@ def main():
         print("the login's own secrets: not looked at (its home was not given)", file=sys.stderr)
     held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)
     print("secrets", len(held), "sha256", sha(b"".join(b"%s\n%s\n" % k for k in sorted(held))))
+    for seat in sorted({k[0] for k in held}):
+        print("secrets_of", seat.decode(), sum(k[0] == seat for k in held), "sha256", sha(b"".join(b"%s\n" % k[1] for k in sorted(held) if k[0] == seat)))
     programs, settings = {}, (read(os.path.join(v1, "config")) or b"").split(b"\n")
     commands = {b"driver": {}, b"primary-driver": {}}
     for line in (read(os.path.join(v1, "drivers")) or b"").split(b"\n"):
