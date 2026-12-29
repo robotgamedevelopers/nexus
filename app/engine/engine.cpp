@@ -2172,7 +2172,8 @@ Status UnifiedServerEngine::open_components(
     if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
     if (Status os = owned_ledger_->load(); !os.ok()) return os;
-    stored_owned_work_ = std::make_unique<StoredOwnedWork>(*owned_ledger_, *jobs_clock_);
+    stored_owned_work_ = std::make_unique<StoredOwnedWork>(
+        *owned_ledger_, *jobs_clock_, [this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
     if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges_redactor_ = std::make_unique<edges::Redactor>();
@@ -4448,7 +4449,7 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
 
 drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
                                    const std::string& sid, const std::optional<SlashRoute>& route,
-                                   std::uint64_t now_ms) {
+                                   std::uint64_t now_ms, std::uint64_t next_declaration) {
     if (route) {
         const auto& [op, args] = *route;
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
@@ -4472,7 +4473,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
             }
             return result;
         }
-        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid);
+        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid, next_declaration);
         if (op == "model") {
             return drivers.apply_model_effort_command(sid, true,
                 args.empty() ? "" : args[0], args.size() == 2 ? args[1] : "");
@@ -5004,10 +5005,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : route && answers_command(route->op)
                 ? answer_command(row.session_id, route->op, now_ms)
-                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms, owned_ledger_->next_id());
             drivers_->person_gives({}, {});
             if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
-            // Before the calls under way end: a nexus_ssh job one of them had started is on the ledger after it, as v1.
+            // Drop what the AI declared; while the bus has it stopped, no late declare or ssh job puts one back.
             if (stop_or_restart && !seat_name.empty()) drop_declarations(seat_name);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
@@ -5259,13 +5260,14 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         ai_facts_ && ai_facts_->not_ready(snap.config.ai_name)) {
         activity.crashed = true;
     }
+    activity.waiting = waits_on_own_work(snap, sid);
     activity.turn_errored = input.last_turn_errored;
     activity.credits_out = input.credits_out;
     activity.account = snap.config.account;
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
         return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
-                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
+                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped, a.waiting);
     };
     const auto prev = published_activity_.find(sid);
     if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();
@@ -6452,10 +6454,14 @@ bool UnifiedServerEngine::prompt_waits_for_jobs(const sync::PromptOutboxRecord& 
 }
 
 void UnifiedServerEngine::drop_declarations(const std::string& ai) {
-    for (const jobs::OwnedEntry& e : owned_ledger_->list(ai)) {
-        if (!e.origin.empty()) continue;
-        if (const Status st = owned_ledger_->release(ai, e.id); !st.ok()) {
-            std::fprintf(stderr, "nexus engine: %s of %s was not dropped with the stop: %s\n", e.id.c_str(), ai.c_str(), st.what.c_str());
+    const std::string low = bus::ascii_lower(ai);
+    std::vector<std::pair<std::string, std::string>> held;
+    for (const jobs::OwnedEntry& own : owned_ledger_->entries()) {
+        if (own.origin.empty() && bus::ascii_lower(own.owner) == low) held.emplace_back(own.owner, own.id);
+    }
+    for (const auto& [owner, id] : held) {
+        if (const Status st = owned_ledger_->release(owner, id); !st.ok()) {
+            std::fprintf(stderr, "nexus engine: %s of %s was not dropped with the stop: %s\n", id.c_str(), owner.c_str(), st.what.c_str());
         }
     }
     if (job_sweeps_) job_sweeps_->forget(ai);

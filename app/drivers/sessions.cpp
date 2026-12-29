@@ -194,6 +194,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     }
     if (!s.account_request.empty()) o["account_request"] = s.account_request;
     if (s.closed) o["closed"] = true;
+    if (s.declared_before != 0) o["declared_before"] = s.declared_before;
     if (s.summary_owed) o["summary_owed"] = true;
     if (s.summary_carried) o["summary_carried"] = true;
     if (!s.summary_text.empty()) o["summary_text"] = s.summary_text;
@@ -480,6 +481,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         if (!request.text.empty()) out.turn_request = std::move(request);
     }
     out.closed = doc.get_bool("closed").value_or(false);
+    out.declared_before = doc.get_u64("declared_before").value_or(0);
     // An older build of the window's line kept the text itself under this key.
     out.summary_text = doc.get_str("summary_text").value_or(doc.get_str("summary_owed").value_or(""));
     out.summary_owed = doc.get_bool("summary_owed").value_or(!out.summary_text.empty());
@@ -4972,12 +4974,13 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     return Status::ok();
 }
 
-Status DriverSessionManager::clear_session_context(const std::string& session_id) {
+Status DriverSessionManager::clear_session_context(const std::string& session_id, std::uint64_t declared_before) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& current = it->second;
     Runtime fresh;
     fresh.snap.global_id = current.snap.global_id;
+    fresh.snap.declared_before = std::max(current.snap.declared_before, declared_before);
     fresh.snap.config = current.snap.config;
     fresh.snap.former_dirs = current.snap.former_dirs;
     fresh.snap.next_account = current.snap.next_account;

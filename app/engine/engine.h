@@ -690,6 +690,9 @@ private:
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
     drivers::Status load_session(const std::string& sid);
     drivers::Status close_session(const std::string& sid);
+    // v1 Drivers::waitingInSession: the session waits on a one-shot wake its AI set for itself, or on a declaration of
+    // its AI's that is not released, made in it or in one that is closed now.
+    bool waits_on_own_work(const drivers::SessionSnapshot& snap, std::uint64_t sid) const;
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
     // admin_mend.cpp: nexus_bus_status start and restart. The answer is said at once, the act done by the next pass.

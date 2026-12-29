@@ -114,6 +114,10 @@ struct SessionActivityInputs {
     // 5 (session field). Active /goal continuation loop.
     std::string goal;
 
+    // It waits on work it set going itself: a one-shot wake it set for itself, or an unreleased nexus_own declaration, a
+    // nexus_ssh job's among them (v1 Hub::setWaiting, asked of the bus and the ledger as Drivers::waitingInSession does).
+    bool waiting = false;
+
     // Fault / hold / limit states (Red = Down unless live work opens or running).
     bool held = false;
     bool broken_config = false;

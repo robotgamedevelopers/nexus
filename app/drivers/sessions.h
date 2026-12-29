@@ -119,6 +119,9 @@ struct SessionSnapshot {
     std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
+    // The nexus_own declarations with a lower number were made before the person cleared this conversation: they hold its
+    // cursor blue no more (v1 Hub::conversationStart). 0: never cleared.
+    std::uint64_t declared_before = 0;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
     bool await_person = false;
@@ -783,7 +786,8 @@ public:
 
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
-    Status clear_session_context(const std::string& session_id);
+    // `declared_before`: see SessionSnapshot.
+    Status clear_session_context(const std::string& session_id, std::uint64_t declared_before = 0);
 
     // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);

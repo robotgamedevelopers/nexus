@@ -147,6 +147,9 @@ public:
                     std::string_view note = {}, std::uint64_t caller_session = 0,
                     std::string* return_summary_out = nullptr);
     Presence presence(std::string_view ai_name) const;
+    // Whether a one-shot wake that `ai_name` set for itself is still to come and `in` holds of the session it was set in
+    // (0: not known). `in` must not call the bus. Reads the state the bus holds, without a copy of it.
+    bool waits_on_own_wake(std::string_view ai_name, const std::function<bool(std::uint64_t)>& in) const;
 
     // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295, Hub::blankSlate and Hub::stopped).
     // The bus half of the person's stop: the AI is stopped (durably) first; every wake it set for itself is
