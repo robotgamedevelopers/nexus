@@ -3162,6 +3162,7 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_account_switch_test tests/engine_account_switch_test.cpp)
         target_link_libraries(app_engine_account_switch_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_account_switch_test PRIVATE ${app_warnings})
+        target_compile_definitions(app_engine_account_switch_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_switch_test)
         add_test(NAME app_engine_account_switch_test COMMAND app_engine_account_switch_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_switch_test)
