@@ -1260,8 +1260,8 @@ class Run:
             raise Stop("v2 does not hold its AIs: its start would run what v1 had waiting and use its logins")
 
     def after(self):
-        """v2 as it is after its release and first open, against v1. The mail v1 held was given to the bus, so its entry has
-        gone from the conversation until it is delivered: each session has as many entries less as it had held."""
+        """v2 as it is after its release and first open, against v1. The mail v1 held was given to the bus, and its entry stays in
+        the conversation, as v1 shows it: each session is what it was, entry for entry."""
         def table(text):
             return {" ".join(l.split()[:2 if l.startswith(("session ", "secrets_of ", "files ")) else 1]): l for l in text.splitlines()}
         if not os.path.isfile(self.path("v1.counts")):
@@ -1299,20 +1299,9 @@ class Run:
         number = lambda l, w: int(re.search(r"\b%s (\d+)" % w, l)[1])
         if number(a["messages"], "messages") != number(b["messages"], "messages"):
             wrong.append("messages: %s / %s" % (a["messages"], b["messages"]))
-        gone = 0
         for key, line in a.items():
-            if not key.startswith("session "):
-                continue
-            if key not in b:
-                wrong.append(key + " is not in v2")
-                continue
-            less = number(line, "entries") - number(b[key], "entries")
-            gone += max(less, 0)
-            if less < 0:
-                wrong.append("%s: %d entries more in v2" % (key, -less))
-        held = number(a["messages"], "held")
-        if gone > held:
-            wrong.append("%d entries are gone from the conversations, and only %d were held mail" % (gone, held))
+            if key.startswith("session ") and b.get(key) != line and key not in said:
+                wrong.append("%s: v1 [%s] v2 [%s]" % (key, line, b.get(key)))
         moved = self.moved_memories()
         want = number(a["memories"], "memories") if "memories" in a else 0
         here = sum(os.path.isdir(os.path.join(self.to, "ais", d, "memory")) for d in os.listdir(os.path.join(self.to, "ais"))) \

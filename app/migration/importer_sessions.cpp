@@ -76,6 +76,7 @@
 #include <algorithm>
 #include <charconv>
 #include <map>
+#include <numeric>
 #include <set>
 #include <utility>
 
@@ -465,9 +466,14 @@ private:
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
             snaps_.push_back(snap);
             const bool gone = v1_ai_gone(roster_, has_roster_, s.info.ai_name);
-            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s, gone);
+            std::vector<std::size_t> stood;     // each one's place among v1's own, which its goals are named by
+            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s, gone, &stood);
             for (const auto& [entry, prompt] : v1_mail_off_duty(store_, id, s, gone)) {
-                waiting.erase(std::remove(waiting.begin(), waiting.end(), prompt), waiting.end());
+                for (std::size_t i = waiting.size(); i-- > 0;) {
+                    if (waiting[i] != prompt) continue;
+                    waiting.erase(waiting.begin() + static_cast<std::ptrdiff_t>(i));
+                    stood.erase(stood.begin() + static_cast<std::ptrdiff_t>(i));
+                }
             }
             std::string continuation = s.driver.continuation_prompt;
             if (s.info.closed || s.info.archived) {
@@ -516,16 +522,10 @@ private:
                 for (const std::string& p : s.queue) owed.add_str(p);
                 owed.add_u64(s.driver.working ? 1 : 0);
                 owed.add_u64(s.driver.goal_turn && !continuation.empty() ? 1 : 0);
-                // By their words: messages of a cut turn were put before them, and an AI off duty has its mail taken out.
                 std::vector<std::uint64_t> places;
-                for (const std::uint64_t at : s.driver.waiting_goals) {
-                    if (at >= s.driver.waiting.size()) continue;
-                    for (std::size_t i = 0; i < waiting.size(); ++i) {
-                        if (waiting[i] == s.driver.waiting[at] && std::find(places.begin(), places.end(), i) == places.end()) {
-                            places.push_back(i);
-                            break;
-                        }
-                    }
+                for (std::size_t i = 0; i < waiting.size(); ++i) {
+                    const auto& goals = s.driver.waiting_goals;
+                    if (std::find(goals.begin(), goals.end(), stood[i]) != goals.end()) places.push_back(i);
                 }
                 owed.add_u64(places.size());
                 for (const std::uint64_t at : places) owed.add_u64(at);
@@ -634,8 +634,13 @@ std::vector<std::pair<std::string, std::string>> v1_cut_mail(const V1StoreState&
 
 // The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
 // turn is open, the nexus AIs' messages written in it are put back first, after a prompt of the server's own.
-std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone) {
+std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone,
+                                            std::vector<std::size_t>* places) {
     std::vector<std::string> waiting = s.driver.waiting;
+    if (places != nullptr) {
+        places->resize(waiting.size());
+        std::iota(places->begin(), places->end(), std::size_t{0});
+    }
     if (gone) return waiting;
     std::vector<std::string> again;
     for (const auto& [mail, prompt] : v1_cut_mail(store, id, s)) {
@@ -649,6 +654,7 @@ std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint
     const bool server_first = !waiting.empty() && (waiting.front() == kV1InterruptedPrompt ||
                                                    waiting.front() == kV1SwitchedPrompt);
     waiting.insert(waiting.begin() + (server_first ? 1 : 0), again.begin(), again.end());
+    if (places != nullptr) places->insert(places->begin() + (server_first ? 1 : 0), again.size(), kNotWaiting);
     return waiting;
 }
 

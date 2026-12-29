@@ -57,7 +57,10 @@ bool v1_ai_gone(const V1Registry& roster, bool present, const std::string& ai);
 std::vector<std::pair<std::string, std::string>> v1_cut_mail(const V1StoreState& store, std::uint64_t id, const V1Session& s);
 
 // The prompts waiting for the driver of session `id` as v1's next start finds them (importer_sessions.cpp).
-std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone);
+// `places`: where each stood in driver.waiting (kNotWaiting: put before them).
+inline constexpr std::size_t kNotWaiting = static_cast<std::size_t>(-1);
+std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone,
+                                            std::vector<std::size_t>* places = nullptr);
 
 // Of those, the other AIs' messages of an AI that is off duty: v1 gives it none until it is back (src/server/supervisor.cpp:
 // the oldest prompt that is no message goes before them), and v2's driver gives what waits for it in order. So they are not

@@ -284,7 +284,7 @@ int counts(const std::string& dir, bool quick = false) {
             if (k >= std::size(kinds)) return fail("an entry of a kind this does not know");
             ++kinds[k];
             if (it.at_ms != 0) ++timed;
-            all += std::string(1, "PANTB"[k]) + " " + std::to_string(it.at_ms) + " " + (it.peer ? "1" : "0") + (it.answer ? "1" : "0") +
+            all += std::string(1, "PANTB"[k]) + " " + std::to_string(it.turn) + " " + std::to_string(it.at_ms) + " " + (it.peer ? "1" : "0") + (it.answer ? "1" : "0") +
                    (it.continues ? "1" : "0") + (it.compaction ? "1" : "0") + " " + std::to_string(it.detail_start) + " " +
                    std::to_string(it.account_email_end) + " " + std::to_string(it.text.size()) + "\n" + it.text;
         }
@@ -391,6 +391,13 @@ int counts(const std::string& dir, bool quick = false) {
         for (std::uint64_t i = 0; i < n; ++i) line += " " + sha(view.str(3 + static_cast<std::size_t>(i)).value_or(""));
         line += " queued";
         for (std::uint64_t i = 0; i < q; ++i) line += " " + sha(view.str(4 + static_cast<std::size_t>(n + i)).value_or(""));
+        // Which of them are goal commands, by their places: of the waiting ones, then of the queued.
+        std::size_t at = 6 + static_cast<std::size_t>(n + q);
+        for (const char* of : {" goals", " queued goals"}) {
+            line += of;
+            const std::uint64_t goals = view.u64(at++).value_or(0);
+            for (std::uint64_t i = 0; i < goals; ++i) line += " " + std::to_string(view.u64(at++).value_or(0));
+        }
         lines.push_back(line + "\n");
     }
     std::printf("owed sessions %llu open %llu waiting %llu queued %llu working %llu sha256 %s\n", ull(owing), ull(open),
@@ -696,6 +703,12 @@ int main(int argc, char** argv) {
         alder.insert(alder.begin(), {mig::testing::fixture_entry(0, "Forget the fence.", mig::testing::kT0 + 50), mail,
                                      mig::testing::fixture_entry(4, "Context cleared.", mig::testing::kT0 + 200)});
         st.raw_applied["nexus:held:1:" + held] = 1;
+        // birch's goals among what waits, behind the cut turn's mail that is put first: by their places, for the words are said twice.
+        mig::V1DriverState& birch = st.sessions[2].driver;
+        birch.waiting.insert(birch.waiting.end(), 2, "/goal Then the roof.");
+        birch.waiting_goals = {birch.waiting.size() - 1};
+        st.sessions[2].queue.push_back("/goal Last, the gate.");
+        birch.queued_goals = {st.sessions[2].queue.size() - 1};
         mig::testing::add_every_entry(st, 4);
         mig::testing::make_v1_whole(v1, st);
         mig::testing::make_v1_given(v1);

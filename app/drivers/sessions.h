@@ -173,7 +173,7 @@ struct SessionSnapshot {
         // harness's own, or nexus's word to go on, says so by itself.
         bool unfinished = false;
         bool goes_on = false;   // a wake that has the AI go on: the clear of a goal the person stopped goes before it
-        std::string source;     // the TranscriptItem::source of its entry, for one shown already; a message's is in its text
+        std::string source{};   // the TranscriptItem::source of its entry, for one shown already; a message's is in its text
 
         static QueuedPrompt go_on(std::string words) {
             QueuedPrompt p{std::move(words), false, true};
@@ -293,7 +293,7 @@ struct SessionSnapshot {
         std::uint32_t account_email_end = 0;
         // Which message or prompt it shows, for words can repeat: of a Bus entry the id its message's envelope names, of a
         // prompt v1 had shown and not yet sent a name of the import's. Empty: not known.
-        std::string source;
+        std::string source{};
         // A usage card a lookup may still write again (update_usage), by its number; 0: not one. In memory only, as the
         // lookup is.
         std::uint64_t usage_card = 0;

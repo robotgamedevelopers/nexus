@@ -29,8 +29,8 @@ if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 4 next 5" "tabs 2 1 main 1 2 names " "entries person 5 ai 8 notice 7 tool 3 bus 9" "settings 4 sha256 " "messages 9 delivered 6 returned 0 held 3 "
-             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 2 waiting 4 queued 2 working 0"
+foreach(line "sessions 4 next 5" "tabs 2 1 main 1 2 names " "entries person 7 ai 11 notice 8 tool 3 bus 10" "settings 4 sha256 " "messages 10 delivered 7 returned 0 held 3 "
+             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 2 waiting 6 queued 3 working 0"
              "duty 2 off 1 " "ended_work 2 " "own_work 3 next 4 " "credits 1 "
              "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " " drafts 2 " "quiet 0 conversations 1 " "secrets 15 "
              "driver_launch 2 " "reserve capacity 8 "
@@ -43,6 +43,14 @@ foreach(line "sessions 4 next 5" "tabs 2 1 main 1 2 names " "entries person 5 ai
 endforeach()
 
 run("the release" ignored "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}")
+# What a conversation shows is as it was once what v1 held is v2's to give.
+run("the released counts" released "${ACCEPT}" counts "${to}")
+foreach(counts v1_counts released)
+    string(REGEX MATCHALL "(session|entries) [^\n]*" ${counts}_shown "${${counts}}")
+endforeach()
+if(NOT v1_counts_shown STREQUAL released_shown)
+    message(FATAL_ERROR "engine_import_accept_test: released, the conversations differ:\n--- v1\n${v1_counts_shown}\n--- v2\n${released_shown}")
+endif()
 run("the replies and the timers" resolved "${ACCEPT}" resolve "${to}")
 if(NOT resolved MATCHES "replies 2 reached 2\n" OR NOT resolved MATCHES "wakes 2 sent 2 to_no_ai 0\n")
     message(FATAL_ERROR "engine_import_accept_test: not resolved: ${resolved}")

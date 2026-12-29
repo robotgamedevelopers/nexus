@@ -100,6 +100,7 @@ UNMARKED = dict.fromkeys(("peer", "answer", "continues", "compaction", "detail",
 class Driver:
     def __init__(self):
         self.turn, self.waiting, self.goes_on, self.working, self.goal_turn, self.mail = 0, [], b"", False, False, []
+        self.goals, self.queued_goals = [], []  # the places of the goal commands among those that wait, and the queued
         self.next, self.live, self.ended, self.later, self.notice = 1, 0, [], [], (0, 0, 0)
         self.session, self.summary, self.dir, self.account = b"", False, b"", None
 
@@ -143,11 +144,9 @@ def tags(r, d):
             d.working = True
         elif tag == 0xA7:
             d.goal_turn = r.u8() == 1
-            for _ in range(r.u32()):
-                r.u32()
+            d.goals = [r.u32() for _ in range(r.u32())]
         elif tag == 0xA8:
-            for _ in range(r.u32()):
-                r.u32()
+            d.queued_goals = [r.u32() for _ in range(r.u32())]
         elif tag == 0xA9:
             i.name, i.harness_name, i.prompt_name = r.str(), r.str(), r.str()
         elif tag == 0xAA:
@@ -171,6 +170,24 @@ def tags(r, d):
 def shown(entries):
     """Where v1's server begins a transcript: after the last /clear, an entry of kind 4 (src/server/durable.cpp held)."""
     return max((n + 1 for n, e in enumerate(entries) if e[0] == 4), default=0)
+
+
+def turns(entries):
+    """The turn v2 is to file each entry under, which v1 does not store: the person's words and an AI's message open one, but for those
+    that came into the turn that ran. The AI's next words go on after such; or a message is no peer talk, in a turn of the person's."""
+    went_on, after = [False] * len(entries), False
+    for n in range(len(entries) - 1, -1, -1):
+        went_on[n] = after
+        if entries[n][0] == 1:
+            after = entries[n][4]["continues"] == 1
+    turn, persons, out = 0, False, []
+    for (kind, _text, _prompt, _at, marks), on in zip(entries, went_on):
+        if kind == 0 or kind == 5:
+            into = turn and (on or (kind == 5 and persons and marks["peer"] != 1))
+            turn += not into
+            persons = kind == 0 or (persons and bool(into))
+        out.append(turn)
+    return out
 
 
 class Session:
@@ -868,18 +885,20 @@ def main():
         h, timed = hashlib.sha256(), 0
         seen = sessions[sid].entries[shown(sessions[sid].entries):]
         s = sessions[sid]
+        filed = turns(seen)
         unsent = ([s.driver.goes_on] if s.driver.goes_on else []) + s.driver.waiting + s.queue
         if s.info.closed and s.info.kept and unsent:
             # What v1 writes into an archived session when it is opened again (src/sync/hub.cpp loadSession).
             seen = seen + [(4, "Not sent: these prompts were waiting when this session was archived; send again any you still want:".encode()
                             + b"".join(b"\n\xe2\x80\xa2 " + p for p in unsent), b"", s.info.archived, UNMARKED)]
-        for kind, text, _prompt, at, marks in seen:
+            filed.append(0)
+        for turn, (kind, text, _prompt, at, marks) in zip(filed, seen):
             text = beginning(text)
             k = letter.get(kind, b"N")
             kinds[k] += 1
             timed += at != 0
             detail, email = (marks[m] if marks[m] <= len(text) else 0 for m in ("detail", "email"))  # past its end it marks nothing
-            h.update(b"%s %d %d%d%d%d %d %d %d\n%s" % (k, at, marks["peer"] == 1, marks["answer"] == 1, marks["continues"] == 1,
+            h.update(b"%s %d %d %d%d%d%d %d %d %d\n%s" % (k, turn, at, marks["peer"] == 1, marks["answer"] == 1, marks["continues"] == 1,
                                                       marks["compaction"] == 1, detail, email, len(text), text))
         print("session", sid, "entries", len(seen), "timed", timed, "sha256", h.hexdigest())
     tabs(v1, sessions)
@@ -994,7 +1013,9 @@ def main():
         d, (again, rest) = s.driver, waits(sid, s)
         first = 1 if again and rest and rest[0] in SERVERS_OWN else 0
         back = set(kept_back(sid, s))
-        prompts = [w for w in rest[:first] + again + rest[first:] if w not in back]
+        own = [(w, n in d.goals) for n, w in enumerate(rest)]
+        kept_in = [(w, goal) for w, goal in own[:first] + [(w, False) for w in again] + own[first:] if w not in back]
+        prompts = [w for w, _goal in kept_in]
         waiting = len(prompts)
         goes_on = d.goes_on
         if s.info.closed or not (d.turn or d.working or goes_on or waiting or s.queue):
@@ -1004,9 +1025,11 @@ def main():
         owing["waiting"] += waiting
         owing["queued"] += len(s.queue)
         owing["working"] += d.working
-        lines.append(b"%d %d %d %d %s waiting%s queued%s\n" % (sid, d.turn, d.working, bool(d.goal_turn and goes_on), sha(goes_on).encode(),
+        lines.append(b"%d %d %d %d %s waiting%s queued%s goals%s queued goals%s\n" % (sid, d.turn, d.working, bool(d.goal_turn and goes_on), sha(goes_on).encode(),
                                                              b"".join(b" " + sha(p).encode() for p in prompts),
-                                                             b"".join(b" " + sha(p).encode() for p in s.queue)))
+                                                             b"".join(b" " + sha(p).encode() for p in s.queue),
+                                                             b"".join(b" %d" % n for n, (_w, goal) in enumerate(kept_in) if goal),
+                                                             b"".join(b" %d" % n for n in d.queued_goals)))
     print("owed", *(x for pair in owing.items() for x in pair), "sha256", sha(b"".join(sorted(lines))))
     ais = {s.ai for s in sessions.values()} | set(listed)
     halted = {ai.lower() for ai in ais if applied.get(b"nexus:stopped:" + ai, 0) % 2}

@@ -492,8 +492,8 @@ void goals_go_on() {
     b.driver.open_turn = 0;
     b.driver.continuation_prompt = "/goal Mend the fence.";
     b.driver.goal_turn = true;
-    b.driver.waiting = {fixture_waiting_peer_prompt(), "/goal Then the roof.", "And the shed roof."};
-    b.driver.waiting_goals = {1};
+    b.driver.waiting = {fixture_waiting_peer_prompt(), "/goal Then the roof.", "And the shed roof.", "/goal Then the roof."};
+    b.driver.waiting_goals = {3};    // and not the same words before it
     b.queue = {"Then the hedge.", "/goal Last, the gate."};
     b.driver.queued_goals = {1};
     b.info.goal = "Mend the fence.";     // Claude holds it, in a conversation this v1 has no files of
@@ -532,10 +532,11 @@ void goals_go_on() {
     check(birch.goal.empty() && !birch.goal_clear_owed, "birch's went with its conversation, and nothing is owed there");
     const std::vector<std::pair<std::string, std::pair<bool, bool>>> want{  // its words; a command; shown already
         {"/goal Mend the fence.", {true, true}},    {fixture_waiting_peer_prompt(), {false, true}},
-        {"/goal Then the roof.", {true, true}},     {"And the shed roof.", {false, true}},
+        {"/goal Then the roof.", {false, true}},    {"And the shed roof.", {false, true}},
+        {"/goal Then the roof.", {true, true}},
         {"Then the hedge.", {false, false}},        {"/goal Last, the gate.", {true, false}},
     };
-    check(birch.queue.size() == want.size(), "all six are in birch's queue (" + std::to_string(birch.queue.size()) + ")");
+    check(birch.queue.size() == want.size(), "all seven are in birch's queue (" + std::to_string(birch.queue.size()) + ")");
     for (std::size_t i = 0; i < std::min(want.size(), birch.queue.size()); ++i) {
         const auto& q = birch.queue[i];
         check(q.text == want[i].first && q.command == want[i].second.first && q.shown == want[i].second.second && !q.is_wake,
