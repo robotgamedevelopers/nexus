@@ -369,7 +369,8 @@ app_drivers_tlc(app_drivers_tlc_muse_tool_link_trace_faulty_deaf MuseToolLinkTra
 
 # A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
 app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
-foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept Own:WaitingTurnKept
+        Retake:TakenOnce Linger:NoOrphanWait Drop:WaitKept)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
