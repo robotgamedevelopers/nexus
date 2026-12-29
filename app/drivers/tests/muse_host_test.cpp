@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -41,6 +42,7 @@ public:
     std::string reject_model;
     bool definitely_unwritten = false;
     bool throw_before_accept = false;
+    std::function<void()> before_rejection;
     bool throw_after_accept = false;
     unsigned refusals = 0;
     unsigned approval_writes = 0;
@@ -84,6 +86,7 @@ private:
                 CHECK(params && params->get_str("displayText") == host_.reject_prompt);
                 host_.reject_prompt.clear();
                 ++host_.refusals;
+                if (host_.before_rejection) host_.before_rejection();
                 if (std::exchange(host_.throw_before_accept, false))
                     throw std::runtime_error("the transport threw before accepting the prompt");
                 if (std::exchange(host_.throw_after_accept, false)) {
@@ -704,6 +707,42 @@ unsigned delivery_warnings(Rig& r, std::uint64_t turn) {
     return warnings;
 }
 
+void a_cut_before_an_immediate_person_write_warns_once() {
+    Rig r("model-a", false, true);
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 1);
+
+    const std::string prompt = "person prompt at the commit boundary";
+    const auto turn = r.snap().next_turn;
+    r.host.reject_prompt = prompt;
+    r.host.throw_before_accept = true;
+    // The turn transaction has returned, and the host has yet to accept the frame.
+    // Keep exactly this disk image even if the mock unwinds through a later error checkpoint.
+    r.host.before_rejection = [&] { r.mem.kill(); };
+    (void)r.mgr->submit_prompt("s", prompt, nullptr, false, r.now += 10);
+    CHECK(r.host.refusals == 1 && r.count("turn/start") == 1);
+    r.host.before_rejection = {};
+
+    for (int reboot = 0; reboot < 2; ++reboot) {
+        r.mem.kill();
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        r.open(r.now);
+        CHECK(delivery_warnings(r, turn) == 1);
+        unsigned shown = 0;
+        for (const auto& entry : r.snap().transcript) {
+            if (entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && entry.text == prompt)
+                ++shown;
+        }
+        CHECK(shown == 1 && r.snap().open_turn == 0);
+        for (const auto& queued : r.snap().queue) CHECK(queued.text != prompt);
+    }
+}
+
 void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     const std::string first = "acknowledged before the rejected write";
     const std::string later = "later prompt after rejected write";
@@ -1135,6 +1174,7 @@ int main() {
     RUN(restart_keeps_the_prompt_waiting_for_the_model(false));
     RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
+    RUN(a_cut_before_an_immediate_person_write_warns_once());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_retiring_host_gets_no_approval_reply());
     RUN(a_throw_after_the_deferred_prompt_write_retires_the_host());
