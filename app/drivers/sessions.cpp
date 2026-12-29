@@ -2356,7 +2356,12 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.started_seq = ++login_seq_;
     ++rt.driver_number;
     rt.started_ms = last_now_ms_;
-    rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
+    // Grok and Antigravity are told the choice on the live session (session_settings.cpp): a fresh driver starts
+    // knowing nothing in use, so its first turn tells it. Claude's launch flags carry both instead.
+    if (rt.snap.config.harness == Harness::Grok || rt.snap.config.harness == Harness::Antigravity)
+        rt.settings = {};
+    else
+        rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -2977,9 +2982,13 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // never be stored, so the open is refused before a byte reaches the driver (never sent, then rolled back).
     const bool prompt_waits = !adopt && rt.adapter->prompt_waits();
     const bool model_waits = !adopt && muse_model_changed(rt);
+    // The ACP setting's answer is still owed: like the two waits above, the prompt below is held in
+    // unsent_prompt, not written (session_settings.cpp), so its give is unwritten until push_pending_steers
+    // writes it (record_peer_write), and a must-write-now bus give cannot open here at all.
+    const bool acp_waits = !adopt && acp_settings_wait(rt);
     // Only now, after settings, replacement and the adapter's turn transition, do we know
     // whether the line will go to the driver immediately. No durable take or write yet.
-    if (give && give->must_write_now && (prompt_waits || model_waits)) {
+    if (give && give->must_write_now && (prompt_waits || model_waits || acp_waits)) {
         restore_in_memory();
         return Status::refused(std::string(kSplitBeforeQueue));
     }
@@ -2988,7 +2997,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.opening_give = 0;
     if (attempt != 0 && !faults_.forget_turn_gives) {
         rt.snap.opening_give = attempt;
-        auto& gives = prompt_waits || model_waits ? rt.snap.unwritten_turn_gives : rt.snap.turn_gives;
+        auto& gives = prompt_waits || model_waits || acp_waits ? rt.snap.unwritten_turn_gives : rt.snap.turn_gives;
         gives.push_back(attempt);
     }
     if (encode_session_head(rt.snap).size() > store::kMaxValueBytes) {
@@ -3025,6 +3034,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             rt.unsent_prompt = line;
         } else if (model_waits) {
             ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
+        } else if (acp_waits) {
+            // The setting's answer is still owed: the prompt waits in unsent_prompt, and the answer or the 45 s
+            // limit releases or ends the turn (session_settings.cpp).
+            rt.unsent_prompt = line;
+            if (is_peer) rt.unsent_peer_text = scrub_text(prompt);
+            rt.settings.since_ms = now_ms;
         } else if (!adopt) {
             const auto written = rt.proc->write_line_with_evidence(line);
             ws = written.status;
@@ -3521,6 +3536,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
     if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
+    if (acp_settings_wait(rt)) return Status::ok();   // or for Grok/Antigravity (session_settings.cpp)
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
@@ -3941,8 +3957,8 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     drop_unsent_prompt(rt);
     // The open turn has not begun in Muse: a turn that runs there is Muse's own, dropped and stopped as on any stopped AI.
     if (rt.muse_model_req != 0) rt.adapter->quell_own_turn();
-    if (rt.muse_model_req != 0 && rt.snap.child_count == 0 && !own_turn) {
-        rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
+    if (rt.snap.child_count == 0 && (rt.muse_model_req != 0 || acp_settings_wait(rt)) && !own_turn) {
+        rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt), or for the ACP setting either
     } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
         // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
@@ -4053,6 +4069,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
         rt.adapter->quell_own_turn();
         if (!own_turn) return Status::ok();  // nothing runs in Muse yet
     }
+    if (acp_settings_wait(rt)) return Status::ok();  // or for the ACP setting (session_settings.cpp)
     arm_stop_deadline(rt);
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
@@ -4193,6 +4210,7 @@ void DriverSessionManager::give_back_unsent_peer(std::string text, std::uint64_t
 void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     rt.deferred_person_prompt.reset();
     rt.deferred_timer_prompt.reset();
+    const bool acp_wait = acp_settings_wait(rt);
     rt.unsent_peer_text.clear();
     rt.unsent_peer_give = 0;
     rt.unsent_peer_replay_order = 0;
@@ -4200,6 +4218,7 @@ void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     rt.unsent_prompt.clear();
     take_back_ended_notice(rt);
     if (rt.muse_model_req != 0) return;  // no turn of Muse's runs: the answer it waits for ends the open one
+    if (acp_wait) return;                // no turn of theirs runs yet: the setting's answer ends the open one
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
 }
 
@@ -4648,10 +4667,12 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
         const proto::Error said = refusal_as_read(rt, *er);
         er = &said;
-        if (!er->turn && rt.snap.open_turn != 0) {
+        if (!er->turn && rt.snap.open_turn != 0 && !rt.adapter->account_check_failed()) {
             // Row 2.10, as v1 (src/server/supervisor.cpp:1371-1373): an error that names no turn is the driver's
             // notice, never the open turn's end; only an error naming the open turn fails it. A missing login is still
-            // the account's: held for sign-in.
+            // the account's: held for sign-in. A failed account check is not a notice: while the prompt waits for
+            // the setting begun_turn is 0, so the check's Error names no turn, yet with a turn open it is that
+            // turn's failure — below the unanswered setting goes back and the driver ends.
             if (er->code == proto::ErrorCode::NoCredential) {
                 hold_for_sign_in(rt, 0, now_ms);
             } else if (er->code == proto::ErrorCode::UsageLimit && !turn_stopping(rt)) {
@@ -4687,6 +4708,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // (v1 supervisor.cpp:1416, phase_ != Phase::Stopping).
         // The empty Enter's stop is one too (take_queue.cpp); what it gives back is give_back_steers' to say, below.
         const bool stopped_turn = turn_stopping(rt);
+        // Told but never answered is never confirmed: whatever fails the turn puts it back, not only the setting's
+        // own 45 s limit (session_settings.cpp). Asked is cleared on the first revert, so this never reverts twice.
+        if (failed_turn != 0) refuse_unanswered_acp_settings(rt, "the turn failed before the session answered");
         // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165).
         if (failed_turn != 0) {
             rt.finished_since_start = true;
@@ -5002,7 +5026,11 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
             if (Status ms = take_muse_model_answer(rt, ln, now_ms, taken); !ms.is_ok()) return ms;
             if (taken) continue;
         }
-        if (settings_answered(rt, ln)) continue;
+        {
+            bool taken = false;
+            if (Status ss = settings_answered(rt, ln, now_ms, taken); !ss.is_ok()) return ss;
+            if (taken) continue;
+        }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms);
         dispatch_hook_calls(session_id, rt);
@@ -5067,6 +5095,8 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
     if (observe_pending_restart(rt, session_id, now_ms, says_up, ex)) return Status::ok();
     if (!rt.closing_since_ms) {
         if (Status ds = check_muse_model_deadline(rt, now_ms); !ds.is_ok()) return ds;
+        if (!rt.proc) return Status::ok();
+        if (Status sd = check_settings_deadline(rt, now_ms); !sd.is_ok()) return sd;
         if (!rt.proc) return Status::ok();
     }
     if (Status hs; end_hung_stop(rt, now_ms, hs)) return hs;
@@ -5445,6 +5475,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.unsent_prompt.clear();
     rt.muse_model_req = 0;
     rt.muse_model.clear();
+    rt.settings.asked.clear();
+    rt.settings.since_ms.reset();
     give_back_unsent_peer(std::exchange(rt.unsent_peer_text, {}), std::exchange(rt.unsent_peer_give, 0), rt.snap.queue,
                           std::exchange(rt.unsent_peer_replay_order, 0));
     // A harness's own turn held for a wake ended with the driver that held it: nothing is left to adopt. The "go on" a
@@ -5866,6 +5898,14 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             if (Status ms = take_muse_model_answer(rt, line, now_ms, taken); !ms.is_ok()) {
                 cb_err = ms;
                 return ms;
+            }
+            if (taken) return Status::ok();
+        }
+        {
+            bool taken = false;
+            if (Status ss = settings_answered(rt, line, now_ms, taken); !ss.is_ok()) {
+                cb_err = ss;
+                return ss;
             }
             if (taken) return Status::ok();
         }
