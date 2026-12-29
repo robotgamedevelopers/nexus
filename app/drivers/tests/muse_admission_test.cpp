@@ -734,11 +734,11 @@ void failed_model_resend_ends_the_driver() {
     CHECK(r.host.running() == 0);
 }
 
-// An account change on an open waiting turn disturbs nothing: v1's
-// setAccount sends nothing (supervisor.cpp:660-676, only the credits
-// and the holds move), so the wait stands and the successor resend
-// still goes to the running driver under its old launch; the new
-// account applies at the next turn open. Pinned either way.
+// An account change on an open waiting turn disturbs nothing: the account is part of
+// the launch key (a driver goes on on the login it was started with), so the change is
+// refused while the turn is open and the wait stands; the resend still goes to the running
+// driver under its old launch. Once the turn ends the change applies, and the new account
+// is the next driver's. (v1's setAccount, supervisor.cpp:660-676, sends nothing either way.)
 void account_change_keeps_the_wait() {
     Rig r("acct");
     r.prompt("hello");
@@ -747,13 +747,18 @@ void account_change_keeps_the_wait() {
     r.say(busy_error(r.last_id("turn/start"), busy_full()));
     SessionConfig c = r.snap().config;
     c.account = "other-account";
-    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    CHECK(!r.mgr->create_or_update_session(c).is_ok());
+    CHECK(r.snap().config.account != "other-account");
     r.now += 1000;
     r.polls(2);
     CHECK(r.count("turn/start") == 2);
     CHECK(r.command_ids("turn/start").size() == 2);
     r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
     CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.polls(2);
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    CHECK(r.snap().config.account == "other-account");
 }
 
 // Two sessions on one manager: one waits for admission while the other's
