@@ -1,9 +1,11 @@
 // A person's look at what a Codex or an Antigravity account has used (app/engine/vendor_usage.h), through the real engine:
 // /usage in an idle conversation to the one card. Made-up tokens, a stand-in process host and Cloud Code, the job
 // coordinator's manual executor: no socket, no thread, no real program. POSIX only (the token's file).
+#include "app/drivers/child_process.h"
 #include "app/drivers/json.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/engine.h"
+#include "app/engine/import_hold.h"
 #include "app/engine/vendor_usage.h"
 #include "app/outbound/tests/check.h"
 
@@ -99,6 +101,7 @@ struct Rig {
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     drv::Harness harness;
     std::string home;
+    engine::EngineConfig cfg;
     int prompts = 0;
 
     explicit Rig(drv::Harness which) : harness(which) {
@@ -121,7 +124,6 @@ struct Rig {
         fs::permissions(home, fs::perms::owner_all);
         if (which == drv::Harness::Codex) login(".codex/auth.json", "{}");
         else token("made-up-live", "2099-01-01T00:00:00.123456789Z");
-        engine::EngineConfig cfg;
         cfg.state_dir = base.string();
         cfg.repo_root = NEXUS_TEST_REPO_ROOT;
         cfg.driver_process_host_override = &host;
@@ -130,11 +132,15 @@ struct Rig {
         cfg.wall_exec_bin = (base / "bin/nexus-wall-exec").string();
         cfg.cloud_code_endpoint_override = cloud;
         cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
+        open();
+        session("7");
+        session("8");
+    }
+    void open() {
+        if (eng) eng->close();
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto st = eng->open();
         CHECK_MSG(st.ok(), st.what);
-        session("7");
-        session("8");
     }
     ~Rig() {
         if (eng) eng->close();
@@ -210,6 +216,10 @@ void codex_says(Rig& r, int weekly, int five_hours, const std::string& account =
     };
 }
 
+const char* const kQuota = R"({"buckets":[{"modelId":"gemini-4-carbon","remainingFraction":0.8,"resetTime":"2027-01-20T00:00:00Z"},
+    {"modelId":"gemini-4-carbon","remainingFraction":0.75},{"modelId":"claude-opus-5-5","remainingFraction":0.59},
+    {"modelId":"off","remainingFraction":0,"disabled":true}]})";
+
 // /usage in an idle conversation: Codex's program, started for it alone and ended, and one card, which
 // shows what is known at once and is written again.
 void codex_is_looked_up() {
@@ -246,6 +256,36 @@ void codex_is_looked_up() {
     CHECK(r.look() == 1 && (r.shown("8") == Shown{card(42), card(55)}));
 }
 
+// A server brought over from v1, before the person's word (import_hold.h): the window's choice of an account and a /usage start no
+// program and ask no provider, with a login that would be renewed too. With the word they are answered.
+void an_import_that_is_held_asks_nobody() {
+    for (const auto which : {drv::Harness::Codex, drv::Harness::Antigravity}) {
+        Rig r(which);
+        r.cloud->quota = kQuota;
+        codex_says(r, 19, 42);
+        if (which == drv::Harness::Antigravity) r.token("made-up-old", "2020-01-01T00:00:00Z");
+        CHECK(r.eng->store().transact([](store::Transaction& tx) {
+            return tx.put(engine::kImportHoldKind, engine::kImportHoldKey, store::Bytes{'1'});
+        }).is_ok());
+        r.open();
+        CHECK(r.eng->import_held() && r.eng->drivers().session("7") != nullptr);
+        for (int day = 0; day < 3; ++day) {
+            r.eng->account_chosen("7");
+            r.ask();
+            CHECK(r.look(24 * kHour) == 0);
+            CHECK(r.started() == 0 && r.cloud->posts.empty() && r.shown().empty());
+        }
+        drv::LookLaunch out;
+        const auto st = r.eng->drivers().look_launch("7", out);
+        CHECK_MSG(!st.is_ok() && st.message().find("waits for its person's word") != std::string::npos, st.message());
+        if (which == drv::Harness::Antigravity) r.token("made-up-live", "2099-01-01T00:00:00Z");
+        r.put(engine::kImportGoFile, "");
+        for (int i = 0; i < 3; ++i) (void)r.look(1000);
+        CHECK(!r.eng->import_held());       // and what was asked meanwhile is answered, by one lookup
+        CHECK(!r.shown().empty() && (which == drv::Harness::Codex ? r.started() == 1 : r.started() == 0 && r.cloud->posts.size() == 2));
+    }
+}
+
 void codex_that_fails_draws_nothing_new() {
     for (const char* account : {R"({"type":"apiKey"})", R"({"type":"chatgpt","planType":"free"})", "null"}) {
         Rig r(drv::Harness::Codex);
@@ -267,10 +307,6 @@ void codex_that_fails_draws_nothing_new() {
         CHECK(r.look() == 0 && r.shown().empty() && r.started() == 0);
     }
 }
-
-const char* const kQuota = R"({"buckets":[{"modelId":"gemini-4-carbon","remainingFraction":0.8,"resetTime":"2027-01-20T00:00:00Z"},
-    {"modelId":"gemini-4-carbon","remainingFraction":0.75},{"modelId":"claude-opus-5-5","remainingFraction":0.59},
-    {"modelId":"off","remainingFraction":0,"disabled":true}]})";
 
 // Antigravity: Google is asked with the login its program keeps. One that has ended is renewed by the program, once.
 void antigravity_is_looked_up() {
@@ -541,6 +577,7 @@ int main(int argc, char** argv) {
     the_answers_are_read_as_v1_did();
     a_silent_program_is_cut();
     codex_is_looked_up();
+    an_import_that_is_held_asks_nobody();
     codex_that_fails_draws_nothing_new();
     antigravity_is_looked_up();
     another_accounts_login_is_never_used();

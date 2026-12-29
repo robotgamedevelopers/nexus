@@ -1,6 +1,9 @@
 #include "app/drivers/rooms.h"
 #include "app/engine/engine.h"
 #include "app/engine/prompt_file.h"
+#include "app/engine/server_guid.h"
+#include "app/engine/import_hold.h"
+#include "app/engine/imported_memory.h"
 #include "app/engine/claude_renewer.h"
 #include "core/boot/login_save_notice.h"
 #include "app/engine/opening_notice.h"
@@ -38,6 +41,7 @@
 #include "app/engine/session_facts.h"
 #include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/sign_in_runner.h"
+#include "app/signin/signin_gate.h"
 #include "app/signin/login_run.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
@@ -919,7 +923,7 @@ void settle_account(const ConfiguredRoster& roster, std::size_t i, drivers::Sess
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
-                                 const LaunchRoster& launch,
+                                 const LaunchRoster& launch, bool cold_start, bool import_held,
                                  drivers::DriverSessionManager& manager) {
     if (roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
@@ -932,13 +936,69 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     roster_ctx.login_home = login_home;
     roster_ctx.host_name = local_host_name();
     roster_ctx.machine = server_machine(machine_name, roster_ctx.host_name);
+    // An AI whose ais.json names no memory has the one an import brought, when one did (imported_memory.h). It is not
+    // moved into a home another AI works in too: each AI's memory is kept out of every other's wall.
+    std::vector<RosterAiSettings> settings = roster.settings;
+    std::vector<std::string> homes;
+    for (std::size_t i = 0; i < settings.size() && i < roster.ais.size(); ++i) {
+        homes.push_back(ready_home(settings[i], roster.ais[i], roster_ctx));
+    }
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        if (!settings[i].memory_on || !settings[i].memory_dir.empty()) continue;
+        std::string home = homes[i];
+        std::vector<std::string> others;  // by their real paths, as this AI's places are recorded
+        for (std::size_t j = 0; j < homes.size(); ++j) {
+            std::error_code ec;
+            if (j != i && !homes[j].empty()) others.push_back(std::filesystem::weakly_canonical(homes[j], ec).string());
+            // Its last name as written: that AI may have a link there, which makes nothing of ours its own.
+            const std::filesystem::path named(settings[j].memory_dir);
+            if (j != i && !named.empty()) {
+                others.push_back((std::filesystem::weakly_canonical(named.parent_path(), ec) / named.filename()).string());
+            }
+            if (j != i && !homes[i].empty() && !homes[j].empty() &&
+                (PlatformWallEnforcer::directory_holds(homes[i], homes[j]) ||
+                 PlatformWallEnforcer::directory_holds(homes[j], homes[i]))) {
+                home.clear();
+            }
+            // Nor where ais.json names another AI's.
+            if (j != i && !home.empty() && !settings[j].memory_dir.empty() &&
+                PlatformWallEnforcer::directory_holds(home + "/working-memory", settings[j].memory_dir)) {
+                home.clear();
+            }
+        }
+        std::vector<std::string> notes;
+        settings[i].memory_dir = imported_memory_dir(root.string(), roster.ais[i], home, cold_start, &notes,
+                                                     ImportedMemoryStop::None, others);
+        // The admin has no wall, and so no start refused for a memory that cannot be found: none, for as long as that is so.
+        if (std::filesystem::path(settings[i].memory_dir).filename() == kImportedMemoryMark) {
+            settings[i].memory_on = i >= roster.is_admin.size() || !roster.is_admin[i];
+        }
+        for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
+    }
+    // An AI whose home holds another's memory is refused by its wall at every start (that memory is kept out of it), and
+    // the refusal names no remedy. The admin has no wall.
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
+        for (std::size_t j = 0; j < homes.size(); ++j) {
+            const bool admin = j < roster.is_admin.size() && roster.is_admin[j];
+            if (j == i || admin || memory.empty() || homes[j].empty() ||
+                !PlatformWallEnforcer::directory_holds(homes[j], memory)) {
+                continue;
+            }
+            std::fprintf(stderr,
+                         "nexus-server: %s cannot start: its home %s holds %s's memory %s. Give %s a \"memory\" outside "
+                         "that home in ais.json, with what is in it now moved there\n",
+                         roster.ais[j].c_str(), homes[j].c_str(), roster.ais[i].c_str(), memory.c_str(),
+                         roster.ais[i].c_str());
+        }
+    }
     // Every place an AI writes (v1 drivers.cpp:866-870, 900-916): each AI's home and memory directory, every stored
     // session's directory, the wall's shared tmp, the login's temp.
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
-        const std::string here = i < roster.settings.size() ? roster_home(roster.settings[i], roster_ctx) : "";
+        const std::string here = i < settings.size() ? roster_home(settings[i], roster_ctx) : "";
         roster_ctx.writers.push_back(here.empty() ? (root / "work" / roster.ais[i]).string() : here);
-        if (i < roster.settings.size()) {
-            const std::string memory = roster_memory_dir(roster.settings[i], roster.ais[i], login_home);
+        if (i < settings.size()) {
+            const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
             if (!memory.empty()) roster_ctx.writers.push_back(memory);
             for (const auto& in : roster.settings[i].instances) {
                 if (same_machine(in.machine, roster_ctx.machine, roster_ctx.host_name)) roster_ctx.writers.push_back(in.dir);
@@ -1020,17 +1080,20 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
             std::vector<std::string> notes;
             if (i < roster.settings.size()) {
-                apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
-                config.limited = roster_limited(roster.settings[i], roster.subscriptions, config.account);
-                if (instance_unlisted) config.instance.clear();  // gone: its AI's default
-                if (!config.instance.empty() && same_machine(instance->machine, roster_ctx.machine, roster_ctx.host_name)) {
-                    config.project_dir = instance->dir;
+                apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
+                config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
+                const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
+                if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
+                if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
+                    std::error_code ec;  // by its real path, as ready_home names the default one
+                    config.project_dir = std::filesystem::weakly_canonical(in->dir, ec).string();
+                    if (ec) config.project_dir = in->dir;
                 }
             }
             for (const std::string& line : notes) {
                 if (said.insert(line).second) std::fprintf(stderr, "%s\n", line.c_str());
             }
-            if (!roster.incomplete && !config.account.empty() && seeded.insert(config.account).second &&
+            if (!import_held && !roster.incomplete && !config.account.empty() && seeded.insert(config.account).second &&
                 migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts, roster.account_lists) == ai) {
                 PlatformWallEnforcer::seed_harness_login_once(state_dir, login_home, config.harness, config.account, ai,
                                                               config.account_home, roster.ais);
@@ -1596,24 +1659,6 @@ private:
 
 namespace {
 
-// Mints a random UUID (version 4) for a first start. Randomness comes from the platform
-// CSPRNG, the same source as the install link key.
-Status generate_server_guid(std::string& out) {
-    std::uint8_t bytes[16];
-    if (const Status gs = core::platform::random_bytes(bytes, sizeof(bytes)); !gs.ok()) return gs;
-    bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0f) | 0x40);
-    bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3f) | 0x80);
-    static constexpr char kHex[] = "0123456789abcdef";
-    out.clear();
-    out.reserve(36);
-    for (int i = 0; i < 16; ++i) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) out.push_back('-');
-        out.push_back(kHex[bytes[i] >> 4]);
-        out.push_back(kHex[bytes[i] & 0x0f]);
-    }
-    return Status{};
-}
-
 std::string scan_global_id(const store::Bytes& raw) {
     // Session records are JSON objects whose keys dump in sorted order, so the id is
     // read with the same parser the driver manager uses, never by text position.
@@ -1849,6 +1894,11 @@ Status UnifiedServerEngine::open_components(
     if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
         return refuse(Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)});
     }
+    // Row 1.16, as v1's serverMachine (src/server/server.cpp:746-748): the config's machine, else the host name up to its
+    // first dot (server_machine, in provision_primary_drivers), so an instance on "studio" runs on the host "studio.local".
+    if (cfg_.machine_name.empty()) {
+        if (const std::string machine = configured_machine(cfg_.state_dir); is_machine_name(machine)) cfg_.machine_name = machine;
+    }
     roster_files_present_ = false;
     roster_incomplete_ = false;
     roster_aside_pending_.clear();
@@ -1880,8 +1930,14 @@ Status UnifiedServerEngine::open_components(
     roster_incomplete_ = loaded.incomplete;
     roster_account_emails_ = std::move(loaded.account_emails);
     std::error_code ec;
+    const bool new_state = !std::filesystem::exists(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
+    if (new_state) {
+        // The state directory's own name, for the store in it (Store::open syncs the state directory itself).
+        const auto parent = std::filesystem::path(cfg_.state_dir).parent_path();
+        if (!parent.empty()) (void)store::make_os_fs()->sync_dir(parent.string());
+    }
     std::filesystem::create_directories(cfg_.state_dir + "/work", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
     std::filesystem::create_directories(helper_run_dir(), ec);
@@ -2180,6 +2236,9 @@ Status UnifiedServerEngine::open_components(
         }
         platform_wall_ptr->schedule_tmp_cleanup(live_seats);
     }
+    platform_wall_ptr->set_written_dirs_provider([this](std::string_view seat_name) {
+        return drivers_ ? drivers_->written_dirs(seat_name) : std::vector<std::string>{};
+    });
     const bool synthetic_seat_endpoints =
         (cfg_.driver_process_host_override != nullptr) && !cfg_.seat_endpoints_live_transport;
     seat_endpoints_ = std::make_unique<SeatEndpointManager>(
@@ -2261,6 +2320,7 @@ Status UnifiedServerEngine::open_components(
     platform_wall_ptr->set_login_seed_policy(
         [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
             out_all_ais = roster_ais_;
+            if (import_held_) return false;  // no login is copied, or used, before the person's word (import_hold.h)
             if (roster_incomplete_ || acct.empty() || ai_name.empty()) return false;
             const std::string winner =
                 migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_, roster_account_lists_);
@@ -2359,6 +2419,7 @@ Status UnifiedServerEngine::open_components(
     // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
     bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
+    look_at_import_hold(true);
     drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     drivers_->set_live_session([this](const std::string& sid) {
         if (!bus_) return true;
@@ -2480,7 +2541,8 @@ Status UnifiedServerEngine::open_components(
         const auto stored = drivers_->in_one_commit([&] {
             settle_accounts();
             provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
-                                                    bus_->snapshot(), launch_roster_, *drivers_);
+                                                    bus_->snapshot(), launch_roster_,
+                                                    live_drivers == nullptr && !import_held_ && !loaded.incomplete, import_held_, *drivers_);
             return drivers::Status::ok();
         });
         if (!provisioned.ok()) return provisioned;
@@ -3598,8 +3660,8 @@ void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const
     if (const Status st = git_grant_->open(); !st.ok()) {
         std::fprintf(stderr, "nexus engine: no walled AI's git reaches a git host: %s\n", st.what.c_str());
     }
-    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, drivers::GitSettings& out) {
-        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out)
+    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, bool look, drivers::GitSettings& out) {
+        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out, look)
                                                     : Status{};
         return st.ok() ? drivers::Status::ok() : drivers::Status::refused(st.what);
     });
@@ -3662,6 +3724,8 @@ void UnifiedServerEngine::retry_failed_login_seed_notice() {
     seed_notice_tried_with_ = std::move(now);
 }
 
+// Each AI that works outside <state>/work, by its sessions' own directory as provisioned: its home (the roster's), by its
+// real path. An AI whose sessions disagree has the one of its continuing session.
 namespace {
 
 // The account whose login an earlier start of the server, or the import, copied to `ai`'s home for `harness`
@@ -5055,14 +5119,24 @@ static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
     return out + snap.last_error_code + ' ' + snap.last_error_message;
 }
 
-store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                                  const std::vector<sync::PromptOutboxRecord>* waiting) {
     // A failed driver checkpoint must not publish a sealed reply the next server cannot recover.
     if (drivers_->output_checkpoint_pending(snap.config.session_id)) return store::Status::ok();
     // This runs for every session many times a second: a transcript that did not change is not copied and compared.
     std::string stamp = projection_stamp(snap);
+    std::vector<const sync::PromptOutboxRecord*> held;  // what the person sent it, not given yet
+    for (std::size_t i = 0; waiting != nullptr && i < waiting->size(); ++i) {
+        if ((*waiting)[i].session_id == snap.config.session_id) held.push_back(&(*waiting)[i]);
+    }
+    for (const auto* row : held) stamp += " waits " + std::to_string(row->enqueue_seq);
     const auto last = published_stamp_.find(sid);
     const bool changed = last == published_stamp_.end() || last->second != stamp;
     auto input = driver_projection(snap, sid, changed);
+    for (const auto* row : held) {
+        input.queued_person_prompts.push_back(row->prompt);
+        input.prompts_applied = row->enqueue_seq;
+    }
     // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
@@ -5243,10 +5317,68 @@ bool UnifiedServerEngine::drivers_at_work() const {
     return false;
 }
 
+void UnifiedServerEngine::look_at_import_hold(bool opening) {
+    if (opening) import_held_ = store_->get(kImportHoldKind, kImportHoldKey).has_value();
+    if (!import_held_) return;
+    const std::filesystem::path go = std::filesystem::path(cfg_.state_dir) / kImportGoFile;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(std::filesystem::symlink_status(go, ec))) {
+        // What v1 still owed is held back until the release, and would stay so unseen: no word ends the hold before it.
+        for (const char* kind : {migration::kV1GatedWakeKind, migration::kV1PendingKind, migration::kV1GatedMailKind,
+                                 migration::kV1GatedEndedWorkKind}) {
+            if (store_->keys(kind).empty()) continue;
+            if (!said_unreleased_) std::fprintf(stderr, "nexus engine: the AIs may not start yet: this import is not released (import --release-v1)\n");
+            said_unreleased_ = true;
+            if (drivers_) drivers_->hold_all_starts(true);
+            return;
+        }
+        // Nor before the conversations' directories, taken whole while v1 was stopped, are compared (homes_check.h).
+        // What cannot be looked at is there.
+        if (std::filesystem::symlink_status(std::filesystem::path(cfg_.state_dir) / migration::kHomesToCheck, ec).type() !=
+            std::filesystem::file_type::not_found) {
+            if (!said_unreleased_) std::fprintf(stderr, "nexus engine: the AIs may not start yet: their conversations are not compared (import --check-homes)\n");
+            said_unreleased_ = true;
+            if (drivers_) drivers_->hold_all_starts(true);
+            return;
+        }
+        const auto ended = store_->transact([](store::Transaction& tx) { return tx.erase(kImportHoldKind, kImportHoldKey); });
+        if (ended.is_ok()) {
+            import_held_ = false;
+            std::filesystem::remove(go, ec);
+            std::fprintf(stderr, "nexus engine: the person's word is there: the AIs may start\n");
+            // The accounts that turned out to be signed out meanwhile are offered their sign-in now.
+            if (sign_ins_ && secrets_) secrets_->set_runner(sign_ins_->hooks(), signin::localHostName());
+        }
+    }
+    if (drivers_) drivers_->hold_all_starts(import_held_);
+}
+
 std::size_t UnifiedServerEngine::tick_bus() {
-    if (sign_ins_) sign_ins_->tick();
-    if (secrets_) secrets_->tick();
+    if (import_held_) look_at_import_hold(false);
+    // No sign-in, renewal or lookup before the person's word (import_hold.h).
+    if (sign_ins_ && !import_held_) sign_ins_->tick();
+    if (secrets_ && !import_held_) secrets_->tick();
     if (!bus_) return 0;
+    if (import_held_) {
+        // Shown, and no more: nothing is started, given, fired or sent.
+        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        const auto shown = window_prompt_routes();
+        // What the person sends meanwhile waits in the outbox, and is shown as a prompt that waits, to a window opened anew too.
+        std::vector<sync::PromptOutboxRecord> waiting;
+        if (const auto read = sync::waiting_prompts(*store_, waiting); !read.is_ok()) {
+            std::fprintf(stderr, "nexus engine: the prompts that wait were not read: %s\n", read.message().c_str());
+        }
+        for (const std::string& sid : drivers_ ? drivers_->session_ids() : std::vector<std::string>{}) {
+            const drivers::SessionSnapshot* snap = drivers_->session(sid);
+            const auto bus_sid = numeric_session_id(sid);
+            if (snap == nullptr || bus_sid == 0 || !window_session_allowed(sid, shown)) continue;
+            if (attention_) attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid, now_ms), now_ms);
+            (void)project_driver(*snap, bus_sid, &waiting);
+        }
+        if (attention_) (void)attention_->flush();
+        announce_store_log_damage();
+        return pump_seat_endpoints();
+    }
     // A recovered driver can drain its durable queue on this tick. Offer the already-restored mail before it does,
     // including mail from a previous restart that ended after acknowledging the recovery marker; and after what the person
     // had sent the server that went: an AI they stopped then is not started for it.
@@ -9630,12 +9762,6 @@ int run_unified_l6_side(
         const char* env_home = std::getenv("HOME");
         if (env_home && env_home[0] == '/') cfg.login_home = env_home;
     }
-    if (cfg.machine_name.empty()) {
-        // Row 1.16: v1's serverMachine with no machine configured (src/server/server.cpp:746-748): the host name up
-        // to its first dot, so an instance on "studio" runs on the host "studio.local".
-        cfg.machine_name = server_machine("", local_host_name());
-    }
-
     runtime::HostConfig hcfg;
     hcfg.side = side;
     if (Status ms = runtime::manifest_from_c(unified_engine_manifest(), hcfg.manifest); !ms.ok()) {

@@ -1075,7 +1075,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         const int probe = ::dup(STDERR_FILENO);  // the lowest free descriptor
         CHECK(probe >= 0);
         if (probe >= 0) ::close(probe);
-        seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u);  // three free above the reserve
+        seps->set_fd_limit_for_test(static_cast<std::uint64_t>(probe) + 5u, 2u, 0u);  // three free above the reserve
         for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
         CHECK(clients_a() == 4u);  // the first, and three
         std::size_t ended = 0;
@@ -1446,17 +1446,17 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         pump_until_lines(eng, cfd, rx, lines, 1, 200);
         CHECK(lines.size() == 1u && lines[0].find("\"id\":8") != std::string::npos);
         CHECK(reset_within(p1, 5000));
-        const int second = lingering_tcp(l2, p2, 20);  // longer than the bound below, and over by itself where a close waits it out
+        const int second = lingering_tcp(l2, p2);
         CHECK(send_with_fd(cfd, "x", second));
         seps->release("51", false);  // the last section that uses this endpoint
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
-        // The peers first: with them the linger ends, for macOS has the close of cfd wait for what is queued in it.
+        CHECK(reset_within(p2, 5000));  // taken out of the connection as it closed, for its linger is the AI's choice
         for (const int fd : {p1, p2, l1, l2, cfd}) ::close(fd);
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
 
-    // ---- (r) The same socket inside the one that is passed, where no option can be set on it: the close
-    //          waits out the linger, and only this AI's own closes and reads wait with it ----
+    // ---- (r) The same socket inside the one that is passed, in a connection nobody has accepted yet, and in a socket
+    //          inside that one: each is taken out and reset, and nobody waits ----
     {
         drivers::SessionConfig sa;
         sa.session_id = "51";
@@ -1473,9 +1473,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(cfd >= 0 && other >= 0);
         eng.pump_seat_endpoints();
         int l = -1, p = -1, out[2] = {-1, -1};
-        // One deep: a Unix socket that is itself in flight may be closed by Linux's own collector, not by who closes last.
         CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, out) == 0);
-        CHECK(send_with_fd(out[1], "x", lingering_tcp(l, p, 20)));
+        CHECK(send_with_fd(out[1], "x", lingering_tcp(l, p)));
         CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
         ::close(out[1]);
         const auto t0 = std::chrono::steady_clock::now();
@@ -1483,29 +1482,63 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         std::vector<std::string> lines_passed;
         pump_until_lines(eng, cfd, rx_passed, lines_passed, 1);  // answered: what came with it is taken
         CHECK(lines_passed.size() == 1u && lines_passed[0].find("\"id\":81") != std::string::npos);
-        CHECK(!reset_within(p, 1000));
-        // Its close is waiting, and the loop is not. macOS may have another thread of its kernel wait out the linger, when
-        // several programs close such sockets at once: the close is then over, and only the linger is left.
-#if defined(__APPLE__)
-        CHECK(seps->passed_closing("51", false) <= 1u);
-#else
-        CHECK(seps->passed_closing("51", false) == 1u);
+        // Closed, and its close waited for nothing: well before the linger's five minutes.
+        for (const auto by = t0 + std::chrono::seconds(5);
+             seps->passed_closing("51", false) != 0u && std::chrono::steady_clock::now() < by;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(seps->passed_closing("51", false) == 0u);
+#if !defined(__APPLE__)  // whose kernel may have dropped the inner one itself by then, and waits out its linger apart
+        CHECK(reset_within(p, 5000));
 #endif
         CHECK(write_line_fd(other, batch_call(82)));
         std::string rx, rx_other;
         std::vector<std::string> lines, lines_other;
         pump_until_lines(eng, other, rx_other, lines_other, 1, 200);
         CHECK(lines_other.size() == 1u && lines_other[0].find("\"id\":82") != std::string::npos);
-        // The connection that passed it goes away too, and its endpoint with it.
+        // In a socket of messages, behind an empty one: an empty message is not the end there.
+        int gl = -1, gp = -1, gram[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_DGRAM, 0, gram) == 0);
+        CHECK(::send(gram[1], "", 0, 0) == 0);
+        CHECK(send_with_fd(gram[1], "x", lingering_tcp(gl, gp)));
+        CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":84,\"method\":\"tools/list\"}\n", gram[0]));
+        ::close(gram[1]);
+        lines_passed.clear();
+        pump_until_lines(eng, cfd, rx_passed, lines_passed, 1);
+        CHECK(lines_passed.size() == 1u && lines_passed[0].find("\"id\":84") != std::string::npos);
+        for (const auto by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+             seps->passed_closing("51", false) != 0u && std::chrono::steady_clock::now() < by;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(seps->passed_closing("51", false) == 0u);
+#if !defined(__APPLE__)
+        CHECK(reset_within(gp, 5000));
+#endif
+        for (const int fd : {gl, gp}) ::close(fd);
+        // The connection that passed it goes away too, and its endpoint with it, and one that was never accepted.
         ::close(cfd);
         eng.pump_seat_endpoints();
+        const int late = connect_unix_stream(a2.mcp_socket);
+        int ll = -1, lp = -1;
+        CHECK(late >= 0);
+#if defined(__APPLE__)
+        // Not a socket inside a socket here: macOS itself drops what is queued in one that only a connection nobody accepted
+        // holds, sometimes before the server closes, and has no program wait for that linger.
+        CHECK(send_with_fd(late, "x", lingering_tcp(ll, lp)));
+#else
+        int deep[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, deep) == 0);
+        CHECK(send_with_fd(deep[1], "x", lingering_tcp(ll, lp)));
+        CHECK(send_with_fd(late, "x", deep[0]));
+        ::close(deep[1]);
+#endif
         seps->release("51", false);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (took >= 10.0) std::fprintf(stderr, "the loop waited %.1f s for a nested lingering socket\n", took);
         CHECK(took < 10.0);
-        // The peer gone, the linger ends: the AI's next endpoint is read as before.
-        ::close(p);
-        ::close(l);
+        CHECK(reset_within(lp, 5000));
+        for (const int fd : {p, l, lp, ll, late}) ::close(fd);
+        // The AI's next endpoint is read as before.
         drivers::DriverSessionManager::SeatMcpBinding a3;
         CHECK(seps->acquire(sa, /*admin=*/true, /*is_child=*/false, a3).is_ok());
         const int again = connect_unix_stream(a3.mcp_socket);
@@ -1519,6 +1552,47 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         ::close(other);
         seps->release("51", false);
         seps->release("62", false);
+    }
+
+    // ---- (s) With no descriptor free but those the server keeps back, none is taken from an AI: a request waits, and is
+    //          read when there is one; what is queued in a connection that is closed goes with it, its linger as it was ----
+    {
+        drivers::SessionConfig sc;
+        sc.session_id = "63";
+        sc.ai_name = "seat_a";
+        sc.harness = drivers::Harness::Claude;
+        drivers::DriverSessionManager::SeatMcpBinding bind;
+        CHECK(seps->acquire(sc, /*admin=*/true, /*is_child=*/false, bind).is_ok());
+        const int cfd = connect_with_the_lane_done(eng, bind.mcp_socket);
+        const std::uint64_t real_limit = seps->fd_soft_limit();
+        int l = -1, p = -1;
+        const int held = lingering_tcp(l, p, 3);
+        CHECK(write_line_fd(cfd, batch_call(85)));
+        seps->set_fd_limit_for_test(1u, 1u);  // every descriptor is one kept back
+        for (int i = 0; i < 8; ++i) eng.pump_seat_endpoints();
+        std::string rx;
+        std::vector<std::string> lines;
+        read_available_lines(cfd, rx, lines);
+        CHECK(lines.empty());
+        CHECK(!seps->wait_for_io(5));  // nor does the loop spin on it
+        seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
+        pump_until_lines(eng, cfd, rx, lines, 1);
+        CHECK(lines.size() == 1u && lines[0].find("\"id\":85") != std::string::npos);
+        // A client that has gone is seen even then, whether or not it left a request: its descriptor is the way out.
+        const int idle = connect_unix_stream(bind.mcp_socket), asked = connect_unix_stream(bind.mcp_socket);
+        for (int i = 0; i < 8 && seps->active_client_count("63", false) < 3u; ++i) eng.pump_seat_endpoints();
+        CHECK(seps->active_client_count("63", false) == 3u);
+        CHECK(write_line_fd(asked, batch_call(86)));
+        seps->set_fd_limit_for_test(1u, 1u);
+        ::close(idle);
+        ::close(asked);
+        for (int i = 0; i < 8; ++i) eng.pump_seat_endpoints();
+        CHECK(seps->active_client_count("63", false) == 1u);
+        CHECK(send_with_fd(cfd, "x", held));
+        seps->release("63", false);
+        CHECK(!reset_within(p, 500));
+        seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
+        for (const int fd : {p, l, cfd}) ::close(fd);
     }
 
     // ---- (e) Live Antigravity room MCP configuration uses its child endpoint ----

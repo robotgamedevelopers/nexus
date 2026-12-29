@@ -7,6 +7,7 @@
 #include "app/engine/claude_token.h"
 #include "app/engine/claude_usage.h"
 #include "app/engine/engine.h"
+#include "app/engine/import_hold.h"
 #include "app/outbound/tests/check.h"
 #include "claude_renewal_rig.h"
 
@@ -989,6 +990,41 @@ void one_look_in_five_minutes_but_for_a_reset() {
     CHECK(!asks.ask("a", t + 60001) && !asks.ask("a", t + 359999) && asks.ask("a", t + 360000));
 }
 
+// A server brought over from v1, before the person's word (import_hold.h): a login past half its life, a prompt that waits
+// and a /usage typed in the window. Nothing is renewed, looked up or started, for days, and over a restart: a renewal here
+// would end v1's own copy of the login. With the word each is done, once.
+void an_import_that_is_held_uses_no_login() {
+    Rig r(true, record_of(1, kStart));
+    drv::SessionSnapshot waiting = r.snap();
+    waiting.queue.push_back({"first", false, false});
+    CHECK(r.eng->store().transact([&](store::Transaction& tx) {
+        if (auto s = tx.put(engine::kImportHoldKind, engine::kImportHoldKey, store::Bytes{'1'}); !s.is_ok()) return s;
+        return tx.put(std::string(drv::DriverSessionManager::kSessionKind), "7", drv::encode_session_record(waiting),
+                      store::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    const auto restart = [&] {
+        r.eng->close();
+        r.eng.reset();
+        r.open();
+    };
+    restart();
+    CHECK(r.eng->import_held() && r.snap().queue.size() == 1);
+    r.ask_usage();
+    r.eng->account_chosen("7");
+    for (int day = 0; day < 3; ++day) {
+        for (int i = 0; i < 24; ++i) CHECK(r.look(kHour) == 0);
+        CHECK(r.host.tokens.empty() && r.wire->provider.requests == 0 && r.looked.empty() && r.grant() == 1);
+        CHECK(r.snap().queue.size() == 1 && r.shown().empty());
+        restart();
+    }
+    r.put(engine::kImportGoFile, "");
+    for (int i = 0; i < 10 && r.host.sent("first") == 0; ++i) (void)r.look(1000);
+    CHECK(!r.eng->import_held());
+    CHECK(r.wire->provider.requests == 1 && r.grant() == 2);
+    CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
+    CHECK(r.host.sent("first") == 1);
+}
+
 // Which cards a lookup's end writes: those asked on its account, once each.
 void a_lookups_end_writes_the_cards_asked_on_it() {
     engine::ClaudeUsageAsks asks;
@@ -1061,6 +1097,7 @@ int main() {
     a_stop_starts_nothing_and_saves_what_left();
     a_stop_tells_the_parent_only_after_commit();
     from_the_imported_record_to_a_turn();
+    an_import_that_is_held_uses_no_login();
     an_account_with_an_email_never_falls_back();
     a_start_on_an_ended_token_waits_for_the_renewal();
     renewed_while_idle_and_never_under_a_turn();

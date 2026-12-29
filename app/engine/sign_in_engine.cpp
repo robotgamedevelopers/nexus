@@ -61,6 +61,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     SignInRunner::Env env;
     env.jobs = shared_async_jobs();
     env.conn = default_async_conn_;
+    env.held = [this] { return import_held_; };
     env.wall = wall;
     env.harness_root = root.string();
     for (const char* name : {"USER", "LOGNAME", "PATH"}) {

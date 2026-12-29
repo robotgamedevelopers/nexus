@@ -1,0 +1,110 @@
+{
+  "version": 2,
+  "ais": [
+    {
+      "name": "alder",
+      "admin": true,
+      "limit": false,
+      "accounts": [
+        "moon",
+        "sun"
+      ],
+      "default": "moon",
+      "instances": [
+        {
+          "name": "main",
+          "machine": "box",
+          "dir": "/tmp/gs/work/alder"
+        },
+        {
+          "name": "barn",
+          "machine": "barn",
+          "dir": "/work/alder"
+        }
+      ]
+    },
+    {
+      "name": "birch",
+      "limit": false,
+      "accounts": [
+        "sun",
+        "moon"
+      ],
+      "default": "sun",
+      "instances": [
+        {
+          "name": "main",
+          "machine": "box",
+          "dir": "/tmp/gs/work/birch"
+        },
+        {
+          "name": "barn",
+          "machine": "barn",
+          "dir": "/work/birch"
+        }
+      ]
+    },
+    {
+      "name": "cedar",
+      "limit": false,
+      "accounts": [
+        "wind",
+        "rain"
+      ],
+      "default": "wind",
+      "instances": [
+        {
+          "name": "main",
+          "machine": "box",
+          "dir": "/tmp/gs/work/cedar"
+        },
+        {
+          "name": "barn",
+          "machine": "barn",
+          "dir": "/work/cedar"
+        }
+      ]
+    },
+    {
+      "name": "dogwood",
+      "limit": false,
+      "accounts": [
+        "moon",
+        "rain"
+      ],
+      "default": "moon",
+      "instances": [
+        {
+          "name": "main",
+          "machine": "box",
+          "dir": "/tmp/gs/work/dogwood"
+        },
+        {
+          "name": "barn",
+          "machine": "barn",
+          "dir": "/work/dogwood"
+        }
+      ]
+    },
+    {
+      "name": "elm",
+      "limit": false,
+      "accounts": [
+        "snow"
+      ],
+      "default": "snow",
+      "instances": [
+        {
+          "name": "main",
+          "machine": "box",
+          "dir": "/tmp/gs/work/elm"
+        },
+        {
+          "name": "barn",
+          "machine": "barn",
+          "dir": "/work/elm"
+        }
+      ]
+    }
+  ]
+}
