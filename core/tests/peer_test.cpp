@@ -32,6 +32,10 @@ std::int64_t ms_since(Clock::time_point from) {
 
 int application(const std::string& name, const std::string& root, const std::string& what) {
     const bool server = name == "server";
+    if (what == "no-window" && !server) {      // it ends before it speaks, once its server is at work
+        while (!std::filesystem::exists(root + "/works")) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return 1;
+    }
     platform::Handle conn(platform::standard_handle(0));
     std::printf("IFACE\n");
     std::fflush(stdout);
@@ -47,7 +51,8 @@ int application(const std::string& name, const std::string& root, const std::str
     ready.kind = interface::MessageKind::ready;
     ready.ready = {hello.side, "ready"};
     if (!session.send(conn, ready).ok()) return 1;
-    if (what == "saves" || what == "nothing" || what == "silent") {
+    if (what == "no-window") std::ofstream(root + "/works") << "1";
+    if (what == "no-window" || what == "saves" || what == "nothing" || what == "silent") {
         if (!server) return 0;
         for (;;) {
             interface::Message m;
@@ -56,8 +61,8 @@ int application(const std::string& name, const std::string& root, const std::str
             if (!there) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         const platform::Handle status(platform::standard_handle(1));
-        if (what != "silent") boot::LoginSaveNotice::send(status, what == "saves" ? 20000 : 0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(what == "saves" ? 2500 : 20000));
+        if (what != "silent") boot::LoginSaveNotice::send(status, what == "nothing" ? 0 : 20000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(what == "saves" || what == "no-window" ? 2500 : 20000));
         std::ofstream(root + "/saved") << "new login";
         std::_Exit(0);
     }
@@ -163,6 +168,18 @@ void a_window_fails(const std::string& what) {
     CHECK(took < 15000);        // neither the 20 s it was told of, nor those the others would have taken
 }
 
+// The window's start fails while the server is at work already: core has not heard it say that it is ready.
+void a_window_never_starts() {
+    std::printf("-- no-window\n");
+    const auto root = std::filesystem::absolute("peer_test_root");
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    window::Presenter presenter;
+    supervisor::ProcessPeer peer(root.string(), presenter, boot::system_clock(), 100);
+    CHECK(!peer.start_pair(1, "no-window", "", {}).ok());
+    CHECK(std::filesystem::exists(root / "saved"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -170,5 +187,6 @@ int main(int argc, char** argv) {
     run("flood");
     run("unread");
     for (const char* what : {"saves", "nothing", "silent"}) a_window_fails(what);
+    a_window_never_starts();
     return check::finish("peer_test");
 }

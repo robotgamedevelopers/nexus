@@ -27,9 +27,11 @@ constexpr std::int64_t server_end_ms(std::uint64_t saving_ms) noexcept {
     const auto end = static_cast<std::int64_t>(saving_ms) + 2000;
     return end > kServerEndMs ? end : kServerEndMs;
 }
-// After a side failed: how long the server has to say whether it saves a login. One that hangs, or an older build that
-// says nothing, is killed then.
+// After a side failed: how long the server has to say whether it saves a login. It says so between two steps of its loop,
+// so it has what a step may take before the supervisor calls it hung, counted from when it last said anything: one that
+// was quiet that long already, which hangs, is killed after the shorter wait, as is one that is quiet from then on.
 inline constexpr std::int64_t kSaveNoticeMs = 1000;
+inline constexpr std::int64_t kQuietMs = 5000;  // supervisor.h heartbeat_timeout_ms
 // The launcher's wait for core. It is longer by what core is likely to be in the middle of when its lifeline closes, one side's
 // slow start (5 s), and by its held processes' end; both sides nearly timing out in the same start would take more.
 inline constexpr std::int64_t kCoreEndMs = 62000;
@@ -55,9 +57,10 @@ public:
         return out;
     }
 
-    // The same for a server whose pair failed. `heard`: it has said what it saves, 0 for nothing.
-    bool cut_after_failure(std::int64_t now, bool heard, std::uint64_t saving_ms) const noexcept {
-        if (!heard) return now - asked_ >= kSaveNoticeMs;
+    // The same for a server whose pair failed. `heard`: it has said what it saves, 0 for nothing. `spoke`: when it last
+    // said anything before it was asked.
+    bool cut_after_failure(std::int64_t now, bool heard, std::uint64_t saving_ms, std::int64_t spoke) const noexcept {
+        if (!heard) return now - asked_ >= kSaveNoticeMs && now - spoke >= kQuietMs;
         return saving_ms == 0 || now - asked_ >= server_end_ms(saving_ms);
     }
 

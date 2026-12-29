@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
             const std::int64_t now = start + t * kUnit + (args.faulty == "early" ? 10000 : 0);
             auto kill = stop.due(now, server != "ending", window != "ending", save_ms);
             // One that hangs says nothing; one that is well has said it at once.
-            if (fails) kill.server = server == "ending" && stop.cut_after_failure(now, !hung || saving, save_ms);
+            if (fails) kill.server = server == "ending" && stop.cut_after_failure(now, !hung || saving, save_ms, start - nexus::core::boot::kQuietMs);
             if (kill.server) {
                 server = "killed";
                 failed_cut |= fails && !hung && !saving;
@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
             const bool must = server == "ending" && !hung && (t >= (step == "none" ? kEngine : finish_by) || (step == "run" && t >= 2) || (drivers == "run" && t >= kEngine));
             const unsigned pick = must ? 0 : run == 0 ? 5 : rng.below(6);
             if (pick < 3 && server == "ending" && !hung) {
-                if (step == "run" && (t >= 2 || rng.below(2) == 0)) {
+                if (step == "run" && (t >= 2 || drivers == "gone" || rng.below(2) == 0)) {
                     step = run == 5 || rng.below(2) == 0 ? "spent" : "none";
                     finished_late |= step == "spent";
                     record("program");

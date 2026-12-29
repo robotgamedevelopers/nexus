@@ -184,6 +184,7 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     if (hello.side != side_of(r)) {
         return refuse(std::string("application ") + name_of(r) + " said hello as the other side");
     }
+    side.spoke_ms = clock_.now_ms();
     // What the application said, as it said it: its version and its state epochs.
     AppEvent ev{};
     ev.pair = pair;
@@ -327,6 +328,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                 break;
             }
             side.unanswered = 0;
+            side.spoke_ms = now;
             if (m.kind == interface::MessageKind::ready) {
                 // The server's ready is the application's self-check: it says ready only once its start checks pass.
                 side.ready = true;
@@ -413,14 +415,15 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
 // one, and the new one is not on the disk yet. It is asked to end, and says at once whether that is so. Core's loop waits
 // here meanwhile: another server cannot open the store before this one has ended.
 void ProcessPeer::let_login_be_saved(Side& server) {
-    if (!server.ready || server.ended || server.handed_over || !server.session || !server.proc.running()) return;
+    // It may not have been heard as ready yet: the window's own start can fail while the server already works.
+    if (server.ended || server.handed_over || !server.session || !server.proc.running()) return;
     server.session.reset();
     server.conn.reset();    // the ask
     const boot::OrderedStop stop(clock_.now_ms());
     boot::LoginSaveNotice notice;
     while (!gone(server.proc)) {
         const auto saving = notice.read(server.said);
-        if (stop.cut_after_failure(clock_.now_ms(), notice.heard(), saving)) return;
+        if (stop.cut_after_failure(clock_.now_ms(), notice.heard(), saving, server.spoke_ms)) return;
         clock_.sleep_ms(5);
     }
 }

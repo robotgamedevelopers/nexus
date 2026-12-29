@@ -71,6 +71,7 @@ private:
         bool ready = false;
         bool ended = false;
         std::int64_t last_beat_ms = 0;
+        std::int64_t spoke_ms = 0;  // when it last said anything
         // Messages sent since the side last said anything: core sends a tick only while few are unanswered, so a
         // side that stops reading never fills its connection and never holds up core's frame.
         int unanswered = 0;

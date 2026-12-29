@@ -143,8 +143,9 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     env.keep_claude = [this](const std::string& account) -> SignInRunner::Env::Keep {
         VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_, account,
                                             claude_sign_in_seats(claude_account_roster(account).holders)};
-        // claude_renewals_left_ms counts the run from its start, for as long as this is kept: its program may end well at any
-        // moment, also just after a stop asked how long is left, and what it brings is still saved.
+        // claude_renewals_left_ms counts the run from its start, for as long as this is kept: a login that is
+        // whole just after a stop asked how long is left is still saved. (One whose program is told to end before it was
+        // asked who signed in is given up, and the person signs in again.)
         struct Saving {
             std::shared_ptr<std::atomic<int>> n;
             explicit Saving(std::shared_ptr<std::atomic<int>> count) : n(std::move(count)) { n->fetch_add(1); }
