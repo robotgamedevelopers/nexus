@@ -28,6 +28,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -145,17 +146,24 @@ bool set_nonblock_cloexec(int fd) {
     return true;
 }
 
+// The time this thread has worked: what other programs take of a full machine is not in it.
+std::chrono::nanoseconds thread_time() noexcept {
+    struct timespec t{};
+    (void)::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec);
+}
+
 // Takes the descriptors still queued in a Unix socket that is about to be closed, in the connections waiting at a listener,
 // and in the sockets among them, to any depth, into `out`, each with its linger taken off: closing `fd`, or the end of this
 // process, then waits for none of them (macOS has a process wait for its sockets' linger before it is gone). On the engine
-// loop, as every read of a descriptor is. Never waits, and stops at `most`, when the time in `left` is used up, and when only
+// loop, as every read of a descriptor is. Never waits, and stops at `most`, when this thread has worked for `left`, and when only
 // the descriptors this process keeps back are free (`room`, asked before each is taken): what is left then goes with the
 // socket, as its opener left it.
-void take_queued(int fd, std::size_t most, std::chrono::steady_clock::duration& left, const std::function<bool()>& room,
+void take_queued(int fd, std::size_t most, std::chrono::nanoseconds& left, const std::function<bool()>& room,
                  std::vector<int>& out) {
-    const auto from = std::chrono::steady_clock::now();
+    const auto from = thread_time();
     const auto spent = [&] {
-        return out.size() >= most || std::chrono::steady_clock::now() - from >= left || !room();
+        return out.size() >= most || thread_time() - from >= left || !room();
     };
     std::vector<int> open{fd};
     std::vector<char> buf(65536u);
@@ -192,7 +200,7 @@ void take_queued(int fd, std::size_t most, std::chrono::steady_clock::duration& 
             open.push_back(out[had]);
         }
     }
-    left -= std::min(left, std::chrono::steady_clock::now() - from);
+    left -= std::min(left, thread_time() - from);
 }
 
 bool verify_same_uid_peer(int fd) {

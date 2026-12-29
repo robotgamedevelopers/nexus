@@ -187,7 +187,7 @@ private:
     // The loop's time for what is queued in the sockets it hands to be closed: kMaxPassMs in an endpoint's pass, this for
     // all of an endpoint's when it is closed.
     static constexpr int kMaxTakeAtCloseMs = 100;
-    std::chrono::steady_clock::duration take_left_{};
+    std::chrono::nanoseconds take_left_{};
     // The descriptors this process keeps back for itself.
     bool past_reserve(int fd, std::uint64_t more = 0) const {
         return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ + more >= fd_soft_limit_;
