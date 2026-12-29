@@ -269,7 +269,8 @@ void HarnessAdapter::note_muse_result(std::uint64_t active_turn, const JsonValue
             return;
         }
     }
-    muse_results_.emplace_back(key, std::move(row));
+    // Later reports may refine a pending result, but cannot start a second batch for it.
+    if (muse_seen_result_ids_.insert(key).second) muse_results_.emplace_back(key, std::move(row));
 }
 
 // At rest, with something for the AI: the turn the harness began itself, or Codex agents' results once none runs.

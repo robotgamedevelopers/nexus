@@ -571,6 +571,7 @@ private:
     std::uint64_t codex_stopped_turn_ = 0;
     // Muse: the results of sub-agents that ended with no turn open, by item, for the wake's words.
     std::vector<std::pair<std::string, std::string>> muse_results_;
+    std::set<std::string> muse_seen_result_ids_;
     void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
