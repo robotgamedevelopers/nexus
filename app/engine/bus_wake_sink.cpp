@@ -21,7 +21,7 @@ std::vector<bus::HeldByDriver> held_mail(const drivers::SessionSnapshot& snap) {
     std::vector<bus::HeldByDriver> out;
     if (snap.open_turn != 0) {
         for (const auto& steer : snap.pending_steers) out.push_back({steer.give, false});
-        for (const std::uint64_t written : snap.in_flight_steers) {
+        for (const std::uint64_t written : snap.untaken_steers) {
             const auto mail = std::find_if(snap.peer_steers_sent.begin(), snap.peer_steers_sent.end(),
                                            [written](const auto& s) { return s.steer_id == written; });
             out.push_back({mail == snap.peer_steers_sent.end() ? 0 : mail->give, false});

@@ -479,6 +479,10 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_harness_steers_trace_faulty_lost HarnessSteersTrace HarnessSteersTrace.cfg invariant
                 PROPERTY TraceMatches
                 WALK app_drivers_harness_steers_walk DATA HarnessSteersTraceData SEED 1 STEPS 200 FAULTY lost)
+# A dispatched RPC steer is counted delivered before the harness acks it: held misses what is in flight.
+app_drivers_tlc(app_drivers_tlc_harness_steers_trace_faulty_earlyack HarnessSteersTrace HarnessSteersTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_harness_steers_walk DATA HarnessSteersTraceData SEED 1 STEPS 200 FAULTY earlyack)
 
 # The turns Codex and Muse begin themselves, and the results of Codex's agents (app/drivers/harness_own_turn.cpp). Seeds: odd
 # Codex, even Muse.
