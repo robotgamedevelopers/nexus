@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "boot/login_save_notice.h"
+#include "boot/ordered_stop.h"
 #include "check.h"
 #include "supervisor/peer.h"
 
@@ -58,6 +59,7 @@ int application(const std::string& name, const std::string& root, const std::str
             interface::Message m;
             bool there = false;
             if (!session.poll_recv(conn, m, there).ok()) break;     // asked to end
+            if (there && m.kind == interface::MessageKind::heartbeat && !session.send(conn, m).ok()) break;
             if (!there) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         const platform::Handle status(platform::standard_handle(1));
@@ -165,6 +167,7 @@ void a_window_fails(const std::string& what) {
     const auto took = ms_since(asked);
     std::printf("   stopped in %lld ms\n", static_cast<long long>(took));
     CHECK(std::filesystem::exists(root / "saved") == (what == "saves"));
+    if (what == "silent") CHECK(took >= boot::kQuietMs - 100);   // it answered until then: it is given its time
     CHECK(took < 15000);        // neither the 20 s it was told of, nor those the others would have taken
 }
 

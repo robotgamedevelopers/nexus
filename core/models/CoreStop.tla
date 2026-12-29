@@ -33,10 +33,10 @@ VARIABLES t, core, server, window, drivers, step, hung, next, how, told
 vars == <<t, core, server, window, drivers, step, hung, next, how, told>>
 kept == <<how, told>>
 
-\* With nothing told, a server whose pair failed is killed at once, or, when it says nothing at all, within the next unit.
+\* With nothing told, a server whose pair failed is killed at once, or, when it says nothing at all, within the next three.
 Server == IF Bug = "kill_at_once" \/ (Bug = "window_cuts" /\ how = "fails") THEN 0
           ELSE IF told THEN SaveWait ELSE IF how = "fails" THEN 0 ELSE ServerWait
-ServerDue == IF how = "fails" /\ ~told THEN 1 ELSE Server
+ServerDue == IF how = "fails" /\ ~told THEN 3 ELSE Server
 Tells(s) == s = "spent" \/ (s = "run" /\ Bug # "counted_late")
 FinishBy == IF step = "none" THEN EngineEnds ELSE SaveWait - 1
 Launcher == IF Bug = "short_launcher" THEN 1 ELSE CoreWait

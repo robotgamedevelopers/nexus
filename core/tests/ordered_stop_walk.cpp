@@ -31,6 +31,7 @@ int main(int argc, char** argv) {
         if (run >= 3 && run <= 5) step = run == 3 ? "spent" : run == 4 ? "none" : "run";
         const bool hung = run < 3 ? run != 0 : run > 5 && rng.below(3) == 0;
         const bool saving = step != "none";
+        const bool quiet = hung && rng.below(2) == 0;  // it hung long before it was asked
         const auto save_ms = saving ? nexus::core::boot::kLoginSaveMaxMs : 0;
         const auto finish_by = saving ? static_cast<std::int64_t>(save_ms) / kUnit : kEngine;
         const auto record = [&](const std::string& op) {
@@ -43,7 +44,7 @@ int main(int argc, char** argv) {
             const std::int64_t now = start + t * kUnit + (args.faulty == "early" ? 10000 : 0);
             auto kill = stop.due(now, server != "ending", window != "ending", save_ms);
             // One that hangs says nothing; one that is well has said it at once.
-            if (fails) kill.server = server == "ending" && stop.cut_after_failure(now, !hung || saving, save_ms, start - nexus::core::boot::kQuietMs);
+            if (fails) kill.server = server == "ending" && stop.cut_after_failure(now, !hung || saving, save_ms, quiet);
             if (kill.server) {
                 server = "killed";
                 failed_cut |= fails && !hung && !saving;

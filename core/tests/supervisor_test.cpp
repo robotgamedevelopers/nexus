@@ -905,6 +905,25 @@ void test_a_long_stop_is_no_silence_of_the_other_pair() {
     CHECK(!e.peer.pair_alive(lg));
 }
 
+// Nor in the time a restart has: a pair started after a long stop has all of its own.
+void test_a_long_stop_takes_nothing_from_the_next_start() {
+    std::printf("-- a long stop takes nothing from the next start\n");
+    Env e("sup_long_stop_restart");
+    using Kind = supervisor::AppEvent::Kind;
+    for (int n = 0; n < 2; ++n) {       // the running pair fails, then its restart does
+        const auto failed = e.sup.snapshot().last_good_pair;
+        e.peer.on_stop = [&] { e.clock.sleep_ms(40000); };
+        e.peer.push(failed, supervisor::AppRole::window, Kind::exited);
+        CHECK_OK(e.sup.step());
+        e.peer.on_stop = nullptr;
+        const auto next = e.sup.snapshot().last_good_pair;
+        CHECK(next != failed && e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+        e.clock.sleep_ms(e.opts.check_timeout_ms - 1);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().last_good_pair == next && e.peer.pair_alive(next));
+    }
+}
+
 void test_slow_open_is_waited_for() {
     std::printf("-- a store that opens slowly is waited for\n");
     using Kind = supervisor::AppEvent::Kind;
@@ -1336,6 +1355,7 @@ int main() {
     test_persistent_store_fault_steps_back_then_rescues();
     test_refused_open_never_shuns();
     test_a_long_stop_is_no_silence_of_the_other_pair();
+    test_a_long_stop_takes_nothing_from_the_next_start();
     test_slow_open_is_waited_for();
     test_unreadable_record_not_clobbered();
     test_large_handover_round_trip();

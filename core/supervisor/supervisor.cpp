@@ -26,15 +26,15 @@ void Supervisor::stop_and_revoke(PairId& pair) {
     if (pair == 0) return;
     const std::int64_t before = monotonic_now_ms();
     (void)peer_.stop_pair(pair); held_.revoke(pair); pair = 0;
-    // It may have waited for a login to be saved. Nobody was heard meanwhile: that is no silence of the other pair's.
-    const std::int64_t took = monotonic_now_ms() - before;
-    for (std::int64_t* beat : {&lg_srv_hb_ms_, &lg_win_hb_ms_, &cand_srv_hb_ms_, &cand_win_hb_ms_}) *beat += took;
+    // It may have waited for a login to be saved. Nothing else was looked at meanwhile, so that time counts for nothing:
+    // not as another pair's silence, nor in the time a start has.
+    waited_ms_ += monotonic_now_ms() - before;
 }
 void Supervisor::clear_cand_state() { cand_id_.clear(); cand_handover_.clear(); cand_pending_surface_ = 0; cand_has_new_surface_ = false; promote_retry_at_ms_ = 0; }
 
 std::int64_t Supervisor::monotonic_now_ms() { const std::int64_t raw = clock_.now_ms();
     if (!has_clock_ms_ || raw > last_clock_ms_) { last_clock_ms_ = raw; has_clock_ms_ = true; }
-    return last_clock_ms_; }
+    return last_clock_ms_ - waited_ms_; }
 
 std::string Supervisor::app_dir(const std::string& build_id) const { return root_ + "/apps/" + build_id; }
 bool Supervisor::placed_on_disk(const std::string& build_id) const { return store_.build_placed(root_, build_id); }
@@ -600,7 +600,7 @@ Status Supervisor::step() {
                 record_lg_crash(now);
                 const bool to_rescue = crash_loop_reached(now);
                 if (to_rescue) advance_good_ring_or_rescue(failed_lg, death_why, now);
-                else begin_restart_last_good(death_why, monotonic_now_ms());
+                else begin_restart_last_good(death_why, now);
                 emit(Step::lg_crash, failed_lg, !to_rescue, death_why);
             }
             return Status{};
