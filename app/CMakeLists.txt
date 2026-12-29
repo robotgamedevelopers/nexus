@@ -704,6 +704,40 @@ if(NEXUS_UNIFIED_ENGINE)
             file(GLOB game_modules LIST_DIRECTORIES false CONFIGURE_DEPENDS "${unified_game_root}/${game_area}/*.star")
             nexus_core_bundle_resources(nexus_unified_client_app "Resources/scripts/${game_area}" ${game_modules})
         endforeach()
+
+        # The Go helpers the broker runs (app/broker/ssh_github.cpp names them), in Contents/Resources/bin with their
+        # licences: built here from this commit's tools/, as v1 builds them for its server's bin/ (CMakeLists.txt,
+        # docs/builds.md), their modules held to each go.sum. A nova-* program is the machine's own.
+        find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" /opt/homebrew/bin REQUIRED)
+        set(app_helper_dir "${CMAKE_CURRENT_BINARY_DIR}/helpers")
+        file(MAKE_DIRECTORY "${app_helper_dir}")
+        set(app_helpers cairn config roadmap sandbox tools)
+        set(app_helper_files)
+        foreach(helper IN LISTS app_helpers)
+            set(helper_src "${CMAKE_CURRENT_SOURCE_DIR}/../tools/${helper}")
+            if(helper STREQUAL "tools")
+                set(helper_src "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit")
+            endif()
+            set(helper_bin "${app_helper_dir}/nexus-${helper}")
+            file(GLOB_RECURSE helper_inputs CONFIGURE_DEPENDS "${helper_src}/*.go" "${helper_src}/go.mod"
+                "${helper_src}/go.sum" "${helper_src}/*.sql" "${helper_src}/*.tmpl" "${helper_src}/assets/*"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/capabilities/*")
+            nexus_core_sign_file_command(helper_sign "${helper_bin}")
+            add_custom_command(OUTPUT "${helper_bin}"
+                COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                    "${NEXUS_GO}" build -mod=readonly -trimpath -buildvcs=false -o "${helper_bin}" .
+                COMMAND ${helper_sign}
+                WORKING_DIRECTORY "${helper_src}"
+                DEPENDS ${helper_inputs}
+                COMMENT "Building and signing nexus-${helper}"
+                VERBATIM)
+            configure_file("${helper_src}/LICENSE" "${helper_bin}.LICENSE" COPYONLY)
+            list(APPEND app_helper_files "${helper_bin}" "${helper_bin}.LICENSE")
+        endforeach()
+        add_custom_target(nexus_app_helpers DEPENDS ${app_helper_files})
+        add_dependencies(nexus_unified_client_app nexus_app_helpers)
+        nexus_core_bundle_resources(nexus_unified_client_app Resources/bin ${app_helper_files})
+
         target_link_libraries(nexus_unified_client_app PRIVATE
             nexus_app_engine
             "-framework AppKit"
@@ -716,6 +750,8 @@ if(NEXUS_UNIFIED_ENGINE)
         set_target_properties(nexus_unified_client_app PROPERTIES
             OUTPUT_NAME "Nexus"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/engine/Info.plist.in"
+            # The signature's own identifier, and v1's: macOS keeps the person's privacy grants by it.
+            MACOSX_BUNDLE_GUI_IDENTIFIER "${NEXUS_SIGN_ID}"
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
             BUNDLE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_dependencies(nexus_unified_client_app application)
@@ -743,6 +779,27 @@ if(NEXUS_UNIFIED_ENGINE)
                 COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2
                     "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>")
             set_tests_properties(macos_nexus_app_signature PROPERTIES LABELS "functional" TIMEOUT 60)
+
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            add_test(NAME macos_nexus_app_identity
+                COMMAND ${CMAKE_COMMAND}
+                    "-DAPP=$<TARGET_BUNDLE_DIR:nexus_unified_client_app>" "-DID=${NEXUS_SIGN_ID}"
+                    "-DHELPERS=${app_helpers}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_app_identity_check.cmake")
+            set_tests_properties(macos_nexus_app_identity PROPERTIES LABELS "functional" TIMEOUT 60)
+
+            # A headless nexus is started, opened again and ended; its state and home are the test's own, in a directory
+            # short enough for a socket's path.
+            add_test(NAME macos_nexus_app_launch
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_app_launch_test.py"
+                    "$<TARGET_FILE:nexus_unified_client_app>" /tmp)
+            set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 400)
+
+            # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
+            add_test(NAME macos_update_client_test
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/update_client_test.py" "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(macos_update_client_test PROPERTIES LABELS "functional" TIMEOUT 180)
 
             add_test(NAME macos_nexus_app_window_classes_once
                 COMMAND ${CMAKE_COMMAND}
@@ -921,8 +978,16 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
         target_link_libraries(app_engine_own_link_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_own_link_test PRIVATE ${app_warnings})
-        add_test(NAME app_engine_own_link_test COMMAND app_engine_own_link_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
-        set_tests_properties(app_engine_own_link_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        # Three tests, for together they took 43 to 60 s of the 60: broken windows, much work, and how links end.
+        foreach(part "test:hostile" "work_test:work" "ends_test:ends")
+            string(REPLACE ":" ";" part "${part}")
+            list(GET part 0 name)
+            list(GET part 1 which)
+            add_test(NAME app_engine_own_link_${name} COMMAND app_engine_own_link_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${which})
+            set_tests_properties(app_engine_own_link_${name} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endforeach()
+        # 3000 commands, each written down: 8 s, and up to 56 s on a machine that is full (busy_with_commands says why).
+        set_tests_properties(app_engine_own_link_work_test PROPERTIES TIMEOUT 150)
         # The same rule over a link of the network's: the server lets go of the window's sync, and is linked to again.
         add_executable(app_engine_ssp_link_test tests/engine_ssp_link_test.cpp)
         target_link_libraries(app_engine_ssp_link_test PRIVATE nexus_app_engine)
