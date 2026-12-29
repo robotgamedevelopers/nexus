@@ -1364,6 +1364,41 @@ void test_a_cancelled_child_cannot_start_claudes_own_turn(bool refuse_interrupt)
     out(result, 1700);
 }
 
+// A single Claude roster update replaces the cancelled task with another
+// task of the same name. Neither the count nor the label can tell them apart.
+void test_claude_replaces_a_cancelled_task(bool restart) {
+    Rig r;
+    r.add("cl", "cl", Harness::Claude);
+    const auto out = [&](std::string_view line, std::uint64_t now) {
+        r.host.enqueue_stdout_all(line);
+        CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+    };
+    const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("cl"); };
+    constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
+    CHECK(r.mgr->submit_prompt("cl", "first task", nullptr, false, 1000).is_ok());
+    out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})", 1100);
+    out(result, 1200);
+    CHECK(r.mgr->blank_slate("cl").is_ok());
+    CHECK(r.mgr->end_stop_by_person("cl", 1250).is_ok());
+    CHECK(r.mgr->submit_prompt("cl", "second task", nullptr, false, 1300).is_ok());
+    out(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bg1","run_id":"r1","task_type":"local_agent","description":"audit"}]})", 1350);
+    CHECK(snap().child_count == 1 && snap().stopped_children);
+    out(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bg2","run_id":"r2","task_type":"local_agent","description":"audit"}]})", 1400);
+    CHECK(snap().child_count == 1 && !snap().stopped_children);
+    out(result, 1500);
+    CHECK(snap().open_turn == 0 && snap().child_count == 1);
+    if (restart) {
+        r.mgr.reset();
+        CHECK(DriverSessionManager::open(*r.store, r.ends, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(snap().queue.size() == 1 && snap().queue.front().is_wake);
+        return;
+    }
+    out(R"({"type":"system","subtype":"task_notification","task_id":"bg2","run_id":"r2","status":"completed","summary":"fresh"})", 1600);
+    out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"fresh result"}]}})", 1700);
+    CHECK(snap().child_count == 0 && snap().open_turn != 0 && snap().open_turn_is_wake);
+    out(result, 1800);
+}
+
 void test_a_persons_stop_survives_ordered_server_stop() {
     constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
     constexpr auto person_steer = "discard-this-person-steer";
@@ -1438,6 +1473,8 @@ int main() {
     test_grok_wakes_only_for_the_fresh_child_after_stop();
     test_a_cancelled_child_cannot_start_claudes_own_turn(false);
     test_a_cancelled_child_cannot_start_claudes_own_turn(true);
+    test_claude_replaces_a_cancelled_task(false);
+    test_claude_replaces_a_cancelled_task(true);
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_clear_during_restart_cannot_report_both_tabs_ready();
