@@ -182,7 +182,7 @@ foreach(seed 1 2 3)
     app_window_tlc(app_window_tlc_prompt_history_trace_${seed} PromptHistoryTrace PromptHistoryTrace.cfg pass
                    WALK app_window_prompt_history_walk DATA PromptHistoryTraceData SEED ${seed} STEPS 300)
 endforeach()
-app_window_tlc(app_window_tlc_prompt_history_trace_faulty PromptHistoryTrace PromptHistoryTrace.cfg deadlock
+app_window_tlc(app_window_tlc_prompt_history_trace_faulty PromptHistoryTrace PromptHistoryTrace.cfg invariant PROPERTY TraceMatches
                WALK app_window_prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 300 FAULTY overwrite)
 
 # The session menu (session_menu.h, drop_menu.h): the shipped settings, the other ones, its reversed witnesses, each a
