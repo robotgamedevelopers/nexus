@@ -582,6 +582,36 @@ void a_closed_session_keeps_no_unsent_mail() {
     std::printf("  PASS a_closed_session_keeps_no_unsent_mail\n");
 }
 
+// The same with the bus's mail, which keeps the give it came by, and with the person's own prompt, which is said unsent and
+// is not put back into the closed session.
+void a_closed_session_keeps_no_deferred_prompt() {
+    for (const bool person : {false, true}) {
+        Rig r(Harness::Claude);
+        SessionConfig other = r.snap().config;
+        other.session_id = "t";
+        CHECK(r.mgr->create_or_update_session(other).is_ok());
+        CHECK(r.mgr->blank_slate("t").is_ok());
+        claude_with_a_held_own_turn(r);
+        constexpr BusGive give{17, 42};
+        constexpr std::uint64_t now = 4000 * 1000ULL;
+        std::uint64_t turn = 0;
+        if (person) CHECK(r.mgr->submit_prompt("s", "BEHIND-IT", &turn, false, now).is_ok());
+        else {
+            bool woke = false;
+            CHECK(r.mgr->check_session_credit_reset("s", now, woke).is_ok());
+            CHECK(r.mgr->submit_bus_prompt("s", "BEHIND-IT", give, &turn).is_ok());
+        }
+        CHECK(turn != 0 && r.count("BEHIND-IT") == 0);
+        CHECK(r.mgr->set_aside_session("s", "Not sent:", "t").is_ok());
+        CHECK(r.snap().queue.empty() && r.count("BEHIND-IT") == 0);
+        const auto& heir = *r.mgr->session("t");
+        CHECK(heir.queue.size() == (person ? 0u : 1u));
+        if (!person) CHECK(heir.queue.front().give == give.attempt && r.mgr->has_queued_bus_attempt(give.attempt));
+        else CHECK(r.snap().transcript.back().text.find("BEHIND-IT") != std::string::npos);
+    }
+    std::printf("  PASS a_closed_session_keeps_no_deferred_prompt\n");
+}
+
 // The same empty Enter with another AI's message as the unwritten prompt: the bus counts it as given, so it is sent.
 void an_empty_enter_keeps_another_ais_unsent_prompt() {
     Rig r(Harness::Claude);
@@ -814,6 +844,7 @@ int main() {
     an_empty_enter_keeps_another_ais_unsent_prompt();
     a_goal_before_the_prompt_is_written_goes_once();
     a_closed_session_keeps_no_unsent_mail();
+    a_closed_session_keeps_no_deferred_prompt();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();
     a_setting_waits_for_claudes_background_handover();

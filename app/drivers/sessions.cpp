@@ -5002,6 +5002,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // A harness that answered with an error had the prompt; one that is gone may not have.
         if (!rt.snap.driver_alive) rt.snap.owe_cut_instructions();
         rt.snap.instructions_carried = false;
+        rt.snap.summary_carried = false;
         if (failed_turn != 0 && !renewing && er->code != proto::ErrorCode::UsageLimit &&
             er->code != proto::ErrorCode::RateLimit) {
             rt.snap.last_turn_errored = true;

@@ -354,6 +354,52 @@ void lost_by_claude() {
     CHECK(mgr->session("7")->queue.empty() && mgr->session("7")->return_owed == 0);
 }
 
+// Muse is asked for its model before the first prompt is written, and refuses it: the prompt waits, and the summary is still
+// owed, for nothing of the turn reached Muse.
+void unbegun_by_muse() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "unbegun", st::OpenOptions{}, store).is_ok());
+    SessionSnapshot s = owing();
+    s.config.harness = Harness::Muse;
+    s.config.binary = "/usr/bin/harness";
+    s.config.model = "muse-wonder";
+    s.config.account_home = (std::filesystem::current_path() / "unbegun-home").string();
+    std::filesystem::create_directories(s.config.account_home);
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s), st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::size_t refused = 0, prompts = 0;
+    MockProcessHost host;
+    host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue doc;
+        CHECK(parse_json(line, doc).is_ok());
+        const std::string id = "{\"id\":" + std::to_string(doc.get_u64("id").value_or(0));
+        const std::string method = doc.get_str("method").value_or("");
+        prompts += method == "turn/start";
+        if (method == "session/setModel") {
+            ++refused;
+            return {id + ",\"error\":{\"code\":-32602,\"message\":\"no such model\"}}"};
+        }
+        if (method == "account/read") return {id + ",\"result\":{\"state\":\"accountLogin\",\"credentialRequired\":true}}"};
+        if (method == "session/start") {
+            return {id + ",\"result\":{\"sessionId\":\"new-one\",\"session\":{\"sessionId\":\"new-one\"}}}"};
+        }
+        return {id + ",\"result\":{}}"};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-u", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&, std::vector<int>&) { return Status::ok(); });
+    std::uint64_t now = 2000;
+    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, now).is_ok());
+    for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
+    const SessionSnapshot& after = *mgr->session("7");
+    CHECK(refused == 1 && prompts == 0);
+    CHECK(after.open_turn == 0 && after.queue.size() == 1 && after.queue.front().text == "Water them.");
+    CHECK(after.summary_owed);
+}
+
 void record() {
     SessionSnapshot s = owing();
     s.vendor_session_dir = "/srv/ada";
@@ -386,6 +432,7 @@ int main() {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }
     lost_by_claude();
+    unbegun_by_muse();
     record();
     std::printf("fresh_summary_test: all passed\n");
     return 0;
