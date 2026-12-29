@@ -770,6 +770,7 @@ void run_functional_suite() {
             if (child == 0) {
                 ::dup2(out[1], 1);
                 ::dup2(out[1], 2);
+                (void)!::chdir("/");
                 for (const int fd : fds) ::fcntl(fd, F_SETFD, 0);
                 std::vector<char*> args;
                 for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));

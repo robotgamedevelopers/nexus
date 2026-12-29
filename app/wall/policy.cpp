@@ -1887,6 +1887,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 if (!nx_srv_real.empty()) push_unique(implicit_nexus_server_denies, nx_srv_real);
             }
         }
+        // The homes of every AI's harnesses under this server's own state, each with its login: denied whole, and the one that
+        // is the seat's own given back, as with ~/.nexus/server above. A second layer: nothing grants the others.
+        if (is_abs(spec.state_dir)) {
+            for (const char* homes : {"/harness", "/harness-accounts"}) {
+                const std::string raw = trim_trailing_slashes(lexically_clean_posix(spec.state_dir)) + homes;
+                all_denies.push_back(raw);
+                push_unique(implicit_nexus_server_denies, raw);
+                if (const std::string real = real_if_exists(raw); !real.empty()) push_unique(implicit_nexus_server_denies, real);
+            }
+        }
         for (const std::string& ch : core_homes) {
             all_denies.push_back(ch);
         }

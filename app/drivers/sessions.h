@@ -1312,12 +1312,8 @@ private:
     // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
     // KILL: driver_ending.h), so that one storing a login it has just renewed is not cut: that token is good once.
     void end_for_account_change(Runtime& rt);
-    // One it left before still ends, on the account the session is on again.
-    bool account_driver_ends(const Runtime& rt) const {
-        return std::any_of(reaping_.begin(), reaping_.end(), [&](const ReapingDriver& row) {
-            return row.session_id == rt.snap.config.session_id && !row.left_account.empty() && row.left_account == rt.snap.config.account;
-        });
-    }
+    // One that left this session's account, for this AI, still ends: from this tab or another of the AI's.
+    bool account_driver_ends(const Runtime& rt) const;
     Status settings_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
     void model_of_turn_is_none(Runtime& rt);
     // A Grok or Antigravity setting told but not answered yet: the open turn's prompt waits for it.
@@ -1553,7 +1549,7 @@ private:
         std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
         bool force_stop_accepted = false;
         bool immediate_shutdown = false;  // this handle owns the closing session's live mark
-        std::string left_account;   // the account, when the session went to another (end_for_account_change)
+        std::string left_ai, left_account;  // whose it was, when its session went to another account (end_for_account_change)
     };
 
     struct JobSweep {
