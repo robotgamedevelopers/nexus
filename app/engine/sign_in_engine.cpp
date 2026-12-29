@@ -92,6 +92,14 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         if (pressed != nullptr && may(pressed->config)) {
             found = &pressed->config;
             held = true;    // the person's own choice: no other is looked for
+        } else if (const auto its = secrets_->given_to(account.name); pressed != nullptr && !claude &&
+                   std::find(its.begin(), its.end(), pressed->config.ai_name) != its.end()) {
+            // The tab is on another of its AI's accounts, and goes to this one when it is signed in: its AI's own home for it,
+            // never that of another AI that has the account too.
+            const std::string& ai = pressed->config.ai_name;
+            const std::string home = home_of(ai);
+            if (!login_home_taken(ai, *harness, home, account.name).empty()) return std::nullopt;
+            return SignInRunner::Target{home, ai, known != binaries.end() ? known->second : std::string()};
         }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);

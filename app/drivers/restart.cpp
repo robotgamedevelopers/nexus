@@ -198,6 +198,13 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
+    if (rt.old_driver_wait && !account_driver_ends(rt)) {
+        rt.old_driver_wait = false;
+        if (!rt.start_owed) {
+            (void)start_arrived(rt, now_ms);
+            return true;
+        }
+    }
     if (rt.start_owed && rt.proc) rt.start_owed = false;  // started
     if ((rt.start_owed || rt.restart) && !session_is_live(session_id)) {
         rt.start_owed = false;  // a tab closed meanwhile: it is owed nothing and has no part in the AI's restart

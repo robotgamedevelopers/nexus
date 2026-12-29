@@ -1923,19 +1923,8 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
         }
     }
 
-    // F1: Never copy from <state_dir>/harness/... (which in v2 holds only live per-AI homes), and never copy from
-    // legacy v1 harness/<driver>/<account> if <account> matches another configured AI's name.
-    const std::string acc_low = ascii_lower(account);
-    const std::string target_low = ascii_lower(target_ai);
-    bool collides_other_ai = false;
-    for (const std::string& ai_name : all_configured_ais) {
-        const std::string low = ascii_lower(ai_name);
-        if (low == acc_low && low != target_low) {
-            collides_other_ai = true;
-            break;
-        }
-    }
-
+    // Never from <state_dir>/harness or harness-accounts, which hold the live homes of v2's own AIs.
+    (void)all_configured_ais;
     auto read_owned_regular_nofollow = [&](const std::string& src_root, std::string& out_bytes) -> bool {
         out_bytes.clear();
         if (src_root.empty() || src_root[0] != '/') return false;
@@ -2007,15 +1996,9 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     };
 
     std::vector<std::string> candidates;
+    // This server's own retired shared home alone. A v1 that still runs keeps its logins to itself: a token that is good once
+    // may not have two holders. Its import brings each of them, once v1 has stopped (app/migration/importer_roster.cpp).
     candidates.push_back(c_state + "/accounts/" + account);
-    if (!eff_lh.empty() && eff_lh != "/") {
-        const std::string v1_srv = canonical_clean(eff_lh + "/.nexus/server");
-        if (!collides_other_ai && fold_wall_path(v1_srv, true) != fold_wall_path(c_state, true)) {
-            candidates.push_back(v1_srv + "/harness/" + drv_name + "/" + account);
-        }
-        candidates.push_back(v1_srv + "/accounts/" + account);
-        candidates.push_back(canonical_clean(eff_lh + "/.nexus/accounts/" + account));
-    }
 
     std::string login_bytes;
     bool found_login = false;

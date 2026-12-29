@@ -355,7 +355,11 @@ void second_account(const std::string& root) {
     r.desktop->window().secrets()->sign_in(tab.session_id, "acct-two", "codex");
     r.until([&] { return !r.pages.empty(); }, "the page");
     (void)fetch(r.pages.back());
-    r.until([&] { return read(second) == kCodex; }, "the second account's login, in its own home");
+    r.until([&] { return read(second) == kCodex && !hub.sign_ins().live("acct-two"); }, "the second account's login, in its own home");
+    r.until([&] {   // the run itself has ended too
+        if (const auto jobs = r.server->shared_async_jobs()) (void)jobs->drain_completions();
+        return r.server->async_drain_refusal().empty();
+    }, "the end of its run");
     require(read(first) == "the first account's", "the first account's login stays");
     require((fs::status(second.parent_path().parent_path()).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
             "its home is private");

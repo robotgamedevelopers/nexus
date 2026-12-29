@@ -804,6 +804,7 @@ private:
         // Where a start that waits for something stands (start_gate.cpp).
         DefinitionWait definition = DefinitionWait::None;
         bool login_wait = false;
+        bool old_driver_wait = false;   // the driver of the account it left ends first (end_for_account_change)
         // Initialize, then ReadAccount (Codex and Muse: v1 backends.py:1736-1745, muse_account.py:444-457; sign_in.cpp),
         // then OpenThread, then for Muse Settle (muse_boot.h). models/CodexBoot.tla, models/MuseHost.tla.
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
@@ -1075,9 +1076,11 @@ private:
     static void end_start_wait(Runtime& rt) {
         rt.definition = DefinitionWait::None;
         rt.login_wait = false;
+        rt.old_driver_wait = false;
     }
     static bool waits_to_start(const Runtime& rt) {
-        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait;
+        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait ||
+               rt.old_driver_wait;
     }
     bool needs_definition(const Runtime& rt) const;
     // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
