@@ -633,6 +633,23 @@ void never_replaced(const std::string& root) {
     require(read(file("acct-one")) == login("of-one-again") && read(file("acct-two")) == login("of-two"), "the same homes after a restart");
 }
 
+// An AI whose directory ais.json's limit_keeps_out keeps out does not start, and no sign-in of its is run either.
+void kept_out(const std::string& root) {
+    std::atomic<int> runs{0};
+    Rig r("engine-sign-in-kept-out", "codex", "exit 1", root, {}, false, false, [&](const signin::LoginJob&) {
+        ++runs;
+        return signin::LoginEnd{signin::LoginEnd::Kind::Ended, {}, {}, "it ran"};
+    });
+    auto cfg = r.session("alpha").config;
+    cfg.keep_out = {(r.state / "work").string()};
+    require(r.server->drivers().create_or_update_session(cfg).is_ok(), "a kept-out place that holds its project");
+    r.server->secrets()->hub().report_signed_in("acct-one", false);
+    r.until([&] { return r.offered(); }, "the offer");
+    r.press();
+    r.until([&] { return r.desktop->window().secrets()->facts_json().find("limit_keeps_out") != std::string::npos; }, "the line that says why");
+    require(runs == 0, "nothing was run");
+}
+
 // The server ends in the middle of a second account's first sign-in. Nothing of it lands, the first account signs in to its
 // own home as ever, and the second one's next try goes to the second's.
 void cut_short(const std::string& root) {
@@ -931,6 +948,7 @@ int main(int argc, char** argv) {
     run("a start that waits", [&] { waiting_start(root); });
     run("a restart keeps the offer", [&] { restart_keeps_the_offer(root); });
     run("never replaced", [&] { never_replaced(root); });
+    run("a kept-out place", [&] { kept_out(root); });
     run("cut short", [&] { cut_short(root); });
     run("every end is heard", [&] { every_end_is_heard(root); });
     run("claude, a second account", [&] { claude_second(root); });

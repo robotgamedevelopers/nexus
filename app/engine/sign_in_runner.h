@@ -57,6 +57,7 @@ public:
         std::string home;           // the account's own (drivers/rooms.h harness_home)
         std::string ai;             // whose home it is
         std::string binary;         // the provider's program
+        std::string refused{};      // why nothing of that AI's is started (wall/kept_out.h); empty when it may be
     };
     struct Env {
         std::shared_ptr<AsyncJobCoordinator> jobs;

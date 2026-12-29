@@ -1795,7 +1795,11 @@ void test_committed_head_instructions_and_memory_md() {
     for (const char* in : {"/.nexus-v2/ais/ada/memory", "/.nexus-v2/work/ada/working-memory", "/NexusWorkspaces/ada/working-memory"}) {
         CHECK(validate_memory_dir(server_home.string() + in, server_home.string(), {}).is_ok());
     }
-    CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
+    for (const fs::path& entry : {mem_dir, mem_dir.parent_path()}) {
+        const auto kept = validate_memory_dir(mem_dir.string(), server_home.string(), {entry.string()});
+        CHECK(!kept.is_ok() && kept.message().find("limit_keeps_out in ais.json names " + entry.string() + ",") != std::string::npos);
+    }
+    CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {(mem_dir / "inner").string()}).is_ok());
     CHECK(!validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.ssh/mem", server_home.string(), {}).is_ok());
     CHECK(validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.nexus/server/ais/ada/memory", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.nexus/core/mem", server_home.string(), {},

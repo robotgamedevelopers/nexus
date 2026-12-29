@@ -188,9 +188,11 @@ struct Rig {
         sc.account_home = account.string();
         sc.project_dir = project.string();
         sc.read_dirs = {fs::path(g_self).parent_path().string()};
-        // As ais.json's limit_keeps_out of the login's home: it holds the AI's own places and the server's, git's too.
-        // (Not a home checkout that is elsewhere in it: that one the definition's own read is refused.)
-        if (harness == drivers::Harness::Codex && known == Rows::listed) sc.keep_out = {root.string()};
+        // As ais.json's limit_keeps_out: a place with nothing of the AI's own in it.
+        if (harness == drivers::Harness::Codex && known == Rows::listed) {
+            fs::create_directories(root / "kept-out", ec);
+            sc.keep_out = {(root / "kept-out").string()};
+        }
         CHECK(eng->drivers().create_or_update_session(sc).is_ok());
         const auto st = eng->drivers().start_driver(sid);
         CHECK(st.is_ok());

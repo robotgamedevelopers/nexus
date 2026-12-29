@@ -866,7 +866,9 @@ void run_functional_suite() {
             CHECK_F(made == "MADE\n");
         }
 
-        // Its state in the kept-out home, and outside it, as a rehearsal's is: then nothing of the AI's own is in the home.
+        // All of the home kept out. With the server's state in it, it holds the AI's own home: a mistake in ais.json, so nothing
+        // of the AI's is started, and the line says which entry and which directory. With the state outside it, as a
+        // rehearsal's is, nothing of the AI's is in the home, and the home is closed whole.
         for (const fs::path& at : {state, base / "desk_state"}) {
             fs::create_directories(at, ec);
             CHECK_F(::chmod(at.c_str(), 0700) == 0);
@@ -876,7 +878,7 @@ void run_functional_suite() {
             write_text_file(answers / "answer.txt", "ANSWER\n");
             const fs::path ways = at / "drivers" / "git-ways" / "emma.home";
             write_text_file(ways / "way.txt", "WAY\n");
-            const fs::path helpers = home9 / ".local" / "bin";
+            const fs::path helpers = base / "desk_helpers" / "bin";
             write_text_file(helpers / "nova-cairn", "#!/bin/sh\necho helper-ok\n", 0700);
             write_text_file(home9 / "other" / "notes.txt", "KEPT\n");
             write_text_file(home9 / ".ssh" / "id_ed25519", "KEPT\n");
@@ -884,6 +886,33 @@ void run_functional_suite() {
             engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
             std::vector<std::string> configured, more_roots, kept_out = {home9.string()};
             bool kept_right = true;
+            const auto says = [](const std::string& line, const fs::path& entry, const char* what) {
+                const bool ok = line.find("The AI does not start: limit_keeps_out in ais.json names " + entry.string() + ",") == 0 &&
+                                line.find(what) != std::string::npos;
+                if (!ok) std::fprintf(stderr, "9 the line for %s: %s\n", entry.c_str(), line.c_str());
+                return ok;
+            };
+            // A driver's start, or a look at the account's usage, which asks for the same wall.
+            const auto driver_line = [&](const fs::path& out, const fs::path& memory, bool look) {
+                drv::SessionConfig dc;
+                dc.session_id = "desk-kept";
+                dc.ai_name = "emma";
+                dc.harness = drv::Harness::Claude;
+                dc.account_home = (at / "harness" / "claude" / "emma").string();
+                fs::create_directories(dc.account_home, ec);
+                CHECK_F(::chmod(dc.account_home.c_str(), 0700) == 0);
+                dc.project_dir = project.string();
+                dc.memory_dir = memory.string();
+                dc.keep_out = {out.string()};
+                drv::HarnessLaunchOptions lo;
+                lo.wall.admin = false;
+                lo.look_only = look;
+                std::vector<std::string> driver_argv = {"/bin/echo", "ok"};
+                std::vector<int> driver_fds;
+                const auto st = walls.wrap_driver(dc, lo, driver_argv, driver_fds);
+                close_all(driver_fds);
+                return st.is_ok() ? std::string("started") : st.message();
+            };
             engine::WalledRunnerConfig wcfg;
             wcfg.state_dir = at.string();
             wcfg.wall_builder = &walls;
@@ -938,13 +967,21 @@ void run_functional_suite() {
                 return run(std::move(req));
             };
             std::fprintf(stderr, "9 the server's state in %s\n", at.c_str());
+            engine::WalledRunRequest pinned;
+            pinned.mode = engine::WalledRunMode::PinnedHelper;
+            pinned.helper_name = "nova-cairn";
+            if (at == state) {
+                CHECK_F(says(shell().stderr_text, home9, "account's home"));
+                CHECK_F(says(run(std::move(pinned)).stderr_text, home9, "account's home"));
+                for (const bool look : {false, true}) CHECK_F(says(driver_line(home9, {}, look), home9, "account's home"));
+                coord.shutdown();
+                continue;
+            }
+            for (const bool look : {false, true}) CHECK_F(driver_line(home9, {}, look) == "started");
             const auto said = shell();
             if (!said.ok || said.exit_code != 0) std::fprintf(stderr, "9 shell: %s%s\n", said.stderr_text.c_str(), said.stdout_text.c_str());
             CHECK_F(said.ok && said.exit_code == 0);
             CHECK_F(said.stdout_text == "WAY\nANSWER\nhelper-ok\n");
-            engine::WalledRunRequest pinned;
-            pinned.mode = engine::WalledRunMode::PinnedHelper;
-            pinned.helper_name = "nova-cairn";
             const auto helped = run(std::move(pinned));
             if (!helped.ok) std::fprintf(stderr, "9 helper: %s\n", helped.stderr_text.c_str());
             CHECK_F(helped.ok && helped.stdout_text == "helper-ok\n");
@@ -952,43 +989,29 @@ void run_functional_suite() {
             CHECK_F(!shell().ok);
             // No folder of an account's home is the AI's configuration's to give its shell.
             configured = {(state / "harness-accounts" / "codex" / "emma" / "spare" / ".codex").string()};
+            kept_out.clear();
             CHECK_F(!shell().ok);
+            kept_out = {home9.string()};
             configured.clear();
-            // A place the server names is never a credential's, nor the kept-out place itself.
+            // A place named to be read is never a credential's, nor the kept-out place itself.
             for (const fs::path& named : {home9 / ".ssh", home9}) {
                 engine::SeatWallRequest direct;
                 direct.seat_name = "emma";
                 direct.account_home = agy.string();
                 direct.rw_paths = {project.string()};
                 direct.keep_out = {home9.string()};
-                direct.server_ro_paths = {named.string()};
+                direct.ro_paths = {named.string()};
                 std::vector<std::string> argv = {"/bin/echo", "no"}, env = {"PATH=/usr/bin:/bin"};
                 std::vector<int> fds;
                 CHECK_F(!walls.wrap_seat_argv(direct, argv, env, fds).ok());
                 close_all(fds);
             }
-            // Nor does the AI's own memory, in a kept-out place inside its project: the project's grant would open all of
-            // the place. The memory's directory itself, kept out by its own name, holds nothing but what is its own.
+            // The AI's memory in a kept-out place, or kept out itself, though all of it is inside the project.
             {
                 const fs::path kept = project / "kept", memory = kept / "memory";
                 fs::create_directories(memory, ec);
                 for (const fs::path& out : {kept, memory}) {
-                    drv::SessionConfig dc;
-                    dc.session_id = "desk-kept";
-                    dc.ai_name = "emma";
-                    dc.harness = drv::Harness::Claude;
-                    dc.account_home = (at / "harness" / "claude" / "emma").string();
-                    fs::create_directories(dc.account_home, ec);
-                    CHECK_F(::chmod(dc.account_home.c_str(), 0700) == 0);
-                    dc.project_dir = project.string();
-                    dc.memory_dir = memory.string();
-                    dc.keep_out = {out.string()};
-                    drv::HarnessLaunchOptions lo;
-                    lo.wall.admin = false;
-                    std::vector<std::string> driver_argv = {"/bin/echo", "ok"};
-                    std::vector<int> driver_fds;
-                    const bool driver_ok = walls.wrap_driver(dc, lo, driver_argv, driver_fds).is_ok();
-                    close_all(driver_fds);
+                    for (const bool look : {false, true}) kept_right = says(driver_line(out, memory, look), out, "memory directory") && kept_right;
                     kept_out = {out.string()};
                     more_roots = {memory.string()};
                     engine::WalledRunRequest req;
@@ -996,16 +1019,13 @@ void run_functional_suite() {
                     req.own_command = true;
                     req.working_directory = project.string();
                     req.argv = {"/bin/echo", "ok"};
-                    const bool runner_ok = run(std::move(req)).ok;
+                    kept_right = says(run(std::move(req)).stderr_text, out, "directory to write in") && kept_right;
                     kept_out = {home9.string()};
                     more_roots.clear();
-                    const bool may = out == memory;
-                    std::fprintf(stderr, "9 kept out %s: driver %d, runner %d\n", out.c_str(), driver_ok, runner_ok);
-                    kept_right = kept_right && driver_ok == may && runner_ok == may;
                 }
                 fs::remove_all(kept, ec);
             }
-            // Nor does one open the kept-out place it is in, when that lies in a directory the run may write.
+            // A folder named to be read does not open the kept-out place it is in, inside a directory the run may write.
             const fs::path second = base / "desk_second";
             for (const fs::path& in : {project, second}) {
                 const fs::path kept = in / "kept", tool = kept / "tool";
@@ -1015,12 +1035,12 @@ void run_functional_suite() {
                 direct.account_home = agy.string();
                 direct.rw_paths = {project.string(), second.string()};
                 direct.keep_out = {kept.string()};
-                direct.server_ro_paths = {tool.string()};
+                direct.ro_paths = {tool.string()};
                 std::vector<std::string> argv = {"/bin/echo", "no"}, env = {"PATH=/usr/bin:/bin"};
                 std::vector<int> fds;
                 const auto st = walls.wrap_seat_argv(direct, argv, env, fds);
                 close_all(fds);
-                if (st.ok()) std::fprintf(stderr, "9 a server's folder opens %s\n", kept.c_str());
+                if (st.ok()) std::fprintf(stderr, "9 a folder named to be read opens %s\n", kept.c_str());
                 CHECK_F(!st.ok());
                 fs::remove_all(kept, ec);
             }

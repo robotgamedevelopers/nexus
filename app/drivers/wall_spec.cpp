@@ -5,6 +5,7 @@
 #include "muse_resume_read.h"
 
 #include "common/ai_name.h"
+#include "wall/kept_out.h"
 #include "wall/nexus_dirs.h"
 
 #include <algorithm>
@@ -768,6 +769,9 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
     };
     if (Status s = check_pair(lex_mem, lex_home, raw_lex_mem, raw_lex_home); !s.is_ok()) return s;
     if (Status s = check_pair(canon_mem, canon_home, raw_canon_mem, raw_canon_home); !s.is_ok()) return s;
+    if (std::string why = wall::kept_out_refusal(keep_out, {{"memory directory", std::string(memory_dir)}}); !why.empty()) {
+        return Status::refused(std::move(why));
+    }
     for (const auto& k : keep_out) {
         if (!is_abs_path(k)) continue;
         const std::string norm_k = fold_path(normalize_abs(k), cf);

@@ -1,6 +1,7 @@
 // The engine's half of the providers' sign-ins (app/engine/sign_in_runner.h): whose home a login goes to, the words of
 // its page, the vault it may go to, and the move of a session to the account that was signed in.
 #include "app/engine/engine.h"
+#include "app/wall/kept_out.h"
 
 #include "app/drivers/rooms.h"
 #include "app/engine/claude_renewer.h"
@@ -82,6 +83,23 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
                                         : session_home;
         };
         const bool claude = *harness == drivers::Harness::Claude;
+        // As for a start of the AI's: a kept-out place that is or holds a directory of its own is a mistake, in any of its tabs.
+        const auto contradicts = [&](const std::string& ai, const std::string& home) {
+            std::vector<std::string> kept;
+            std::vector<wall::OwnDirectory> own = {{"account's home", home}};
+            for (const std::string& sid : drivers_->session_ids()) {
+                const auto* s = drivers_->session(sid);
+                if (s == nullptr || s->config.ai_name != ai) continue;
+                const drivers::SessionConfig tab = s->shown_config();
+                kept.insert(kept.end(), tab.keep_out.begin(), tab.keep_out.end());
+                own.insert(own.end(), {{"project directory", tab.project_dir}, {"memory directory", tab.memory_dir},
+                                       {"account's home", tab.account_home}});
+            }
+            if (const auto it = launch_roster_.ais.find(ai); it != launch_roster_.ais.end()) {
+                kept.insert(kept.end(), it->second.settings.keeps_out.begin(), it->second.settings.keeps_out.end());
+            }
+            return ai.empty() ? std::string() : wall::kept_out_refusal(kept, own);
+        };
         // Each tab as it is shown: one that goes to this account when its turn ends is on it, in the home it will have there.
         std::optional<drivers::SessionConfig> found;
         bool held = false;
@@ -101,7 +119,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             const std::string& ai = pressed->config.ai_name;
             const std::string home = home_of(ai);
             if (!login_home_taken(ai, *harness, home, account.name).empty()) return std::nullopt;
-            return SignInRunner::Target{home, ai, known != binaries.end() ? known->second : std::string()};
+            return SignInRunner::Target{home, ai, known != binaries.end() ? known->second : std::string(), contradicts(ai, home)};
         }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);
@@ -127,6 +145,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             if (out.home.empty()) return std::nullopt;
         }
         if (out.binary.empty() && known != binaries.end()) out.binary = known->second;
+        out.refused = contradicts(out.ai, out.home);
         return out;
     };
     env.words = [this](const std::string& part, const std::string& provider, const std::string& account) {

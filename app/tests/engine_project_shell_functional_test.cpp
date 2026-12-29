@@ -358,8 +358,8 @@ struct Rig {
         sc.account_home = home.string();
         sc.project_dir = project.string();
         sc.read_dirs = {fs::path(g_self).parent_path().string()};
-        // As ais.json's limit_keeps_out of the login's home: it holds the AI's own places and the server's, git's too.
-        if (harness == drivers::Harness::Grok) sc.keep_out = {root.string()};
+        // As ais.json's limit_keeps_out: a place with nothing of the AI's own in it.
+        if (harness == drivers::Harness::Grok) sc.keep_out = {(root / "proj" / "wren").string()};
         CHECK(eng->drivers().create_or_update_session(sc).is_ok());
         const auto st = eng->drivers().start_driver(sid);
         CHECK(st.is_ok());
