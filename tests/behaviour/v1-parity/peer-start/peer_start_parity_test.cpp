@@ -531,6 +531,8 @@ void credits_reset_known() {
 // supervisor.cpp:821-823 and src/server/credits.h:110-112 (holds only with a time ahead);
 // tests/server/supervisor_test.cpp:3550-3558 (testCreditsHeld: no reset time, nothing held, and a prompt of the server's
 // sends: `none.prompt("from the bus", ..., false)` opens turn 2).
+// A kept difference (Rowan, 2026-12-28): the check is the request that the limit refused, which v1 lets go; the message
+// starts the driver for it and goes next.
 void credits_no_reset() {
     Rig g("nexus_v1parity_peer_start_g");
     g.add("ada");
@@ -547,12 +549,17 @@ void credits_no_reset() {
     const int before = g.spawns("ada");
     const std::string body = "bo's results for ada (credits, no reset)";
     const std::string id = g.send("bo", "ada", body);
-    check(g.spawns("ada") == before + 1 && count_of(g.to_driver("ada"), body) == 1, "credits-no-reset-starts",
+    check(g.spawns("ada") == before + 1 && count_of(g.to_driver("ada"), "Continue the unfinished request below") == 1 &&
+              count_of(g.to_driver("ada"), body) == 0, "credits-no-reset-starts",
           "out of credits with no reset time holds nothing: the message starts the driver (credits.h:110-112; "
           "supervisor_test.cpp:3550-3558)", "spawns " + std::to_string(g.spawns("ada") - before));
     const std::string d = g.delivery("bo", id);
     check(receipt(d) && !has(d, "nexus holds it") && !has(d, "WAKE FAILED"), "credits-no-reset-receipt",
           "the receipt says neither held nor a failed wake (hub.cpp:2264-2349)", d);
+    g.done("ada", drivers::proto::Outcome::Ok);
+    g.advance_ms(1000);
+    check(count_of(g.to_driver("ada"), body) == 1 && g.spawns("ada") == before + 1, "credits-no-reset-given",
+          "and the message is given once, by the same driver");
 }
 
 // v1: a driver that ends before it finishes a turn is a failed start; nexus tries again at once, three in a row, then
