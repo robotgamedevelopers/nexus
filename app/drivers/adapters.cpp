@@ -2393,7 +2393,9 @@ std::string HarnessAdapter::active_mcp_title() const {
 
 std::size_t HarnessAdapter::live_children() const {
     // A child a failed Muse spawn plainly made is stalled: still known here, and no running child (muse_spawns.h).
-    std::size_t live = active_children_.size();
+    // A child Muse disowned stays counted until a new host (models/SpawnSlots.tla Refuse counts gone; v1
+    // spawn_slots.disowned): hidden from the labels, held in the count no end frees.
+    std::size_t live = active_children_.size() + muse_spawns_.gone().size();
     for (const auto& id : muse_spawns_.stalled()) live -= active_children_.count(id);
     return live;
 }
@@ -4893,6 +4895,17 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 }
             } else if (muse_spawns_.call_seen(method, *item)) {
                 events_out.push_back(make_child_agents_msg());
+            } else {
+                // A failed sub-agent tool call answered target_missing: Muse no longer knows the child (v1
+                // spawn_slots.disowned). It leaves the shown holders for gone: hidden, still counted.
+                std::string disowned;
+                if (muse_disowned_child(method, *item, &disowned)) {
+                    const auto held = muse_child_items_.find(disowned);
+                    if (held != muse_child_items_.end() && muse_spawns_.disown(held->second)) {
+                        (void)record_child_end(held->second);
+                        events_out.push_back(make_child_agents_msg());
+                    }
+                }
             }
         }
     } else if (method == "item/completed" && params && harness_ == Harness::Codex) {
