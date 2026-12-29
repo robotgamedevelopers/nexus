@@ -419,15 +419,26 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
         }
         if (waits_to_start(rt) || rt.codex_boot != Runtime::CodexBoot::Ready) return ss;
     }
-    Status os = open_go_on(rt, kSignInGoOn, now_ms);
+    Status os = open_go_on(rt, std::string(kSignInGoOn), now_ms);
     if (!os.is_ok()) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
     return os;
 }
 
-Status DriverSessionManager::open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms) {
-    if (!rt.snap.goal_clear_owed) return open_turn_internal(rt, std::string(words), true, now_ms, nullptr);
-    // Behind the clear of the goal the person stopped (drain_queue_internal).
-    rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::string(words), false, true});
+Status DriverSessionManager::open_go_on(Runtime& rt, std::string words, std::uint64_t now_ms, std::uint64_t* turn_out,
+                                        bool fresh_arrival) {
+    if (!rt.snap.goal_clear_owed) {
+        return open_turn_internal(rt, std::move(words), true, now_ms, turn_out, /*is_peer=*/false, nullptr, /*adopt=*/false,
+                                  /*queue_restored=*/nullptr, /*delivery_uncertain=*/nullptr, fresh_arrival);
+    }
+    // Before what waits, as with no clear owed, and behind the clear of the goal the person stopped (drain_queue_internal).
+    // One that waits there already is the same one, asked for again.
+    if (turn_out) *turn_out = 0;
+    words = scrub_text(words);
+    auto& queue = rt.snap.queue;
+    if (std::none_of(queue.begin(), queue.end(), [&](const auto& q) { return q.goes_on && q.text == words; })) {
+        queue.push_front(SessionSnapshot::QueuedPrompt::go_on(std::move(words)));
+    }
+    if (fresh_arrival && rt.snap.credits.out_without_reset()) rt.no_reset_pass = true;  // a new wake is the check
     return drain_queue_internal(rt, now_ms);
 }
 
