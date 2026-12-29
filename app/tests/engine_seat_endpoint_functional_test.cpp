@@ -1478,12 +1478,11 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
         ::close(out[1]);
         const auto t0 = std::chrono::steady_clock::now();
-        bool reset = false;
-        for (const auto by = t0 + std::chrono::seconds(5); !reset && std::chrono::steady_clock::now() < by;) {
-            eng.pump_seat_endpoints();
-            reset = reset_within(p, 5);
-        }
-        CHECK(reset);
+        std::string rx_passed;
+        std::vector<std::string> lines_passed;
+        pump_until_lines(eng, cfd, rx_passed, lines_passed, 1);  // answered: what came with it is taken
+        CHECK(lines_passed.size() == 1u && lines_passed[0].find("\"id\":81") != std::string::npos);
+        CHECK(reset_within(p, 5000));
         CHECK(write_line_fd(other, batch_call(82)));
         std::string rx, rx_other;
         std::vector<std::string> lines, lines_other;
