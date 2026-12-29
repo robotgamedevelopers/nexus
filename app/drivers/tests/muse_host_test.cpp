@@ -43,6 +43,7 @@ public:
     bool throw_before_accept = false;
     bool throw_after_accept = false;
     unsigned refusals = 0;
+    unsigned approval_writes = 0;
 
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
                  std::unique_ptr<ProcessHandle>& out) override {
@@ -56,6 +57,8 @@ private:
     public:
         Handle(WriteEvidenceHost& host, std::unique_ptr<ProcessHandle> child) : host_(host), child_(std::move(child)) {}
         Status write_line(std::string_view line) override {
+            // Count attempts before the closed mock pipe can reject them.
+            if (line.find("approval/decide") != std::string_view::npos) ++host_.approval_writes;
             if (!host_.reject_model.empty()) {
                 JsonValue request;
                 CHECK(parse_json(line, request).is_ok());
@@ -744,6 +747,34 @@ void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     }
 }
 
+constexpr const char* kApprovalRequest = R"({"jsonrpc":"2.0","id":44,"method":"approval/request","params":{"sessionId":"root","approvalId":"a1","toolName":"mcp__nexus__x","subject":{"kind":"tool","toolName":"mcp__nexus__x"},"availableChoices":[{"choiceId":"allow_once","decision":"approved","scope":"once"},{"choiceId":"abort","decision":"abort","scope":"once"}],"currentRequirementId":{"approvalId":"a1","sourceIndex":0}}})";
+
+// A model answer and an approval can arrive in the same read. A thrown
+// prompt write retires the driver before that second line is processed.
+void a_retiring_host_gets_no_approval_reply() {
+    for (bool chunk : {false, true}) {
+        for (bool retire : {false, true}) {
+            Rig r("model-a", false, true);
+            idle_with_a_new_model(r);
+            r.prompt("change model before this prompt");
+            const auto reply = muse_answers::result(r.last("session/setModel").get("id")->dump(), "{}");
+            if (retire) {
+                r.host.reject_prompt = "change model before this prompt";
+                r.host.throw_after_accept = true;
+            }
+            if (chunk) {
+                proto::LineReader reader(proto::kMaxLineBytes);
+                CHECK(r.mgr->feed_raw_chunk("s", reader, reply + "\n" + kApprovalRequest + "\n", r.now += 10).is_ok());
+            } else {
+                r.host.enqueue_stdout_all(reply);
+                r.say(kApprovalRequest);
+            }
+            CHECK(r.host.refusals == (retire ? 1u : 0u));
+            CHECK(r.host.approval_writes == (retire ? 0u : 1u));
+        }
+    }
+}
+
 void a_throw_after_the_deferred_prompt_write_retires_the_host() {
     const std::string first = "accepted before the transport threw";
     const std::string later = "queued after the throwing prompt";
@@ -1036,7 +1067,7 @@ void an_approvals_answer_during_the_start_is_read() {
         r.polls(1);
     }
     const JsonValue view = r.written.back();
-    const char* ask = R"({"jsonrpc":"2.0","id":44,"method":"approval/request","params":{"sessionId":"root","approvalId":"a1","toolName":"mcp__nexus__x","subject":{"kind":"tool","toolName":"mcp__nexus__x"},"availableChoices":[{"choiceId":"allow_once","decision":"approved","scope":"once"},{"choiceId":"abort","decision":"abort","scope":"once"}],"currentRequirementId":{"approvalId":"a1","sourceIndex":0}}})";
+    const char* ask = kApprovalRequest;
     r.say(ask);
     CHECK(r.count("approval/decide") == 1);
     r.say(R"({"jsonrpc":"2.0","id":)" + r.last("approval/decide").get("id")->dump() +
@@ -1102,6 +1133,7 @@ int main() {
     RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
+    RUN(a_retiring_host_gets_no_approval_reply());
     RUN(a_throw_after_the_deferred_prompt_write_retires_the_host());
     RUN(a_deferred_prompt_throw_warns_the_person_without_a_server_restart());
     RUN(a_throw_during_model_selection_keeps_the_timer());
