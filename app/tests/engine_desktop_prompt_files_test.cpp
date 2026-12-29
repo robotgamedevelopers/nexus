@@ -135,6 +135,25 @@ void run(const char* root) {
     require(line.find("\"type\":\"image\"") != std::string::npos && line.find(kRedSent) != std::string::npos,
             "and the AI is given the picture itself");
     require(draft().quoted_images.empty(), "and it left the prompt");
+    enqueue_completion(host, "alpha", "Red.", "Red.");
+    desktop.pump();
+
+    // A file pasted from the desktop: listed on the press, read off the frame, and sent with the words.
+    std::ofstream(state.path / "notes.txt", std::ios::binary) << "the notes";
+    ci::Input files;
+    files.kind = ci::InputKind::paste;
+    files.files = {(state.path / "notes.txt").string()};
+    files.text = files.files[0];
+    desktop.window().route_input(files);
+    require(draft().quoted_images.size() == 1 && draft().quoted_images[0].file_state == window::QuotedFileState::Loading &&
+                draft().text.empty(), "a pasted file is listed at once, and its path is not typed");
+    desktop.window().finish_prompt_files({});
+    desktop.pump(2);
+    require(window::ready_image(draft().quoted_images[0]), "it is read");
+    input(ci::InputKind::text, "And these?");
+    send();
+    require(given.back().find("/notes.txt\\nAnd these?") != std::string::npos, given.back().c_str());
+    require(draft().quoted_images.empty(), "and the file went with them");
 }
 
 }  // namespace

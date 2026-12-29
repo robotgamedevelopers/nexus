@@ -65,7 +65,6 @@ enum class PromptFileWork : std::uint8_t { Stat, Read };
 
 struct PromptFileJob {
     std::uint64_t load = 0;
-    std::uint64_t session = 0;
     std::string name;
     std::string path;
     PromptDropSource source;
@@ -81,7 +80,6 @@ struct PromptFileJob {
 struct PromptFileNote {
     PromptFileWork work = PromptFileWork::Stat;
     std::uint64_t load = 0;
-    std::uint64_t session = 0;
     std::uint64_t order = 0;
     bool directory = false;
     bool known = false;

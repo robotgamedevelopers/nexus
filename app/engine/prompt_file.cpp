@@ -134,7 +134,6 @@ PromptFileNote stat_prompt_file(const PromptFileJob& job) {
     PromptFileNote note;
     note.work = PromptFileWork::Stat;
     note.load = job.load;
-    note.session = job.session;
     note.order = job.order;
     const bool from_source = job.source.body && job.source.body->path == job.path;
     if (from_source && job.source.body->directory) {
@@ -229,7 +228,6 @@ PromptFileNote read_prompt_file(PromptFileJob job) {
     PromptFileNote note;
     note.work = PromptFileWork::Read;
     note.load = job.load;
-    note.session = job.session;
     note.order = job.order;
     if (job.is_image) {
         const bool sized = job.image && job.image->valid() && job.image_bytes > 0 &&
@@ -399,7 +397,6 @@ std::shared_ptr<PromptFilePool> UnifiedWindowEngine::prompt_file_readers() {
 void UnifiedWindowEngine::fail_prompt_file_job(const PromptFileJob& job) {
     PromptFileNote note;
     note.load = job.load;
-    note.session = job.session;
     note.error = could_not_read(job.name.empty() ? std::string("A file") : job.name);
     apply_prompt_file_read(std::move(note));
 }
@@ -511,7 +508,6 @@ void UnifiedWindowEngine::deliver_prompt_file_stat_for_test(std::uint64_t load, 
     PromptFileNote note;
     note.work = PromptFileWork::Stat;
     note.load = job.load;
-    note.session = job.session;
     note.order = job.order;
     note.known = true;
     note.size = size;
@@ -578,21 +574,14 @@ void UnifiedWindowEngine::drop_loading_prompt_files() {
         if (loading) sessions.push_back(draft.first);
     }
     for (const auto sid : sessions) {
-        auto& draft = shell_.draft_for_session(sid);
-        std::vector<window::QuotedImageRef> kept;
-        kept.reserve(draft.quoted_images.size());
-        for (auto& image : draft.quoted_images) {
-            if (image.file_state != window::QuotedFileState::Loading) {
-                kept.push_back(std::move(image));
-                continue;
-            }
-            if (image.file_load != 0) {
-                forget_prompt_file_load(image.file_load);
-                if (prompt_files_) prompt_files_->reserved.erase(image.file_load);
-                if (prompt_file_pool_) prompt_file_pool_->skip(image.file_load);
-            }
+        const auto dropped = window::composer::take_images(shell_.draft_for_session(sid), [](const window::QuotedImageRef& image) {
+            return image.file_state == window::QuotedFileState::Loading;
+        });
+        for (const auto& image : dropped) {
+            forget_prompt_file_load(image.file_load);
+            if (prompt_files_) prompt_files_->reserved.erase(image.file_load);
+            if (prompt_file_pool_) prompt_file_pool_->skip(image.file_load);
         }
-        draft.quoted_images = std::move(kept);
     }
 }
 
@@ -773,7 +762,6 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
             list(name, window::QuotedFileState::Loading, id, {});
             PromptFileJob job;
             job.load = id;
-            job.session = sid;
             job.name = name;
             job.path = path;
             job.order = order;
@@ -803,7 +791,6 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
         list(kName, window::QuotedFileState::Loading, id, {});
         PromptFileJob job;
         job.load = id;
-        job.session = sid;
         job.name = kName;
         job.is_image = true;
         job.work = PromptFileWork::Read;
