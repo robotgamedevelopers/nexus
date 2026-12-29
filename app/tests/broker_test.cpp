@@ -709,8 +709,9 @@ void test_dial_fd_socket_stream_parity() {
     Status serve_status;
     std::thread server_thread([&]() { serve_status = srv.accept_and_serve_dial(dial_server, emma); });
 
+    // This side keeps its copy of the end it sends until that is answered: macOS can empty a socket that only a message on its
+    // way holds, and the request written meanwhile would be gone.
     CHECK_OK(send_handle(dial_client, stream_server.get()));
-    stream_server.reset();
 
     const std::string req = R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nexus_version","arguments":{}}})"
                             "\n";
@@ -719,10 +720,13 @@ void test_dial_fd_socket_stream_parity() {
     char buf[1024];
     while (reply.find('\n') == std::string::npos) {
         std::size_t got = 0;
-        CHECK_OK(read_some(stream_client, buf, sizeof buf, got));
-        if (got == 0) break;
+        const Status rs = read_some_timeout(stream_client, buf, sizeof buf, 60'000, got);
+        CHECK_OK(rs);
+        if (!rs.ok() || got == 0) break;
+        stream_server.reset();
         reply.append(buf, got);
     }
+    stream_server.reset();
     stream_client.reset();
     server_thread.join();
     CHECK_OK(serve_status);
