@@ -1757,6 +1757,8 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
         }
         std::string changed;
+        // What every kind refuses, so that one run says all there is to put right.
+        Status bad = Status::Ok();
         for (auto& k : *kinds) {
             const Status st = k->read(*v1);
             if (st.code == StatusCode::Busy) {
@@ -1775,10 +1777,19 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                     return checked.code == StatusCode::Busy ? Status::Refused(checked.message, checked.fix) : checked;
                 }
                 if (!changed.empty()) break;
-                tell(opts.observer, "refuse");
-                return st;
+                if (bad.ok()) {
+                    bad = st;
+                } else if (st.message != bad.message) {
+                    bad.message += "; and " + st.message + (st.fix.empty() ? "" : " (" + st.fix + ")");
+                }
+                if (st.code == StatusCode::IoError) break;
+                continue;
             }
             tell(opts.observer, "read_kind", k->name());
+        }
+        if (changed.empty() && !bad.ok()) {
+            tell(opts.observer, "refuse");
+            return bad;
         }
         if (changed.empty() && !opts.test_skip_verify) {
             if (const Status st = v1->verify(changed); !st.ok()) {

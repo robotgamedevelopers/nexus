@@ -742,7 +742,8 @@ def main():
         for name, n in attached:
             data = read(os.path.join(os.fsencode(v1), b"notes", b"files", nid, name))
             if data is None or len(data) != n:
-                raise ValueError("a note's file is missing or not its size")
+                print("a note's file is missing or not its size: v2 has the note without it", file=sys.stderr)
+                continue
             files, size = files + 1, size + n
             lines.append(b"%s/%s %d %s\n" % (nid, name, n, sha(data).encode()))
     print("notes", len(board), "taken", sum(b[2] != b"" for b in board), "files", files, "bytes", size, "sha256",

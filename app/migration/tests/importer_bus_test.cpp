@@ -9,7 +9,7 @@
 //   board                both notes are bus.board records with every field, the taken one with its taker; the file is
 //                        a bus.board_attachment record in the board's layout, its bytes and SHA-256 whole; the
 //                        registry takes v1's epoch and next id
-//   board_bad_file       a note whose file is missing, or not the size the note gives, refuses before --to exists
+//   board_bad_file       a note whose file is missing, or not the size the note gives, comes without it, and that is said
 //   read_bounds          v1's files are read only within what v1 writes: a board file hard-linked to one outside
 //                        v1, a store log with a second link, and a snapshot longer than v1's header can name all
 //                        refuse before --to exists (the last without being read)
@@ -31,6 +31,7 @@
 #include "../../store/schema.h"
 #include "../../store/store.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -319,15 +320,31 @@ void board_bad_file() {
     const std::string file = v1 + "/notes/files/" + std::string(kSharedNoteId) + "/seeds.txt";
     fixture_put(file, "beans\n");
     ImportReport rep;
+    const auto said = [&] {
+        std::string out;
+        for (const auto& [kind, line] : rep.notices) {
+            if (kind == "board") out += line + "\n";
+        }
+        return out;
+    };
     Status st = import(v1, t.path + "/v2a", rep);
-    check(st.code == StatusCode::Refused && st.message.find("seeds.txt") != std::string::npos,
-          "a file not the size its note gives refuses: " + st.message);
-    check(!fs::exists(t.path + "/v2a"), "and --to is never made");
+    check(st.ok() && said().find("seeds.txt is not the file v1 was given") != std::string::npos,
+          "a file not the size its note gives is named, and the rest comes: " + st.message + said());
     fs::remove(file);
     st = import(v1, t.path + "/v2b", rep);
-    check(st.code == StatusCode::Refused && st.message.find("missing") != std::string::npos,
-          "a missing file refuses: " + st.message);
-    check(!fs::exists(t.path + "/v2b"), "and --to is never made");
+    check(st.ok() && said().find("seeds.txt is missing in v1: the note comes without it") != std::string::npos,
+          "and so is a missing one: " + st.message + said());
+    const auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> db;
+    store::OpenOptions ro;
+    ro.create_if_missing = false;
+    ro.read_only = true;
+    check(store::Store::open(*os, t.path + "/v2b/store", ro, db).is_ok(), "the v2 store opens");
+    bus::BoardNote note;
+    const auto rec = db ? db->get("bus.board", std::string(kSharedNoteId)) : std::nullopt;
+    check(rec && bus::decode_board_note(std::string(rec->value.begin(), rec->value.end()), note).ok && !note.text.empty() &&
+              std::none_of(note.files.begin(), note.files.end(), [](const auto& f) { return f.name == "seeds.txt"; }),
+          "the note is there with its words and without the file");
 }
 
 void read_bounds() {

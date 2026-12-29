@@ -614,24 +614,34 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
         report = std::move(rep);
         return Status::Ok();
     }
-    std::unique_ptr<store::Store> st;
-    store::OpenOptions so;
-    so.create_if_missing = false;
-    if (const auto s = store::Store::open(opts.store_fs != nullptr ? *opts.store_fs : *os, opts.to + "/store", so, st); !s.is_ok()) {
-        return Status::Refused("release: the v2 store does not open (a v2 engine that has it open holds it): " +
-                               s.message());
-    }
     // The very store of this import, whole: one made anew in its place, another import's, or one that lost its end has no
-    // work of v1's in it, or not all, and to call that released would lose it.
-    std::string server;
-    if (const Status s = v2_server_of(*st, server); !s.ok()) return s;
-    // One with no conversation is given its server's id by v2's first open, which its hold outlives (import_hold.h).
-    const bool same = wrote.server == "-" ? server.empty() || st->get(engine::kImportHoldKind, engine::kImportHoldKey).has_value()
-                                          : server == wrote.server;
-    if (wrote.server.empty() || !same || st->seq() < wrote.seq) {
-        return Status::Refused("release: the v2 store in " + opts.to + "/store is not the one this import wrote, or not all of it (the "
-                               "receipt has sequence " + std::to_string(wrote.seq) + " of server " + wrote.server + ", the store " +
-                               std::to_string(st->seq()) + " of " + (server.empty() ? std::string("none") : server) + ")", kImportAgain);
+    // work of v1's in it, or not all, and to call that released would lose it. Looked at read only first: an open to write mends
+    // what it can of a damaged log and goes on from there, and what was lost would not be seen by its sequence.
+    std::unique_ptr<store::Store> st;
+    for (const bool look : {true, false}) {
+        st.reset();
+        store::OpenOptions so;
+        so.create_if_missing = false;
+        so.read_only = look;
+        store::RecoveryReport found;
+        if (const auto s = store::Store::open(opts.store_fs != nullptr ? *opts.store_fs : *os, opts.to + "/store", so, st, &found); !s.is_ok()) {
+            return Status::Refused("release: the v2 store does not open (a v2 engine that has it open holds it): " +
+                                   s.message());
+        }
+        if (found.truncated_tail_bytes != 0) {
+            return Status::Refused("release: the v2 store in " + opts.to + "/store has " + std::to_string(found.truncated_tail_bytes) +
+                                       " bytes at its end that are no saved change: the import left none", kImportAgain);
+        }
+        std::string server;
+        if (const Status s = v2_server_of(*st, server); !s.ok()) return s;
+        // One with no conversation is given its server's id by v2's first open, which its hold outlives (import_hold.h).
+        const bool same = wrote.server == "-" ? server.empty() || st->get(engine::kImportHoldKind, engine::kImportHoldKey).has_value()
+                                              : server == wrote.server;
+        if (wrote.server.empty() || !same || st->seq() < wrote.seq) {
+            return Status::Refused("release: the v2 store in " + opts.to + "/store is not the one this import wrote, or not all of it (the "
+                                   "receipt has sequence " + std::to_string(wrote.seq) + " of server " + wrote.server + ", the store " +
+                                   std::to_string(st->seq()) + " of " + (server.empty() ? std::string("none") : server) + ")", kImportAgain);
+        }
     }
     if (opts.opened) opts.opened(*st);
     Release r(*st, rep, opts.piece_bytes);
