@@ -2,6 +2,7 @@
 #include "store.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -65,7 +66,7 @@ void observe_disk(const char* phase, const fs::path& dir, const st::Store& store
               << " log_bytes=" << store.log_bytes() << " store_file_bytes=" << directory_bytes(dir) << '\n';
 }
 
-void open_store(st::Fs& disk, const fs::path& dir, const st::OpenOptions& options,
+st::RecoveryReport open_store(st::Fs& disk, const fs::path& dir, const st::OpenOptions& options,
                 std::unique_ptr<st::Store>& store, const char* metric) {
     st::RecoveryReport report;
     const auto start = Clock::now();
@@ -74,6 +75,7 @@ void open_store(st::Fs& disk, const fs::path& dir, const st::OpenOptions& option
     require(report.truncated_tail_bytes == 0 && report.notice.empty(), "unexpected damage during synthetic open");
     std::cout << metric << " ms=" << elapsed << " replayed_batches=" << report.replayed_batches
               << " snapshot_seq=" << report.snapshot_seq << " recovered_seq=" << report.recovered_seq << '\n';
+    return report;
 }
 
 void close_store(std::unique_ptr<st::Store>& store) {
@@ -101,6 +103,38 @@ void seed(st::Store& store, std::uint64_t live_bytes, std::size_t prime_size, st
             return st::Status::ok();
         }));
     }
+}
+
+// Leave the production options untouched and count encoded traffic before the normal prime.
+void first_traffic(st::Store& store, std::uint64_t threshold, std::size_t prime_size, st::Rng& rng) {
+    constexpr std::uint64_t kHundredMb = 100000000;
+    // A small scratch smoke test must remain below its actual threshold too.
+    const auto target = std::min(kHundredMb, threshold / 2);
+    const auto size = std::min<std::size_t>(prime_size, 256 * 1024);
+    auto log = store.log_bytes();
+    require(log == 0, "first traffic must start after a clean rotation");
+    std::uint64_t committed_log = 0;
+    const auto watch = store.watch({"prime", "0"}, [&](const st::WatchBatch&) { committed_log = store.log_bytes(); });
+    std::uint64_t bytes = 0;
+    unsigned commits = 0;
+    unsigned rotations = 0;
+    const auto start = Clock::now();
+    while (bytes < target) {
+        committed_log = 0;
+        check(store.transact([&](st::Transaction& tx) { return tx.put("prime", "0", fill(size, rng)); }));
+        const auto after = store.log_bytes();
+        require(committed_log > log && (after == committed_log || after == 0), "unexpected first-traffic log length");
+        bytes += committed_log - log;
+        if (after < committed_log) ++rotations;
+        log = after;
+        ++commits;
+    }
+    store.unwatch(watch);
+    std::cout << "default_first_traffic ms=" << milliseconds(start) << " target_encoded_bytes=" << target
+              << " measured_encoded_bytes=" << bytes << " frame_overshoot_bytes=" << bytes - target
+              << " commits=" << commits << " rotations=" << rotations << " log_after_bytes=" << log << '\n';
+    require(!store.failed() && rotations == 0 && log == bytes && log < threshold,
+            "default Store rotated or failed before its expected snapshot-sized threshold");
 }
 
 // Build almost the full proposed journal cheaply before switching to 16 KiB timed commits.
@@ -162,49 +196,60 @@ void summary(const char* metric, std::vector<double> values) {
     std::cout << '\n';
 }
 
-void run_timed(st::Store& store, std::uint64_t threshold, st::Rng& rng) {
+std::uint64_t run_timed(st::Store& store, const fs::path& dir, std::uint64_t threshold, st::Rng& rng) {
     std::uint64_t log_after = store.log_bytes();
     require(log_after < threshold, "timed run must begin below threshold");
+    const auto snapshot_before = fs::file_size(dir / "snapshot");
+    const auto other_before = directory_bytes(dir) - snapshot_before - log_after;
     Time durable;
     Time compact_return;
+    std::uint64_t committed_log = 0;
+    std::uint64_t compact_seq = 0;
     // The single watcher runs on the writer after durability and immediately before automatic compaction.
-    const auto watch = store.watch({"hot", kReadKey}, [&](const st::WatchBatch&) { durable = Clock::now(); });
+    const auto watch = store.watch({"hot", kReadKey}, [&](const st::WatchBatch&) {
+        durable = Clock::now();
+        committed_log = store.log_bytes();
+    });
     Reader reader(store);
     std::this_thread::sleep_for(25ms);
     std::vector<double> before, during, after;
     // Bound exit if no compaction succeeds, including a healthy Store that refused optional compaction.
     const auto commit_limit = (threshold - log_after) / (kCellBytes * kCellsPerCommit) + 2;
-    std::uint64_t peak_log = log_after;
-    std::uint64_t trigger_delta = 0;
-    for (std::uint64_t n = 0; n < commit_limit + kAfterCommits; ++n) {
+    for (std::uint64_t n = 0; n < commit_limit; ++n) {
         auto tx = store.begin();
         for (int cell = 0; cell < kCellsPerCommit; ++cell)
             check(tx->put("hot", std::to_string(cell), fill(kCellBytes, rng)));
         durable = {};
+        committed_log = 0;
         const auto start = Clock::now();
-        check(tx->commit());
+        check(tx->commit(&compact_seq));
         const auto finish = Clock::now();
         require(durable != Time{}, "missing durable watch");
         const auto old_log = log_after;
         log_after = store.log_bytes();
-        if (log_after < old_log) {
-            require(during.empty() && log_after == 0 && trigger_delta != 0, "unexpected journal rotation");
-            // The fixed-key, fixed-size timed commits have constant encoded length.
-            peak_log = std::max(peak_log, old_log + trigger_delta);
-            require(peak_log >= threshold, "rotation below selected threshold");
+        require(committed_log > old_log, "commit watch did not report a larger journal");
+        if (log_after < committed_log) {
+            require(log_after == 0 && old_log < threshold && committed_log >= threshold,
+                    "rotation outside the selected threshold");
             during.push_back(milliseconds(start, finish));
             compact_return = finish;
+            const auto snapshot_after = fs::file_size(dir / "snapshot");
+            const auto other_after = directory_bytes(dir) - snapshot_after - log_after;
+            const auto other = std::max(other_before, other_after);
             std::cout << "automatic_compactions=1 threshold_bytes=" << threshold
-                      << " trigger_log_before_bytes=" << old_log << " trigger_log_bytes=" << peak_log
+                      << " trigger_log_before_bytes=" << old_log << " trigger_log_measured_bytes=" << committed_log
                       << " trigger_log_after_bytes=" << log_after
                       << " durable_commit_ms=" << milliseconds(start, durable)
                       << " compaction_window_ms=" << milliseconds(durable, finish) << '\n';
-            // Save the window start separately from successive watch calls.
+            // The fully written snapshot.tmp is at its published size before replacing snapshot.
+            std::cout << "compaction_peak_calculated_logical_bytes="
+                      << snapshot_before + committed_log + snapshot_after + other
+                      << " measured_old_snapshot_bytes=" << snapshot_before
+                      << " measured_new_snapshot_bytes=" << snapshot_after
+                      << " measured_existing_sidecar_bytes=" << other << '\n';
             break;
         }
-        require(log_after < threshold, "automatic compaction did not rotate the journal");
-        trigger_delta = log_after - old_log;
-        peak_log = std::max(peak_log, log_after);
+        require(log_after == committed_log && log_after < threshold, "automatic compaction did not rotate the journal");
         before.push_back(milliseconds(start, finish));
     }
     require(!during.empty() && !store.failed(), "no successful automatic compaction");
@@ -238,6 +283,7 @@ void run_timed(st::Store& store, std::uint64_t threshold, st::Rng& rng) {
     summary("read_before", std::move(reads_before));
     summary("read_overlapping_compaction_window", std::move(reads_during));
     summary("read_after", std::move(reads_after));
+    return compact_seq;
 }
 
 std::uint64_t byte_argument(std::string_view text) {
@@ -252,11 +298,12 @@ std::uint64_t byte_argument(std::string_view text) {
 int main(int argc, char** argv) {
     try {
         if (argc < 2 || argc > 4) {
-            std::cerr << "usage: app_store_compaction_bench NEW_DIRECTORY [baseline|snapshot] [SNAPSHOT_TARGET_BYTES]\n";
+            std::cerr << "usage: app_store_compaction_bench NEW_DIRECTORY [baseline|snapshot|auto] [SNAPSHOT_TARGET_BYTES]\n";
             return 2;
         }
         const std::string_view mode = argc >= 3 ? argv[2] : "baseline";
-        require(mode == "baseline" || mode == "snapshot", "mode must be baseline or snapshot");
+        require(mode == "baseline" || mode == "snapshot" || mode == "auto",
+                "mode must be baseline, snapshot, or auto");
         const auto target = argc == 4 ? byte_argument(argv[3]) : kDefaultSnapshot;
         const fs::path dir = fs::absolute(argv[1]);
         require(fs::create_directory(dir), "provide a new directory with an existing parent");
@@ -282,28 +329,40 @@ int main(int argc, char** argv) {
 
         st::OpenOptions run_options;
         run_options.create_if_missing = false;
-        if (mode == "snapshot")
-            run_options.auto_compact_bytes = std::max<std::uint64_t>(run_options.auto_compact_bytes,
-                                                                    fs::file_size(dir / "snapshot"));
+        const auto threshold = mode == "baseline" ? run_options.auto_compact_bytes
+            : std::max<std::uint64_t>(run_options.auto_compact_bytes, fs::file_size(dir / "snapshot"));
+        if (mode == "snapshot") run_options.auto_compact_bytes = threshold;
         std::cout << "mode=" << mode << " requested_snapshot_bytes=" << target
-                  << " threshold_bytes=" << run_options.auto_compact_bytes << '\n';
+                  << " configured_minimum_bytes=" << run_options.auto_compact_bytes
+                  << " expected_trigger_bytes=" << threshold << '\n';
         open_store(*disk, dir, run_options, store, "reopen_seed");
-        if (mode == "snapshot") {
-            prime_log(*store, run_options.auto_compact_bytes, prime_size, rng);
-            observe_disk("before_full_log_reopen", dir, *store);
+        if (mode == "auto") first_traffic(*store, threshold, prime_size, rng);
+        if (mode != "baseline") {
+            prime_log(*store, threshold, prime_size, rng);
+            observe_disk("before_near_threshold_reopen", dir, *store);
+            const auto saved_seq = store->seq();
+            const auto saved_log = store->log_bytes();
             close_store(store);
-            open_store(*disk, dir, run_options, store, "reopen_near_threshold");
+            const auto report = open_store(*disk, dir, run_options, store, "reopen_near_threshold");
+            require(store->seq() == saved_seq && store->log_bytes() == saved_log &&
+                    report.replayed_batches == saved_seq - report.snapshot_seq,
+                    "near-threshold reopen lost log bytes or sequence");
         }
-        run_timed(*store, run_options.auto_compact_bytes, rng);
+        const auto compact_seq = run_timed(*store, dir, threshold, rng);
         observe_disk("after_compaction_and_tail", dir, *store);
         const auto final_seq = store->seq();
-        const auto last = store->get("hot", kReadKey);
-        require(last.has_value(), "missing final value");
+        std::array<st::Bytes, kCellsPerCommit> last;
+        for (std::size_t i = 0; i < last.size(); ++i)
+            require(store->try_get_bytes("hot", std::to_string(i), last[i]), "missing final hot key");
         close_store(store);
-        open_store(*disk, dir, run_options, store, "reopen_after_compaction");
-        const auto reopened = store->get("hot", kReadKey);
-        require(store->seq() == final_seq && reopened && reopened->value == last->value,
-                "reopen did not preserve the measured writes");
+        const auto after = open_store(*disk, dir, run_options, store, "reopen_after_compaction");
+        require(store->seq() == final_seq && after.snapshot_seq == compact_seq &&
+                after.replayed_batches == kAfterCommits, "reopen did not preserve the expected sequence and tail");
+        for (std::size_t i = 0; i < last.size(); ++i) {
+            st::Bytes reopened;
+            require(store->try_get_bytes("hot", std::to_string(i), reopened) && reopened == last[i],
+                    "reopen did not preserve the measured writes");
+        }
         close_store(store);
         return 0;
     } catch (const std::exception& error) {
