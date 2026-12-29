@@ -558,7 +558,7 @@ Status WindowShell::open_picker(std::string kind, std::string rows) {
         return Status::refused("no picker opens here");
     }
     cancel_prompt_selection();
-    picker_ = WindowPicker{std::move(kind), {}, std::move(rows), tab->tab_id};
+    picker_ = WindowPicker{std::move(kind), {}, std::move(rows), tab->tab_id, tab->session_id};
     renderer_.set_active_menu_open(true);
     return Status::ok();
 }
@@ -578,11 +578,16 @@ void WindowShell::close_picker() noexcept {
 }
 
 void WindowShell::settle_picker() noexcept {
-    if (!picker_.kind.empty() && (picker_.tab_id != tabs_.active_tab_id() || secret_dialog_covers() || disconnected_holds())) close_picker();
+    if (!picker_.kind.empty() && (!picker_is_here() || secret_dialog_covers() || disconnected_holds())) close_picker();
+}
+
+bool WindowShell::picker_is_here() const noexcept {
+    const auto* tab = tabs_.active_tab();
+    return tab != nullptr && picker_.tab_id == tab->tab_id && picker_.session_id == tab->session_id;
 }
 
 const WindowPicker* WindowShell::picker() const noexcept {
-    const bool shows = !picker_.kind.empty() && picker_.tab_id == tabs_.active_tab_id() && painter_cards_ &&
+    const bool shows = !picker_.kind.empty() && picker_is_here() && painter_cards_ &&
                        lock_.draws_content();
     return shows ? &picker_ : nullptr;
 }

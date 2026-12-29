@@ -1733,6 +1733,40 @@ void test_transcript_find_input_navigation_and_highlights() {
     CHECK(!shell.insert_transcript_find_text("another session"));
 }
 
+// What is picked is for the session that showed when the picker opened: with another in the tab it is gone.
+void test_a_picker_goes_with_its_session() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
+    TabState ai;
+    ai.tab_id = 10;
+    ai.session_id = 100;
+    ai.group = TabGroup::Ai;
+    ai.title = "Ada";
+    CHECK(shell.open_tab(ai).is_ok());
+    CHECK(shell.select_tab(10, 0.0).is_ok());
+    CHECK(shell.set_tab_sessions(10, {100, 300}).is_ok());
+    shell.set_painter_cards(true);
+    CHECK(shell.open_picker("model").is_ok());
+    CHECK(shell.set_tab_sessions(10, {300, 100}).is_ok());
+    CHECK(shell.picker() != nullptr);
+    CHECK(shell.set_tab_sessions(10, {300}).is_ok());       // the one it opened on was closed elsewhere
+    CHECK(shell.picker() == nullptr);
+    shell.settle_picker();
+    CHECK(shell.open_picker("model").is_ok());
+    CHECK(shell.set_tab_sessions(10, {300, 100}).is_ok());
+    CHECK(shell.select_session(10, 100, 0.0).is_ok());
+    CHECK(shell.picker() == nullptr);
+    shell.settle_picker();
+    CHECK(shell.select_session(10, 300, 0.0).is_ok());
+    CHECK(shell.picker() == nullptr);                       // and does not come back
+    // A new session's page that becomes the session keeps it.
+    CHECK(shell.open_picker("model").is_ok());
+    CHECK(shell.set_tab_sessions(10, {301, 100}).is_ok());
+    shell.tab_strip().find_tab_mut(10)->session_id = 301;
+    shell.picker_follows(300, 301);
+    CHECK(shell.picker() != nullptr);
+}
+
 void test_transcript_follows_and_jumps_per_session() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
@@ -4050,6 +4084,7 @@ int main() {
     test_secret_dialog_ai_name_takes_the_shared_ai_name_rule();
     test_r242_ai_opened_named_session();
     test_r243_streaming_command_ordering();
+    test_a_picker_goes_with_its_session();
     test_transcript_follows_and_jumps_per_session();
     test_transcript_sync_tail_distinguishes_sealing_from_growth();
     test_transcript_slot_virtualizes_a_long_reply();
