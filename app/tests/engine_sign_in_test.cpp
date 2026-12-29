@@ -649,8 +649,8 @@ void kept_out(const std::string& root) {
             r.desktop.reset();
             r.server->close();
             test::write_fixture(roster, std::string(R"({"version":2,)") + (wrong ? R"("limit_keeps_out":[")" + entry + "\"]," : "") +
-                                            R"("ais":[{"name":"alpha","accounts":["acct-one","acct-two"],"default":"acct-one","admin":true,"limit":true},)"
-                                            R"({"name":"beta","accounts":["acct-one","acct-two"],"limit":true}]})");
+                                            R"("ais":[{"name":"alpha","accounts":["acct-one","acct-two"],"default":"acct-one","limit":true},)"
+                                            R"({"name":"beta","accounts":["acct-one","acct-two"],"admin":true}]})");
             r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
             require(r.server->open().ok(), "the next server");
             r.desktop = std::make_unique<Desktop>(*r.server, r.config);
