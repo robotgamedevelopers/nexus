@@ -252,6 +252,7 @@ void an_unwritten_steer_outlives_antigravitys_error() {
     r.peer_steer("MAIL-FROM-BO");
     CHECK(r.count("MAIL-FROM-BO") == 0);
     r.refuse("session/prompt", R"({"code":-32000,"message":"the model failed"})");
+    for (int i = 0; i < 12 && r.snap().open_turn != first + 1; ++i) r.poll();  // the failed turn's host is ended: a fresh one has it
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
 }
 

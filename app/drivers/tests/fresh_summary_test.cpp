@@ -120,12 +120,14 @@ void carried() {
     CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, 2000).is_ok());
     CHECK(count("fresh harness session") == 1 && count("Beans by the wall.") == 1 && count("Water them.") == 1);
     const SessionSnapshot* s = mgr->session("7");
-    CHECK(!s->summary_owed && s->transcript.back().text == "Water them.");  // shown as the person wrote it
+    // Shown as the person wrote it; the summary is owed until the harness answers the turn that carried it.
+    CHECK(s->summary_owed && s->summary_carried && s->transcript.back().text == "Water them.");
     proto::Done dn;
     dn.turn = s->open_turn;
     dn.outcome = proto::Outcome::Ok;
     host.enqueue_stdout_all(proto::encode_driver_message(dn));
     CHECK(mgr->poll_session("7", 0, 3000).is_ok());
+    CHECK(!mgr->session("7")->summary_owed);
     CHECK(mgr->submit_prompt("7", "And the peas.", nullptr, false, 4000).is_ok());
     CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1);
     st::Record rec;
@@ -168,7 +170,7 @@ void too_long_with_it() {
     dn.outcome = proto::Outcome::Ok;
     host.enqueue_stdout_all(proto::encode_driver_message(dn));
     CHECK(mgr->poll_session("7", 0, 3000).is_ok());
-    CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1 && !mgr->session("7")->summary_owed);
+    CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1 && mgr->session("7")->summary_carried);
 }
 
 // Two accounts of one harness: a conversation held on the first, then the person moves the session to the second.
@@ -219,7 +221,7 @@ void another_account() {
                   w.find("Water them.") != std::string::npos;
     }
     CHECK(old_id == 0 && started == 1 && summed == 1);
-    CHECK(!mgr->session("7")->summary_owed && mgr->session("7")->vendor_session_id == "new-one");
+    CHECK(mgr->session("7")->summary_carried && mgr->session("7")->vendor_session_id == "new-one");
 }
 
 void lost(Harness harness, bool is_peer) {
@@ -283,13 +285,13 @@ void lost(Harness harness, bool is_peer) {
     CHECK(mgr->submit_prompt("7", "Water them.", nullptr, is_peer, now).is_ok());
     pump();
     const SessionSnapshot* after = mgr->session("7");
-    if (after->vendor_session_id != "new-one" || after->summary_owed || after->driver_down) {
+    if (after->vendor_session_id != "new-one" || !after->summary_carried || after->driver_down) {
         std::fprintf(stderr, "%s, %s: id %s owed %d down %d queue %zu: %s\n", std::string(harness_name(harness)).c_str(),
                      is_peer ? "another AI's" : "the person's", after->vendor_session_id.c_str(), after->summary_owed,
                      after->driver_down, after->queue.size(), after->last_error_message.c_str());
         for (const std::string& w : writes) std::fprintf(stderr, "  wrote %s\n", w.substr(0, 200).c_str());
     }
-    CHECK(after->vendor_session_id == "new-one" && !after->summary_owed && !after->driver_down);
+    CHECK(after->vendor_session_id == "new-one" && after->summary_carried && !after->driver_down);
     CHECK(after->open_turn != 0 && after->open_turn_is_peer == is_peer && after->queue.empty() && after->return_owed == 0);
     CHECK(count("session/new") + count("thread/start") + count("session/start") == 1);
     CHECK(!writes.empty() && count("fresh harness session") == 1);
