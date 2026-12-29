@@ -135,6 +135,7 @@ struct Tool {
     std::uint64_t turn = 0;
     std::string name;
     std::string summary;
+    bool delivery_evidence_only = false;  // adapter-only, never read from the wire
 };
 
 struct Usage {
@@ -230,6 +231,8 @@ struct BusQuery {
 
 struct Wake {
     std::string prompt;
+    // Local adapter evidence only. A driver cannot set this on the wire.
+    bool stopped_child = false;
 };
 
 struct Busy {

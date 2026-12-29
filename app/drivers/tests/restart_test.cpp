@@ -717,6 +717,31 @@ void test_an_empty_enter_ends_a_pending_restart() {
     std::printf("  PASS test_an_empty_enter_ends_a_pending_restart\n");
 }
 
+// /clear ends one fresh driver before either has answered. The surviving
+// driver's greeting cannot establish readiness for the pair.
+void test_clear_during_restart_cannot_report_both_tabs_ready() {
+    for (bool clear_requester : {false, true}) {
+        Rig r;
+        r.add("a1", "wren");
+        r.add("a2", "wren");
+        std::string answer;
+        CHECK(r.mgr->restart_driver("a1", 1000, &answer).is_ok());
+        CHECK(answer.find("fresh drivers are starting") != std::string::npos);
+        CHECK(r.mgr->session("a1")->driver_alive && r.mgr->session("a2")->driver_alive);
+        const char* cleared = clear_requester ? "a1" : "a2";
+        CHECK(r.mgr->clear_session_context(cleared).is_ok());
+        CHECK(!r.mgr->session(cleared)->driver_alive);
+        (void)r.seen({clear_requester ? "a2" : "a1"}, 1001);
+        const auto notice = r.last_notice("a1");
+        CHECK(notice.find("It is ready for your next prompt.") == std::string::npos);
+        CHECK(notice.find("the start failed") != std::string::npos);
+        CHECK(notice.find("cleared") != std::string::npos);
+        for (const char* id : {"a1", "a2"})
+            CHECK(r.mgr->session(id)->stopped_by_person && !r.mgr->session(id)->await_person);
+    }
+    std::printf("  PASS test_clear_during_restart_cannot_report_both_tabs_ready\n");
+}
+
 // An old driver that takes its time to go: the fresh one is started only once it has gone, never beside it.
 void test_the_fresh_driver_waits_for_the_old_one_to_go() {
     Rig r;
@@ -767,6 +792,43 @@ void test_the_fresh_driver_waits_for_the_old_one_to_go() {
     CHECK(two.host.spawned_specs().size() == 4);
     CHECK(two.mgr->session("a1")->stopped_by_person && two.mgr->session("a2")->stopped_by_person);
     std::printf("  PASS test_the_fresh_driver_waits_for_the_old_one_to_go\n");
+}
+
+// A failed stop write parks the old driver. The person's next prompt can
+// shorten the grace, but a refused force request leaves that driver alive.
+void test_refused_force_stop_keeps_the_replacement_waiting() {
+    Rig r;
+    r.add("ada", "ada");
+    CHECK(r.mgr->submit_prompt("ada", "old turn", nullptr, false, 1000).is_ok());
+    const auto old = r.mgr->driver_pid("ada");
+    r.ends.refuse_substring = "\"stop\"";
+    r.ends.ignore_term = true;
+    r.ends.refuse_force = true;
+    CHECK(r.mgr->blank_slate("ada").is_ok());
+    CHECK(r.ends.terms == 1 && r.ends.running.count(old) == 1);
+    CHECK(!r.mgr->session("ada")->driver_alive && r.mgr->session("ada")->stopped_by_person);
+
+    CHECK(r.mgr->submit_prompt("ada", "next turn", nullptr, false, 1001).is_ok());
+    CHECK(r.ends.kills > 0 && r.ends.running.count(old) == 1);
+    CHECK(r.ends.beside == 0 && r.host.spawned_specs().size() == 1);
+    const auto* waiting = r.mgr->session("ada");
+    CHECK(waiting->open_turn == 0 && waiting->queue.size() == 1 && waiting->queue.front().text == "next turn");
+    CHECK(r.mgr->driver_not_ready("ada"));
+    CHECK(r.mgr->poll_session("ada", 0, 1200).is_ok());
+    CHECK(r.ends.beside == 0 && r.host.spawned_specs().size() == 1);
+    r.ends.refuse_force = false;
+    CHECK(r.mgr->poll_session("ada", 0, 1201).is_ok());
+    CHECK(r.mgr->poll_session("ada", 0, 1202).is_ok());
+    CHECK(r.ends.ended.count(old) == 1 && r.ends.beside == 0 && r.host.spawned_specs().size() == 2);
+    CHECK(r.mgr->session("ada")->open_turn != 0 && r.mgr->session("ada")->queue.empty());
+    std::size_t writes = 0;
+    for (const auto& w : r.written) {
+        if (w.line.find("next turn") == std::string::npos) continue;
+        CHECK(w.spawned_then == 2);
+        ++writes;
+    }
+    CHECK(writes == 1);
+    std::printf("  PASS test_refused_force_stop_keeps_the_replacement_waiting\n");
 }
 
 std::string open_id(const Rig& r, const char* method) {
@@ -1180,6 +1242,128 @@ void test_server_stop_records_accepted_force_stop() {
     }
 }
 
+// An idle driver owes no cut turn. Only the unobserved exit can account for its RETURNED notice.
+void test_refused_force_preserves_live_driver_on_both_shutdown_paths() {
+    for (const bool ordered : {true, false}) {
+        Rig r;
+        r.add("idle", "ada");
+        std::uint64_t turn = 0;
+        CHECK(r.mgr->submit_prompt("idle", "finish this", &turn, false, 1).is_ok());
+        proto::Done done;
+        done.turn = turn;
+        done.outcome = proto::Outcome::Ok;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(r.mgr->poll_session("idle", 0, 2).is_ok());
+        const auto pid = r.mgr->driver_pid("idle");
+        CHECK(pid > 0 && r.mgr->session("idle")->open_turn == 0);
+
+        r.ends.ignore_term = true;
+        r.ends.refuse_force = true;
+        if (ordered) {
+            std::uint64_t now = 50000;
+            r.mgr->end_drivers([&] { return now; }, [&](int ms) { now += static_cast<std::uint64_t>(ms); });
+        }
+        r.mgr->shutdown();
+        CHECK(r.ends.terms == 1 && r.ends.kills == 1 && r.ends.running.count(pid) == 1);
+        st::Bytes raw;
+        SessionSnapshot saved;
+        CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "idle", raw));
+        CHECK(decode_session_record(st::ByteSpan(raw), saved).is_ok());
+        CHECK(saved.durable_live && saved.last_driver_pid == pid);
+        r.mgr.reset();
+        CHECK(DriverSessionManager::open(*r.store, r.ends, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(r.mgr->session("idle")->return_owed == 1);
+    }
+}
+
+// Grok's compatibility notifications deliver a separate Wake after the last child count.
+void test_grok_wakes_only_for_the_fresh_child_after_stop() {
+    Rig r;
+    r.add("g", "g", Harness::Grok);
+    CHECK(r.mgr->start_driver("g").is_ok());
+    const auto out = [&](std::string_view line, std::uint64_t now) {
+        r.host.enqueue_stdout_all(line);
+        CHECK(r.mgr->poll_session("g", 0, now).is_ok());
+    };
+    const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("g"); };
+    out(R"({"jsonrpc":"2.0","id":)" + open_id(r, "session/new") + R"(,"result":{"sessionId":"root"}})", 900);
+    const auto done = [&](std::uint64_t now) {
+        out(R"({"jsonrpc":"2.0","id":)" + open_id(r, "session/prompt") + R"(,"result":{"stopReason":"end_turn"}})", now);
+    };
+    CHECK(r.mgr->submit_prompt("g", "first task", nullptr, false, 1000).is_ok());
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_started","subagentSessionId":"old"}})", 1100);
+    done(1200);
+    CHECK(snap().open_turn == 0 && snap().child_count == 1);
+    CHECK(r.mgr->blank_slate("g").is_ok());
+    CHECK(r.mgr->end_stop_by_person("g", 1250).is_ok());
+    CHECK(!snap().stopped_by_person && snap().stopped_children);
+    const auto first = open_id(r, "session/prompt");
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_finished","subagentSessionId":"old","summary":"old result"}})", 1300);
+    CHECK(snap().child_count == 0 && snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
+    CHECK(open_id(r, "session/prompt") == first);
+
+    CHECK(r.mgr->submit_prompt("g", "second task", nullptr, false, 1400).is_ok());
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_started","subagentSessionId":"fresh"}})", 1500);
+    done(1600);
+    CHECK(snap().open_turn == 0 && snap().child_count == 1 && !snap().stopped_children);
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_finished","subagentSessionId":"fresh","summary":"fresh result"}})", 1700);
+    CHECK(snap().child_count == 0 && snap().open_turn != 0 && snap().open_turn_is_wake);
+    CHECK(r.written.back().line.find("fresh result") != std::string::npos);
+    done(1800);
+}
+
+// Claude reports the last child and starts a turn to hand over its result in separate reads.
+// A sibling lifting the stop does not authorize that turn. The next independent turn still starts.
+void test_a_cancelled_child_cannot_start_claudes_own_turn(bool refuse_interrupt) {
+    Rig r;
+    r.add("cl", "cl", Harness::Claude);
+    const auto out = [&](std::string_view line, std::uint64_t now) {
+        r.host.enqueue_stdout_all(line);
+        CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+    };
+    const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("cl"); };
+    const auto interrupts = [&]() {
+        return std::count_if(r.written.begin(), r.written.end(), [](const Written& frame) {
+            return frame.line.find(R"("interrupt")") != std::string::npos;
+        });
+    };
+    constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
+    CHECK(r.mgr->submit_prompt("cl", "start an agent", nullptr, false, 1000).is_ok());
+    out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})", 1100);
+    out(result, 1200);
+    CHECK(snap().open_turn == 0 && snap().child_count == 1);
+    CHECK(r.mgr->blank_slate("cl").is_ok());
+    CHECK(r.mgr->end_stop_by_person("cl", 1250).is_ok());
+    CHECK(!snap().stopped_by_person && snap().stopped_children);
+    const auto before = interrupts();
+    out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})", 1300);
+    CHECK(snap().child_count == 0 && snap().open_turn == 0);
+    const auto first = r.mgr->driver_pid("cl");
+    if (refuse_interrupt) r.ends.refuse_substring = R"("interrupt")";
+    out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"cancelled result"}]}})", 1400);
+    CHECK(snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
+    if (refuse_interrupt) {
+        // The cancelled own turn never sends a result. The next prompt needs a fresh driver.
+        r.ends.refuse_substring.clear();
+        CHECK(r.ends.ended.count(first) == 1);
+        CHECK(r.mgr->submit_prompt("cl", "fresh after refusal", nullptr, false, 1500).is_ok());
+        CHECK(r.mgr->driver_pid("cl") != first && r.ends.beside == 0);
+        CHECK(snap().open_turn != 0 && !snap().open_turn_is_wake);
+        CHECK(std::count_if(r.written.begin(), r.written.end(), [](const Written& frame) {
+            return frame.spawned_then == 2 && frame.line.find("fresh after refusal") != std::string::npos;
+        }) == 1);
+        out(result, 1600);
+        CHECK(snap().open_turn == 0);
+        return;
+    }
+    CHECK(interrupts() == before + 1);
+    out(result, 1500);
+    out(R"({"type":"assistant","message":{"id":"independent","content":[{"type":"text","text":"next result"}]}})", 1600);
+    CHECK(snap().open_turn != 0 && snap().open_turn_is_wake);
+    CHECK(interrupts() == before + 1);
+    out(result, 1700);
+}
+
 void test_a_persons_stop_survives_ordered_server_stop() {
     constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
     constexpr auto person_steer = "discard-this-person-steer";
@@ -1250,8 +1434,13 @@ void test_a_persons_stop_survives_ordered_server_stop() {
 int main() {
     test_the_servers_stop_gives_each_driver_its_time();
     test_server_stop_records_accepted_force_stop();
+    test_refused_force_preserves_live_driver_on_both_shutdown_paths();
+    test_grok_wakes_only_for_the_fresh_child_after_stop();
+    test_a_cancelled_child_cannot_start_claudes_own_turn(false);
+    test_a_cancelled_child_cannot_start_claudes_own_turn(true);
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
+    test_clear_during_restart_cannot_report_both_tabs_ready();
     test_restart_queues_person_prompt_for_replacement();
     test_restart_stops_then_starts_only_its_ai();
     test_restart_is_never_refused();
@@ -1270,6 +1459,7 @@ int main() {
     test_a_silent_fresh_driver_fails_the_restart();
     test_a_driver_that_will_not_take_the_stop_is_ended();
     test_the_fresh_driver_waits_for_the_old_one_to_go();
+    test_refused_force_stop_keeps_the_replacement_waiting();
     test_restart_of_the_harnesses_that_open_a_session();
     test_a_claude_that_refuses_initialize_is_not_ready();
     test_a_restart_waits_for_what_its_starts_need();
