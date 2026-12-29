@@ -451,14 +451,15 @@ void a_driver_exit_returns_the_person_prompt_waiting_for_the_model() {
     CHECK(r.count("turn/start") == 3 && r.snap().open_turn == 0 && r.snap().queue.empty());
 }
 
-// The model request alone does not hand Muse the prompt. Keep it through an ordered stop in that interval.
-void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
+// The model request alone does not hand Muse the prompt. Keep it through an ordered stop or a power cut.
+void restart_keeps_the_prompt_waiting_for_the_model(bool power_cut) {
     const std::string first = "prompt waiting for the model";
     const std::string second = "prompt queued behind it";
     enum class Origin { waiting_person, already_written, waiting_peer };
     for (const Origin origin : {Origin::waiting_person, Origin::already_written, Origin::waiting_peer}) {
         const bool written_before_stop = origin == Origin::already_written;
         const bool peer = origin == Origin::waiting_peer;
+        if (power_cut && peer) continue;  // Cold peer recovery uses the bus receipt, absent from this rig.
         Rig r("model-a");
         idle_with_a_new_model(r);
         CHECK(r.mgr->submit_prompt("s", first, nullptr, peer, r.now += 10).is_ok());
@@ -473,18 +474,24 @@ void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
         }
         CHECK(r.count("turn/start") == (written_before_stop ? 2u : 1u));
 
-        bool stopping = false;
-        r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
-            r.now += static_cast<std::uint64_t>(ms);
-            if (stopping) return;
-            stopping = true;
-            if (!written_before_stop) r.host.enqueue_stdout_all(model_answer);
-            r.host.exit_all(0);
-        });
-        CHECK(stopping && r.count("turn/start") == (written_before_stop ? 2u : 1u));
-        r.mgr->shutdown();
+        if (power_cut) {
+            // No shutdown checkpoint can rescue the prompt from memory.
+            r.mem.kill();
+        } else {
+            bool stopping = false;
+            r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+                r.now += static_cast<std::uint64_t>(ms);
+                if (stopping) return;
+                stopping = true;
+                if (!written_before_stop) r.host.enqueue_stdout_all(model_answer);
+                r.host.exit_all(0);
+            });
+            CHECK(stopping && r.count("turn/start") == (written_before_stop ? 2u : 1u));
+            r.mgr->shutdown();
+        }
         r.mgr.reset();
         r.store.reset();
+        if (power_cut) r.mem.clean_reboot();
         r.open(r.now);
         r.answers = true;
 
@@ -888,8 +895,9 @@ int main() {
     RUN(a_refused_model_keeps_the_prompt());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
     RUN(a_driver_exit_returns_the_person_prompt_waiting_for_the_model());
-    RUN(ordered_stop_keeps_the_prompt_waiting_for_the_model());
     RUN(a_model_timeout_returns_the_persons_prompt_once());
+    RUN(restart_keeps_the_prompt_waiting_for_the_model(false));
+    RUN(restart_keeps_the_prompt_waiting_for_the_model(true));
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());

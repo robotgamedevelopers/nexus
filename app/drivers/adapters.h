@@ -155,7 +155,7 @@ public:
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
-                            std::uint64_t now_ms = 0);
+                            std::uint64_t now_ms = 0, bool predates_prompt = false);
     // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
     // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
     VendorLineFault last_line_fault() const { return last_line_fault_; }

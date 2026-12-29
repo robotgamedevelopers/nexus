@@ -450,3 +450,10 @@ foreach(fault guessed unstored)
                     invariant PROPERTY Matches
                     WALK app_drivers_ended_work_walk DATA AppEndedWorkTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# A person's deferred opener across driver handover and server restart.
+app_drivers_tlc(app_drivers_tlc_deferred_person AppDeferredPerson AppDeferredPerson.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_deferred_person_forget AppDeferredPerson witnesses/WDeferredPersonForget.cfg
+                invariant PROPERTY OnceAtFront NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_deferred_person_speculate AppDeferredPerson witnesses/WDeferredPersonSpeculate.cfg
+                invariant PROPERTY NoSpeculativeReplay NODEADLOCK)

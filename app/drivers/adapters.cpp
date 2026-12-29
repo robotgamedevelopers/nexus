@@ -2754,7 +2754,7 @@ void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
 
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
-                                        std::uint64_t now_ms) {
+                                        std::uint64_t now_ms, bool predates_prompt) {
     events_out.clear();
     last_line_fault_ = VendorLineFault::None;
     if (line.empty()) return Status::ok();
@@ -2824,6 +2824,13 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         } else if (active_turn != 0 && claude_own_ends_ > 0 && type == "result") {
             // The own turn ended inside the turn that crossed it: after the last, Claude runs that turn's prompt.
             if (--claude_own_ends_ == 0) claude_prompt_waits_ = false;
+            claude_rejected_.reset();
+            (void)seal_text_block(active_turn, events_out);
+            return Status::ok();
+        }
+        // The first result of this read can release a deferred prompt. Another
+        // result already in the same batch cannot finish it or acknowledge its steers.
+        if (predates_prompt && type == "result") {
             claude_rejected_.reset();
             (void)seal_text_block(active_turn, events_out);
             return Status::ok();

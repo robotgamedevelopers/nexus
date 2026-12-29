@@ -148,9 +148,16 @@ struct SessionSnapshot {
         bool timer_only = false;
         std::uint64_t replay_order = 0;
         bool resumes_stopped_session = false;
+        bool restored_opener = false;  // mail steered into this person's deferred turn follows its opening prompt
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
+    // An already shown person's prompt held behind Claude's own turn or Muse's model change.
+    // At the first write boundary only its turn number remains, never an exact retry.
+    std::optional<QueuedPrompt> deferred_person_prompt;
+    // An accepted self timer stays here until its first prompt frame is attempted.
+    std::optional<QueuedPrompt> deferred_timer_prompt;
+    std::uint64_t deferred_write_turn = 0;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
     std::uint64_t opening_give = 0; // which of the turn's attempts opened it, if any
     std::vector<std::uint64_t> turn_gives;
@@ -202,6 +209,8 @@ struct SessionSnapshot {
         bool person = true;
         std::optional<std::vector<std::string>> bus_shown{};
         std::uint64_t give = 0;
+        // Scrubbed text owned by this pending steer until its write intent commits.
+        std::optional<std::string> recovery_text{};
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
@@ -525,7 +534,8 @@ public:
     // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
-                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                           bool* delivery_uncertain = nullptr);
 
     static constexpr std::string_view kSplitBeforeQueue = "mixed wake needs separate queue entries";
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
@@ -538,7 +548,8 @@ public:
                              std::optional<std::vector<std::string>> bus_shown = std::nullopt,
                              bool* delivery_uncertain = nullptr);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
-                          std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                          std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                          bool* delivery_uncertain = nullptr);
     BusGiven bus_given(std::uint64_t bus_session) const;
     bool has_queued_bus_attempt(std::uint64_t attempt) const;
     std::vector<std::uint64_t> cut_gives(const std::string& session_id) const;
@@ -787,10 +798,14 @@ private:
         std::uint64_t discard_steers_for_turn = 0;
         // The open turn's prompt line, not written yet: Claude is in a turn of its own (HarnessAdapter::prompt_waits).
         std::string unsent_prompt;
-        // The person's original prompt, already shown, while Claude or Muse has yet to take its first write.
-        std::optional<SessionSnapshot::QueuedPrompt> deferred_person_prompt;
-        // An accepted timer whose first prompt frame still waits. It has no peer delivery attempt.
-        std::optional<SessionSnapshot::QueuedPrompt> deferred_timer_prompt;
+        // Only a later batch can answer a deferred prompt written while processing this batch.
+        std::uint64_t deferred_write_at_read = 0;
+        bool read_predates_prompt() const {
+            // A refused intent can leave the released frame waiting for another poll.
+            return snap.deferred_person_prompt.has_value() || snap.deferred_timer_prompt.has_value() ||
+                   (snap.open_turn != 0 && snap.deferred_write_turn == snap.open_turn &&
+                    deferred_write_at_read != snap.open_turn);
+        }
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
         std::string unsent_peer_text;
         std::uint64_t unsent_peer_give = 0;
@@ -1029,7 +1044,7 @@ private:
                                 const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms,
                                           const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
-    Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
+    Status push_pending_steers(Runtime& rt, std::uint64_t now_ms, std::uint64_t* uncertain_steer = nullptr);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work, bool with_return) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
