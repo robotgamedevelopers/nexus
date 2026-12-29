@@ -270,7 +270,12 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
             item["text"] = *steer.recovery_text;
             item["person"] = steer.person;
             if (steer.give != 0) item["give"] = JsonValue(steer.give);
-            if (steer.bus_shown) item["shown"] = true;
+            // The first commit accepts the steer. Until its transcript commit, keep
+            // the scrubbed entries so a cold open can finish showing them.
+            if (steer.bus_shown) {
+                if (steer.bus_shown->empty()) item["shown"] = true;
+                else item["bus_shown"] = serialize_string_list(*steer.bus_shown);
+            }
             steers.emplace_back(std::move(item));
         }
         if (!steers.empty()) o["unwritten_steers"] = JsonValue(std::move(steers));
@@ -457,7 +462,12 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 steer.text = std::move(*text);
                 steer.person = *person;
                 steer.give = item.get_u64("give").value_or(0);
-                if (item.get_bool("shown").value_or(false)) steer.bus_shown.emplace();
+                if (item.get_bool("shown").value_or(false)) {
+                    steer.bus_shown.emplace();
+                } else if (const auto* display = item.get("bus_shown")) {
+                    Status shown = deserialize_string_list(display, "bus_shown", steer.bus_shown.emplace());
+                    if (!shown.is_ok()) return shown;
+                }
                 out.pending_steers.push_back(std::move(steer));
             }
         }
@@ -1662,6 +1672,15 @@ Status DriverSessionManager::recover_from_store(
                         replays_opening_give && replays_opening_give(s.opening_give, opener_unwritten)));
             // The person can lift the stop while this turn is still cancelling, including from another tab.
             const bool stopped_turn = s.open_turn != 0 && s.stopped_open_turn == s.open_turn;
+            // The reply above is sealed. Finish any interrupted display on the
+            // original turn before give_back_steers suppresses it on the next one.
+            for (const auto& steer : s.pending_steers) {
+                if (!steer.bus_shown) continue;
+                for (const auto& text : *steer.bus_shown) {
+                    s.transcript.push_back(SessionSnapshot::TranscriptItem{
+                        SessionSnapshot::TranscriptItem::Kind::Bus, s.open_turn, text, s.open_turn_is_peer});
+                }
+            }
             // The cold checkpoint converts unwritten steers and their opener into queue owners.
             // Moving the give with its body keeps an already accepted peer steer out of bus replay.
             auto steers = std::move(s.pending_steers);
@@ -3976,6 +3995,9 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
                                                             rt.snap.open_turn_is_peer});
         }
         append_items_internal(rt, std::move(items));
+        // If this steer still waits, persist its shown marker with the entries above.
+        auto& pending = rt.snap.pending_steers;
+        if (!pending.empty() && pending.back().steer_id == sid) pending.back().bus_shown->clear();
     }
     return persist_session(rt.snap);
 }
