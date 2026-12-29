@@ -404,7 +404,42 @@ void a_goal_before_the_prompt_is_written_goes_once() {
     std::printf("  PASS a_goal_before_the_prompt_is_written_goes_once\n");
 }
 
-// A session closed hands another AI's message that was never written to Claude to the one that stays, and keeps none.
+// The summary goes with a prompt that waits for Claude's own turn to end: what Claude says of that turn meanwhile is no answer
+// to it, and a stop or an end of the driver before it was written loses nothing.
+void an_unwritten_prompt_settles_no_summary() {
+    for (const bool stopped : {false, true}) {
+        Rig r(Harness::Claude);
+        CHECK(r.mgr->submit_prompt("s", "first words", nullptr, false, 900).is_ok());
+        r.out(kResult, 910);
+        DriverSessionManager::Compacted done{};
+        CHECK(r.mgr->compact_session("s", 920, done).is_ok() && done == DriverSessionManager::Compacted::Done);
+        // The goal's line has no summary, so it is owed still when Claude begins a turn by itself.
+        CHECK(r.mgr->set_goal("s", "win", 300'000, 930).is_ok());
+        r.out(kBgStart, 940);
+        r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":4000}})", 950);
+        r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})", 960);
+        r.out(kBgEnd, 1300);
+        r.out(says("own", "HELD-OWN"), 1400);
+        CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty() && r.snap().summary_owed);
+        CHECK(r.mgr->submit_prompt("s", "next", nullptr, false, 1500).is_ok());
+        r.out(says("own2", "MORE-OWN"), 1550);
+        CHECK(r.ai_text().find("HELD-OWN") != std::string::npos && r.count("next") == 0);
+        CHECK(r.snap().summary_owed && !r.snap().summary_text.empty());
+        if (stopped) {
+            CHECK(r.mgr->blank_slate("s").is_ok());
+            r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"interrupted"})", 1600);
+            CHECK(r.count("fresh harness session") == 0 && r.snap().summary_owed);
+            CHECK(r.mgr->submit_prompt("s", "after", nullptr, false, 1700).is_ok());
+        } else {
+            r.out(kResult, 1600);
+        }
+        CHECK(r.count("fresh harness session") == 1 && r.snap().summary_owed);
+        r.out(says("mine", "THE-ANSWER"), 1800);
+        CHECK(!r.snap().summary_owed && r.snap().summary_text.empty());
+    }
+    std::printf("  PASS an_unwritten_prompt_settles_no_summary\n");
+}
+
 void a_turn_that_carried_nothing_settles_no_summary() {
     Rig r(Harness::Claude);
     CHECK(r.mgr->submit_prompt("s", "first words", nullptr, false, 1000).is_ok());
@@ -651,6 +686,7 @@ int main() {
     an_empty_enter_keeps_another_ais_unsent_prompt();
     a_goal_before_the_prompt_is_written_goes_once();
     a_turn_that_carried_nothing_settles_no_summary();
+    an_unwritten_prompt_settles_no_summary();
     a_closed_session_keeps_no_unsent_mail();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();

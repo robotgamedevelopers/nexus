@@ -246,7 +246,7 @@ public:
     // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
     void observe_prompt();
     std::size_t prompt_history_position(std::uint64_t session_id) const;
-    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
+    void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text, std::string echo = {});
 
     // Core L7 Engine swap handover:
     [[nodiscard]] store::Bytes save_handover() const;
@@ -477,6 +477,7 @@ private:
         std::size_t prompts = 0;            // the person's among them
         bool older = false;                 // some older ones came and are not in it yet
         std::size_t older_prompts = 0;
+        std::size_t older_entries = 0;
         std::vector<std::string> older_texts{};     // the person's in them, for Up in the prompt meanwhile
     };
     std::map<std::uint64_t, SyncedTranscript> synced_transcripts_;
@@ -517,6 +518,7 @@ private:
     struct SlashSubmission {
         std::size_t position;
         std::string text;
+        std::string echo;       // what the conversation shows for it, in its place
     };
     std::map<std::uint64_t, PromptQueue> prompt_queues_;
     std::map<std::uint64_t, std::vector<SlashSubmission>> slash_submissions_;

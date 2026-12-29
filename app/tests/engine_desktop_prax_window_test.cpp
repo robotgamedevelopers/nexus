@@ -715,7 +715,10 @@ void test_live_edits(const char* repo_root) {
             require(shell.open_tab(its).is_ok(), "its tab");
             const auto hear = [&] { shell.sync_from_engine(latest, sync::LinkPhase::Connected, 0, 0.0, {}); };
             hear();
-            bool up_reaches_older = false;
+            // The person reads above the end: the pages that come are the conversation, nothing new in it.
+            shell.transcript_for_session(4244).set_scroll_y(0.0f);
+            require(!shell.transcript_for_session(4244).has_unread_tail(), "nothing is new");
+            bool up_reaches_older = false, commanded = false;
             const auto before = reader.entries_decoded(4244);
             std::size_t at_first = reader.transcript(4244)->entries->size(), pages = 0;
             for (int i = 0; i < 400 && reader.transcript(4244)->entries->size() < 3000; ++i) {
@@ -724,6 +727,11 @@ void test_live_edits(const char* repo_root) {
                 // Up in the prompt reaches what has come, before all of it has.
                 if (latest.history_first(4244) > 1 && latest.history_first(4244) < 2000)
                     up_reaches_older = up_reaches_older || shell.prompt_history(4244).size() > 9;
+                // A command given meanwhile is newer than whatever comes in front.
+                if (up_reaches_older && !commanded) {
+                    shell.remember_slash_submission(4244, shell.prompt_history_position(4244), "/now");
+                    commanded = true;
+                }
                 if (const auto now = reader.transcript(4244)->entries->size(); now != at_first) {
                     at_first = now;
                     ++pages;
@@ -734,7 +742,9 @@ void test_live_edits(const char* repo_root) {
             hear();
             const auto& own = shell.transcript_for_session(4244).committed_entries();
             require(own.size() == 3000 && own.front().text == "line 0" && own[1500].text.rfind("line 1500", 0) == 0, "the shell has it all, in order");
-            require(shell.prompt_history(4244).size() == 29 && up_reaches_older, "and the person's own prompts, as they came");
+            require(shell.prompt_history(4244).size() == 30 && up_reaches_older, "and the person's own prompts, as they came");
+            require(shell.prompt_history(4244).front() == "/now", "the command after all of them");
+            require(!shell.transcript_for_session(4244).has_unread_tail(), "and nothing is marked new for it");
             // Each page once, and all of it once more when the last is there.
             require(shell.entries_decoded(4244) >= 3000 && shell.entries_decoded(4244) <= 6000, "with no whole read at each page");
             in.transcript_entries.push_back(in.transcript_entries.back());
@@ -757,6 +767,24 @@ void test_live_edits(const char* repo_root) {
             hear();
             require((*reader.transcript(4244)->entries)[1200].text == "said otherwise" && own[1200].text == "said otherwise" &&
                         own.size() == 3001 && own[1199].text.rfind("line 1199", 0) == 0, "both have it as it is now");
+            // One is changed while another that has just come cannot be read: once that one can, the change is seen too.
+            in.transcript_entries[1300].text = "said otherwise too";
+            in.transcript_entries.push_back(in.transcript_entries.back());
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one changed and one more");
+            const auto entry_key = sync::transcript_entry_key(4244, 3002);
+            const auto good_entry = server.store().get(sync::kKindSessionTranscriptEntry, entry_key);
+            require(good_entry.has_value(), "the new one");
+            const auto put_entry = [&](const store::Bytes& bytes) {
+                require(server.store().transact([&](store::Transaction& tx) {
+                    return tx.put(std::string(sync::kKindSessionTranscriptEntry), entry_key, bytes);
+                }).is_ok(), "the new one is written");
+                pump_later(4);
+                hear();
+            };
+            put_entry(store::Bytes{0});
+            require(own.size() == 3001 && own[1300].text.rfind("line 1300", 0) == 0, "what cannot be read changes nothing");
+            put_entry(good_entry->value);
+            require(own.size() == 3002 && own[1300].text == "said otherwise too", "and then both are there");
         }
         require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
                 "and a record's version");

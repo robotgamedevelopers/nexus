@@ -133,7 +133,14 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }
-    return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+    return open_go_on(rt, now_ms);
+}
+
+Status DriverSessionManager::open_go_on(Runtime& rt, std::uint64_t now_ms) {
+    if (!rt.snap.goal_clear_owed) return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+    // Behind the clear of the goal the person stopped (drain_queue_internal).
+    rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::string(kSignInGoOn), false, true});
+    return drain_queue_internal(rt, now_ms);
 }
 
 Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn) {

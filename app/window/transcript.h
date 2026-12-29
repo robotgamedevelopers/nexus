@@ -452,7 +452,8 @@ public:
 
     void adopt_synced_content(SessionTranscript&& next) { adopt_synced_content(std::move(next), 0); }
     // `next` is what stands after the first `base` entries, which are the ones there are (continuing()).
-    void adopt_synced_content(SessionTranscript&& next, std::size_t base);
+    // `older`: so many of them are older than all it had, and nothing new.
+    void adopt_synced_content(SessionTranscript&& next, std::size_t base, std::size_t older = 0);
     // An empty transcript whose entries are numbered on from `next_id`.
     static SessionTranscript continuing(std::uint64_t next_id) {
         SessionTranscript out;

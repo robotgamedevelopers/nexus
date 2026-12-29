@@ -3355,6 +3355,17 @@ void test_slash_prompt_history_remains_per_session() {
     shell.remember_slash_submission(101, position, "/model");
     transcript.append_command_notice("different output");
     transcript.append_person_message("newer");
+    // A goal's words stand in the conversation alone: Up has what was typed, once.
+    {
+        WindowShell goals(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+        auto& said = goals.transcript_for_session(101);
+        said.append_person_message("win");          // a prompt of the same words, before it
+        const auto at = goals.prompt_history_position(101);
+        said.append_person_message("win");
+        said.append_person_message("next");
+        goals.remember_slash_submission(101, at, "/goal win", "win");
+        CHECK((goals.prompt_history(101) == std::vector<std::string>{"next", "/goal win", "win"}));
+    }
     auto& other = shell.draft_for_session(202);
     other.text = "unsent from second tab";
     other.caret = other.selection_anchor = other.text.size();

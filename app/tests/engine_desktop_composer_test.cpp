@@ -329,6 +329,10 @@ void run(const char* repo_root) {
                 desk.render_once();
             };
             afresh();
+            // A goal's words, as v1.0.80 src/view.h goalSetText has them: to end one is no goal.
+            require(engine::goal_set_text(" /goal  win it \n") == "win it" && engine::goal_set_text("/goal clear").empty() &&
+                        engine::goal_set_text("/goal off").empty() && engine::goal_set_text("/goals x").empty() &&
+                        engine::goal_set_text("/goal").empty(), "what a goal's words are");
             older(3, true);
             const std::string third = draft().text;
             afresh();

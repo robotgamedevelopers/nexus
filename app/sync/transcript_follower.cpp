@@ -106,7 +106,10 @@ TranscriptFollower::Seen TranscriptFollower::look(const WindowSync& sync, std::u
     std::optional<TranscriptHead> head(std::in_place);
     if (!decode_transcript_head(store::ByteSpan(record->value.data(), record->value.size()), *head)) head.reset();
     const bool goes_on = head && head_ && version_ != 0 && snapshots == snapshots_ && head->session_id == session_id;
-    if (!(goes_on && changed(sync, *head, first, out)) && !whole(sync, session_id, head, out)) return Seen::Unread;
+    if (!(goes_on && changed(sync, *head, first, out)) && !whole(sync, session_id, head, out)) {
+        changes_ = 0;       // what this look was told of has not been read
+        return Seen::Unread;
+    }
     version_ = version;
     first_ = first;
     snapshots_ = snapshots;

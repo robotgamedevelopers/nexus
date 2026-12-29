@@ -46,10 +46,15 @@ std::string image_file_name(const window::QuotedImageRef& image, const std::vect
 }  // namespace
 
 std::string goal_set_text(const std::string& text) {
-    static constexpr std::string_view kGoal = "/goal ";
-    if (text.compare(0, kGoal.size(), kGoal) != 0) return {};
-    const auto start = text.find_first_not_of(" \t", kGoal.size());
-    return start == std::string::npos ? std::string() : text.substr(start);
+    static constexpr std::string_view kGoal = "/goal", kSpace = " \t\r\n\v\f";
+    const auto trim = [](std::string_view s) {
+        const auto from = s.find_first_not_of(kSpace);
+        return from == s.npos ? std::string_view() : s.substr(from, s.find_last_not_of(kSpace) + 1 - from);
+    };
+    const auto line = trim(text);
+    if (line.substr(0, kGoal.size()) != kGoal || (line.size() > kGoal.size() && kSpace.find(line[kGoal.size()]) == kSpace.npos)) return {};
+    const auto goal = trim(line.substr(kGoal.size()));
+    return goal == "clear" || goal == "off" ? std::string() : std::string(goal);
 }
 
 std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {

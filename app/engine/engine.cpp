@@ -7611,7 +7611,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
 
 namespace {
 constexpr std::uint32_t kWindowEngineHandover = 0x3145574eu;  // NWE1
-constexpr std::uint32_t kWindowHandoverOfHost = 0x3148574eu;  // NWH1: a server's host, and one of the above for it
+constexpr std::uint32_t kWindowHandoverOfHost = 0x3152574eu;  // NWR1: a server's host, and one of the above for it
 constexpr std::uint32_t kPositionsByCommand = 0xffffffffu;
 constexpr std::uint32_t kSentWithFiles = 0xfffffffeu;
 // The most of the sent messages' images in a handover, a quarter of its one message: the prompts' own have half (window_shell.cpp).

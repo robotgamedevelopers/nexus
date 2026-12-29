@@ -260,6 +260,33 @@ void test_crash_before_and_after_external_call() {
               return PromptDispatchOutcome{true, 1u, "", ""};
           }).is_ok());
     CHECK((went == std::vector<std::string>{"f2"}));
+
+    // One that ends the server each time it is handed over is tried twice, over any number of restarts, and then in doubt.
+    std::string bad;
+    CHECK(st->transact([&](store_ns::Transaction& tx) -> store_ns::Status {
+                 SyncCommand cmd;
+                 cmd.client_id = "fate";
+                 cmd.client_epoch = 1;
+                 cmd.name = kCmdSessionSubmitPrompt;
+                 cmd.cmd_seq = 3;
+                 return enqueue_prompt_in_tx(tx, cmd, {"1", "bad"}, bad);
+             }).is_ok());
+    int tries = 0;
+    std::vector<std::string> doubted;
+    for (; tries < 5; ++tries) {
+        std::optional<PromptOutboxRecord> claimed;
+        CHECK(claim_next_queued_prompt(*st, claimed).is_ok());
+        if (!claimed) break;
+        CHECK(claimed->request_id == bad);
+        st.reset();
+        CHECK(store_ns::Store::open(fs, "outbox_crash", store_ns::OpenOptions{}, st).is_ok());
+        CHECK(recover_prompt_outbox(*st, [&](const PromptOutboxRecord& rec) {
+                                        doubted.push_back(rec.request_id);
+                                        return store_ns::Status::ok();
+                                    }, nullptr, [](const PromptOutboxRecord&) { return PromptFate::Again; }).is_ok());
+    }
+    CHECK(tries == 2 && doubted == std::vector<std::string>{bad});
+    CHECK(st->list(kKindPromptOutbox, "p/").empty());
 }
 
 void test_link_drop_dedup_and_validation_and_v1_transcript() {

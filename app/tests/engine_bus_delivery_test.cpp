@@ -357,7 +357,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
         }
     };
     if (recover_uncertain) {
-        // Seed the durable state left by a crash after claiming A, before B.
+        // Seed the durable state left by a second crash after claiming A, before B.
         // The first server pump runs recovery and drains B in the same tick.
         sync::SyncCommand cmd;
         cmd.client_id = "previous-window";
@@ -374,6 +374,10 @@ void test_window_prompt_turn(bool recover_uncertain) {
         std::optional<sync::PromptOutboxRecord> claimed;
         CHECK(sync::claim_next_queued_prompt(server.store(), claimed).is_ok());
         CHECK(claimed && claimed->request_id == a && a != b);
+        // Caught there once it would go again; twice, it may be what ends the server (sync/prompt_outbox.h PromptFate).
+        CHECK(sync::recover_prompt_outbox(server.store(), {}, nullptr, [](const auto&) { return sync::PromptFate::Again; }).is_ok());
+        CHECK(sync::claim_next_queued_prompt(server.store(), claimed).is_ok());
+        CHECK(claimed && claimed->request_id == a);
         pump();
         replica->on_link_reconnected();
         pump();

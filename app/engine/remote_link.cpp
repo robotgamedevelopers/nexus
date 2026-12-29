@@ -84,6 +84,7 @@ ServerChoice load_server_choice(const std::string& state_dir) {
 core::platform::Status use_configured_server(const std::string& state_dir, EngineConfig& cfg) {
     const ServerChoice server = load_server_choice(state_dir);
     if (!server.problem.empty()) std::fprintf(stderr, "nexus window: %s\n", server.problem.c_str());
+    cfg.local_roster_window = server.host.empty();     // what is opened here is on the machine the AIs are on
     if (server.host.empty()) return {};
     const std::string kept = state_dir + "/client/servers/" + server_folder(server.host);
     std::error_code made;
