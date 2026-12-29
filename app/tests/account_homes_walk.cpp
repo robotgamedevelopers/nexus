@@ -256,6 +256,10 @@ int main(int argc, char** argv) {
     };
     record("start", "", "");
 
+    const auto left = [&](const std::string& account) {     // a driver that a tab left on it still ends
+        for (const auto& [name, sid] : tabs) if (const auto p = ending(name); p != nullptr && account_of_home(p->home) == account) return true;
+        return false;
+    };
     const auto held = [&](const std::string& account) {     // a driver holds a renewed login of it
         for (const auto& [pid, p] : host.all) if (!p->gone && !p->renewed.empty() && account_of_home(p->home) == account) return true;
         return false;
@@ -309,7 +313,7 @@ int main(int argc, char** argv) {
                 break;
             }
             case 1: case 2:
-                if (turn || file_of(mine).empty() || (!live && ending(t) && account_of_home(ending(t)->home) == mine) || (live && !live->renewed.empty() && worn[t])) break;
+                if (turn || file_of(mine).empty() || (!live && left(mine)) || (live && !live->renewed.empty() && worn[t])) break;
                 if (!eng->drivers().submit_prompt(tabs[t], "words", nullptr, false, clock.now_ms()).is_ok()) fail("a prompt");
                 tick(12);
                 if (snap(t).open_turn == 0) fail("no turn: " + snap(t).last_error_message);
