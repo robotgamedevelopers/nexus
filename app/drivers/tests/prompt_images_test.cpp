@@ -291,7 +291,7 @@ void the_queue_is_taken_once_its_pictures_are_read() {
     CHECK(r.poll() && r.wrote("ONE\\n\\nTWO") == 1 && r.wrote("interrupt") == 0 && r.snap().queue.empty());
     // Another AI's message is on its way into the turn first, its picture still being read: the queue goes in behind it,
     // with a picture of its own or with none, and nothing is stopped.
-    for (const bool pictured : {false, true}) {
+    for (const bool pictured : {true, false}) {
         Rig b(Harness::Claude, room.path.string());
         Waiting wb;
         wb.on(b);
