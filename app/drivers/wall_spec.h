@@ -237,7 +237,18 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home);
 // Renders Muse excluded built-ins + subagent note + room agent definitions (v1.0.42: muse-spark-1.3 default).
 std::vector<std::string> muse_excluded_tools();
 std::string muse_subagent_instructions();
-Status write_muse_room(std::string_view account_home, bool include_project_tools);
+// A catalog model a Muse child may run (v1 worker_types.offered): its id and whether it offers effort levels.
+struct MuseChildModel {
+    std::string id;
+    bool has_efforts = false;
+};
+// Stages the room's agent definitions (v1 muse_account.subagent_agents): the three roles, always at medium effort,
+// and, when `child_models` is given (the account's catalog), a definition per model it offers, each at medium effort
+// too (the medium-only rule; v1's plain per-model type runs at its DEFAULT_EFFORT). No -effort variants are staged,
+// so an effort ask names no definition: the model stays free, the effort stays medium. With none (no catalog read
+// yet), only the roles are written and what is there is kept, as v1 does.
+Status write_muse_room(std::string_view account_home, bool include_project_tools,
+                       const std::optional<std::vector<MuseChildModel>>& child_models = std::nullopt);
 Status write_grok_room(std::string_view account_home, bool include_project_tools);
 // v1.0.43 (re-f1cfac82): Acquires .session.lock (LOCK_EX | LOCK_NB) and appends + fsyncs
 // subagent.control.status_updated ("closed") for unfinished children before Muse session/resume.
