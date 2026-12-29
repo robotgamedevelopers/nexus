@@ -298,12 +298,12 @@ std::uint64_t byte_argument(std::string_view text) {
 int main(int argc, char** argv) {
     try {
         if (argc < 2 || argc > 4) {
-            std::cerr << "usage: app_store_compaction_bench NEW_DIRECTORY [baseline|snapshot|auto] [SNAPSHOT_TARGET_BYTES]\n";
+            std::cerr << "usage: app_store_compaction_bench NEW_DIRECTORY [auto|snapshot] [SNAPSHOT_TARGET_BYTES]\n";
             return 2;
         }
-        const std::string_view mode = argc >= 3 ? argv[2] : "baseline";
-        require(mode == "baseline" || mode == "snapshot" || mode == "auto",
-                "mode must be baseline, snapshot, or auto");
+        const std::string_view mode = argc >= 3 ? argv[2] : "auto";
+        require(mode == "snapshot" || mode == "auto",
+                "mode must be auto or snapshot");
         const auto target = argc == 4 ? byte_argument(argv[3]) : kDefaultSnapshot;
         const fs::path dir = fs::absolute(argv[1]);
         require(fs::create_directory(dir), "provide a new directory with an existing parent");
@@ -329,15 +329,14 @@ int main(int argc, char** argv) {
 
         st::OpenOptions run_options;
         run_options.create_if_missing = false;
-        const auto threshold = mode == "baseline" ? run_options.auto_compact_bytes
-            : std::max<std::uint64_t>(run_options.auto_compact_bytes, fs::file_size(dir / "snapshot"));
+        const auto threshold = std::max<std::uint64_t>(run_options.auto_compact_bytes, fs::file_size(dir / "snapshot"));
         if (mode == "snapshot") run_options.auto_compact_bytes = threshold;
         std::cout << "mode=" << mode << " requested_snapshot_bytes=" << target
                   << " configured_minimum_bytes=" << run_options.auto_compact_bytes
                   << " expected_trigger_bytes=" << threshold << '\n';
         open_store(*disk, dir, run_options, store, "reopen_seed");
         if (mode == "auto") first_traffic(*store, threshold, prime_size, rng);
-        if (mode != "baseline") {
+        {
             prime_log(*store, threshold, prime_size, rng);
             observe_disk("before_near_threshold_reopen", dir, *store);
             const auto saved_seq = store->seq();

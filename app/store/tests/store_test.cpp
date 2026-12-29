@@ -1504,8 +1504,8 @@ void test_disk_headroom_refusal_keeps_the_store_writable() {
             Status append(ByteSpan data) override { return log_->append(data); }
             Status sync() override { return log_->sync(); }
             Status check_disk_headroom(std::uint64_t data, std::uint64_t scratch) const override {
-                if (available_ >= data && available_ - data >= scratch) return Status::ok();
-                return Status::refused("Not enough free disk space. Free space and retry.");
+                // Only the amount available is synthetic. Use the real allocation and refusal rules.
+                return check_disk_blocks("headroom/log", available_ / 64, 64, data, scratch);
             }
         private:
             std::unique_ptr<AppendFile> log_;
@@ -1547,7 +1547,7 @@ void test_disk_headroom_refusal_keeps_the_store_writable() {
     CHECK(fs.read_whole("headroom/log.floor", got).is_ok() && got == floor);
 
     // The batch fits, but the post-commit snapshot must contain both large records.
-    fs.available = value.size() + 128;
+    fs.available = value.size() + 320;
     CHECK(store->transact(put, &ack).is_ok());
     CHECK(!store->failed() && ack == 2 && watches == 1 && store->log_bytes() > snapshot.size());
     CHECK(fs.read_whole("headroom/snapshot", got).is_ok() && got == snapshot);
