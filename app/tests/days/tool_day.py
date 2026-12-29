@@ -143,7 +143,8 @@ def notices(state):
         elif stage == "note":
             check("note/prose", words in lines)
         elif stage in ("timer", "peer", "batch"):
-            check(stage + "/prose", lines.count(plain) == (3 if stage == "batch" else 1))
+            # Muse's frame has the prompt twice, as its input and as what it shows (v1 backends.py muse_prompt).
+            check(stage + "/prose", lines.count(plain) == (3 if stage == "batch" else 1) * (2 if seat == "muse" else 1))
             if stage == "timer":
                 check(stage, "Note from ai-" + seat + ", set for " in lines and "DAY_TIMER" in lines)
             elif stage == "peer":
