@@ -1132,12 +1132,18 @@ if(NEXUS_UNIFIED_ENGINE)
                  COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_log_test.py"
                          "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(app_engine_import_accept_log_test PROPERTIES LABELS "functional;switch" TIMEOUT 60)
+        # What v1's window may have that is older, odd or damaged: import and counter agree on each.
+        add_test(NAME app_engine_import_accept_window_test
+                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_window_test.py"
+                         $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(app_engine_import_accept_window_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
         # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
         # process left over, a v2 that hangs or comes late, and a full disk.
         if(NOT WIN32)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again known broken stuck
-                    drive_away stop_fails rehearsal updated restore_cut rename_refused log_damaged)
+                    drive_away stop_fails rehearsal updated restore_cut rename_refused log_damaged memories)
                 add_test(NAME app_engine_nexus_switch_${case}_test
                          COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
                                  $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."

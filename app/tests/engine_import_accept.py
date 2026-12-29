@@ -487,71 +487,164 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def blocks(text, header, word):
-    """The entries of composers.txt or kept-drafts.txt: (server, AI, texts), each text by its length (src/tab_order.h)."""
+NAME = re.compile(rb"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")  # src/accounts/name.h isName
+
+
+def blocks(text, header, word, sizes):
+    """{(server, AI): texts} of composers.txt or kept-drafts.txt, each text by its length; none where v1 does not take the file
+    (src/tab_order.cpp parseComposers, parseKeptDrafts)."""
     if text is None or not text.startswith(header):
-        return
-    at = len(header)
+        return {}
+    at, out = len(header), {}
     while at < len(text):
-        end = text.index(b"\n", at)
-        first, server, ai, *sizes = text[at:end].split(b" ")
-        if first != word:
-            raise ValueError("a kept text is not v1's")
+        end = text.find(b"\n", at)
+        words = text[at:end].split(b" ") if end >= 0 else []
+        if len(words) != 3 + sizes or words[0] != word or (words[1], words[2]) in out:
+            return {}
+        if not re.fullmatch(rb"[^\x00-\x20\x7f]{1,255}", words[1]) or not (NAME.fullmatch(words[2]) or (sizes == 2 and words[2] == b"@primary")):
+            return {}
         at, texts = end + 1, []
-        for n in map(int, sizes):
-            texts.append(text[at:at + n])
-            at += n + 1
-        yield server, ai, texts
+        for n in words[3:]:
+            if not re.fullmatch(rb"[0-9]{1,18}", n) or text[at + int(n):at + int(n) + 1] != b"\n":
+                return {}
+            texts.append(text[at:at + int(n)])
+            at += int(n) + 1
+        out[words[1], words[2]] = texts
+    return out
+
+
+def one_of_each(pairs):
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a key stands twice")
+    return out
+
+
+def layout_of(text):
+    """(the AIs' order, the selected AI or b"") of tab-layout.json, or None where v1 takes its older files instead
+    (src/tab_order.cpp parseLayout)."""
+    try:
+        doc = json.loads(text, object_pairs_hook=one_of_each)
+        rows, selected = doc["tabs"], doc["selected"]
+        good = type(doc["version"]) is int and doc["version"] == 1 and isinstance(selected, str) and isinstance(rows, list)
+    except (ValueError, KeyError, TypeError):
+        return None
+    current = lambda key: "ai:" + key[7:] if key.startswith("friend:") else key
+    keys = []
+    for row in rows if good else ():
+        if not isinstance(row, list) or len(row) != 3 or not all(isinstance(field, str) for field in row):
+            return None
+        key, detail = current(row[0]), row[2]
+        if re.fullmatch("(terminal|extension):[1-9][0-9]{0,19}", key, re.A):
+            good = detail != "" or key[0] == "t"
+        else:
+            good = detail == "" and (key in ("sprint", "primary") or (key[:3] == "ai:" and NAME.fullmatch(key[3:].encode()) is not None))
+        if not good or key in keys:
+            return None
+        keys.append(key)
+    if not good or (selected and current(selected) not in keys):
+        return None
+    of = lambda key: key[3:].encode() if key.startswith("ai:") else b""
+    return [of(key) for key in keys if of(key)], of(current(selected))
+
+
+def second_line(text, *headers):
+    """The line after the header of a file that has one of these, else b""."""
+    first, _, rest = (text or b"").partition(b"\n")
+    return rest.partition(b"\n")[0].strip(b" \t\r") if first in headers else b""
+
+
+def server_of(config):
+    """(the server v1's window is linked to, whether its config names one or cannot be read)."""
+    named = None
+    for line in (config or b"").split(b"\n"):
+        line = line.strip(b" \t\r")
+        if not line or line[:1] == b"#":
+            continue
+        key, value = (re.split(rb"[ \t]", line, maxsplit=1) + [b""])[:2]
+        value = value.strip(b" \t\r")
+        if (key not in (b"server", b"nova-config", b"server-command") or not value or
+                (key == b"server" and not re.fullmatch(rb"[^\x00-\x20\x7f]{1,255}", value)) or
+                (key == b"nova-config" and not re.fullmatch(rb"/[^\x00-\x1f\x7f]{0,4095}", value))):
+            return b"localhost", True
+        if key == b"server":
+            named = value
+    return named or b"localhost", named is not None
+
+
+def is_text(data):
+    try:
+        return bool(data.decode()) or data == b""
+    except UnicodeDecodeError:
+        return False
 
 
 def window(client, sessions, listed):
-    """What of v1's window directory v2's window starts with (src/tab_order.h, policy/native/src/ui_layer.rs)."""
+    """What of v1's window directory v2's window starts with (src/tab_order.h, policy/native/src/ui_layer.rs): each file as v1's
+    own window reads it, and as though it were not there where v1 does not take it."""
     get = (lambda name: read(os.path.join(client, name))) if client else (lambda name: None)
     layer, log = get("ui-layer.json"), get("ui-layer-history.jsonl") or b""
-    lines = [line for line in log[:log.rfind(b"\n") + 1].split(b"\n") if line]
-    # No layer sets dashboards: v1 reads none that does, and the import leaves that setting and its changes out.
-    lines = [line for line in lines if json.loads(line).get("key", "").split(".")[0] != "dashboards"]
+    try:
+        parsed = json.loads(layer) if layer is not None else {"version": 1}
+        if type(parsed["version"]) is not int or parsed["version"] != 1 or not isinstance(parsed.get("settings", {}), dict):
+            raise ValueError("not a layer v1 reads")
+        lines = [line for line in log[:log.rfind(b"\n") + 1].split(b"\n") if line]
+        try:
+            changes = [json.loads(line) for line in lines]
+        except ValueError:
+            lines, changes = [], []
+        # No layer sets dashboards: v1 reads none that does, and the import leaves that setting and its changes out.
+        lines = [line for line, change in zip(lines, changes)
+                 if not (isinstance(change, dict) and str(change.get("key", "")).split(".")[0] == "dashboards")]
+        if "dashboards" in parsed.get("settings", {}):
+            del parsed["settings"]["dashboards"]
+            layer = json.dumps(parsed, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        layer, lines = None, []
     log = b"".join(line + b"\n" for line in lines)
-    parsed = json.loads(layer) if layer is not None else {}
-    if "dashboards" in parsed.get("settings", {}):
-        del parsed["settings"]["dashboards"]
-        layer = json.dumps(parsed, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode()
     print("ui_layer", int(layer is not None), "sha256", sha(layer or b""), "changes", log.count(b"\n"), "sha256", sha(log))
     tabs = {}
     for sid, s in sorted(sessions.items()):
         others = [i["name"].encode() for i in listed.get(s.ai, {}).get("instances", [])[1:]]
         if not s.info.closed and s.instance not in others:  # its AI's default one, or one the roster no longer has
             tabs.setdefault(s.ai, sid)
-    order, selected, layout = [], b"", get("tab-layout.json")
-    if layout is not None:
-        layout = json.loads(layout)
-        order = [t[0][3:].encode() for t in layout["tabs"] if t[0].startswith("ai:")]
-        selected = layout["selected"][3:].encode() if layout["selected"].startswith("ai:") else b""
-    else:
-        order = (get("tab-order.txt") or b"").split(b"\n")[1:-1]
-        second = (get("selected-tab.txt") or b"").split(b"\n")[1:2]
-        selected = second[0][3:] if second and second[0].startswith(b"ai ") else b""
+    layout = get("tab-layout.json")
+    layout = layout_of(layout) if layout is not None else None
+    if layout is None:
+        first, *names = (get("tab-order.txt") or b"").split(b"\n")
+        names = [name for name in names if NAME.fullmatch(name)] if first == b"nexus tab order 1" else []
+        tab = second_line(get("selected-tab.txt"), b"nexus selected tab 2", b"nexus selected tab 1")
+        layout = list(dict.fromkeys(names)), next((tab[len(w):] for w in (b"ai ", b"friend ") if tab.startswith(w)), b"")
+    order, selected = layout
     order = b"nexus tab order 1\n" + b"".join(ai + b"\n" for ai in order) if order else b""
     if selected in tabs:
         selected = struct.pack("<II", 1, len(selected)) + selected + struct.pack("<Q", tabs[selected])
     else:
         selected = b""
-    told = re.search(rb"(?m)^\s*server\s+(\S+)", get("config") or b"")
-    typed = [*blocks(get("composers.txt"), b"nexus composers 1\n", b"composer"),
-             *blocks(get("kept-drafts.txt"), b"nexus kept drafts 2\n", b"draft")]
-    quiet = {}
-    for key, value in re.findall(rb'"((?:[^"\\]|\\.)*)" ([01])\n', get("session-quiet.txt") or b""):
-        quiet[re.sub(rb"\\(.)", rb"\1", key)] = value
-    server, known = told[1] if told else b"localhost", {t[0] for t in typed} | {key.split(b" ")[0] for key in quiet}
-    if not told and server not in known and len(known) == 1:
+    scale = second_line(get("text-scale.txt"), b"nexus text scale 1")
+    scale = b"nexus text scale 1\n" + scale + b"\n" if re.fullmatch(rb"-?[0-9]{1,6}", scale) else b""
+    typed = blocks(get("composers.txt"), b"nexus composers 1\n", b"composer", 2)
+    kept = blocks(get("kept-drafts.txt"), b"nexus kept drafts 2\n", b"draft", 1)
+    quiet, rows, at = {}, get("session-quiet.txt") or b"", 0
+    while row := re.compile(rb'\s*"((?:[^"\\]|\\.)*)"\s*([01])(?![0-9])', re.S).match(rows, at):
+        quiet[re.sub(rb"\\(.)", rb"\1", row[1])], at = row[2], row.end()
+    # The server whose directory this is, by the name the window has for it. A window linked to another machine's has nothing here.
+    (server, named), host = server_of(get("config")), socket.gethostname().lower()
+    brief = host.split(".")[0]
+    if server.decode(errors="replace").lower() not in {"localhost", "127.0.0.1", "::1"} | ({host, brief, brief + ".local"} if brief else set()):
+        server = b"localhost"
+    known = {where for where, _ai in [*typed, *kept]} | {key.split(b" ")[0] for key in quiet}
+    if not named and server not in known and len(known) == 1:
         server = known.pop()
-    drafts = {}
-    for where, ai, texts in typed:
-        for text in texts:
-            if where == server and text and ai in tabs and text not in drafts.setdefault(ai, []):
-                drafts[ai].append(text)
-    lines = [b"%d %s\n" % (tabs[ai], sha(b"\n\n".join(texts)).encode()) for ai, texts in drafts.items() if texts]
-    print("window order", sha(order), "selected", sha(selected), "scale", sha(get("text-scale.txt") or b""), "drafts",
+    lines = []
+    for ai, sid in tabs.items():
+        held, draft = (text if is_text(text) else b"" for text in typed.get((server, ai), (b"", b"")))
+        late = next((text for text in kept.get((server, ai), ()) if is_text(text)), b"")
+        if late:
+            draft = late if draft in late else draft + b"\n\n" + late
+        if held or draft:
+            lines.append(b"%d %s %s\n" % (sid, sha(held).encode(), sha(draft).encode()))
+    print("window order", sha(order), "selected", sha(selected), "scale", sha(scale), "drafts",
           len(lines), "sha256", sha(b"".join(sorted(lines))))
     lines = []
     for sid, s in sessions.items():

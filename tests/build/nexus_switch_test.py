@@ -712,6 +712,67 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                 assert tree(installed) == v1s
             print("ok   a rename of the apps that is refused: both are whole, and back again goes on", flush=True)
 
+        def memories():
+            """What an AI wrote in v2 comes to v1, over nothing that was written since; and a back that was cut loses none of it."""
+            nonlocal was
+            ai = next((p.parent.name for p in sorted((root / "v1/ais").glob("*/memory"))), None)
+            assert ai, "the made-up v1 has no AI with a memory"
+            own = root / "v1/ais" / ai / "memory"
+            (own / "note.md").write_text("at the switch")
+            was = picture()
+            right(switch("go"), "SWITCHED")
+            right(switch("lift"), "LIFTED: v2 took the word")
+
+            def of_v2():
+                mark, at = root / "v2/ais" / ai / "memory-from-v1", root / "v2/ais" / ai / "memory"
+                return at if at.is_dir() else Path(mark.read_text().split("\n")[0].strip())
+            (of_v2() / "note.md").write_text("by v2")
+            (own / "note.md").write_text("by v1")
+            was = picture()
+            right(switch("back"), "BACK on v1", f"{ai} 1 files")
+            back_on_v1()
+            right(switch("memories", ways=()), f"{ai}: 1 files brought into v1")
+            twin = own / "note.md.from-v2"
+            assert (own / "note.md").read_text() == "by v1" and twin.read_text() == "by v2"
+            right(switch("memories", ways=()), f"{ai}: 0 files brought into v1")
+            twin.write_text("by v2, and gone on with in v1")
+            right(switch("memories", ways=()), f"{ai}: 1 files brought into v1")
+            assert twin.read_text() == "by v2, and gone on with in v1" and (own / "note.md.from-v2.2").read_text() == "by v2"
+            right(switch("memories", ways=()), f"{ai}: 0 files brought into v1")
+
+            # back, ended as by a power cut just after it has moved v2's state, or an AI's memory, aside.
+            cut = root / "cut_move.py"
+            cut.write_text("""import os, sys
+script, moved = sys.argv[1], sys.argv[2]
+sys.argv = [script] + sys.argv[3:]
+real = os.rename
+def rename(a, b, **k):
+    real(a, b, **k)
+    if str(a) == moved:
+        os._exit(9)
+os.rename = rename
+exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__file__": script})
+""")
+            for n in range(2):
+                was = picture()
+                right(switch("go"), "SWITCHED")
+                right(switch("lift"), "LIFTED: v2 took the word")
+                home = root / "a-home"
+                if n:       # as v2 has it for an AI with a home: its memory there, and a mark in v2's state
+                    shutil.move(of_v2(), home)
+                    (root / "v2/ais" / ai / "memory-from-v1").write_text(f"{home}\n")
+                (of_v2() / "late.md").write_text(f"in v2, time {n}")
+                moved = home if n else root / "v2"
+                r = subprocess.run([sys.executable, "-I", cut, source / "tools/nexus-switch", moved, "back", "--work", root / "work", *ways],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                assert r.returncode == 9 and not moved.exists(), r.stdout
+                right(switch("back"), "BACK on v1", "MEMORIES: ", f"{ai} ")
+                back_on_v1()
+                right(switch("memories", ways=()), f"{ai}: ")
+                assert (own / "late.md").read_text() == f"in v2, time {n}", "what the AI wrote in v2 is lost"
+                (own / "late.md").unlink()
+            print("ok   the AIs' memories of v2: over nothing newer, and found again after a back that was cut", flush=True)
+
         def stop_fails():
             (root / "nostop").touch()
             result = switch("go", "--way=patience=2")
@@ -725,7 +786,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
                                                      again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut, rename_refused,
-                                                     log_damaged)}
+                                                     log_damaged, memories)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])

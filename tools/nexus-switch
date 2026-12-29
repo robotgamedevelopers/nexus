@@ -76,7 +76,7 @@ STOPS = {"no-definition": "NO DEFINITION", "no-server-config": "NO SERVER CONFIG
          "v1-running": "v1 is running", "not-stopped": "cannot be confirmed stopped", "no-home": "without --home",
          "no-client": "without --client", "renewal": "did not finish", "not-opened": "does not open",
          "not-read": "does not read, so", "no-program": "names no program for", "sign-in-again": "SIGN IN AGAIN",
-         "starts-afresh": "starts afresh, given a summary", "start-afresh": "start afresh, given a summary"}
+         "other-server": "which is not this machine", "starts-afresh": "starts afresh, given a summary", "start-afresh": "start afresh, given a summary"}
 GIB = 1 << 30
 
 
@@ -594,6 +594,42 @@ class Run:
         say("  put aside (%s): %s" % (why, to))
         return to
 
+    def move_noted(self, path, why, ai=None):
+        """As put_aside, and where it goes is noted before it goes, so that a run that was cut in between finds it again. The note
+        stays until the caller takes it out of `moving`. `ai`: it is that AI's memory. None: there is nothing, and nothing was moved."""
+        moving = self.s.setdefault("moving", {})
+        to = moving.get(path)
+        if not to or not os.path.lexists(to):
+            if not os.path.lexists(path):
+                moving.pop(path, None)
+                return None
+            n = 1
+            while os.path.lexists(self.path("aside", "%d-%s" % (n, os.path.basename(path)))):
+                n += 1
+            to = moving[path] = self.path("aside", "%d-%s" % (n, os.path.basename(path)))
+            if ai:
+                self.s.setdefault("memories", {})[ai] = to
+            os.makedirs(self.path("aside"), exist_ok=True)
+            self.save()
+            try:
+                os.rename(path, to)
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    if ai:
+                        self.s["memories"][ai] = path  # it is where it was
+                    raise
+                # From another disk: whole under its name, or not there. Only then does the first one go.
+                shutil.rmtree(to + ".part", ignore_errors=True)
+                shutil.copytree(path, to + ".part", symlinks=True)
+                os.rename(to + ".part", to)
+                shutil.rmtree(path)
+        elif os.path.lexists(path):
+            self.put_aside(path, "what a move that was cut left there")
+        if ai:
+            self.s.setdefault("memories", {})[ai] = to
+        say("  put aside (%s): %s" % (why, to))
+        return to
+
     def private(self, path):
         """Why somebody but this login could read a directory, or None."""
         st = os.lstat(path)
@@ -917,8 +953,9 @@ class Run:
         would find the place taken."""
         out = {}
         for ai, place in self.moved_memories().items():
-            if os.path.isdir(place):
-                out[ai] = self.put_aside(place, ai + "'s memory as v2 had it")
+            to = self.move_noted(place, ai + "'s memory as v2 had it", ai) if os.path.isdir(place) or place in self.s.get("moving", {}) else None
+            if to:
+                out[ai] = to
         return out
 
     def held_open(self, own, rel):
@@ -942,7 +979,8 @@ class Run:
 
     def bring(self, ai, look=False):
         """The files of an AI's memory that v2 had and v1 has not so, into v1's; how many. One that v1 has as at the switch is
-        replaced, and kept in WORK/aside; one that v1 changed too stays, with v2's beside it as NAME.from-v2. None is removed."""
+        replaced, and kept in WORK/aside; one that v1 changed too stays, with v2's beside it as NAME.from-v2, or NAME.from-v2.2 and so
+        on where another has that name. None is removed."""
         place, own = self.s["memories"][ai], os.path.join(self.v1, "ais", ai, "memory")
         at_switch, n = self.path("backup", "v1", "ais", ai, "memory"), 0
         for rel, st in entries(place) if os.path.isdir(place) else ():
@@ -950,8 +988,12 @@ class Run:
                 continue
             has = [digest(p) if os.path.isfile(p) and not os.path.islink(p) else None for p in
                    (os.path.join(place, rel), os.path.join(own, rel), os.path.join(at_switch, rel))]
-            twin = os.path.join(own, rel + ".from-v2")
-            if has[0] in (has[1], has[2], digest(twin) if os.path.isfile(twin) else None):  # nothing new in it, or brought before
+            # Beside v1's own under a name nothing has: one that was brought before may have been written in since.
+            twins, twin = [], rel + ".from-v2"
+            while os.path.lexists(os.path.join(own, twin)):
+                twins.append(digest(os.path.join(own, twin)) if os.path.isfile(os.path.join(own, twin)) else None)
+                twin = "%s.from-v2.%d" % (rel, len(twins) + 1)
+            if has[0] in (has[1], has[2], *twins):  # nothing new in it, or brought before
                 continue
             n += 1
             if look:
@@ -966,7 +1008,7 @@ class Run:
                 if os.path.islink(os.path.join(own, rel)):
                     raise OSError(errno.ELOOP, "v1 has a link of that name")
                 if has[1] is not None and has[1] != has[2]:
-                    name += ".from-v2"
+                    name = os.path.basename(twin)
                 elif has[1] is not None:
                     keep = self.path("aside", "memories-at-the-switch", ai, rel)
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
@@ -976,7 +1018,11 @@ class Run:
                 with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder), "wb") as f, \
                         open(os.path.join(place, rel), "rb") as new:
                     shutil.copyfileobj(new, f)
-                os.rename(part, name, src_dir_fd=folder, dst_dir_fd=folder)
+                if name == os.path.basename(rel):
+                    os.rename(part, name, src_dir_fd=folder, dst_dir_fd=folder)
+                else:  # never over one that came there meanwhile
+                    os.link(part, name, src_dir_fd=folder, dst_dir_fd=folder)
+                    os.unlink(part, dir_fd=folder)
             except OSError as e:  # one file's: the others come
                 n -= 1
                 say("  %s: %s is not brought: %s; v2's is in %s" % (ai, rel, e.strerror or e, os.path.join(place, rel)))
@@ -997,7 +1043,10 @@ class Run:
         say("Each AI has them from its next start: restart those that run. A name.from-v2 is one that was changed in v1 as well")
 
     def import_(self):
+        kept = dict(self.s.get("memories", {}))
         self.take_back_memories()
+        self.s["memories"] = kept  # of an import that was not finished: v1's own, nobody wrote in it
+        self.s.pop("moving", None)
         for p in (self.to, self.to + "-vault-wrap"):
             self.put_aside(p, "an import that was not finished, or an older one")
         text = self.tool("nexus-engine", "import", "--from", self.v1, "--to", self.to, "--home", self.home, "--client", self.client,
@@ -1817,12 +1866,13 @@ class Run:
             say("  an AI's memory of v2 stays where it is: %s" % e)
         self.save()
         for p in (self.to, self.to + "-vault-wrap"):
-            to = self.put_aside(p, "v2's state")
+            to = self.move_noted(p, "v2's state")
             if os.path.lexists(p):
                 raise Stop(p + " is still there: v1's AIs could read it")
             if to and p == self.to and os.path.isdir(os.path.join(to, "ais")):  # those that had no home to go to
                 kept.update({ai: os.path.join(to, "ais", ai, "memory") for ai in os.listdir(os.path.join(to, "ais"))
                              if os.path.isdir(os.path.join(to, "ais", ai, "memory"))})
+        self.s.pop("moving", None)
         self.save()
 
     def alone(self):

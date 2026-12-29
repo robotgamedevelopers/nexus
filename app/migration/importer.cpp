@@ -288,11 +288,16 @@ public:
         // --to's own descriptor is a duplicate of the run's, sharing its read position: a listing before this one
         // left it at the end, and would make --to read as empty. Every listing starts from the first entry.
         ::rewinddir(listing);
-        while (struct dirent* e = ::readdir(listing)) {
+        for (;;) {
+            errno = 0;  // a read that fails ends a listing as its end does
+            const struct dirent* const e = ::readdir(listing);
+            if (e == nullptr) break;
             if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
             names.emplace_back(e->d_name);
         }
+        const auto st = errno != 0 ? store_os("list", dir) : store::Status::ok();
         ::closedir(listing);
+        if (!st.is_ok()) return st;
         std::sort(names.begin(), names.end());
         return store::Status::ok();
     }
@@ -1409,7 +1414,10 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
         ::close(listing_fd);
         return Status::IoError("import: fdopendir " + std::string(rel) + ": " + errno_text(errno));
     }
-    while (struct dirent* e = ::readdir(d)) {
+    for (;;) {
+        errno = 0;  // a read that fails ends a listing as its end does: what v1 has more would be missed unsaid
+        const struct dirent* const e = ::readdir(d);
+        if (e == nullptr) break;
         if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
         struct stat st{};
         V1DirEntry entry;
@@ -1422,6 +1430,11 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
             entry.executable = S_ISREG(st.st_mode) && (st.st_mode & S_IXUSR) != 0;
         }
         out.push_back(std::move(entry));
+    }
+    if (errno != 0) {
+        const Status failed = Status::IoError("import: list " + std::string(rel) + ": " + errno_text(errno));
+        ::closedir(d);
+        return failed;
     }
     ::closedir(d);
     std::sort(out.begin(), out.end(), [](const V1DirEntry& a, const V1DirEntry& b) { return a.name < b.name; });
@@ -1925,6 +1938,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     std::vector<std::string> wrote;
     if (const Status st = from_store(sink.fs().list(to, wrote), "import: list " + to); !st.ok()) return st;
     report.store = std::find(wrote.begin(), wrote.end(), "store") != wrote.end();
+    if (!report.store && sink.kept_store()) {
+        return Status::IoError("import: the v2 store that was written is not listed in " + to + ": the import is not sealed");
+    }
     if (report.store) {
         if (sink.kept_store()) {
             if (const Status st = from_store(sink.kept_store()->close(), "import: close the v2 store"); !st.ok()) return st;

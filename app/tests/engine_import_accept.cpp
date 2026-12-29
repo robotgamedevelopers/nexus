@@ -428,7 +428,7 @@ int counts(const std::string& dir, bool quick = false) {
     nexus::app::engine::ComposerCheckpoint::Snapshot typed;
     if (!nexus::app::engine::ComposerCheckpoint(dir + "/l6-composers.bin").load(typed).ok()) return fail("the drafts do not load");
     lines.clear();
-    for (const auto& [id, d] : typed.drafts) lines.push_back(std::to_string(id) + " " + mig::sha256_hex_str(d.text) + "\n");
+    for (const auto& [id, d] : typed.drafts) lines.push_back(std::to_string(id) + " " + mig::sha256_hex_str(d.held_text) + " " + mig::sha256_hex_str(d.text) + "\n");
     std::printf("window order %s selected %s scale %s drafts %zu sha256 %s\n",
                 mig::sha256_hex_str(slurp(dir + "/tab-order.txt")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/l6-roster-selection.bin")).c_str(),
