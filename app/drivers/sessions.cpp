@@ -4904,23 +4904,25 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (first_marked_answer) rt.delivery_only_answer_turn = turn;
         return Status::ok();
     }
-    if (rt.snap.ended.turn != 0 && !rt.read_predates_prompt()) {
-        // The driver speaks of the turn that carried the notice of ended work: the AI has it. It leaves the store now.
-        std::uint64_t said = 0;
-        if (const auto* m = std::get_if<proto::Text>(&msg)) said = m->turn;
-        else if (const auto* m = std::get_if<proto::Tool>(&msg)) said = m->turn;
-        else if (const auto* m = std::get_if<proto::Done>(&msg)) said = m->turn;
-        else if (const auto* m = std::get_if<proto::Settled>(&msg)) said = m->turn;
-        if (said == rt.snap.ended.turn) {
-            const EndedWorkNotice before = rt.snap.ended;
-            rt.snap.ended.confirm(rt.snap.next_turn);
-            if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
-                // Keep the notice owed on a recoverable refusal. This read may already
-                // hold the only copy of the answer, including its completion behind it.
-                rt.snap.ended = before;
-                if (store_.failed()) return ps;
-            }
+    // Both notice confirmation and credit release can commit the session.
+    // Stage this event's output before either can acknowledge the answer.
+    const auto confirm_ended = [&](std::uint64_t said) -> Status {
+        if (!said || said != rt.snap.ended.turn || rt.read_predates_prompt()) return Status::ok();
+        const EndedWorkNotice before = rt.snap.ended;
+        rt.snap.ended.confirm(rt.snap.next_turn);
+        // The first marked answer already owes a checkpoint at the end of this read.
+        if (first_marked_answer) return Status::ok();
+        if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
+            // A recoverable refusal leaves the notice owed without dropping the rest of the read.
+            rt.snap.ended = before;
+            if (store_.failed()) return ps;
         }
+        return Status::ok();
+    };
+    if (const auto* done = std::get_if<proto::Done>(&msg)) {
+        if (Status ps = confirm_ended(done->turn); !ps.is_ok()) return ps;
+    } else if (const auto* settled = std::get_if<proto::Settled>(&msg)) {
+        if (Status ps = confirm_ended(settled->turn); !ps.is_ok()) return ps;
     }
     if (const auto* h = std::get_if<proto::Hello>(&msg)) {
         rt.snap.features = h->features;
@@ -4931,12 +4933,13 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     if (const auto* said = std::get_if<proto::Goal>(&msg)) return goal_reported(rt, *said);
     if (tx) {
         if (rt.snap.open_turn == 0 || tx->turn != rt.snap.open_turn) return Status::ok();
-        if (!tx->delta.empty() && !rt.snap.turn_errored) {
-            if (Status ms = mark_turn_answered(rt, now_ms, first_marked_answer); !ms.is_ok()) return ms;
-        }
         if (!rt.turn_redactor) rt.turn_redactor = make_turn_redactor();
         const std::string scrubbed = rt.turn_redactor->feed(tx->delta);
         append_redacted_text(rt, scrubbed);
+        if (Status ps = confirm_ended(tx->turn); !ps.is_ok()) return ps;
+        if (!tx->delta.empty() && !rt.snap.turn_errored) {
+            if (Status ms = mark_turn_answered(rt, now_ms, first_marked_answer); !ms.is_ok()) return ms;
+        }
         return Status::ok();
     }
     if (const auto* end = std::get_if<proto::TextEnd>(&msg)) {
@@ -4949,9 +4952,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (tl) {
         if (rt.snap.open_turn == 0 || tl->turn != rt.snap.open_turn) return Status::ok();
-        if (!rt.snap.turn_errored) {
-            if (Status ms = mark_turn_answered(rt, now_ms, first_marked_answer); !ms.is_ok()) return ms;
-        }
         if (harness_queues(rt.snap.config.harness) &&
             (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||
              tl->name.rfind("nexus_", 0) == 0)) {
@@ -4969,6 +4969,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                 tool_entry_line(cut_units(scrub_text(tl->name), 200), cut_units(scrub_text(tl->summary), 200)),
                 rt.snap.open_turn_is_peer});
             rt.output_checkpoint_before = rt.snap.transcript.stored_as();
+        }
+        if (Status ps = confirm_ended(tl->turn); !ps.is_ok()) return ps;
+        if (!rt.snap.turn_errored) {
+            if (Status ms = mark_turn_answered(rt, now_ms, first_marked_answer); !ms.is_ok()) return ms;
         }
         return Status::ok();
     }
