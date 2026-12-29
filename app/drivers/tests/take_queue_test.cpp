@@ -335,7 +335,8 @@ void test_a_later_turn_leaves_it_alone() {
             r.say(kFailed);
         }
         CHECK(r.snap().open_turn == 0);
-        CHECK(r.snap().queue.empty());
+        CHECK(r.snap().queue.size() == (exits ? 0u : 1u));     // the later turn's own request alone, when a limit cut it
+        CHECK(exits || r.snap().queue.front().text == "three");
         CHECK(r.count("\"two\"") == 1);
         CHECK(r.shown().find("may not have reached") == std::string::npos);
     }
@@ -354,7 +355,7 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(kFailed);
     r.say(kLimit);
     r.say(kFailed);       // once more, with no turn open
-    CHECK(r.snap().queue.empty());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two");     // the turn's request, once
     CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
 }

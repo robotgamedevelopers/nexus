@@ -36,19 +36,21 @@ void test_peer_bus_while_target_credits_out_and_reopen(const char* repo_root) {
     unsigned beta_sends = 0;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat == "beta") {
             ++beta_sends;
             return {};
         }
         if (seat != "alpha") return {};
-        if (line.find(kTurn1Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn1Prompt) != std::string_view::npos) {
             ++alpha_t1_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"pco-t1"}}})",
                 make_text_delta(kTurn1Partial),
             };
         }
-        if (line.find("Credits have reset") != std::string_view::npos) {
+        if (goes_on) {
             ++alpha_wake_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"pco-wake"}}})",
@@ -59,7 +61,7 @@ void test_peer_bus_while_target_credits_out_and_reopen(const char* repo_root) {
                     kWakeReply + R"("})",
             };
         }
-        if (line.find(kPeerBody) != std::string_view::npos) {
+        if (!goes_on && line.find(kPeerBody) != std::string_view::npos) {
             ++alpha_peer_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"pco-peer"}}})",

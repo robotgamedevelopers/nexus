@@ -4892,9 +4892,9 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         }
         CHECK(mgr->poll_session("s-cred", 0, 1000000ULL).is_ok());
         CHECK(mgr->session("s-cred")->credits.out());
-        CHECK(mgr->session("s-cred")->wake_pending);
+        CHECK(mgr->session("s-cred")->queue.size() == 1);     // the request, for the reset
         CHECK(CreditsBook::until(*store, "pro-acct", 1000ULL) == 5000ULL);
-        // 453d6804: passive wake_pending behind credits.out() must NEVER report Busy or Working; shown_activity is Idle!
+        // 453d6804: what waits behind credits.out() must NEVER report Busy or Working; shown_activity is Idle!
         CHECK(mgr->session_activity("s-cred", 1000000ULL) == SessionActivity::Down);
         CHECK(mgr->shown_activity("s-cred", 1000000ULL) == SessionActivity::Idle);
 

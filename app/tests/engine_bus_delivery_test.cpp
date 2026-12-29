@@ -283,7 +283,7 @@ void test_startup_credit_expiration() {
         host.enqueue_stdout_all(drivers::proto::encode_driver_message(limit));
         CHECK(engine.drivers().poll_session("44", 0, manual_clock.now_ms()).is_ok());
         const auto* reported = engine.drivers().session("44");
-        CHECK(reported != nullptr && reported->credits.out() && reported->wake_pending);
+        CHECK(reported != nullptr && reported->credits.out() && reported->queue.size() == 1);
         engine.close();
     }
     manual_clock.advance(1'000);
@@ -299,7 +299,7 @@ void test_startup_credit_expiration() {
         // Each tick can yield after one session. Allow a full three-session rotation.
         for (int i = 0; i < 3; ++i) (void)recovered.tick_bus();
         const auto* reported = recovered.drivers().session("44");
-        // The reset has come: the hold lifts and the wake opens; the out stays until that turn answers (v1.0.80
+        // The reset has come: the hold lifts and what the limit cut goes on; the out stays until that turn answers (v1.0.80
         // src/server/credits.h:91-94, supervisor_test testCreditsResetAutoWake).
         CHECK(reported != nullptr && reported->credits.out() && reported->open_turn > 0);
         CHECK(reported == nullptr || reported->credits.can_auto_send(manual_clock.now_ms(), reported->config.harness,

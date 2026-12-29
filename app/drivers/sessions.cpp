@@ -6361,6 +6361,7 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     if (now_ms > 0) last_now_ms_ = now_ms;
     Runtime& rt = it->second;
+    if (rt.snap.limit.chooses()) return Status::ok();      // seen once, so not before the choice is made
     if (!rt.snap.credits.check_reset_auto_wake(now_ms)) {
         return Status::ok();
     }

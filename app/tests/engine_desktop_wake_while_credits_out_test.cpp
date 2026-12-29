@@ -53,22 +53,24 @@ void test_desktop_wake_while_credits_out(const char* repo_root) {
     unsigned scheduled_wake_sends = 0;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat != "alpha") return {};
-        if (line.find(kTurn1Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn1Prompt) != std::string_view::npos) {
             ++turn1_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"wco-t1"}}})",
                 make_text_delta(kTurn1Partial),
             };
         }
-        if (line.find(kSchedWakeBody) != std::string_view::npos) {
+        if (!goes_on && line.find(kSchedWakeBody) != std::string_view::npos) {
             ++scheduled_wake_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"wco-sched"}}})",
                 make_text_delta(kSchedWakePartial),
             };
         }
-        if (line.find("Credits have reset") != std::string_view::npos) {
+        if (goes_on) {
             ++auto_wake_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"wco-auto"}}})",

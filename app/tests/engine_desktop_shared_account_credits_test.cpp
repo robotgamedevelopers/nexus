@@ -72,37 +72,39 @@ void test_shared_account_credits_fanout_and_reopen(const char* repo_root) {
     unsigned gamma_t1_sends = 0;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat == "alpha") {
-            if (line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
                 ++alpha_t1_sends;
                 return {make_mock_text(1, kAlphaTurn1Partial)};
             }
-            if (line.find("account credits restored") != std::string_view::npos) {
+            if (goes_on) {
                 ++alpha_wake_sends;
                 return {make_mock_text(2, kAlphaWakeReply), make_mock_done(2)};
             }
-            if (line.find(kAlphaTurn2Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kAlphaTurn2Prompt) != std::string_view::npos) {
                 ++alpha_t2_sends;
                 const std::uint64_t turn = (alpha_wake_sends > 0) ? 3u : 2u;
                 return {make_mock_text(turn, kAlphaTurn2Partial)};
             }
         }
         if (seat == "beta") {
-            if (line.find(kBetaTurn1Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kBetaTurn1Prompt) != std::string_view::npos) {
                 ++beta_t1_sends;
                 return {make_mock_text(1, kBetaTurn1Partial)};
             }
-            if (line.find("account credits restored") != std::string_view::npos) {
+            if (goes_on) {
                 ++beta_wake_sends;
                 return {make_mock_text(2, kBetaWakeReply), make_mock_done(2)};
             }
-            if (line.find(kBetaTurn2Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kBetaTurn2Prompt) != std::string_view::npos) {
                 ++beta_t2_sends;
                 const std::uint64_t turn = (beta_wake_sends > 0) ? 3u : 2u;
                 return {make_mock_text(turn, kBetaTurn2Partial)};
             }
         }
-        if (seat == "gamma" && line.find(kGammaTurn1Prompt) != std::string_view::npos) {
+        if (seat == "gamma" && !goes_on && line.find(kGammaTurn1Prompt) != std::string_view::npos) {
             ++gamma_t1_sends;
             return {make_mock_text(1, kGammaTurn1Partial)};
         }

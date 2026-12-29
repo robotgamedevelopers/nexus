@@ -250,7 +250,9 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     what = Compacted::AtWork;
-    if (rt.snap.open_turn != 0 || !rt.snap.queue.empty() || !rt.snap.pending_steers.empty()) return Status::ok();
+    // A request that a limit cut waits for something to change, and is no work.
+    const bool only_the_request = rt.snap.limit.waits == SessionSnapshot::Limit::Waits::Left && rt.snap.queue.size() == 1;
+    if (rt.snap.open_turn != 0 || (!rt.snap.queue.empty() && !only_the_request) || !rt.snap.pending_steers.empty()) return Status::ok();
     what = Compacted::Starting;     // a /restart, whose fresh driver is still to be seen ready
     if (rt.restart || rt.start_owed || rt.codex_boot_reaping) return Status::ok();
 

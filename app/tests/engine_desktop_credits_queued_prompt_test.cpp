@@ -57,8 +57,10 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
     std::vector<std::string> dispatch_order;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat != "alpha") return {};
-        if (line.find(kTurn1Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn1Prompt) != std::string_view::npos) {
             ++turn1_sends;
             dispatch_order.emplace_back("turn1");
             return {
@@ -66,7 +68,7 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
                 make_text_delta(kTurn1Partial),
             };
         }
-        if (line.find(kTurn2Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn2Prompt) != std::string_view::npos) {
             ++turn2_sends;
             dispatch_order.emplace_back("turn2");
             return {
@@ -74,7 +76,7 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
                 make_text_delta(kTurn2Partial),
             };
         }
-        if (line.find(kTurn3Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn3Prompt) != std::string_view::npos) {
             ++turn3_sends;
             dispatch_order.emplace_back("turn3");
             return {
@@ -82,7 +84,7 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
                 make_text_delta(kTurn3Partial),
             };
         }
-        if (line.find("account credits restored") != std::string_view::npos) {
+        if (goes_on) {
             ++wake_sends;
             dispatch_order.emplace_back("wake");
             return {
@@ -173,7 +175,7 @@ void test_desktop_credits_queued_prompt(const char* repo_root) {
         const auto* held_drv = server.drivers().session(alpha_sid);
         const auto* held_st = desktop->shell().session_status_for(alpha_id);
         require(held_drv && held_drv->open_turn == 0 && held_drv->credits.out() &&
-                    held_drv->driver_down && held_drv->queue.size() == 1u &&
+                    held_drv->driver_down && held_drv->queue.size() == 2u &&
                     held_st && held_st->credits_out && held_st->driver_down &&
                     held_st->has_terminal_error &&
                     turn1_sends == 1u && wake_sends == 0u && turn2_sends == 0u && turn3_sends == 0u,
