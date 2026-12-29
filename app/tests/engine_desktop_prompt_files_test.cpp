@@ -6,6 +6,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/window_prax/prax_painter.h"
+#include "app/engine/secret_service.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -181,12 +182,129 @@ void run(const char* root) {
     require(draft().quoted_images.empty(), "and the file went with them");
 }
 
+// Two consecutive version swaps, using the same wire format. The first waits for a file read and a card.
+// The second falls between Enter and the first upload round trip. Only the last window can finish the send.
+void update_while_pasting(const char* root) {
+    Scratch state("nexus-update-paste");
+    write_roster_fixtures(state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"],"admin":true}]})");
+    const auto work = state.path / "work" / "alpha";
+    fs::create_directories(work);
+    fs::create_directories(state.path / "work" / "beta");
+    const auto source = state.path / "minutes.txt";
+    const std::string contents = "notes from the first window";
+    write_fixture(source, contents);
+    const std::string question = "Read the minutes", other = "What if we";
+    std::vector<std::string> wires, answers;
+    PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        if (line.find("\"type\":\"user\"") != line.npos) wires.emplace_back(seat + ":" + std::string(line));
+        return {};
+    });
+    bus::ManualClock clock;
+    clock.advance(1'700'000'000'000ULL);
+    engine::EngineConfig cfg;
+    cfg.state_dir = state.path.string();
+    cfg.game_dir = cfg.repo_root = root;
+    cfg.day1_bridge_nova_clis = false;
+    cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b9c1";
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.local_roster_window = true;
+    cfg.async_jobs_manual_executor = true;
+    cfg.window_painter = window_prax::make_prax_painter();
+    auto server = std::make_unique<engine::UnifiedServerEngine>(cfg);
+    require(server->open().ok(), "open before update");
+    auto desk = std::make_unique<Desktop>(*server, cfg);
+    const auto a = desk->tab("alpha").session_id, b = desk->tab("beta").session_id;
+    const auto type = [&](const std::string& words) {
+        ci::Input in;
+        in.kind = ci::InputKind::text;
+        in.text = words;
+        desk->window().route_input(in);
+    };
+    desk->select(desk->tab("beta"));
+    type(other);
+    desk->select(desk->tab("alpha"));
+    type(question);
+    ci::Input paste;
+    paste.kind = ci::InputKind::paste;
+    paste.files = {source.string()};
+    paste.text = source.string();
+    desk->window().route_input(paste);
+    const auto hold = desk->window().take_update_hold();
+    require(hold && hold->name == ci::kWindowHoldsChannel && hold->payload == std::vector<std::uint8_t>{1},
+            "the loading paste holds the update");
+    require(server->secrets()->ask(a, "fixture", "oauth-token", "test card", [&](const signin::SecretReply& reply) {
+        answers.push_back(reply.reason);
+    }).empty(), "ask on alpha");
+    desk->pump();
+    require(desk->window().card_takes_keys(), "card blocks drain");
+    type("synthetic-card-input");
+    require(desk->shell().secret_dialog().card().pill.secret_bytes == "synthetic-card-input", "card took its keys");
+    desk->window().finish_prompt_files({});
+    desk->pump();
+    require(!desk->window().holds_an_update() && desk->window().card_takes_keys() && !desk->window().take_update_hold(),
+            "finishing the file does not release the card's hold");
+    ci::Input key;
+    key.kind = ci::InputKind::key_down;
+    key.key_sym = 27;
+    desk->window().route_input(key);
+    desk->pump();
+    const auto release = desk->window().take_update_hold();
+    require(answers == std::vector<std::string>{"cancelled"} && !desk->window().card_takes_keys() &&
+                release && release->payload == std::vector<std::uint8_t>{0}, "Escape releases the update once");
+    fs::remove(source); // Later windows have only what the first one read.
+    const auto update = [&] {
+        std::vector<std::uint8_t> window_blob, server_blob;
+        require(desk->window().save_handover(window_blob).ok(), "window drains");
+        const auto drain = server->drain_for_upgrade(server_blob);
+        if (!drain.ok()) throw std::runtime_error("update drain: " + drain.what);
+        desk.reset();
+        server->close();
+        server.reset();
+        cfg.window_painter = window_prax::make_prax_painter();
+        server = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        require(server->open(true).ok() && server->restore_handover(server_blob).ok(), "server takes over");
+        desk = std::make_unique<Desktop>(*server, cfg, &window_blob);
+        require(desk->tab("alpha").session_id == a && desk->tab("beta").session_id == b &&
+                    desk->selected_session() == a, "both tabs return with alpha selected");
+        require(desk->shell().draft_for_session(b).text == other && wires.empty(), "beta keeps its unfinished draft");
+        const auto& chips = desk->shell().draft_for_session(a).quoted_images;
+        require(chips.size() == 1 && chips.front().path == "minutes.txt", "one file still attached");
+        const auto& bytes = window::quoted_bytes(chips.front());
+        require(std::string(bytes.begin(), bytes.end()) == contents, "the pasted bytes survived");
+    };
+    update();
+    require(desk->shell().draft_for_session(a).text == question, "only the prompt's words returned");
+    key.key_sym = 13;
+    send_with_enter(desk->window(), key);
+    require(!desk->shell().pressed_for_session(a).empty() && desk->shell().draft_for_session(a).quoted_images.empty(),
+            "Enter began the upload");
+    update();
+    require(desk->shell().draft_for_session(a).held_text == question, "the unsent words are held again");
+    desk->window().route_input(key);
+    require(desk->pump_until([&] { return server->running_async_job_count() == 1; }), "one file placement");
+    require(server->async_jobs().run_next_manual_work() && server->drain_async_completions() == 1, "placed");
+    require(desk->pump_until([&] { return !wires.empty(); }), "the AI heard the question");
+    enqueue_completion(host, "alpha", "Done.", "Done.");
+    desk->pump();
+    require(wires.size() == 1 && wires.front().find("alpha:") == 0 &&
+                wires.front().find("/minutes.txt\\n" + question) != std::string::npos &&
+                wires.front().find(question) == wires.front().rfind(question), "one copy reached alpha");
+    const auto incoming = work / "incoming";
+    require(std::distance(fs::directory_iterator(incoming), fs::directory_iterator{}) == 1, "one destination folder");
+    std::ifstream placed(fs::directory_iterator(incoming)->path() / "minutes.txt", std::ios::binary);
+    require(std::string(std::istreambuf_iterator<char>(placed), {}) == contents, "the AI has the original bytes");
+    require(desk->shell().draft_for_session(b).text == other && answers.size() == 1, "beta and card stay separate");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the source root");
         run(argv[1]);
+        update_while_pasting(argv[1]);
     } catch (const std::exception& error) {
         std::cerr << "desktop prompt files: " << error.what() << '\n';
         return 1;
