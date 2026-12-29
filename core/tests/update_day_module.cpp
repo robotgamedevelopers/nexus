@@ -10,6 +10,7 @@ extern "C" NEXUS_APP_EXPORT int nexus_app_run_window(void* options) {
         platform::environment_value("NEXUS_APP_BUILD_ID", build) &&
         platform::read_file(root + "/day-" + build, 64, scenario).ok()) {
         if (scenario == "nohello") return 1;
+        if (scenario == "silent") std::this_thread::sleep_for(std::chrono::minutes(5));     // core gives it up long before
         if (scenario == "slow") std::this_thread::sleep_for(std::chrono::milliseconds(2600));
         if (scenario == "normal") std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (scenario == "dies") {

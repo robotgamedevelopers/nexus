@@ -696,7 +696,7 @@ void test_update_day(const std::string& scenario) {
         const bool back = field(status, "app.last_good") == r.app_id;
         CHECK(d.running());
         if (back) CHECK(status.find("shun " + b) != std::string::npos);
-        CHECK(back == (scenario == "nohello" || scenario == "dies"));
+        CHECK(back == (scenario == "nohello" || scenario == "silent" || scenario == "dies"));
         CHECK(d.stop() == 0);
     }
     fs::remove_all(home);
@@ -1005,7 +1005,7 @@ int main(int argc, char** argv) {
         return std::getchar() == 'g' && std::getchar() == 'o' && std::getchar() == '\n' ? 0 : 1;
     }
 #endif
-    if (which == "normal" || which == "nohello" || which == "dies" || which == "slow") test_update_day(which);
+    if (which == "normal" || which == "nohello" || which == "silent" || which == "dies" || which == "slow") test_update_day(which);
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
