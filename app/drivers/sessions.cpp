@@ -3645,7 +3645,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         const bool goal_line = !rt.snap.goal.empty() && named_prompt == rt.snap.goal;
         remember_prompt_name = !is_peer && !command && !goal_line;
         if (goal_line && !is_peer) {
-            if (!sync::note_prompt_line_decided(store_, rt.snap.config.session_id).is_ok()) {
+            // The lines already there are read first. Decided, with no name, only when they give none.
+            if (!note_first_person_name(store_, rt.snap, "").is_ok() ||
+                !sync::note_prompt_line_decided(store_, rt.snap.config.session_id).is_ok()) {
                 std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
                              rt.snap.config.session_id.c_str());
             }
@@ -7479,9 +7481,13 @@ void DriverSessionManager::finish_claude_title(const std::string& session_id, st
     if (it == sessions_.end()) return;
     Runtime& rt = it->second;
     ClaudeTitleMemory& memory = rt.claude_title;
-    if (rt.snap.config.harness != Harness::Claude || rt.snap.vendor_session_id != vendor_id ||
-        memory.state.session != vendor_id || memory.epoch != epoch) {
+    const bool same_session = rt.snap.config.harness == Harness::Claude &&
+                              rt.snap.vendor_session_id == vendor_id && memory.state.session == vendor_id;
+    if (!same_session || memory.epoch != epoch) {
         memory.inflight = false;
+        // A different harness or vendor is not this read, and it is not asked again. An older epoch of this same
+        // session stays due, so the read that replaced it still runs.
+        if (!same_session) memory.due = false;
         return;
     }
     memory.inflight = false;

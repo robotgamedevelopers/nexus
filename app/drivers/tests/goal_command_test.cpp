@@ -804,6 +804,71 @@ void test_an_old_title_does_not_land() {
     }
 }
 
+
+void test_a_move_does_not_reread_the_title() {
+    Rig r(Harness::Claude, "claude-title-move");
+    r.send("Title turn.");
+    proto::Session ses;
+    ses.id = "sess-old";
+    r.say(proto::encode_driver_message(ses));
+    const auto inflight = r.mgr->begin_claude_title("1");
+    CHECK(inflight.has_value());
+    CHECK(inflight->vendor_id == "sess-old");
+    finish_turn(r);
+    const auto home = r.snap().config.account_home;
+    CHECK(r.mgr->set_account("1", {{"other", Harness::Claude, "/bin/driver", home, {}, {}}, "", "", {}, false},
+                             ++r.now)
+              .is_ok());
+    CHECK(r.snap().vendor_session_id.empty());
+    ClaudeTitleResult ready;
+    ready.code = ClaudeTitleResult::Code::Ready;
+    ready.say = "Old title";
+    ready.state.session = "sess-old";
+    ready.state.said = "Old title";
+    ready.state.ai = "Old title";
+    r.mgr->finish_claude_title("1", inflight->vendor_id, inflight->epoch, ready);
+    CHECK(called_name(*r.store).empty());
+    int reads = 0;
+    for (int i = 0; i < 5; ++i) {
+        r.poll();
+        const auto again = r.mgr->begin_claude_title("1");
+        if (!again) continue;
+        ++reads;
+        ClaudeTitleResult absent;
+        absent.code = ClaudeTitleResult::Code::Absent;
+        r.mgr->finish_claude_title("1", again->vendor_id, again->epoch, absent);
+    }
+    CHECK(reads == 0);
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-move");
+}
+
+void test_an_older_epoch_stays_due() {
+    Rig r(Harness::Claude, "claude-title-epoch");
+    r.send("Title turn.");
+    proto::Session ses;
+    ses.id = "sess-1";
+    r.say(proto::encode_driver_message(ses));
+    const auto first = r.mgr->begin_claude_title("1");
+    CHECK(first.has_value());
+    finish_turn(r);
+    ClaudeTitleResult absent;
+    absent.code = ClaudeTitleResult::Code::Absent;
+    r.mgr->finish_claude_title("1", first->vendor_id, first->epoch, absent);
+    CHECK(r.mgr->begin_claude_title("1").has_value());
+    std::filesystem::remove_all(std::filesystem::current_path() / "claude-title-epoch");
+}
+
+void test_a_goal_line_keeps_the_earlier_prompt() {
+    Rig r(Harness::Mock);
+    r.send("Plant the tree");
+    finish_turn(r);
+    CHECK(r.store->transact([&](st::Transaction& tx) {
+        return tx.erase(nexus::app::sync::kKindSessionCalled, "1");
+    }).is_ok());
+    r.goal("climb the hill");
+    CHECK(called_name(*r.store) == "Plant the tree");
+}
+
 void test_a_claude_title_stays_due() {
     Rig r(Harness::Claude, "claude-name-home");
     ClaudeTitleResult result;
@@ -822,6 +887,9 @@ int main() {
     test_a_changed_goal_does_not_name_the_session();
     test_a_title_is_kept_when_the_read_is_done();
     test_an_old_title_does_not_land();
+    test_a_move_does_not_reread_the_title();
+    test_an_older_epoch_stays_due();
+    test_a_goal_line_keeps_the_earlier_prompt();
     test_a_stored_line_names_the_session_before_this_prompt();
     test_a_slash_line_does_not_name_the_session();
     test_a_claude_title_stays_due();
