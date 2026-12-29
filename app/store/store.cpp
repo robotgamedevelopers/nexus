@@ -640,8 +640,9 @@ void Store::unwatch(WatcherId id) {
 }
 
 bool Store::auto_compact_due_unlocked() const {
-    return opts_.auto_compact_bytes != 0 &&
-           journal_.log_bytes() >= std::max(opts_.auto_compact_bytes, journal_.snapshot_bytes());
+    const auto bytes = journal_.log_bytes();
+    return opts_.auto_compact_bytes != 0 && bytes >= journal_.snapshot_bytes() &&
+           bytes >= refused_at_log_bytes_ && bytes - refused_at_log_bytes_ >= opts_.auto_compact_bytes;
 }
 
 Status Store::compact() {
@@ -699,6 +700,11 @@ Status Store::compact_internal(bool automatic) {
                                               write_snapshot_payload(w, wide);
                                               return w.finish();
                                           });
+    if (cs.is_ok()) {
+        refused_at_log_bytes_ = 0;
+    } else if (automatic && cs.code() == Status::Code::Refused) {
+        refused_at_log_bytes_ = journal_.log_bytes();
+    }
     if (!cs.is_ok() && journal_.failed()) {
         failed_ = true;
     }

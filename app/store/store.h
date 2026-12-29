@@ -269,6 +269,9 @@ private:
     OpenOptions opts_;
     std::unique_ptr<FileLock> lock_;
     Journal journal_;
+    // A refused automatic snapshot can be expensive even to measure. Wait one configured
+    // journal interval before retrying. A manual compact or a reopen can retry immediately.
+    std::uint64_t refused_at_log_bytes_ = 0;
 
     bool closed_ = false;
     bool failed_ = false;
