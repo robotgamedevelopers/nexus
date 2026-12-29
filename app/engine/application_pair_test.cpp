@@ -434,6 +434,7 @@ void run(const std::string& self, const std::string& root) {
 
     // One that is lost with a secret's card open: what was typed for the card, read already or not, is in nobody's prompt.
     clear();
+    nexus.drafts("", "the prompt is empty");    // or keys the window has not read yet would be lost with it
     window = nexus.pid(Child::window);
     nexus.turn([&] {
         nexus.pair().secret_input_for_test();
