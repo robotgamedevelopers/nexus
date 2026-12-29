@@ -18,6 +18,7 @@ loader = importlib.machinery.SourceFileLoader("nexus_update", str(Path(sys.argv[
 tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("nexus_update", loader))
 loader.exec_module(tool)
 
+tempfile.gettempdir()    # it writes as it looks for one, which is no word of the tool's
 write, sleep, monotonic, kill = os.write, tool.time.sleep, tool.time.monotonic, os.kill
 
 
