@@ -134,6 +134,45 @@ void a_cancelled_turn_stays_cancelled(bool other_tab, bool shutdown) {
     CHECK(r.snap().queue.empty());
 }
 
+// A stopped turn can finish before its last child reports count zero. A prompt
+// in another tab lifts the stop without asking this tab to resume that child.
+enum class LaterWork { None, Foreground, NewChild };
+void a_cancelled_child_outlives_its_turn(bool shutdown, LaterWork later) {
+    ServerRig r(Harness::Mock);
+    CHECK(r.ok);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s", "start an agent", &turn, false, 2000).is_ok());
+    proto::ChildAgents ca;
+    ca.count = 1;
+    ca.labels.push_back("audit");
+    CHECK(r.say(ca, 2001));
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    proto::Done stopped;
+    stopped.turn = turn;
+    stopped.outcome = proto::Outcome::Stopped;
+    CHECK(r.say(stopped, 2002));
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+    CHECK(r.mgr->end_stop_by_person("s", 2003).is_ok());
+    CHECK(!r.snap().stopped_by_person && r.snap().queue.empty());
+    if (later == LaterWork::Foreground) {
+        CHECK(r.mgr->submit_prompt("s", "new foreground work", &turn, false, 2004).is_ok());
+        CHECK(r.snap().open_turn != 0 && r.snap().child_count == 1);
+    } else if (later == LaterWork::NewChild) {
+        CHECK(r.say(proto::ChildAgents{}, 2004));
+        CHECK(r.mgr->submit_prompt("s", "different work", &turn, false, 2005).is_ok());
+        CHECK(r.say(ca, 2006) && r.say(done(turn), 2007));
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+    }
+    if (shutdown) r.mgr->shutdown();
+    CHECK(r.start_server(3000));
+    const bool resume = later != LaterWork::None;
+    CHECK(r.snap().queue.size() == (resume ? 1u : 0u));
+    first_poll(r, 3000);
+    CHECK(r.mgr->poll_session("s", 0, 3001).is_ok());
+    CHECK(r.count(kGoOn) == (resume ? 1u : 0u));
+    CHECK((r.snap().open_turn != 0) == resume && r.snap().queue.empty());
+}
+
 // v1 supervisor.cpp:201-215: out of credits, the word waits for the reset; then it goes once.
 void a_credits_hold_is_waited_out() {
     ServerRig r(Harness::Mock);
@@ -354,6 +393,8 @@ int main() {
     for (bool shutdown : {false, true}) {
         a_cancelled_turn_stays_cancelled(false, shutdown);
         a_cancelled_turn_stays_cancelled(true, shutdown);
+        for (auto later : {LaterWork::None, LaterWork::Foreground, LaterWork::NewChild})
+            a_cancelled_child_outlives_its_turn(shutdown, later);
     }
     a_credits_hold_is_waited_out();
     a_credits_hold_keeps_the_persons_queue();

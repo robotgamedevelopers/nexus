@@ -200,6 +200,32 @@ void test_a_stop_lifting_prompt_joins_up_to_ranked_replay() {
     }
 }
 
+// Empty Enter interrupts the turn without a blank slate. If the driver exits instead of answering the stop,
+// even a poll late enough for recovery must open the ranked replay first.
+void test_take_queue_exit_keeps_ranked_replay_first() {
+    Rig r(Harness::Mock);
+    r.send("old turn");
+    CHECK(r.mgr->submit_bus_prompt("1", "cut mail", BusGive{1, 42, true, 7, true}).is_ok());
+    r.send("later person");
+    CHECK(r.mgr->take_queue("1", " + ", ++r.now).is_ok());
+    CHECK(r.mgr->joins_next_take("1"));
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 2);
+    CHECK(r.snap().queue.front().replay_order == 7 && r.snap().queue.front().give == 42);
+    CHECK(!r.snap().go_on_owed);
+    r.now += 5000;
+    CHECK(r.mgr->poll_session("1", 0, r.now).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_peer && !r.snap().open_turn_is_wake);
+    CHECK(r.count("cut mail") == 1 && r.count("later person") == 0);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "later person");
+    proto::Done done;
+    done.turn = r.snap().open_turn;
+    done.outcome = proto::Outcome::Ok;
+    r.say(proto::encode_driver_message(done));
+    CHECK(r.count("cut mail") == 1 && r.count("later person") == 1 && r.snap().queue.empty());
+}
+
 // A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
 // ahead it waits for that; a limit that names none holds nothing (v1 supervisor.cpp:527-554), so it is the next turn's
 // prompt at once, sent once more and never twice.
@@ -542,6 +568,7 @@ int main(int argc, char** argv) {
     test_given_back_is_shown_once();
     test_joined_next_turn();
     test_a_stop_lifting_prompt_joins_up_to_ranked_replay();
+    test_take_queue_exit_keeps_ranked_replay_first();
     test_a_join_past_the_line_limit();
     test_one_shown_already_is_not_shown_again();
     test_a_failed_commit_stops_nothing();
