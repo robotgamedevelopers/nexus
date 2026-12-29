@@ -1189,6 +1189,7 @@ private:
             bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
+            bool held_back = false;             // Grok, Antigravity: a turn of the harness's own kept the opener's from being told
         };
         Settings settings;
         // The question for the harness's models that is not answered yet (model_catalog.cpp), and the pages so far.
