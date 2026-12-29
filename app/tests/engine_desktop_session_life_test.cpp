@@ -680,6 +680,37 @@ void a_stop_gives_back_what_waits(const char* root, bool typed) {
     require(!r.given("with a file") && !r.given("/goal without") && !r.given("and a line"), "nothing that was stopped goes");
 }
 
+// Two stops on that page, or a stop and the page closed: what the first gave back stands before what came back after it, and
+// both before what is held or typed since.
+void stopped_twice_before_it_is_made(const char* root, bool closed) {
+    Rig r(root);
+    const auto old = r.shown();
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    r.press('n', kCommand);
+    r.put_file("first.txt");
+    r.type("/goal first");
+    r.press(kEnter);
+    r.press(kEscape, kCommand);
+    require(r.draft(r.shown()).held_text == "/goal first", "the first is back");
+    r.type("/goal second");
+    r.press(kEnter);
+    r.type("held since");
+    r.press(kEnter);
+    r.type("still typed");
+    if (closed) r.press('w', kCommand);
+    else r.press(kEscape, kCommand);
+    require((r.shown() == old) == closed, "the page is closed, or in view");
+    const auto in_order = [&] {
+        const auto& d = r.draft(r.shown());
+        return d.held_text == "/goal first\n\n/goal second\n\nheld since" && d.text == "still typed" && d.quoted_images.size() == 1;
+    };
+    require(in_order(), "in the order pressed");
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.desktop->window_sync()->pending_command_count() == 0 && (closed || r.shows_the_newest_of(2)); }), "it is made");
+    r.desktop->pump(20);
+    require(in_order() && !r.given("/goal first") && !r.given("/goal second"), "and still, with nothing sent");
+}
+
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
 void closed_before_it_is_made(const char* root) {
     Rig r(root);
@@ -1058,6 +1089,8 @@ int main(int argc, char** argv) {
         stopped_before_it_is_made(argv[1]);
         closed_before_it_is_made(argv[1]);
         commands_that_wait_on_its_page(argv[1]);
+        stopped_twice_before_it_is_made(argv[1], false);
+        stopped_twice_before_it_is_made(argv[1], true);
         a_stop_gives_back_what_waits(argv[1], true);
         a_stop_gives_back_what_waits(argv[1], false);
         a_stop_there_waits_for_no_file(argv[1], "/stop");

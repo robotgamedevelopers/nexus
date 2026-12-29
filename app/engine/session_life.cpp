@@ -448,15 +448,16 @@ void join_draft(window::DraftState& to, window::DraftState from, std::uint64_t o
 
 }  // namespace
 
-// Nothing entered on the page is lost: each entry is held, in order, and what was typed there comes after the draft.
+// Nothing entered on the page is lost: each entry is held, in order, after what an earlier stop gave back there and before
+// what was held or typed since; and all of that comes after the draft.
 void UnifiedWindowEngine::give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const {
     for (const auto& one : made.entered) {
         if (one.files) {
             auto message = *one.files;
             (void)composer::hold(message);
-            composer::hold_again(to, pressed_now(), std::move(message.held_text), std::move(message.quoted_images));
+            composer::hold_again(page, pressed_now(), std::move(message.held_text), std::move(message.quoted_images));
         } else if (one.act.empty() && !(one.slash_position && is_stop(one.text))) {     // a stop is nobody's words
-            composer::hold_again(to, pressed_now(), one.text);
+            composer::hold_again(page, pressed_now(), one.text);
         }
     }
     join_draft(to, std::move(page), pressed_now());
