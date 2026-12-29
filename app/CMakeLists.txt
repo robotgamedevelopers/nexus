@@ -2001,6 +2001,18 @@ if(NEXUS_UNIFIED_ENGINE)
             PASS_REGULAR_EXPRESSION "SWAP-TOOLS held-driver V1-NOT-MET"
             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
+        # The return summary, as v1.0.80 gives it.
+        add_executable(app_parity_item05_return_summary_first_prompt_test tests/parity_item05_return_summary_first_prompt_test.cpp)
+        target_link_libraries(app_parity_item05_return_summary_first_prompt_test PRIVATE nexus_app_engine)
+        target_include_directories(app_parity_item05_return_summary_first_prompt_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_parity_item05_return_summary_first_prompt_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_parity_item05_return_summary_first_prompt_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05_return_summary_first_prompt_test)
+        add_test(NAME app_parity_item05_return_summary_first_prompt_test COMMAND app_parity_item05_return_summary_first_prompt_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_parity_item05_return_summary_first_prompt_test)
+        set_tests_properties(app_parity_item05_return_summary_first_prompt_test PROPERTIES LABELS functional TIMEOUT 120)
+
         # The person's switch of account by the sign-in's card, against v1.0.80.
         add_executable(app_parity_item05b_sign_in_card_test tests/parity_item05b_sign_in_card_test.cpp)
         target_link_libraries(app_parity_item05b_sign_in_card_test PRIVATE nexus_app_engine)

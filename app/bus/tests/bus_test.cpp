@@ -1028,10 +1028,84 @@ void test_left_running_is_told_when_it_is_given() {
     (void)bus.dispatch_session(r1);
     check(has("- own-2: another") && !has("- own-1: a job") && has("- and 1 more you declared, named in an earlier summary"),
           "a long gap with work running is reason enough; what was named is counted");
+    send("a moment later");
+    (void)bus.dispatch_session(r1);
+    check(!has("since you were last here"), "nothing changed since its last turn: no summary");
+    away();
     send("fourth");
     (void)bus.dispatch_session(r1);
     check(!has("- own-1: a job") && !has("- own-2: another") && has("- and 2 more you declared"), "named once, counted after");
     check(told == 1 + 2 + 2, "told is said once for each summary that was given, and for none that was not");
+}
+
+// The return summary's words and when it comes (v1 src/sync/hub.cpp:6235-6298): the account, an until time once, a collaborator
+// away once the driver restarted; mail that waits besides what the turn gives; and what it sent, the newest three.
+void test_return_summary_as_v1() {
+    std::printf("-- return_summary_as_v1\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a5").ok, "init_home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "add AIs");
+    std::uint64_t e1 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, {}, "local", true).ok && bus.open_session("rowan", r1, {}, "local", true).ok, "open");
+    std::string account = "north";
+    std::vector<std::string> due;
+    bus.set_return_facts_fn([&](const std::string&, std::uint64_t, ReturnFacts& facts) { facts.account = account; facts.due = due; });
+    const auto drive = [&](bool replied, bool restarted, bool started) {
+        DriverSessionState st;
+        st.driver_running = true;
+        st.last_turn_at_ms = clock.now_ms();
+        st.replied = replied;
+        st.restarted_since_last_turn = restarted;
+        st.server_started = started;
+        bus.on_driver_state(r1, st);
+    };
+    const std::string head = "[nexus: since you were last here]\nWhat changed while you were away:\n- ";
+    drive(false, true, true);
+    check(bus.return_summary(r1).empty(), "a conversation it has not answered in gets none");
+    check(bus.return_summary_given(r1, "").ok, "its turn opened");
+    drive(true, false, false);
+    check(bus.return_summary(r1).empty(), "nothing changed");
+    account = "south";
+    std::string text = bus.return_summary(r1);
+    check(text == head + "Your account changed from north to south.\nNothing is in flight.\nYour presence: on duty.\n\n", "the account");
+    check(bus.return_summary(r1) == text, "owed until a turn has it");
+    check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "and said once");
+    due = {"own-3 (a run) is past its until time, 2026-12-01T18:00:00Z: release it."};
+    const std::vector<std::string> running = {"own-3: a run"};
+    bus.set_left_running_fn([&](const std::string&) { return running; });
+    text = bus.return_summary(r1);
+    check(text == head + due[0] + "\nWhat you left running:\n- own-3: a run\nYour presence: on duty.\n\n", "an until time that passed");
+    check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "asked of it once");
+    bus.set_left_running_fn({});
+    drive(true, true, false);
+    check(bus.return_summary(r1).empty(), "a driver that restarted is nothing by itself");
+    FriendStatus ef;
+    ef.name = "emma"; ef.state = "down";
+    FriendStatus rf;
+    rf.name = "rowan"; rf.state = "idle";
+    bus.update_friends({ef, rf});
+    text = bus.return_summary(r1);
+    check(text.rfind(head + "Your driver restarted; current collaborator availability was restored below.\n"
+                            "Collaborator availability:\n- Emma offline (driver down); ", 0) == 0, "with one away it is told");
+    check(bus.return_summary_given(r1, text).ok && bus.return_summary(r1).empty(), "once");
+    drive(true, false, true);
+    for (const char* subject : {"s1", "s2", "s3", "s4"}) {
+        clock.advance(1000);
+        check(bus.send(SendRequest{r1, {}, "emma", subject, "x", {}, {}}).status.ok, "send");
+    }
+    check(bus.send(SendRequest{e1, {}, "rowan", "the one given", "x", {}, {}}).status.ok, "send");
+    (void)bus.dispatch_session(r1);
+    const std::string given = sink.delivered.empty() ? std::string() : sink.delivered.back().prompt;
+    check(given.rfind(head + "The nexus server started again at ", 0) == 0, "a message's turn opens with it too");
+    check(given.find("\"the one given\"") == std::string::npos && given.find("Waiting for you") == std::string::npos,
+          "what the turn gives waits no more");
+    check(given.find("\nYou sent 4 messages not yet given to their recipients; the newest 3 named here, every one in nexus_own list, ") !=
+              std::string::npos && given.find("\"s1\"") == std::string::npos && given.find("\"s4\" (id ") != std::string::npos,
+          "the newest three it sent");
 }
 
 void test_duty_availability_and_friend_notes() {
@@ -2995,6 +3069,7 @@ int main() {
     test_second_cut_mail_precedes_older_waiting_mail();
     test_failed_start_finish_commit();
     test_left_running_is_told_when_it_is_given();
+    test_return_summary_as_v1();
     test_accepted_finish_refused_is_recorded_later();
     test_kept_finish_recorded_on_driver_exit();
     test_bus_quarantine();
