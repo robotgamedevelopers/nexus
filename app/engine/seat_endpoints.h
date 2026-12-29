@@ -189,7 +189,18 @@ private:
     bool past_reserve(int fd) const {
         return fd_soft_limit_ != 0 && static_cast<std::uint64_t>(fd) + fd_reserve_ >= fd_soft_limit_;
     }
+    bool has_room() const;  // whether the lowest free descriptor is not one of those
 #if !defined(_WIN32)
+    // How many more descriptors queued in an AI's sockets may wait to be closed on its lane.
+    static std::size_t may_take(const EndpointRecord& ep) {
+        constexpr std::size_t kMost = 4096u;
+        const std::size_t own = ep.closer->own();
+        return own < kMost ? kMost - own : 0u;
+    }
+    // Whether an AI's connections are read now: a message may bring descriptors.
+    bool may_read(const EndpointRecord& ep) const {
+        return ep.closer->passed() == 0 && ep.closer->own() < kMaxClientsPerEndpoint && has_room();
+    }
     // Whether the endpoint takes another connection now: not while one passed is being closed, nor with as many closes
     // waiting as it may have connections, so what an AI can pile up behind a close that waits is bounded.
     static bool may_accept(const EndpointRecord& ep) {
