@@ -174,7 +174,7 @@ def main(engine, accept, source, scratch):
 
             right(switch("go"), "SWITCHED")
             left = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)", str(root / "v2/work")])
-            stops(switch("back", "--way=patience=2"), "1 processes that name its directory are left", f"pids {left.pid}.", "NO NEXUS RUNS NOW")
+            stops(switch("back", "--way=patience=2"), "1 processes of it, or that name its directory, are left", f"pids {left.pid}.", "NO NEXUS RUNS NOW")
             assert not held(root / "v1/store") and (root / "v2").is_dir()
             left.kill()
             left.wait()
