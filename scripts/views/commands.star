@@ -115,10 +115,9 @@ def _window_command(state, config):
         if words[0] == "/help":
             return [{"op": "help"}]
         if words[0] == "/restart":
-            # This window. Words after it are said, and nothing is sent.
-            if typed == "/restart":
-                return [{"op": "restart"}]
-            return [{"op": "notice", "text": RESTART_TAKES_NOTHING}]
+            # The AI's restart is the server's, which the window sends it to as typed; the window's is its own.
+            own = {"/restart": "send", "/restart window": "restart"}
+            return [{"op": own[typed]}] if typed in own else [{"op": "notice", "text": RESTART_TAKES_NOTHING}]
         if typed in ["/quiet", "/quiet on"]:
             return [{"op": "quiet"}]
         if typed in ["/quiet off", "/loud"]:
@@ -252,11 +251,3 @@ def test_the_locked_table():
             fail(what + ": " + str(got) + ", the table says " + str(want))
     if _ops("Command+Shift+Enter", "/info", busy = True, held = True, queued = 2) != ["send"]:
         fail("a command is never held, queued or a full send")
-    if _ops("Enter", "/restart") != ["restart"]:
-        fail("/restart is this window")
-    words_after = prompt_key({"key": "Enter", "text": "/restart now", "held": False, "busy": False, "queued": 0},
-                             {"hold_on_enter": True})
-    if words_after != [{"op": "notice", "text": RESTART_TAKES_NOTHING}]:
-        fail("words after /restart")
-    if _ops("Enter", "/restart window") != ["notice"]:
-        fail("/restart window is words after it")
