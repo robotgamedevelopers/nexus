@@ -2047,42 +2047,38 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         return cand;
     };
+    // <harness_root>/<driver>/<this seat>, and nothing below or beside it.
+    auto is_seat_home_of = [&](const std::string& cand, const std::string& harness_root) -> bool {
+        if (!under_os_path(cand, harness_root) || cand.size() <= harness_root.size() + 1) return false;
+        const std::string rel = cand.substr(harness_root.size() + 1);
+        const std::size_t slash = rel.find('/');
+        return slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
+               rel.find('/', slash + 1) == std::string::npos && eq_os_path(rel.substr(slash + 1), spec.seat_name);
+    };
     auto is_valid_server_harness_seat_shape = [&](const std::string& raw_cand) -> bool {
         const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
         if (spec.seat_name.empty()) return false;
-        for (const std::string& lh : login_home_forms) {
-            if (lh.empty()) continue;
-            const std::string harness = lh + "/.nexus/server/harness";
-            if (under_os_path(cand, harness) && cand.size() > harness.size() + 1) {
-                const std::string rel = cand.substr(harness.size() + 1);
-                const std::size_t slash = rel.find('/');
-                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
-                    rel.find('/', slash + 1) == std::string::npos &&
-                    eq_os_path(rel.substr(slash + 1), spec.seat_name)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return std::any_of(login_home_forms.begin(), login_home_forms.end(), [&](const std::string& lh) {
+            return !lh.empty() && is_seat_home_of(cand, lh + "/.nexus/server/harness");
+        });
     };
+    // The running server's own state directory, as named and as it is on disk.
+    std::vector<std::string> state_dir_forms;
+    if (is_abs(spec.state_dir)) {
+        for (const std::string& raw : {trim_trailing_slashes(lexically_clean_posix(spec.state_dir)), real_if_exists(spec.state_dir)}) {
+            if (!raw.empty() && raw != "/") push_unique(state_dir_forms, host.os == TargetOS::macos ? fold_firmlink(raw) : raw);
+        }
+    }
     auto is_valid_harness_seat_shape = [&](const std::string& raw_cand) -> bool {
         if (spec.seat_name.empty()) return false;
         const std::string cand = normalize_login_home_dot_nexus_prefix(raw_cand);
         if (is_valid_server_harness_seat_shape(cand)) return true;
-        for (const std::string& lh : login_home_forms) {
-            if (lh.empty()) continue;
-            const std::string harness = lh + "/.nexus/harness";
-            if (under_os_path(cand, harness) && cand.size() > harness.size() + 1) {
-                const std::string rel = cand.substr(harness.size() + 1);
-                const std::size_t slash = rel.find('/');
-                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
-                    rel.find('/', slash + 1) == std::string::npos &&
-                    eq_os_path(rel.substr(slash + 1), spec.seat_name)) {
-                    return true;
-                }
-            }
+        for (const std::string& state : state_dir_forms) {
+            if (is_seat_home_of(cand, state + "/harness")) return true;
         }
-        return false;
+        return std::any_of(login_home_forms.begin(), login_home_forms.end(), [&](const std::string& lh) {
+            return !lh.empty() && is_seat_home_of(cand, lh + "/.nexus/harness");
+        });
     };
     auto has_nested_secret_entry_on_disk = [&](const std::string& dir) -> bool {
 #if !defined(_WIN32)

@@ -4746,19 +4746,23 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         return Status::ok();
     }
     const std::string kept = prompt;
-    Status os = adopts ? adopt_own_turn(rt, std::move(prompt), now_ms)
+    bool adoption_refused = false;
+    Status os = adopts ? adopt_own_turn(rt, std::move(prompt), now_ms, &adoption_refused)
                        : open_turn_internal(rt, std::move(prompt), true, now_ms, nullptr);
     if (os.is_ok() || os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) return os;
     // A write that failed was this event's one try: the wake is kept and sent at a later poll, never lost.
     if (rt.snap.open_turn == 0 && !kept.empty() && !store_.failed()) {
         rt.snap.held_wake = kept;
         rt.snap.wake_pending = true;
-        (void)persist_session(rt.snap);
+        Status saved = persist_session(rt.snap);
+        // Muse can buffer the rest of this read behind the restored start.
+        if (adoption_refused) return saved;
     }
     return os;
 }
 
-Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms) {
+Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms,
+                                           bool* adoption_refused) {
     // Claude's own turn is the wake's turn: opened with nothing written, then given the lines it has said so far
     // (v1 driver.ts send() with wake:true, :1693-1707). Taken before the open, which starts the adapter's turn afresh.
     const bool running = rt.adapter->own_turn_running();
@@ -4774,6 +4778,8 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
             if (!store_.failed()) (void)persist_session(rt.snap);
         } else if (rt.snap.open_turn == 0) {
             rt.adapter->restore_turn_context(before);  // as it was: a later poll adopts it
+            if (adoption_refused && rt.snap.config.harness == Harness::Muse && os.code() == Status::Code::Refused)
+                *adoption_refused = true;
         }
         return os;
     }
@@ -6346,21 +6352,25 @@ std::string DriverSessionManager::usage_report(const std::string& session_id) co
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return {};
     const auto& s = it->second.snap;
-    if (s.config.account.empty()) return {};
+    if (s.shown_account().empty()) return {};
     // The account's readings, whichever of its sessions or lookups they came from (v1 Hub::quota_).
-    if (const auto known = usage_book_.account(s.config.account)) {
+    if (const auto known = usage_book_.account(s.shown_account())) {
         SessionMeter account;
         for (const UsageWindow& w : known->windows) {
             if (w.minutes != UsageBook::kLimitMinutes) account.quota.push_back({w.minutes, double(w.used_percent), w.model});
         }
-        if (auto card = format_usage_report(s.config.harness, account); !card.empty()) return card;
+        if (auto card = format_usage_report(s.shown_harness(), account); !card.empty()) return card;
     }
-    return format_usage_report(s.config.harness, s.meter);
+    // The meter is of the account the driver runs on: it says nothing of one that waits.
+    return s.next_account ? std::string() : format_usage_report(s.config.harness, s.meter);
 }
 
 Status DriverSessionManager::usage_looked_up(const std::string& account, int weekly, int fable, int short_window,
-                                             std::uint64_t now_ms) {
-    if (Status s = usage_book_.set_verified(account, true, weekly, fable, short_window, false, now_ms); !s.is_ok()) return s;
+                                             std::uint64_t now_ms, bool beyond, const std::vector<proto::Quota>& models) {
+    if (Status s = usage_book_.set_verified(account, true, weekly, fable, short_window, beyond, now_ms); !s.is_ok()) return s;
+    if (!models.empty()) {
+        if (Status s = usage_book_.replace_models(account, true, models, now_ms); !s.is_ok()) return s;
+    }
     return usage_book_.flush();
 }
 

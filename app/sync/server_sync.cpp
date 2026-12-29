@@ -13,6 +13,10 @@ namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
 
+Status stopped_store(const std::string& reason = {}) {
+    return Status::make(Code::Failed, reason.empty() ? "sync stopped because the store failed" : reason);
+}
+
 bool is_internal_sync_kind(std::string_view kind) noexcept {
     return kind == kSyncDedupKind || kind == kKindPromptOutbox;
 }
@@ -993,6 +997,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     const bool has_watermark = client_epoch != 0;
     const bool already_known = !enter_epoch_unlocked(
         client, client_id, client_epoch, has_watermark ? std::optional<std::uint64_t>(last_cmd_seq) : std::nullopt);
+    if (store_.failed()) return stopped_store();
 
     std::uint64_t head = store_.seq();
     std::uint64_t floor = store_.history_floor_seq();
@@ -1066,6 +1071,7 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
 // channel goes ahead of it. So no reply is ever lost to a full queue. Past max_outbox_bytes the
 // window is not reading, and the link is dropped (drop_link_unlocked).
 Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
+    if (store_.failed()) return stopped_store();
     bytes_sent_ += frame.size();
     auto& q = outbox_[ch];
     if (q.empty()) {
@@ -1080,14 +1086,17 @@ Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame
     return Status::ok();
 }
 
-void ServerSync::flush_outbox_unlocked() {
+Status ServerSync::flush_outbox_unlocked() {
+    if (store_.failed()) return stopped_store();
     for (auto& [ch, q] : outbox_) {
         while (!q.empty()) {
+            if (store_.failed()) return stopped_store();
             if (!transport_.send(ch, q.front().data(), q.front().size()).is_ok()) break;
             outbox_bytes_ -= std::min(outbox_bytes_, q.front().size());
             q.pop_front();
         }
     }
+    return Status::ok();
 }
 
 // The window has stopped reading: drop the link with the reason, and forget what was held for
@@ -1134,6 +1143,7 @@ std::uint64_t ServerSync::unreported_ack_drops() const {
 }
 
 Status ServerSync::drop_link_why_unlocked(const char* cause, const std::string& detail) {
+    if (store_.failed()) return stopped_store();
     const std::string why = std::string("sync link dropped (") + cause + "): " + detail;
     clear_link_buffers_unlocked();
     // The connection is gone with the link: the next one may bind whichever client_id it carries.
@@ -1169,6 +1179,7 @@ Status ServerSync::handle_watermark(store::ByteSpan body) {
         return Status::ok();
     }
     apply_watermark_unlocked(it->second, watermark);
+    if (store_.failed()) return stopped_store();
     return Status::ok();
 }
 
@@ -1305,16 +1316,17 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             staged_success = res.accepted;
             return write_dedup_unlocked(tx, next_cs, dropped);
         });
+        if (store_.failed()) {
+            // Fail stop (row 3.8, ENG-4, SYNC-1): the store failed with this commit, and when its outcome is
+            // uncertain the command may be durable. No ack: the engine exits, and after the restart the window's
+            // resend gets the durable answer from the dedup record, or runs the command if it never landed.
+            return stopped_store(tx_st.message());
+        }
         if (tx_st.is_ok()) {
             client = std::move(next_cs);
             commit_dedup_unlocked(client, dropped);
             ++executed_cmds_;
             observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
-        } else if (store_.failed()) {
-            // Fail stop (row 3.8, ENG-4, SYNC-1): the store failed with this commit, and when its outcome is
-            // uncertain the command may be durable. No ack: the engine exits, and after the restart the window's
-            // resend gets the durable answer from the dedup record, or runs the command if it never landed.
-            return Status::make(Code::Failed, tx_st.message());
         } else {
             // The handler's writes are rolled back, but the seq is consumed with a definite Failed
             // outcome. The window drops a command once it has an ack, so keeping the seq open
@@ -1343,6 +1355,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
                                    : store_.transact([&](store::Transaction& tx) -> store::Status {
                 return write_dedup_unlocked(tx, next_cs, dropped);
             });
+            if (store_.failed()) return stopped_store(rec_st.message());
             client = std::move(next_cs);
             // If even the record cannot be written, the seq is consumed in memory only. After a
             // restart the durable record lags by this seq, and the window's hello watermark
@@ -1551,7 +1564,7 @@ Status ServerSync::tick() {
     const auto current_link = current_link_unlocked();
     if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
     buffered_conn_id_ = current_link;
-    flush_outbox_unlocked();
+    if (const auto flushed = flush_outbox_unlocked(); !flushed.is_ok()) return flushed;
     more_ = false;
     snapshot_this_tick_ = false;
     if (opts_.now_ms) tick_began_ = opts_.now_ms();
@@ -1576,8 +1589,7 @@ Status ServerSync::tick() {
             if (!ds.is_ok()) return ds;
         }
     }
-    flush_outbox_unlocked();
-    return Status::ok();
+    return flush_outbox_unlocked();
 }
 
 Status ServerSync::save_handover(store::Bytes& out) const {

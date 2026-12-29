@@ -72,7 +72,7 @@ struct Rig {
     // The provider's word on what an account has left: how often it was asked.
     struct Usage final : engine::UsageEndpoint {
         std::atomic<int> asked{0};
-        Answer usage(const nexus::vault::SecretBytes&, const std::atomic<bool>&) override {
+        Answer usage(const vault::SecretBytes&, const std::atomic<bool>&) override {
             ++asked;
             return {200, R"({"five_hour":{"utilization":12.0}})", {}};
         }

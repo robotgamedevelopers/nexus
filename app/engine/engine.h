@@ -169,6 +169,8 @@ struct EngineConfig {
     std::shared_ptr<class TokenEndpoint> claude_token_endpoint_override;
     // Its usage endpoint for tests; null: Anthropic's (claude_usage.h).
     std::shared_ptr<class UsageEndpoint> claude_usage_endpoint_override;
+    // Google's Cloud Code for tests; null: Google's (vendor_usage.h).
+    std::shared_ptr<class CloudCodeEndpoint> cloud_code_endpoint_override;
     // Whether a provider's sign-in host answers, for tests: empty, or the network's cause (app/outbound/reach.h).
     std::function<std::string(const std::string& host)> login_reach_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
@@ -937,12 +939,18 @@ private:
     void open_claude_renewals();
     [[nodiscard]] std::shared_ptr<std::atomic<int>> claude_sign_ins_saving() const;
     void open_login_reach();
-    // A person's look at a Claude account's usage (claude_usage.h). usage_waits: /usage in `sid`; true when it is answered
+    // A person's look at an account's usage (claude_usage.h, vendor_usage.h). usage_waits: /usage in `sid`; true when it is answered
     // once the lookup ends.
     bool usage_waits(const std::string& sid, std::uint64_t now_ms);
     void begin_claude_usage(const std::string& account, std::uint64_t now_ms);
+    void begin_vendor_usage(const std::string& sid, std::uint64_t now_ms);  // Codex's and Antigravity's (vendor_usage_engine.cpp)
+    void run_vendor_usage(const std::string& sid, std::shared_ptr<struct VendorLookup> lookup);
+    void vendor_usage_ended(const std::string& sid, const std::shared_ptr<struct VendorLookup>& lookup);
+    void log_usage(const std::string& account, const std::string& text) const;
     void usage_after_renewal(const std::string& account);
+    void usage_over(const std::string& account, std::optional<std::uint64_t> reset_s);
     void answer_usage(const std::vector<std::string>& sessions);
+    [[nodiscard]] std::function<std::string(const std::string&)> session_account() const;
     void tick_claude_renewals(std::uint64_t now_ms);
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
     void finish_claude_renewal(const std::string& account, struct RenewalResult& result);

@@ -30,6 +30,17 @@ struct ProcessWriteResult {
 
 class ProcessHandle;
 
+// A program ready to be started for a look at an account (DriverSessionManager::look_launch), and the descriptors its
+// wall needs, closed when this goes.
+struct LookLaunch {
+    HarnessLaunchSpec spec;
+    std::vector<int> fds;
+    LookLaunch() = default;
+    ~LookLaunch();
+    LookLaunch(const LookLaunch&) = delete;
+    LookLaunch& operator=(const LookLaunch&) = delete;
+};
+
 struct HandoverProcessState {
     std::int64_t pid = -1;
     int stdin_fd = -1;
@@ -48,7 +59,8 @@ class ProcessHandle {
 public:
     virtual ~ProcessHandle() = default;
 
-    // A zero-timeout read yields between slices when a driver keeps producing output.
+    // A read yields between slices when a program keeps producing output, whatever its timeout: one that writes without
+    // end holds no caller.
     static constexpr unsigned kReadChunksPerTick = 4;
     virtual bool read_slice_full() const { return false; }
 
