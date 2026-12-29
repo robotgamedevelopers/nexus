@@ -18,8 +18,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #include <process.h>
@@ -154,6 +156,84 @@ void seed_session(const std::string& dir, const std::string& global_id) {
     check(put.is_ok(), "driver session record seeded");
 }
 
+// A real engine creates the home. Stand in for a later build only at the
+// Store boundary, using its encoder for both the live journal and snapshot.
+// An explicit migration can require reader 2. Ordinary additive updates must
+// still open in the old engine and preserve the newer record.
+void rollback_day(const std::string& dir, bool snapshot, bool breaking) {
+    namespace store = nexus::app::store;
+    std::string err;
+    const auto guid = open_and_read_guid(dir, "", err);
+    check(!guid.empty(), "pre-update server starts");
+    if (guid.empty()) return;
+    const auto meta = read_meta(dir);
+    check(!meta.empty(), "pre-update identity persisted");
+    const std::string path = dir + "/store";
+    auto disk = store::make_os_fs();
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    opts.auto_compact_bytes = 0;
+    opts.manifest.store_major = 2;
+    const store::SchemaVersion version = breaking ? store::SchemaVersion{2, 0, 2}
+                                                  : store::SchemaVersion{1, 1, 1};
+    opts.manifest.kinds["test.draft"] = version;
+    opts.manifest.enforce_additive_writes = !breaking;
+    const std::string text = "half typed in the newer build";
+    const store::Bytes draft(text.begin(), text.end());
+    std::unique_ptr<store::Store> newer;
+    check(store::Store::open(*disk, path, opts, newer).is_ok(), "new reader opens original home");
+    if (!newer) return;
+    check(newer->transact([&](store::Transaction& tx) {
+        return tx.put("test.draft", "tab1", draft, version);
+    }).is_ok(), "new writer commits the versioned draft");
+    if (snapshot) check(newer->compact().is_ok(), "new writer snapshots the home");
+    const auto seq = newer->seq();
+    check(newer->close().is_ok(), "new writer closes");
+    newer.reset();
+
+    const auto files = [&]() {
+        std::vector<std::string> names;
+        std::map<std::string, store::Bytes> image;
+        check(disk->list(path, names).is_ok(), "list the synthetic store");
+        for (const auto& name : names) {
+            check(disk->read_whole(path + "/" + name, image[name]).is_ok(), "read store file");
+        }
+        return image;
+    };
+    const auto before = files();
+    check(before.count(snapshot ? "snapshot" : "log") == 1, "the requested medium exists");
+    {
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = dir;
+        nexus::app::engine::UnifiedServerEngine old(cfg);
+        const auto st = old.open(false);
+        std::printf("rollback %s %s: open=%d open_refused=%d %s\n",
+                    snapshot ? "snapshot" : "journal", breaking ? "breaking" : "additive",
+                    int(st.ok()), int(old.open_refused()), st.what.c_str());
+        check(!old.open_refused(), "a different build can open this home");
+        if (breaking) {
+            check(!st.ok() && st.what.find(snapshot ? "requires reader major 2" : "newer build")
+                                  != std::string::npos, "old engine explains incompatible store");
+        } else {
+            check(st.ok() && old.server_guid() == guid, "additive rollback keeps the same home");
+        }
+        old.close();
+    }
+    if (breaking) check(files() == before, "failed rollback changes no store file");
+    check(store::Store::open(*disk, path, opts, newer).is_ok(), "new reader can return after rollback");
+    if (!newer) return;
+    if (breaking) {
+        check(newer->seq() == seq, "refused rollback did not advance the journal");
+        const auto identity = newer->get("bus.meta", "state");
+        check(identity && std::string(identity->value.begin(), identity->value.end()) == meta,
+              "pre-update identity survives failed rollback");
+    }
+    const auto saved = newer->get("test.draft", "tab1");
+    check(saved && saved->value == draft && saved->schema == version,
+          "new reader recovers exact draft and version after rollback");
+    check(newer->close().is_ok(), "returning writer closes");
+}
+
 }  // namespace
 
 int main() {
@@ -162,6 +242,11 @@ int main() {
     const fs::path tmp = tmp_guard.path;
     const std::string builtin(nexus::app::engine::kBuiltinDefaultServerGuid);
     std::string err;
+
+    rollback_day((tmp / "add-log").string(), false, false);
+    rollback_day((tmp / "add-snapshot").string(), true, false);
+    rollback_day((tmp / "new-log").string(), false, true);
+    rollback_day((tmp / "new-snapshot").string(), true, true);
 
     // First start mints a random id and keeps it across a restart on the same store.
     const std::string dir_a = (tmp / "a").string();
