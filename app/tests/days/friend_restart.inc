@@ -29,6 +29,7 @@ if (!after) {
     hold(target, request);
     auto old = server.drivers().driver_pid(sid);
     require(old > 0 && snap(target)->open_turn, "friend working");
+    const auto prior_turn = snap(target)->open_turn;
     paste(target);
     submit(target);
     require(check(target, "submitted_picture", queued_picture), "picture must actually be queued");
@@ -64,7 +65,13 @@ if (!after) {
     audit("before");
     (void)server.tick_bus();
     audit("one_tick");
-    require(!snap(target)->open_turn && !queued_picture(), "restart ran");
+    // The same tick can start the new driver and open a turn for waiting
+    // peer mail. Require the old driver and turn gone, not an idle friend.
+    auto *s = snap(target);
+    require(s && server.drivers().driver_pid(sid) != old && s->open_turn != prior_turn, "old driver and turn gone");
+    for (const auto &queued : s->queue)
+        require(queued.text.find(picture) == S::npos, "picture survived the restart");
+    std::cerr << "BOUNDARY " << target << " old=" << prior_turn << " now=" << s->open_turn << std::endl;
     win.reset();
     server.stop();
     return errors ? 1 : 0;
