@@ -185,22 +185,27 @@ void UnifiedWindowEngine::clear_draft() {
 }
 
 // Command-Backspace and Command-Delete (v1.0.80 src/view.cpp ClearComposer). The draft, what is held above it, and the
-// files still waiting to go all leave. A goal the AI is working at is stopped: /goal clear while the server is there,
-// and a line saying so when it is not.
-void UnifiedWindowEngine::clear_composer(double now_sec) {
+// files still above the prompt all leave. A message already sent, whose files are still going up, stays on its way, and so
+// does a command waiting behind those files. A goal the AI is working at is stopped: /goal clear goes straight to the
+// server while it is there, and a line saying so when it is not.
+void UnifiedWindowEngine::clear_composer(double /*now_sec*/) {
     const auto sid = shown_session();
     if (sid == 0) return;
     shell_.end_prompt_history();
     auto& draft = shell_.draft_for_session(sid);
-    const bool had = composer::unsent(draft) || draft_uploads_.count(sid) != 0 || after_uploads_.count(sid) != 0;
+    const bool had = composer::unsent(draft);
     if (win_sync_) {
         if (const auto goal = sync::read_replicated_session_goal(*win_sync_, sid); goal && !goal->goal.empty()) {
-            if (win_sync_->ready()) enter_command("/goal clear", now_sec);
-            else shell_.problem_lines().say(sid, "Reconnect to the server to stop this goal. It may still be running.");
+            if (win_sync_->ready()) {
+                // Nobody typed it, so Up does not bring it back. It does not wait for a file that is already on its way.
+                entering_for_him_ = true;
+                (void)send_prompt(sid, "/goal clear", shell_.prompt_history_position(sid));
+                entering_for_him_ = false;
+            } else {
+                shell_.problem_lines().say(sid, "Reconnect to the server to stop this goal. It may still be running.");
+            }
         }
     }
-    if (draft_uploads_.erase(sid) != 0) shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
-    after_uploads_.erase(sid);
     composer::clear(shell_.draft_for_session(sid));
     if (had) {
         std::string why;

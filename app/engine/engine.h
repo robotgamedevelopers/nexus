@@ -1007,7 +1007,7 @@ public:
     void take_queue();
     void clear_prompt();
     void clear_draft();
-    void clear_composer(double now_sec);   // Command-Backspace: draft, held, waiting files, and a goal
+    void clear_composer(double now_sec);   // Command-Backspace: draft, held, files above the prompt, and a goal
     void prompt_notice(const std::string& text);
     // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
     void enter_command(const std::string& text, double now_sec);
