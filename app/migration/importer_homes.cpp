@@ -20,6 +20,7 @@
 #include "importer_homes.h"
 
 #include "../drivers/protocol.h"
+#include "../drivers/rooms.h"
 #include "../drivers/sessions.h"
 #include "importer_v1_state.h"
 #include "v1_parsers.h"
@@ -455,12 +456,8 @@ bool sign_in_file(std::string_view name, bool setting) {
 }
 
 std::string v2_start_dir(std::string_view provider, std::string_view ai, const std::string& to_root, const std::string& project_dir) {
-    // DriverSessionManager::start_driver gives every harness the session's project_dir (sessions.cpp, lopts.wall.cwd). Once
-    // app/drivers/rooms.h has driver_working_dir, this is a call of it, with to_root + "/" + v2_harness_home(provider, ai).
-    (void)provider;
-    (void)ai;
-    (void)to_root;
-    return project_dir;
+    const auto harness = drivers::parse_harness(provider);
+    return harness ? drivers::driver_working_dir(*harness, to_root + "/" + v2_harness_home(provider, ai), project_dir) : project_dir;
 }
 
 std::string HomeFile::to(const std::string& to_root) const {

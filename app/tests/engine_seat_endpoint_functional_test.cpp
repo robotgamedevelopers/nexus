@@ -300,7 +300,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
                R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
-    // Both seats admin=true so both receive live AF_UNIX listening sockets on Linux and macOS.
+    // The admin Claude sessions below use live AF_UNIX listening sockets on Linux and macOS.
     write_file(state_dir / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
                R"({"name":"seat_a","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
@@ -311,12 +311,29 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     fs::create_directories(root / "work" / "seat_b");
     fs::create_directories(root / "acct" / "seat_a");
     fs::create_directories(root / "acct" / "seat_b");
-    fs::create_directories(root / "acct" / "agy_a");
 
     raise_fd_limit(2048);
 
     ManualTestClock clock(1000);
-    drivers::MockProcessHost host;
+    class TestProcessHost : public drivers::MockProcessHost {
+    public:
+#if defined(__linux__)
+        drivers::Status spawn(const drivers::HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                              std::unique_ptr<drivers::ProcessHandle>& out) override {
+            if (capture_fds) {
+                for (int fd : preserve_fds) {
+                    const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
+                    CHECK(copy >= 0);
+                    inherited.emplace_back(fd, nexus::core::platform::Handle(copy));
+                }
+            }
+            return MockProcessHost::spawn(spec, preserve_fds, out);
+        }
+
+        bool capture_fds = false;
+        std::vector<std::pair<int, nexus::core::platform::Handle>> inherited;
+#endif
+    } host;
     engine::EngineConfig cfg;
     cfg.state_dir = state_dir.string();
     cfg.repo_root = NEXUS_REPO_ROOT;
@@ -1372,10 +1389,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
 
-    // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
-    {
-        const fs::path agy_home = root / "acct" / "agy_a";
-        const fs::path mcp_cfg_file = agy_home / "room" / ".agents" / "mcp_config.json";
+    // ---- (e) Live Antigravity room MCP configuration uses its child endpoint ----
+    [&] {
+        const fs::path agy_home = state_dir / "harness" / "antigravity" / "seat_a";
+        const fs::path mcp_cfg_file = agy_home / "room" / "tab-53" / ".agents" / "mcp_config.json";
         drivers::SessionConfig s_agy;
         s_agy.session_id = "53";
         s_agy.ai_name = "seat_a";
@@ -1385,25 +1402,80 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         s_agy.account_home = agy_home.string();
         s_agy.project_dir = (root / "work" / "seat_a").string();
         s_agy.include_project_tools = true;
-        CHECK(eng.drivers().create_or_update_session(s_agy).is_ok());
-        CHECK(eng.drivers().start_driver("53").is_ok());
+        const auto configured = eng.drivers().create_or_update_session(s_agy);
+        if (!configured.is_ok()) std::fprintf(stderr, "configure Antigravity fixture: %s\n", configured.message().c_str());
+        CHECK(configured.is_ok());
+        if (!configured.is_ok()) return;
+#if defined(__linux__)
+        host.capture_fds = true;
+#endif
+        const auto started = eng.drivers().start_driver("53");
+        if (!started.is_ok()) std::fprintf(stderr, "start Antigravity fixture: %s\n", started.message().c_str());
+        CHECK(started.is_ok());
+#if defined(__linux__)
+        host.capture_fds = false;
+#endif
+        if (!started.is_ok()) return;
         host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-live-53"}})");
-        CHECK(eng.drivers().poll_session("53", 0, clock.now_ms()).is_ok());
-        CHECK(fs::is_regular_file(mcp_cfg_file));
+        const auto polled = eng.drivers().poll_session("53", 0, clock.now_ms());
+        if (!polled.is_ok()) std::fprintf(stderr, "poll Antigravity fixture: %s\n", polled.message().c_str());
+        CHECK(polled.is_ok());
+        if (!polled.is_ok()) return;
 
         std::ifstream in(mcp_cfg_file, std::ios::binary);
+        CHECK(in.is_open());
+        if (!in.is_open()) return;
         std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         drivers::JsonValue doc;
-        CHECK(drivers::parse_json(raw, doc).is_ok());
-        const auto* args = doc.get("mcpServers")->get("nexus_project")->get("args")->as_array();
-        CHECK(args != nullptr && !args->empty());
-        const std::string subagent_sock = (args && !args->empty() && args->back().as_string())
-                                              ? *args->back().as_string()
-                                              : "";
+        const auto parsed = drivers::parse_json(raw, doc);
+        CHECK(parsed.is_ok());
+        if (!parsed.is_ok()) return;
+        const auto* servers = doc.get("mcpServers");
+        const auto* server = servers ? servers->get("nexus_project") : nullptr;
+        CHECK(server != nullptr);
+        if (server == nullptr) return;
+        const auto* args_field = server->get("args");
+        const auto* args = args_field ? args_field->as_array() : nullptr;
+        CHECK(args != nullptr);
+        if (args == nullptr) return;
+        std::vector<std::string> configured_args;
+        for (const auto& arg : *args) {
+            const auto* value = arg.as_string();
+            CHECK(value != nullptr);
+            if (value == nullptr) return;
+            configured_args.push_back(*value);
+        }
         const auto* parent_agy = eng.drivers().active_seat_mcp("53");
-        CHECK(parent_agy != nullptr && !subagent_sock.empty() && subagent_sock != parent_agy->mcp_socket);
+        const auto* child_agy = eng.drivers().active_child_seat_mcp("53");
+        CHECK(parent_agy != nullptr && child_agy != nullptr);
+        int sub_fd = -1;
+        if (parent_agy != nullptr && child_agy != nullptr) {
+            CHECK(server->get_str("command").value_or("") == child_agy->mcp_command.command);
+            CHECK(configured_args == child_agy->mcp_command.args);
+            CHECK(configured_args != parent_agy->mcp_command.args);
+#if defined(__linux__)
+            CHECK(parent_agy->mcp_socket.empty() && child_agy->mcp_socket.empty());
+            CHECK(parent_agy->dial_fd.has_value() && child_agy->dial_fd.has_value());
+            if (child_agy->dial_fd.has_value()) {
+                const std::vector<std::string> dial_args{"dial", "--fd", std::to_string(*child_agy->dial_fd)};
+                CHECK(configured_args == dial_args);
+                const auto dial = std::find_if(host.inherited.begin(), host.inherited.end(),
+                                               [&](const auto& fd) { return fd.first == *child_agy->dial_fd; });
+                CHECK(dial != host.inherited.end());
+                if (dial != host.inherited.end() && dial->second.valid()) {
+                    int streams[2] = {-1, -1};
+                    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, streams) == 0) {
+                        CHECK(send_with_fd(dial->second.get(), "d", streams[1]));
+                        sub_fd = streams[0];
+                    }
+                }
+            }
+#else
+            CHECK(!child_agy->mcp_socket.empty() && child_agy->mcp_socket != parent_agy->mcp_socket);
+            sub_fd = connect_unix_stream(child_agy->mcp_socket);
+#endif
+        }
 
-        const int sub_fd = connect_unix_stream(subagent_sock);
         CHECK(sub_fd >= 0);
         if (sub_fd >= 0) {
             CHECK(write_line_fd(
@@ -1417,7 +1489,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             CHECK(rep.find("child subagents cannot open or append session cairns") != std::string::npos);
             ::close(sub_fd);
         }
-    }
+    }();
 
     eng.close();
     fs::remove_all(root, ec);

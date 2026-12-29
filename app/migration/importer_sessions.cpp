@@ -51,6 +51,7 @@
 #include "importer_v1_state.h"
 
 #include "../bus/types.h"
+#include "../drivers/rooms.h"
 #include "../drivers/session_record.h"
 #include "../drivers/sessions.h"
 #include "../engine/import_hold.h"
@@ -314,7 +315,10 @@ private:
             const HomeSession& own = homes_.sessions[id];
             if (own.resume == HomeResume::Resume) {
                 snap.vendor_session_id = s.driver.session;
-                snap.vendor_session_dir = own.dir;
+                // One that works in a room of its home does so wherever the session is: nothing to compare at its start.
+                if (drivers::driver_working_dir(snap.config.harness, "/home", own.dir, snap.config.session_id, true) == own.dir) {
+                    snap.vendor_session_dir = own.dir;
+                }
                 snap.summary_owed = s.driver.summary;
             } else {
                 const bool dropped = own.resume != HomeResume::None && s.driver.next_turn > 1;

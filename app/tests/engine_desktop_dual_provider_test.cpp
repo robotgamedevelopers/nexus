@@ -4,6 +4,7 @@
 #include <csignal>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <sys/wait.h>
 #include <thread>
@@ -62,6 +63,7 @@ void configure(const fs::path& state, const fs::path& repo, const std::string& p
     fs::create_directory(dir);
     fs::create_directories(state / "harness/claude/claude-seat");
     fs::create_directories(state / "harness/codex/codex-seat");
+    fs::create_directory(state / "login-home");
     test::write_fixture(dir / "accounts.json",
         R"({"version":3,"owner":"pat","accounts":[{"name":"claude-fixture","provider":"claude","billing":"subscription"},{"name":"codex-fixture","provider":"codex","billing":"subscription"}]})");
     // Both synthetic seats use direct launch, avoiding a dependency on the platform wall helper.
@@ -120,6 +122,8 @@ void run_phase(const fs::path& state, const char* repo, bool resumed) {
     config.game_dir = repo;
     config.day1_bridge_nova_clis = false;
     config.local_roster_window = true;
+    const std::map<std::string, std::string> driver_env{{"HOME", (state / "login-home").string()}};
+    config.driver_env_override = &driver_env;
 
     // The engine uses the real process host, and Desktop drives the composer and WindowSync.
     engine::UnifiedServerEngine server(config);
