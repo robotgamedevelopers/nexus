@@ -8466,7 +8466,7 @@ void UnifiedWindowEngine::show_wanted_session() {
     }
     if (its == nullptr) return;
     const auto tab = its->tab_id;
-    if (its->session_id != session && !shell_.select_session(tab, session, input_now()).ok()) return;
+    if (its->session_id != session && !shell_.select_session(tab, session, input_now()).is_ok()) return;
     (void)shell_.select_tab(tab, input_now());
 }
 

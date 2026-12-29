@@ -141,7 +141,7 @@ void test_attention(const char* repo_root) {
 
         // A click shows the session's tab, from any other.
         const auto beta = desktop.tab("beta");
-        require(desktop.window().shell().select_tab(beta.tab_id, 1.0).ok(), "another tab is in front");
+        require(desktop.window().shell().select_tab(beta.tab_id, 1.0).is_ok(), "another tab is in front");
         desktop.window().show_session(id);
         require(desktop.pump_until([&] { return desktop.window().shell().tab_strip().active_tab()->session_id == id; }),
                 "a click on the notification shows its session");

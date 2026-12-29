@@ -135,6 +135,18 @@ int main() {
     ada.poll(drivers::SessionActivity::Idle);
     CHECK(st->get(sync::kKindAttention, "1")->version == version);
 
+    // One that is told in the conversation, with its technical text under it, marks with its plain sentence; a plain notice
+    // marks nothing.
+    CHECK(view("laptop", 1) && view("laptop", 0) && !mark(*st, 1));
+    ada.say(Item::Kind::Notice, "Switched to home");
+    ada.poll(drivers::SessionActivity::Idle);
+    CHECK(!mark(*st, 1));
+    ada.say(Item::Kind::Notice, "Ada has no such model.\n\nada's driver reports: no.");
+    ada.snap.transcript.back().detail_start = 24;
+    ada.poll(drivers::SessionActivity::Idle);
+    m = mark(*st, 1);
+    CHECK(m && m->mark.reason == AttentionReason::Failed && m->mark.text == "Ada has no such model." && m->code.empty());
+
     // A turn that opened and ended between two polls is still a turn.
     CHECK(view("laptop", 1) && view("laptop", 0) && !mark(*st, 1));
     ++ada.snap.next_turn;
