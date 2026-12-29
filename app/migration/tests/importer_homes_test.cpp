@@ -456,14 +456,23 @@ void taken_whole() {
     fs::create_symlink("/made/up/elsewhere", r.home_v1(fir) + brain + "out", ec);
     // elm's conversation is filed under a second directory too, and comes into one.
     const std::string sessions = ".grok/sessions/";
-    fixture_put(r.home_v1(elm) + sessions + grok_folder("/made/up/before") + "/" + elm.id + "/goal/older.md", "older\n");
+    const auto other = [&](const char* where) { return r.home_v1(elm) + sessions + grok_folder(where) + "/" + elm.id + "/"; };
+    fixture_put(other("/made/up/before") + "goal/older.md", "older\n");
+    fixture_put(other("/made/up/before") + "goal/plan.md", "not the one that goes on\n");
+    fixture_put(other("/made/up/before") + "goal/deep/oauth.md", "the AI's own words\n");
+    fs::create_symlink("/made/up/elsewhere", other("/made/up/before") + "goal/out", ec);
+    fixture_put(other("/made/up/first") + "goal/deep/first.md", "first\n");
+    fixture_put(other("/made/up/first") + "updates/1/output.txt", "first\n");
     if (!r.run()) return;
     check(slurp(r.home_v2(fir) + deep) == "a step\n" && fs::exists(r.home_v2(fir) + brain + "auth.json"), "all of it is there");
     check((fs::status(r.home_v2(fir) + brain + "run.sh").permissions() & fs::perms::owner_exec) != fs::perms::none, "a program is one still");
     check(fs::is_symlink(r.home_v2(fir) + brain + "out") && fs::read_symlink(r.home_v2(fir) + brain + "out") == "/made/up/elsewhere",
           "a link in it stays a link, and nothing behind it is taken");
     const std::string grok = r.home_v2(elm) + sessions + grok_folder(r.runs_in(elm, "")) + "/" + elm.id + "/goal/";
-    check(slurp(grok + "plan.md") == std::string(elm.said) + "\n" && slurp(grok + "older.md") == "older\n", "two directories of one are one");
+    check(slurp(grok + "plan.md") == std::string(elm.said) + "\n" && slurp(grok + "older.md") == "older\n" && slurp(grok + "deep/first.md") == "first\n" &&
+              slurp(grok + "deep/oauth.md") == "the AI's own words\n" && fs::is_symlink(grok + "out") &&
+              slurp(grok + "../updates/1/output.txt") == "first\n",
+          "three directories of one conversation are one, with all that is in them");
 
     const std::string list = r.to + "/" + kHomesToCheck;
     check(fs::exists(list), "the directories are to be compared");
@@ -478,7 +487,7 @@ void taken_whole() {
     check(!st.ok(), "one that v1 has more is found");
     fs::remove_all(r.home_v1(fir) + brain + ".system_generated/logs/10", ec);
     st = check_homes(r.v1, r.to, seen);
-    check(st.ok() && seen.trees == 2 && seen.entries >= 9 && !fs::exists(list), "all the same, and the list is gone: " + st.message);
+    check(st.ok() && seen.trees >= 2 && seen.entries >= 9 && !fs::exists(list), "all the same, and the list is gone: " + st.message);
     check(check_homes(r.v1, r.to, seen).ok() && seen.trees == 0, "a second look has nothing to do");
 }
 

@@ -4436,7 +4436,9 @@ void UnifiedServerEngine::look_at_import_hold(bool opening) {
             return;
         }
         // Nor before the conversations' directories, taken whole while v1 was stopped, are compared (homes_check.h).
-        if (std::filesystem::exists(std::filesystem::symlink_status(std::filesystem::path(cfg_.state_dir) / migration::kHomesToCheck, ec))) {
+        // What cannot be looked at is there.
+        if (std::filesystem::symlink_status(std::filesystem::path(cfg_.state_dir) / migration::kHomesToCheck, ec).type() !=
+            std::filesystem::file_type::not_found) {
             if (!said_unreleased_) std::fprintf(stderr, "nexus engine: the AIs may not start yet: their conversations are not compared (import --check-homes)\n");
             said_unreleased_ = true;
             if (drivers_) drivers_->hold_all_starts(true);

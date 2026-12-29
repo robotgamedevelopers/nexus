@@ -320,6 +320,7 @@ private:
             const auto above = place_.find(to.substr(0, cut));
             if (above != place_.end() && out_.files[above->second].tree) return Status::Ok();  // it comes with the directory it is in
         }
+        if (f.tree && apart_.count(to) != 0) return apart(f, first);  // a third one for a place that is taken apart
         const auto [at, fresh] = place_.try_emplace(to, out_.files.size());
         if (fresh) {
             out_.files.push_back(std::move(f));
@@ -327,9 +328,10 @@ private:
         }
         const std::size_t n = at->second;
         if (f.from != out_.files[n].from && (f.tree || out_.files[n].tree)) {
-            // Two directories for one place: each file by itself, as the two are to be one.
+            // Two directories for one place, which are to be one.
             const HomeFile there = std::exchange(out_.files[n], HomeFile{});
             place_.erase(at);
+            apart_.insert(to);
             if (const Status st = apart(there, false); !st.ok()) return st;
             return apart(f, first);
         }
@@ -343,18 +345,20 @@ private:
         return Status::Ok();
     }
 
-    // Every file of a directory that cannot be taken whole.
+    // A directory that cannot be taken whole, since another is for the same place: what is directly in it, each for itself. Where two
+    // of those are directories for one place, they are taken apart in turn. Nothing of a conversation is looked at, or left.
     Status apart(const HomeFile& f, bool first) {
         if (!f.tree) return put(f, first);
-        std::vector<std::string> files;
-        const std::size_t cut = f.from.rfind('/');
-        const V1DirEntry dir{f.from.substr(cut + 1), V1DirEntry::Type::Dir, false, false};
-        if (const Status st = whole(f.from.substr(0, cut), dir.name, dir, files, false); !st.ok()) return st;
-        for (const std::string& file : files) {
+        const std::vector<V1DirEntry>* in = nullptr;
+        if (const Status st = list(f.from, in); !st.ok()) return st;
+        const std::vector<V1DirEntry> entries = *in;  // what is below may be listed too
+        for (const V1DirEntry& e : entries) {
+            if (e.type == V1DirEntry::Type::Other) continue;
             HomeFile one = f;
-            one.tree = false;
-            one.from = f.from.substr(0, cut) + "/" + file;
-            one.tail = f.tail + file.substr(dir.name.size());
+            one.tree = e.type == V1DirEntry::Type::Dir;
+            one.link = e.type == V1DirEntry::Type::Symlink;
+            one.from += "/" + e.name;
+            one.tail += "/" + e.name;
             if (const Status st = put(std::move(one), first); !st.ok()) return st;
         }
         return Status::Ok();
@@ -365,6 +369,7 @@ private:
     std::map<std::string, std::vector<V1DirEntry>> listed_;
     std::set<std::string> kept_;
     std::map<std::string, std::size_t> place_;
+    std::set<std::string> apart_;  // the places that two directories are for
     std::set<std::string> left_;  // counted once, whoever else looks there
 };
 
@@ -385,14 +390,14 @@ public:
         // A tree is known by its name and what is directly in it (Planner::list); a file by its stamp. Neither is read: v1 is
         // stopped, and what is deeper is compared before an AI may start (homes_check.h).
         for (const HomeFile& f : plan_.files) {
-            if (f.tree || sizes_.count(f.from) != 0) continue;
+            if (f.tree || f.link || sizes_.count(f.from) != 0) continue;
             std::uint64_t size = 0;
             bool exists = false;
             if (const Status st = v1.saw_file(f.from, size, exists); !st.ok()) return st;
             if (exists) sizes_[f.from] = size;
         }
         plan_.files.erase(std::remove_if(plan_.files.begin(), plan_.files.end(),
-                                         [&](const HomeFile& f) { return !f.tree && sizes_.count(f.from) == 0; }),
+                                         [&](const HomeFile& f) { return !f.tree && !f.link && sizes_.count(f.from) == 0; }),
                           plan_.files.end());
         return Status::Ok();
     }
@@ -410,7 +415,7 @@ public:
             if (f.tree) trees += f.from + "\t" + to + "\n";
             whole += f.tree;
             settings += f.setting;
-            summed += to + "\n" + (f.tree ? std::string("directory") : std::to_string(sizes_[f.from])) + "\n";
+            summed += to + "\n" + (f.tree ? std::string("directory") : f.link ? std::string("link") : std::to_string(sizes_[f.from])) + "\n";
         }
         if (!plan_.files.empty()) {
             if (!trees.empty()) {
