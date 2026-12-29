@@ -64,6 +64,8 @@ std::size_t DriverSessionManager::join_persons_prompts(const Runtime& rt, std::s
     for (const auto& p : rt.snap.queue) {
         // A ranked replay separates an earlier prompt from later work.
         if (p.replay_order != 0) break;
+        // What was sent after a goal stays behind it, when the goal waits for what goes into the turn.
+        if (p.command && rt.take.reads_pictures) break;
         if (!is_persons(p)) continue;
         if (entry == nullptr && p.shown) break;
         std::string next = out;
@@ -91,9 +93,13 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
         rt.take.join = std::string(join);
         return Status::ok();
     }
-    // Another AI's prompt, or one the last turn gave back, goes before the rest: then nothing is written into this turn.
+    // Another AI's prompt, or one the last turn gave back, goes before the rest: then nothing is written into this turn. A
+    // goal that waits behind their pictures does not.
+    const bool reading = rt.take.reads_pictures;
     const bool nothing_first =
-        rt.take.returned.empty() && std::all_of(rt.snap.queue.begin(), rt.snap.queue.end(), is_persons);
+        rt.take.returned.empty() && is_persons(rt.snap.queue.front()) &&
+        std::all_of(rt.snap.queue.begin(), rt.snap.queue.end(),
+                    [&](const auto& p) { return is_persons(p) || (reading && p.command); });
     const bool stopping = turn_stopping(rt);
 
     if (!stopping && nothing_first && untaken_steer_comes_back(rt.snap.config.harness)) {
@@ -107,6 +113,7 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
         }
         bool written = false;
         Status ws = queue_into_turn(rt, session_id, join, now_ms, written);
+        rt.take.reads_pictures = false;
         if (written) {
             // What did not fit goes joined at the next turn.
             rt.take.join_next = !rt.snap.queue.empty();
@@ -219,7 +226,7 @@ void DriverSessionManager::say_cut_with_turn(Runtime& rt) {
 
 void DriverSessionManager::settle_take(Runtime& rt) {
     if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), is_persons)) return;
-    rt.take.join_next = false;
+    rt.take.join_next = rt.take.reads_pictures = false;
     rt.take.returned.clear();
 }
 

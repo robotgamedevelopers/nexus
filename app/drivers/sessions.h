@@ -1211,6 +1211,11 @@ private:
     void goal_refused(Runtime& rt, const std::string& why) const;
     // One command into Claude's running turn; `written` says whether it has it.
     Status goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
+    // The same for Claude, with the clear that is owed before it.
+    Status claude_goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
+    // The goals that waited behind a message whose pictures were being read, in their order; with only_first, those
+    // nothing in the queue stands before.
+    Status goals_into_turn(Runtime& rt, bool only_first, std::uint64_t now_ms);
     Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);
     // sign_in.cpp: the refusal of a login (ErrorCode::NoCredential), whether a session is held for its login or its
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
