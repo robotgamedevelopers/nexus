@@ -107,6 +107,7 @@ TraceSteerRecordsKept == M!SteerRecordsKept
 TraceNoPhantomSteer == M!NoPhantomSteer
 TraceWakeNeverQueued == M!WakeNeverQueued
 TraceStoppedOpensNothing == M!StoppedOpensNothing
+TraceStopEndsDriver == M!StopEndsDriver
 TraceSignedOutOpensNothing == M!SignedOutOpensNothing
 TraceNothingSentUnlessStored == M!NothingSentUnlessStored
 TraceSteerSentAfterCommit == M!SteerSentAfterCommit

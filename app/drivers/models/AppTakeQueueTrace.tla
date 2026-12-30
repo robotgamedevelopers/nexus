@@ -55,4 +55,5 @@ TraceKeepsAgents == M!KeepsAgents
 TraceJoinTakesAll == M!JoinTakesAll
 TraceJoinOnlyIfAsked == M!JoinOnlyIfAsked
 TraceNeverStuck == M!NeverStuck
+TraceStopEndsDriver == M!StopEndsDriver
 =============================================================================

@@ -250,7 +250,7 @@ Kill(C, t) ==
 EndStopped(C, t) ==
     LET x == C.s[t] IN
     IF x.ends /\ x.proc = "live" /\ x.turn = "none" /\ x.boot = "ready" /\ ~x.closing
-      THEN [Kill(C, t) EXCEPT !.s[t].down = FALSE] ELSE C
+      THEN Kill(C, t) ELSE C
 
 \* open_turn_internal with a prompt of the person's (S = {}) or one carrying the messages S. "open": written to
 \* the driver. "queued": a Codex driver still boots, or the start waits, so the prompt waits in the queue. "fail": the write failed and

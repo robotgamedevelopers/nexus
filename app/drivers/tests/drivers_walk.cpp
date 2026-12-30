@@ -170,6 +170,7 @@ int main(int argc, char** argv) {
         return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + call.get("id")->dump() +
                                         R"(,"result":{"sessionId":"walk-session"}})"};
     });
+    host.ends_on_eof = true;
     // Row 1.15: the walk's drivers cut stdout bytes with a small line limit, so a line over it (the
     // "crash" step through the reader below) costs a few KiB, not the 64 MiB of the vendor limit; the rule is the same.
     constexpr std::size_t kWalkLineLimit = 4096;

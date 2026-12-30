@@ -170,4 +170,5 @@ SpentHasNoTurn == M!SpentHasNoTurn
 WaitingTurnKept == M!WaitingTurnKept
 CloseHasWork == M!CloseHasWork
 StoppedDoesNotRestart == M!StoppedDoesNotRestart
+StopEndsHost == M!StopEndsHost
 =============================================================================

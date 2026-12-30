@@ -38,16 +38,18 @@ VARIABLES
     shown,      \* own turns whose words are in the conversation
     dropped,    \* history: own turns dropped because the AI was stopped
     cancelled,  \* pending result prompt ids at stop, still cancelled after Submit
+    ending,     \* the person stopped the turn that is open: Grok's driver ends with it
     prompts,    \* history: prompts submitted
     folded      \* history: a prompt was written while an own turn ran
 
 vars == <<run, mineIn, ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
-          prompts, folded, cancelled>>
+          prompts, folded, cancelled, ending>>
 
 Init ==
     /\ run = "none" /\ mineIn = FALSE /\ ans = FALSE /\ results = 0 /\ n = 0 /\ cancelled = {}
     /\ open = "none" /\ unsent = FALSE /\ queued = 0 /\ held = {} /\ heldRuns = FALSE /\ ends = 0
     /\ quelled = FALSE /\ stopped = FALSE /\ shown = {} /\ dropped = {} /\ prompts = 0 /\ folded = FALSE
+    /\ ending = FALSE
 
 \* A prompt's turn opens. What is held goes into it first; while an own turn runs the prompt is not written.
 \* rq: the queue as it is after this prompt has left it.
@@ -86,15 +88,24 @@ Close ==
          /\ IF held # {} THEN TakeHeld
             ELSE open' = "none" /\ ends' = 0 /\ UNCHANGED <<held, heldRuns, shown, dropped, quelled>>
 
+\* The driver of an AI the person stopped ends once no turn is open (end_stopped_driver), and with it whatever Grok ran or
+\* had to tell. A prompt given since opens on a fresh one, in the same conversation.
+FreshDriver ==
+    /\ run' = "none" /\ ans' = FALSE /\ results' = 0 /\ unsent' = FALSE /\ held' = {} /\ heldRuns' = FALSE /\ ends' = 0
+    /\ quelled' = FALSE /\ ending' = FALSE /\ cancelled' = {} /\ dropped' = dropped \cup held
+    /\ open' = (IF queued' < queued THEN "prompt" ELSE "none") /\ mineIn' = (queued' < queued)
+    /\ UNCHANGED <<n, shown, folded>>
+Ends == Fault # "keepsdriver"
+
 ChildEnds ==
-    /\ UNCHANGED cancelled
+    /\ UNCHANGED <<cancelled, ending>>
     /\ n + results < MaxOwn /\ results' = results + 1
     /\ UNCHANGED <<run, mineIn, ans, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
                    prompts, folded>>
 
 \* The person's prompt: it ends a stop, and waits while a turn is open.
 Submit ==
-    /\ UNCHANGED cancelled
+    /\ UNCHANGED <<cancelled, ending>>
     /\ prompts < MaxPrompts /\ prompts' = prompts + 1
     /\ stopped' = FALSE
     /\ UNCHANGED <<run, ans, results, n>>
@@ -102,10 +113,9 @@ Submit ==
        ELSE /\ queued' = queued + 1
             /\ UNCHANGED <<open, unsent, mineIn, held, heldRuns, ends, quelled, shown, dropped, folded>>
 
-\* The person's /stop. The harness is told; when it ends what runs is its own affair.
-Stop ==
-    /\ ~stopped /\ ~unsent
-    /\ stopped' = TRUE /\ queued' = 0
+StopAtRest == stopped' = TRUE /\ queued' = queued /\ FreshDriver /\ UNCHANGED prompts
+StopAtWork ==
+    /\ stopped' = TRUE /\ queued' = 0 /\ ending' = Ends
     \* The walk begins subagent-completed-child-N in completion order.
     /\ cancelled' = cancelled \cup held \cup ((n + 1)..(n + results))
     \* The parent's answer has not released the buffered result yet. Stop discards
@@ -114,8 +124,15 @@ Stop ==
     /\ quelled' = (quelled \/ heldRuns)
     /\ UNCHANGED <<run, mineIn, ans, results, n, open, unsent, ends, shown, prompts, folded>>
 
+\* The person's /stop. The harness is told; when it ends what runs is its own affair, and then its driver ends.
+Stop ==
+    /\ ~stopped /\ ~unsent
+    /\ IF open = "none" /\ Ends THEN StopAtRest ELSE StopAtWork
+
+StoppedTurnEnds == queued' = (IF queued > 0 THEN queued - 1 ELSE 0) /\ FreshDriver /\ UNCHANGED <<stopped, prompts>>
+
 OwnBegins ==
-    /\ UNCHANGED cancelled
+    /\ UNCHANGED <<cancelled, ending>>
     /\ run = "none" /\ results > 0
     /\ run' = "own" /\ results' = results - 1 /\ n' = n + 1
     /\ UNCHANGED <<mineIn, ans, unsent, queued, ends, stopped, prompts, folded>>
@@ -132,7 +149,8 @@ OwnBegins ==
                ELSE open' = "wake" /\ shown' = shown \cup {n + 1} /\ UNCHANGED <<quelled, dropped>>
 
 OwnEnds ==
-    /\ UNCHANGED cancelled
+    IF ending /\ run = "own" /\ open = "wake" /\ ~quelled THEN StoppedTurnEnds ELSE
+    /\ UNCHANGED <<cancelled, ending>>
     /\ run = "own" /\ run' = "none"
     /\ UNCHANGED <<ans, results, n, stopped, prompts>>
     /\ IF quelled
@@ -148,19 +166,20 @@ OwnEnds ==
        ELSE UNCHANGED <<mineIn, open, unsent, queued, held, heldRuns, ends, quelled, shown, dropped, folded>>
 
 MineBegins ==
-    /\ UNCHANGED cancelled
+    /\ UNCHANGED <<cancelled, ending>>
     /\ run = "none" /\ mineIn /\ run' = "mine" /\ mineIn' = FALSE
     /\ UNCHANGED <<ans, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped, prompts,
                    folded>>
 
 MineEnds ==
-    /\ UNCHANGED cancelled
+    /\ UNCHANGED <<cancelled, ending>>
     /\ run = "mine" /\ run' = "none" /\ ans' = TRUE
     /\ UNCHANGED <<mineIn, results, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
                    prompts, folded>>
 
 AnswerRead ==
-    /\ UNCHANGED cancelled
+    IF ending THEN ans /\ StoppedTurnEnds ELSE
+    /\ UNCHANGED <<cancelled, ending>>
     /\ ans /\ ans' = FALSE
     /\ UNCHANGED <<run, results, n, stopped, prompts>>
     /\ Close
@@ -183,5 +202,7 @@ PromptNotFolded == ~folded
 WakeCloses == open = "wake" => run = "own"
 \* A prompt's turn always has its prompt on the way: waiting, with Grok, or answered.
 PromptOnTheWay == open = "prompt" => unsent \/ mineIn \/ run = "mine" \/ ans
+\* Nothing of Grok's is left to run in an AI the person stopped once its turn is over.
+StopEndsDriver == stopped /\ open = "none" => run = "none" /\ results = 0 /\ ~mineIn
 WaitsOnlyForOwn == unsent => run = "own"
 =============================================================================

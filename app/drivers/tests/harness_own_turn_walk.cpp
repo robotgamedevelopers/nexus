@@ -60,6 +60,8 @@ int main(int argc, char** argv) {
     std::size_t begun = 0;  // of r.starts, the prompts the harness has begun or refused
     std::vector<Record> trace;
     bool mutated = false;
+    int fresh_drivers = 0;
+    std::set<int> gone;  // agents that ended with a stopped driver, or whose results did
     const auto record = [&](const char* op) {
         const SessionSnapshot& s = r.snap();
         const HarnessAdapter& a = r.adapter();
@@ -85,7 +87,7 @@ int main(int argc, char** argv) {
             // their results already given to a prompt stay in the conversation.
             const auto snapshot = a.snapshot_turn_context();
             for (int id = 1; id <= ended + agents; ++id) {
-                if (!rec.gave.count(id) && snapshot.codex_agents.result_stopped("agent-" + std::to_string(id)))
+                if (gone.count(id) || (!rec.gave.count(id) && snapshot.codex_agents.result_stopped("agent-" + std::to_string(id))))
                     rec.cancelled.insert(id);
             }
         }
@@ -99,6 +101,7 @@ int main(int argc, char** argv) {
     for (std::size_t tries = 0; trace.size() < steps && tries < steps * 80; ++tries) {
         const char* op = nullptr;
         bool good = true;
+        const auto driver = r.mgr->driver_pid("s");
         const bool mine_in = r.starts.size() > begun;
         switch (dice.roll(10)) {
             case 0:
@@ -187,7 +190,27 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "step %s failed\n", op ? op : "?");
             return 1;
         }
+        // The stopped driver has ended, and the harness with it. What waited opens on a fresh one, once that has booted.
+        if (driver > 0 && r.mgr->driver_pid("s") != driver) {
+            for (int i = 0; i < 12 && r.snap().open_turn == 0 && !r.snap().queue.empty() && !r.snap().stopped_by_person; ++i)
+                good = good && r.poll();
+            run = Run::None;
+            begun = r.starts.size() - (r.snap().open_turn != 0 ? 1 : 0);
+            std::string given;
+            for (const auto& c : r.starts) given += c.text;
+            ended += agents;
+            agents = 0;
+            const auto gave = numbers_after("RESULT-", given);
+            for (int id = 1; id <= ended; ++id) {
+                if (!gave.count(id)) gone.insert(id);
+            }
+            ++fresh_drivers;
+        }
         if (op) record(op);
+    }
+    if (faulty.empty() && fresh_drivers == 0) {
+        std::fprintf(stderr, "no stop ended the driver\n");
+        return 1;
     }
 
     if (faulty == "lostcancel" && !mutated) return 1;

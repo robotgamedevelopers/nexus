@@ -86,6 +86,7 @@ int main(int argc, char** argv) {
         }
         return std::vector<std::string>{};
     });
+    host.ends_on_eof = true;
     std::unique_ptr<DriverSessionManager> mgr;
     if (!st::Store::open(mem, "muse-host-walk", st::OpenOptions{}, store).is_ok() ||
         !DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok())

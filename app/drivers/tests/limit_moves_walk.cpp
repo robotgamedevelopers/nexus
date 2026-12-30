@@ -84,6 +84,7 @@ private:
         store_.reset();
         if (!st::Store::open(mem_, "walk", st::OpenOptions{}, store_).is_ok()) fail("cannot open the store");
         host_ = std::make_unique<MockProcessHost>();
+        host_->ends_on_eof = true;
         ok(DriverSessionManager::open(*store_, *host_, "srv1", "/srv", mgr_), "open");
         mgr_->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv, std::vector<int>&) {
             argv.insert(argv.begin(), {"/test/wall-exec", "--"});

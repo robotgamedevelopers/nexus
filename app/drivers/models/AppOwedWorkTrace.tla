@@ -32,7 +32,6 @@ Step(r) ==
       [] r.op = "fail"     -> M!FailTurn
       [] r.op = "crash"    -> M!Crash
       [] r.op = "kids"     -> M!Kids
-      [] r.op = "freshchild" -> M!FreshChild
       [] r.op = "stop"     -> M!Stop
       [] r.op \in {"restart", "shutdown"} -> M!Restart
       [] r.op = "poll"     -> M!Poll(r.n, TRUE)
@@ -65,6 +64,7 @@ RetriesBounded == M!RetriesBounded
 StartsBounded == M!StartsBounded
 DownIsOwed == M!DownIsOwed
 StopEnds == M!StopEnds
+StopEndsDriver == M!StopEndsDriver
 WaitingIsOwed == M!WaitingIsOwed
 FailedIsTried == M!FailedIsTried
 RefusedCountsNothing == M!RefusedCountsNothing

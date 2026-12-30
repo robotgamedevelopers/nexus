@@ -42,7 +42,7 @@ CONSTANTS
 ASSUME Fault \in {"none", "overlappingturns", "wakewhilethrottled", "adminstartzero",
                   "unverifiedcli", "concurrentsteer", "losequeued", "openwipessteers", "phantomsteer",
                   "noencodedcheck", "retrytoolarge", "submitskips", "queuewake", "wakeonstopped",
-                  "wakesignedout", "peersteerwhileheld",
+                  "wakesignedout", "peersteerwhileheld", "stopkeepsdriver",
                   "sendafterfail", "steerafterfail", "wakeafterfail", "tellafterfail"}
 ASSUME MaxTurns >= 1 /\ MaxTime >= 1
 ASSUME OpenFailures \in BOOLEAN /\ CommitFailures \in BOOLEAN
@@ -810,17 +810,24 @@ OpenTooLarge(s) ==
     /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 \* The person's stop with no turn open and nothing queued (blank_slate; a stop mid-turn, and the queue it drops, are
-\* AppRestart.tla's): stopped, and a held wake dropped.
+\* AppRestart.tla's): stopped, a held wake dropped, and the driver ended with its children (end_stopped_driver).
 PersonStop(s) ==
     /\ openTurns[s] = 0
     /\ queueLen[s] = 0
     /\ ~stopped[s]
     /\ stopped' = [stopped EXCEPT ![s] = TRUE]
     /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 children, creditsOut, quotaZero, hasFallback, resetAt, driverDown,
-                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
-                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, wakesQueued>>
+    /\ LET ends == Fault \notin {"stopkeepsdriver", "wakeonstopped"} IN  \* a stopped driver that is gone wakes nobody
+       /\ driverAlive' = [driverAlive EXCEPT ![s] = @ /\ ~ends]
+       /\ durableLive' = [durableLive EXCEPT ![s] = @ /\ ~ends]
+       /\ children' = [children EXCEPT ![s] = IF ends THEN 0 ELSE @]
+       /\ returnCarried' = [returnCarried EXCEPT ![s] = @ /\ ~ends]
+       /\ mcpWait' = [mcpWait EXCEPT ![s] = @ /\ ~ends]
+       /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = IF ends THEN 0 ELSE @]
+    /\ UNCHANGED <<clock, turnsTotal, crashes, openTurns, turnSeq, queueLen,
+                 creditsOut, quotaZero, hasFallback, resetAt, driverDown,
+                 signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, wakesQueued>>
     /\ UNCHANGED <<queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive, openWake, peerSteered>>
     /\ UNCHANGED <<q, nextId, openedId, tooLargeKept, noticed>>
     /\ Commit(s)
@@ -1025,7 +1032,9 @@ AdminStartRespectsZeroQuota ==
     [][\A s \in Sessions: (NoCredits(s) /\ ~driverDown[s])' =>
           \/ NoCredits(s) /\ ~driverDown[s]
           \/ creditsOut[s] /\ (~creditsOut'[s] \/ (resetAt[s] > 0 /\ resetAt[s] <= clock))
-          \/ signInHeld[s] /\ ~signInHeld'[s]]_vars
+          \/ signInHeld[s] /\ ~signInHeld'[s]
+          \* The person's stop ended it: nothing starts it while they have the AI stopped, and what they send then may.
+          \/ ~stopped[s] /\ stopped'[s]]_vars
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
 SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0
@@ -1033,6 +1042,7 @@ NoChildrenWhenDown == \A s \in Sessions: (~driverAlive[s]) => children[s] = 0
 \* Row 2.7: a driver's wake is never queued (v1 drops one that crosses a send); only the person opens a turn of a
 \* stopped AI, and a stop drops a held wake; nothing opens a turn of an AI signed out.
 WakeNeverQueued == \A s \in Sessions: wakesQueued[s] = 0
+StopEndsDriver == \A s \in Sessions: stopped[s] => ~driverAlive[s] /\ children[s] = 0
 StoppedOpensNothing == \A s \in Sessions: stopped[s] => openTurns[s] = 0 /\ ~wakePending[s]
 SignedOutOpensNothing == \A s \in Sessions: signInHeld[s] => openTurns[s] = 0
 \* PR #1280 review: a failed open loses no queued prompt and no steer record; no phantom steer.

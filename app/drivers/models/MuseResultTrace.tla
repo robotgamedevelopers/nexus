@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences, MuseResultTraceData
 
 VARIABLES run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped,
-          agents, ended, results, gave, cancelled, retasked, interrupted, prompts, i
+          agents, ended, results, gave, cancelled, ending, interrupted, prompts, i
 M == INSTANCE HarnessOwnTurn WITH Harness <- "muse", MaxOwn <- 1, MaxPrompts <- 3, MaxAgents <- 2, Fault <- "none"
 
 Spawn == <<"submit", "minebegins", "agentstarts">>
@@ -10,26 +10,18 @@ Finish == <<"mineends">>
 StopLift == <<"stop", "lift">>
 Ready == <<"agentends1">>
 Fresh == <<"agentends2">>
-Batch == Ready \o Fresh
-Resume == <<"stop", "mineends", "lift", "submit", "minebegins">>
-\* The same cancelled child completes before or after the parent and the stop.
-\* Mixed batches complete while idle, while active, or during a credit hold.
+\* The child ends before the parent and the stop, between them, or never; the stop ends the host with the turn, or at rest.
+\* Then a second child, of the fresh host, whose result is the only one heard: at rest, in a turn or during a credit hold.
 Inputs == Spawn \o
-    (CASE Scenario = 1 -> Ready \o Finish \o StopLift
-       [] Scenario = 2 -> StopLift \o Ready \o Finish
-       [] Scenario = 3 -> Finish \o StopLift \o Ready
-       [] Scenario = 4 -> Finish \o StopLift \o Spawn \o Finish \o Batch
-       [] Scenario = 5 -> Finish \o Ready \o StopLift
-       [] Scenario = 6 -> Finish \o StopLift \o Spawn \o Batch \o Finish
-       [] Scenario = 7 -> Finish \o StopLift \o Spawn \o Finish \o <<"submit", "minerefused">> \o Batch
-       [] Scenario = 8 -> Finish \o StopLift \o Spawn \o Fresh \o Finish \o Ready
-       [] Scenario = 9 -> Finish \o StopLift \o Spawn \o Ready \o Finish \o Fresh
-       [] Scenario = 10 -> Resume \o <<"retask", "running">> \o Finish \o Ready
-       [] Scenario = 11 -> Resume \o <<"running">> \o Finish \o Ready)
+    (CASE Scenario = 1 -> Ready \o Finish \o StopLift \o Spawn \o Finish \o Fresh
+       [] Scenario = 2 -> StopLift \o Ready \o Finish \o Spawn \o Finish \o Fresh
+       [] Scenario = 3 -> Finish \o StopLift \o Spawn \o Finish \o Fresh
+       [] Scenario = 4 -> Finish \o StopLift \o Spawn \o Finish \o <<"submit", "minerefused">> \o Fresh
+       [] Scenario = 5 -> Finish \o StopLift \o Spawn \o Fresh \o Finish)
     \o <<"ownbegins">>
 
 state == <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped,
-           agents, ended, results, gave, cancelled, retasked, interrupted, prompts>>
+           agents, ended, results, gave, cancelled, ending, interrupted, prompts>>
 
 Step(op) ==
     CASE op = "submit" -> M!Submit
@@ -39,8 +31,6 @@ Step(op) ==
       [] op = "agentstarts" -> M!AgentStarts
       [] op = "agentends1" -> M!AgentEndsId(1)
       [] op = "agentends2" -> M!AgentEndsId(2)
-      [] op = "retask" -> M!Retask(1)
-      [] op = "running" -> 1 \in M!Running /\ UNCHANGED state
       [] op = "stop" -> M!Stop
       [] op = "lift" -> M!Lift
       [] op = "ownbegins" -> M!OwnBegins

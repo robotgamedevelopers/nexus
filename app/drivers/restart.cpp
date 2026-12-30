@@ -167,7 +167,6 @@ Status DriverSessionManager::end_stopped_driver(Runtime& rt, std::uint64_t now_m
     park_stopped_driver(rt, now_ms, /*graceful=*/true);
     rt.started_key.clear();
     reset_dead_driver(rt);
-    rt.snap.driver_down = false;
     rt.snap.return_carried = false;
     rt.snap.owe_cut_instructions();
     return persist_session(rt.snap);
