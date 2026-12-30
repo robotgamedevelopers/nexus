@@ -434,6 +434,24 @@ void a_clear_is_no_recovery() {
           std::to_string(read.restarts_today) + " restarts, " + std::to_string(read.context_resets) + " clears");
 }
 
+// A driver the person's stop ended, its turn over since friends last looked, is no recovery at the next prompt.
+void a_stop_is_no_recovery() {
+    friends_rig::Rig rig;
+    rig.add("ada");
+    rig.add("bo");
+    (void)rig.person("bo", "one");
+    rig.observe();
+    check(rig.sessions->blank_slate(rig.id("bo")).is_ok(), "stop");
+    rig.done("bo");
+    check(!rig.snap("bo").driver_alive && !rig.snap("bo").driver_down, "its driver ends with the turn");
+    rig.observe();
+    check(rig.facts->read(rig.clock.now_ms())[1].last_end ==
+              "ended after the person's stop, to clear its harness's own tasks and timers", "and friends read why");
+    (void)rig.person("bo", "two");
+    rig.observe();
+    check(rig.snap("bo").driver_alive && rig.facts->read(rig.clock.now_ms())[1].restarts_today == 0, "no restart is counted");
+}
+
 // What changed a moment ago is on the turn that opens now, though the bus read its friends less than a second before.
 void a_turn_carries_the_latest_news() {
     World w("friends_latest");
@@ -627,6 +645,7 @@ int main() {
     usage_is_the_accounts_last_report();
     a_failed_health_check();
     a_clear_is_no_recovery();
+    a_stop_is_no_recovery();
     a_turn_carries_the_latest_news();
     a_restarted_ai_is_still_stopped();
     a_wake_carries_the_notes();

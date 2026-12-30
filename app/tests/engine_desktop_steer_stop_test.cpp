@@ -250,7 +250,7 @@ void test_steer_stop_interaction_and_reopen(const char* repo_root) {
         require(!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty()),
                 "reopen kept beta clean with zero bleed");
         require(alpha_human_sends == 2u && alpha_peer_steers == 1u && stop_requests == 1u &&
-                    beta_sends == 0u && host.spawned_specs().size() == 1u &&
+                    beta_sends == 0u && host.spawned_specs().size() == 2u &&
                     count_pending_outbox_rows(server.store()) == 0u,
                 "reopen did not replay Turn 1, peer steer, /stop, or Turn 2");
         desktop.verify_render_clean();

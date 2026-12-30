@@ -208,6 +208,7 @@ void a_stopped_ai_is_not_told() {
     // A turn that fails while it is being stopped, too, and one whose driver dies then.
     for (const bool dies : {false, true}) {
         ServerRig s(Harness::Mock);
+        s.host.ends_on_eof = true;
         prompt(s, "work", 10'000);
         CHECK(s.mgr->blank_slate("s").is_ok());
         prompt(s, "instead", 10'050);
@@ -292,62 +293,42 @@ void a_hung_stop_ends_the_driver() {
     CHECK(s.mgr->blank_slate("s").is_ok());
     CHECK(poll(s, 20'000) && s.snap().open_turn == 0 && poll(s, 300'000));
     CHECK(!s.snap().driver_alive && s.snap().stopped_by_person && s.refusing.tries == 1);
-    // One that ends its turn in time is left alone.
+    // One that ends its turn in time is not forced: it ends as at every stop, and the next prompt has a fresh one.
     ServerRig u(Harness::Mock);
+    u.host.ends_on_eof = true;
     prompt(u, "work", 10'000);
     CHECK(u.mgr->blank_slate("s").is_ok() && u.say(done(u, proto::Outcome::Stopped), 19'000));
     prompt(u, "next", 19'001);
-    CHECK(poll(u, 60'000) && u.snap().open_turn != 0 && u.refusing.tries == 1);
+    CHECK(poll(u, 60'000) && u.snap().open_turn != 0 && u.refusing.tries == 2 && u.count("next") == 1);
+    CHECK(!notice(u, "did not end the stopped turn"));
 }
 
-// A stop covers the background work even if the turn ends before the interrupt or during its grace.
-void stopped_children_share_the_original_deadline() {
-    for (bool already_idle : {false, true}) {
-        ServerRig r(Harness::Mock);
-        prompt(r, "work", 10'000);
-        CHECK(r.say(children(1), 10'100));
-        if (already_idle) CHECK(r.say(done(r), 10'200));
-        CHECK(poll(r, 10'500) && r.mgr->blank_slate("s").is_ok());
-        if (!already_idle) CHECK(r.say(done(r, proto::Outcome::Stopped), 15'500));
-        CHECK(r.snap().open_turn == 0 && r.snap().stopped_children);
-        CHECK(r.mgr->blank_slate("s").is_ok());  // another stop cannot buy more time
-        CHECK(r.mgr->end_stop_by_person("s", 16'000).is_ok());
-        CHECK(poll(r, 20'499) && r.snap().driver_alive && r.snap().child_count == 1);
-        CHECK(poll(r, 20'500) && !r.snap().driver_alive && r.snap().child_count == 0);
-        CHECK(notice(r, "did not stop its background work within 10 seconds"));
-        CHECK(poll(r, 30'000) && r.host.running() == 0 && r.count(kGoOn) == 0);
-    }
-}
-
-void a_child_deadline_cannot_end_fresh_work() {
-    for (bool fresh : {false, true}) {
-        ServerRig r(Harness::Mock);
-        prompt(r, "work", 10'000);
-        CHECK(r.say(children(1), 10'100) && r.say(done(r), 10'200));
-        CHECK(r.mgr->blank_slate("s").is_ok());
-        if (fresh) {
-            prompt(r, "next", 11'000);
-            CHECK(r.snap().open_turn != 0 && r.count("next") == 1);
-        } else {
-            CHECK(r.say(children(0), 11'000));
+// v1 blankSlate and retire: background work ends with the driver, at once or when the stopped turn has ended, not after a
+// wait of its own; what is reported of it later is not read. Nothing goes on, and a prompt that comes then is not cut.
+void a_stop_takes_background_work_with_the_driver() {
+    for (const bool already_idle : {false, true}) {
+        for (const bool next : {false, true}) {
+            ServerRig r(Harness::Mock);
+            r.host.ends_on_eof = true;
+            prompt(r, "work", 10'000);
+            CHECK(r.say(children(1), 10'100));
+            if (already_idle) CHECK(r.say(done(r), 10'200));
+            CHECK(poll(r, 10'500) && r.mgr->blank_slate("s").is_ok());
+            if (!already_idle) {
+                CHECK(r.snap().driver_alive && r.say(done(r, proto::Outcome::Stopped), 15'500));
+            }
+            CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0 && !r.snap().driver_alive && !r.snap().driver_down);
+            CHECK(r.mgr->blank_slate("s").is_ok());
+            CHECK(r.mgr->end_stop_by_person("s", 16'000).is_ok());
+            CHECK(r.say(children(1), 16'100) && r.snap().child_count == 0 && r.snap().open_turn == 0);
+            if (next) prompt(r, "next", 17'000);
+            CHECK(poll(r, 30'000) && poll(r, 300'000));
+            CHECK((r.snap().open_turn != 0) == next && r.snap().driver_alive == next);
+            CHECK(r.count("next") == (next ? 1u : 0u) && r.refusing.tries == (next ? 2 : 1));
+            CHECK(r.host.running() == (next ? 1u : 0u) && r.count(kGoOn) == 0);
+            CHECK(!notice(r, "did not stop its background work"));
         }
-        CHECK(poll(r, 21'000) && r.snap().driver_alive && r.refusing.tries == 1);
-        if (fresh) CHECK(r.say(done(r), 21'100));
-        CHECK(poll(r, 30'000) && r.snap().driver_alive && r.count(kGoOn) == 0);
     }
-}
-
-void a_child_first_reported_after_done_while_stopped_has_a_deadline() {
-    ServerRig r(Harness::Mock);
-    prompt(r, "work", 10'000);
-    CHECK(r.mgr->blank_slate("s").is_ok());
-    CHECK(r.say(done(r, proto::Outcome::Stopped), 11'000));
-    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0 && r.snap().stopped_by_person);
-    CHECK(r.say(children(1), 13'000) && r.snap().stopped_children);
-    CHECK(r.say(children(1), 18'000));  // a repeated report cannot extend the wait
-    CHECK(poll(r, 22'999) && r.snap().driver_alive);
-    CHECK(poll(r, 23'000) && !r.snap().driver_alive && r.snap().child_count == 0);
-    CHECK(poll(r, 30'000) && r.snap().stopped_by_person && r.host.running() == 0 && r.count(kGoOn) == 0);
 }
 
 void a_refused_turn_end_keeps_the_stop_deadline() {
@@ -555,9 +536,7 @@ int main() {
     a_restart_in_the_wait_tells_it();
     an_idle_ai_is_not_down_after_a_restart();
     a_hung_stop_ends_the_driver();
-    stopped_children_share_the_original_deadline();
-    a_child_deadline_cannot_end_fresh_work();
-    a_child_first_reported_after_done_while_stopped_has_a_deadline();
+    a_stop_takes_background_work_with_the_driver();
     a_refused_turn_end_keeps_the_stop_deadline();
     a_stop_before_the_first_clock_sample_gets_the_full_grace();
     a_boot_that_fails_is_tried_again();

@@ -67,6 +67,7 @@ public:
 private:
     void open() {
         host_ = std::make_unique<MockProcessHost>();
+        host_->ends_on_eof = true;
         host_->set_reply_handler([this](std::string_view line) {
             if (line.find("\"role\":\"user\"") != std::string_view::npos) {
                 const auto at = line.find("\"uuid\":\"") + 8;

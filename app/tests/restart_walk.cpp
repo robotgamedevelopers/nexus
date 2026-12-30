@@ -355,7 +355,10 @@ private:
             host_.wrote(p_, line);
             return {dr::Status::ok()};
         }
-        dr::Status close_stdin() override { return dr::Status::ok(); }
+        dr::Status close_stdin() override {
+            if (!p_.dead && !p_.ghost && !p_.unkillable) p_.dead = true;  // a harness ends with its input
+            return dr::Status::ok();
+        }
         dr::Status read_lines(int, std::vector<std::string>& lines, bool& eof) override {
             lines.clear();
             while (!p_.out.empty()) {

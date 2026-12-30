@@ -107,6 +107,11 @@ struct SessionConfig {
 // A harness with goals of its own, set and cleared by its own command (docs/goals.md, "Per harness").
 [[nodiscard]] bool harness_holds_goals(Harness h) noexcept;
 inline constexpr std::string_view kGoalClear = "/goal clear";
+// Whether the person's stop ends this harness's driver once it is idle. As v1, every one: what a harness keeps for later, a
+// timer or a loop, ends only with its process.
+[[nodiscard]] constexpr bool stop_ends_driver(Harness) noexcept { return true; }
+// How the driver of an AI the person stopped ended (v1 Supervisor::retire), told in last_end.
+inline constexpr std::string_view kEndedAfterStop = "ended after the person's stop, to clear its harness's own tasks and timers";
 
 struct SessionSnapshot {
     std::string global_id; // `<server_guid>.<session_id>`
@@ -1252,6 +1257,9 @@ private:
             bool shown = false;
         };
         Sending sending;
+        // The person stopped the AI: this driver ends at its first idle point, and with it what its harness would still do by
+        // itself, a timer or a loop of its own (v1 endAfterStop_, supervisor.cpp:1124, 2579).
+        bool end_after_stop = false;
         bool goal_clear_tried = false;      // this driver was given the clear that is owed, for the prompt about to open
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
@@ -1710,6 +1718,9 @@ private:
     // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
     // the transcript, and the AI is told at its next prompt what of its background work ended.
     void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
+    // Ends one the person's stop left idle (Runtime::end_after_stop). The conversation is kept: the next prompt goes on in
+    // it, on a fresh driver.
+    Status end_stopped_driver(Runtime& rt, std::uint64_t now_ms);
     // driver_jobs.cpp (v1 Drivers::lookAtTrees, endJobs, sweep). A look at the process table, for one driver or for every
     // one once kJobRefreshMs has passed.
     void look_at_jobs(Runtime& rt);
@@ -1782,7 +1793,7 @@ private:
         DriverJobs jobs;        // what it started, looked at until it is gone
         Tracked known;          // those its end already dealt with
         std::uint64_t looked_ms = 0;
-        std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
+        std::optional<DriverEnding> ending;  // one whose input was closed; a restart keeps its shorter grace
         bool force_stop_accepted = false;
         bool immediate_shutdown = false;  // this handle owns the closing session's live mark
         std::string left_ai, left_account;  // whose it was, when its session went to another account (end_for_account_change)

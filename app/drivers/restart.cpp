@@ -69,8 +69,9 @@ bool DriverSessionManager::account_driver_ends(const Runtime& rt) const {
 
 void DriverSessionManager::kill_old_drivers(const std::string& session_id) {
     for (auto& row : reaping_) {
-        // One left for another account has its own seconds: it may be storing the login it renewed.
-        if (row.session_id == session_id && row.left_account.empty()) (void)row.proc->terminate(true);
+        // One left for another account has its own seconds: it may be storing the login it renewed. So has one whose input was
+        // closed: it may be writing the conversation the next one goes on in (v1 Supervisor::endQuietly waits it out).
+        if (row.session_id == session_id && row.left_account.empty() && !row.ending) (void)row.proc->terminate(true);
     }
 }
 
@@ -115,7 +116,7 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) 
             bool eof = false;
             (void)row.proc->read_lines(0, unread, eof);  // a full pipe can keep a driver from ending
             const bool exited = row.proc->poll_exit().exited;
-            const auto act = row.ending->step(now_ms, exited);
+            const auto act = row.ending->step(now_ms, exited, ending_server);
             // A successful force stop can still be waiting to be reaped. Only a failed request needs
             // to leave the live mark behind for recovery when the shutdown grace is spent.
             if (exited || (act == DriverEnding::Act::done && row.force_stop_accepted)) {
@@ -156,6 +157,19 @@ void DriverSessionManager::end_driver_by_person(Runtime& rt, std::uint64_t now_m
     reset_dead_driver(rt);
     rt.snap.return_carried = false;
     rt.snap.owe_cut_instructions();
+}
+
+Status DriverSessionManager::end_stopped_driver(Runtime& rt, std::uint64_t now_ms) {
+    if (!rt.end_after_stop || !rt.proc || rt.closing_since_ms || rt.snap.open_turn != 0 ||
+        rt.codex_boot != Runtime::CodexBoot::Ready)
+        return Status::ok();
+    note_driver_end(rt, std::string(kEndedAfterStop));
+    park_stopped_driver(rt, now_ms, /*graceful=*/true);
+    rt.started_key.clear();
+    reset_dead_driver(rt);
+    rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
+    return persist_session(rt.snap);
 }
 
 Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
@@ -244,6 +258,8 @@ bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string
         rt.snap.last_error_code = "start_failed";
         rt.snap.last_error_message = scrub_text(why);
         (void)persist_session(rt.snap);
+        // Said, and what waits still goes once the old one has gone (start_owed_work).
+        if (old_driver_ending(session_id)) start_what_waits(rt);
     }
     return true;
 }

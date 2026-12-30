@@ -97,6 +97,7 @@ struct Rig {
 
     explicit Rig(Harness harness = Harness::Claude) {
         if (harness == Harness::Antigravity) acp_model = "gemini-4-carbon";
+        host.ends_on_eof = true;
         host.set_reply_handler([this, harness](std::string_view line) {
             lines.emplace_back(line);
             if (harness == Harness::Muse) return muse_answers::at_start(line, "s-1");

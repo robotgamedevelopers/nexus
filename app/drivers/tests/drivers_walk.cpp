@@ -170,6 +170,7 @@ int main(int argc, char** argv) {
         return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + call.get("id")->dump() +
                                         R"(,"result":{"sessionId":"walk-session"}})"};
     });
+    host.ends_on_eof = true;
     // Row 1.15: the walk's drivers cut stdout bytes with a small line limit, so a line over it (the
     // "crash" step through the reader below) costs a few KiB, not the 64 MiB of the vendor limit; the rule is the same.
     constexpr std::size_t kWalkLineLimit = 4096;
@@ -849,6 +850,7 @@ int main(int argc, char** argv) {
                        const std::uint32_t d = next_rand() % 5u;
                        if (d == 0 && snap->open_turn == 0 && snap->queue.empty() && !snap->stopped_by_person) {
                            if (!mgr->blank_slate("s1").is_ok()) return false;
+                           children_shadow = 0;     // they went with the driver
                            record(emit_state("person_stop"));
                            return true;
                        }

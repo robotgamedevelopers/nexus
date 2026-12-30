@@ -29,6 +29,10 @@ public:
 
     Status close_stdin() override {
         stdin_closed_ = true;
+        if (!exited_ && host_.ends_on_eof) {
+            exited_ = true;
+            exit_status_ = 0;
+        }
         return Status::ok();
     }
 

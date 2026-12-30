@@ -188,8 +188,8 @@ void test_desktop_slash_command_suite(const char* repo_root) {
                 }),
                 "turn 2 completed cleanly after slash command suite");
         expected_entries_on_reopen = desktop.transcript(alpha_id)->committed_entries().size();
-        require(sends == 2 && host.spawned_specs().size() == 1,
-                "exact send count (2) on single live driver");
+        require(sends == 2 && host.spawned_specs().size() == 2,
+                "exact send count (2), one driver before /stop and one after");
     }
 
     // 5. Reopen server + desktop window: config + both turns + all notices survive with zero replay.
@@ -216,7 +216,7 @@ void test_desktop_slash_command_suite(const char* repo_root) {
                     durable->config.model == "sonnet" && durable->config.effort == "high" &&
                     durable->transcript.size() == expected_entries_on_reopen,
                 "reopened driver store preserved updated model/effort and full transcript");
-        require(sends == 2 && host.spawned_specs().size() == 1,
+        require(sends == 2 && host.spawned_specs().size() == 2,
                 "reopen did not replay any prompts or slash commands");
     }
 }

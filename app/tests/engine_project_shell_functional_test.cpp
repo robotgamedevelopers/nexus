@@ -225,7 +225,7 @@ int stand_in_harness() {
             const JsonValue* params = msg.find("params");
             if (id == nullptr || params == nullptr) continue;
             const std::string answer = "{\"jsonrpc\":\"2.0\",\"id\":" + broker::dump_json(*id) + ",\"result\":";
-            if (method == "session/new" || method == "session/start" || method == "session/load") {
+            if (method == "session/new" || method == "session/start" || method == "session/load" || method == "session/resume") {
                 if (const JsonValue* s = server_of(*params); s != nullptr) server = *s;
                 send_line(1, answer + "{\"sessionId\":\"" + session + "\",\"session\":{\"sessionId\":\"" + session + "\"}}}");
             } else if (method == "session/prompt" || method == "turn/start") {
@@ -813,7 +813,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         CHECK(all_gone(rig, pids));
         CHECK(rig.eng->running_async_job_count() == 0);
     }
-    // The person's next prompt has the tool again, in the same or a new driver.
+    // The person's next prompt has the tool again, in a new driver.
     if (!rig.eng->drivers().session(rig.sid)->driver_alive) CHECK(rig.eng->drivers().start_driver(rig.sid).is_ok());
     CHECK(rig.prompt("go on"));
     CHECK(rig.until([&]() {
@@ -826,9 +826,11 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         // The driver ends with a command running: nothing of it is left.
         const auto pids = start_hanging(rig, "left");
         const auto driver = rig.eng->drivers().session(rig.sid)->last_driver_pid;
-        CHECK(driver > 1);
-        (void)::kill(static_cast<pid_t>(driver), SIGKILL);
-        CHECK(all_gone(rig, pids));
+        CHECK(driver > 1);      // and nothing else is ever signalled: 0 and -1 are whole groups of processes
+        if (driver > 1) {
+            (void)::kill(static_cast<pid_t>(driver), SIGKILL);
+            CHECK(all_gone(rig, pids));
+        }
     } else {
         std::fprintf(stderr, "%s: no turn after /stop: open %llu\n", name.c_str(),
                      static_cast<unsigned long long>(rig.eng->drivers().session(rig.sid)->open_turn));

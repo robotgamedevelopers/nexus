@@ -74,6 +74,7 @@ class Walk {
 public:
     Walk(std::uint64_t seed, bool claude, std::string fault)
         : rng_(seed * 0x9E3779B97F4A7C15ULL + 1), claude_(claude), fault_(std::move(fault)) {
+        host_.ends_on_eof = true;
         host_.set_reply_handler([this](std::string_view line) {
             const auto ids = tokens(line);
             if (!ids.empty()) {
@@ -156,7 +157,7 @@ private:
         const bool open = snap().open_turn != 0;
         if (open && !stopping_) ops.push_back(call_ ? "call-" : "call+");
         if (own_) ops.push_back("own-");
-        else if (claude_ && !open && snap().stopped_by_person && !agents_.empty()) return {"own+"};
+        else if (claude_ && open && !stopping_ && into_.empty() && snap().queue.empty() && !agents_.empty()) ops.push_back("own+");
         // The queue is kept short, so that turns end often enough for what the walk is about.
         if (snap().queue.size() < 5) ops.insert(ops.end(), {"send", "send", "send"});
         if (snap().queue.size() < 5) ops.push_back("peer");
@@ -267,7 +268,13 @@ private:
             end_turn();
             poll();
         } else if (op == "own+") {
-            // The AI is stopped: what Claude begins by itself is dropped, and stopped too, but it runs until its result.
+            // The turn fails on a throttle, which then holds the wake of the turn Claude begins for its agent. It is over when
+            // the person's prompt opens a turn, and the own turn runs until its result.
+            const std::uint64_t until = now_ / 1000 + 2;
+            host_.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":)" +
+                                     std::to_string(until) + "}}");
+            host_.enqueue_stdout_all(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})");
+            poll();
             const std::string id = agents_.back();
             agents_.pop_back();
             say_agents(id, false);
@@ -275,6 +282,8 @@ private:
                                      R"(","content":[{"type":"text","text":"own"}]}})");
             own_ = true;
             poll();
+            now_ = until * 1000 + 1;
+            ok(mgr_->submit_prompt(kSid, token(++next_), nullptr, false, now_), op.c_str());
         } else if (op == "own-") {
             host_.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"own"})");
             own_ = false;
@@ -298,9 +307,10 @@ private:
             host_.exit_all(1);
             poll();
         }
-        // The driver whose login was refused is replaced as a turn opens, and its child agents are gone with it.
-        if (refused_ && mgr_->driver_pid(kSid) != driver) {
+        // A stop ends the driver, and one whose login was refused is replaced as a turn opens: its child agents go with it.
+        if (driver > 0 && mgr_->driver_pid(kSid) != driver) {
             agents_.clear();
+            own_ = false;
             refused_ = false;
         }
         const std::uint64_t turn = snap().open_turn;
@@ -318,7 +328,7 @@ private:
             stopping_ = false;
             turn_.clear();
             if (turn != 0 && own_) {
-                if (op != "send" || !prompts_.empty()) fail(op + " wrote into Claude's own turn");
+                if (op != "own+" || !prompts_.empty()) fail(op + " wrote into Claude's own turn");
                 turn_ = {next_};
             } else if (turn != 0) {
                 if (prompts_.size() != 1) fail(op + " opened a turn with " + std::to_string(prompts_.size()) + " lines");

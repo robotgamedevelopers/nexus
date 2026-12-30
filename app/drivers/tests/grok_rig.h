@@ -61,6 +61,7 @@ struct Rig {
 
     // room: the AI's working directory. Claude's stand-in takes each message in as it comes.
     explicit Rig(Harness harness = Harness::Grok, std::string billed = {}, std::string room = {}) : billing(std::move(billed)) {
+        host.ends_on_eof = true;
         host.set_reply_handler([this, harness](std::string_view line) {
             written.emplace_back(line);
             JsonValue v;

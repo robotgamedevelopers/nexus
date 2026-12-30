@@ -37,6 +37,7 @@ struct Rig {
     std::uint64_t now = 1000;
 
     explicit Rig(Harness harness) : h(harness) {
+        host.ends_on_eof = true;
         host.set_reply_handler([this](std::string_view line) {
             written.emplace_back(line);
             return std::vector<std::string>{};
@@ -153,6 +154,22 @@ struct Rig {
         if (h == Harness::Codex) answer("turn/start", R"({"turn":{"id":")" + id + R"(","items":[],"status":"inProgress"}})");
         if (h == Harness::Muse) answer("turn/start", R"({"status":"accepted","turnId":")" + id + R"("})");
         if (h == Harness::Codex || h == Harness::Muse) begins(id);
+    }
+    // The fresh driver of a prompt that came after a stop opens the same conversation, and takes the prompt.
+    void opens_again() {
+        if (h == Harness::Codex) {
+            answer("initialize", "{}");
+            answer("account/read", R"({"account":{"type":"chatgpt","planType":"plus"}})");
+            answer("thread/resume", R"({"thread":{"id":"root"}})");
+        } else if (h == Harness::Muse) {
+            for (int i = 0; i < muse_answers::kStartPolls && snap().open_turn == 0; ++i) {
+                for (const auto& l : muse_answers::at_start(written.back(), "root")) out(l);
+            }
+            CHECK(last("session/resume").dump().find("root") != std::string::npos);
+        } else {
+            answer("session/load", "{}");
+        }
+        CHECK(snap().open_turn != 0 && snap().queue.empty());
     }
     const char* steer_method() const { return h == Harness::Grok ? "_x.ai/interject" : "turn/steer"; }
     const char* start_method() const { return h == Harness::Grok ? "session/prompt" : "turn/start"; }
@@ -397,7 +414,6 @@ void antigravitys_turn_ends_as_its_prompt_says() {
         for (const bool cut : {false, true}) {
             for (const bool prompt_first : {true, false}) {
                 for (const bool stopped : {false, true}) {
-                    if (stopped && (!prompt_first || std::string(said) != "cancelled")) continue;
                     Rig r(Harness::Antigravity);
                     const std::uint64_t first = r.person("work");
                     const std::string parent = r.last("session/prompt").get("id")->dump();
@@ -411,12 +427,13 @@ void antigravitys_turn_ends_as_its_prompt_says() {
                     const std::string steer_end = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"result":{"stopReason":")" + said + R"("}})";
                     r.out(prompt_first ? prompt_end : steer_end);
                     CHECK(r.snap().open_turn == first);
-                    if (stopped) CHECK(r.mgr->stop_open_turn("s").is_ok());
+                    if (stopped) CHECK(r.mgr->blank_slate("s").is_ok());
                     r.out(prompt_first ? steer_end : prompt_end);
                     const bool fails = cut && !stopped;
                     CHECK(r.snap().last_turn_errored == fails && r.snap().go_on_owed == fails);
                     CHECK((r.notices().find("before completion (max_tokens)") != std::string::npos) == fails);
                     CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 1);
+                    CHECK(r.snap().stopped_by_person == stopped && r.snap().driver_alive == !stopped);
                 }
             }
         }
@@ -728,9 +745,12 @@ void a_stop_while_the_model_is_asked_stops_muses_own_turn(bool slate) {
     CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
     r.answer("session/setModel", "{}");
     CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("PROMPT-TWO") == 0);
+    // The person's /stop ends the host with the turn (v1 retire), and with it the own turn; another stop leaves both.
+    CHECK(r.snap().driver_alive == !slate);
     r.says("own", "NOT-SHOWN");
     r.ends("own", "cancelled");
     r.person("go on");
+    if (slate) r.opens_again();
     r.takes("t3");
     r.says("t3", "ANSWER");
     r.ends("t3");
@@ -798,269 +818,71 @@ void a_prompt_refused_past_codexs_own_turn_ends_its_turn() {
     CHECK(r.snap().open_turn == 0 && r.snap().last_turn_errored);
 }
 
-// A sibling lifting the AI-wide stop does not ask for a cancelled child's result.
-void stop_then_lift(Rig& r) {
-    r.ends("t1");
+// A stop ends the driver at rest, or with the stopped turn, and the agent it ran with it (v1 blankSlate, retire). A sibling
+// lifting the AI-wide stop starts nothing, and what the ended driver still says is not read.
+void a_stopped_agent_ends_with_its_driver(Harness h, bool in_turn) {
+    Rig r(h);
+    r.person("spawn");
+    r.takes("t1");
+    const auto agent = [&](const char* turn) {
+        if (h == Harness::Codex) r.agent("ada", "started", turn);
+        else
+            r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":")" +
+                  std::string(turn) + R"("}}})");
+    };
+    const auto agent_ends = [&](const std::string& text, const char* turn) {
+        if (h == Harness::Codex) r.agent_ends("ada", text);
+        else
+            r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":")" +
+                  text + R"("},"turnId":")" + turn + R"("}}})");
+    };
+    agent("t1");
+    const char* cut = h == Harness::Codex ? "interrupted" : "cancelled";
+    if (!in_turn) r.ends("t1");
     CHECK(r.snap().child_count == 1 && r.mgr->blank_slate("s").is_ok());
+    CHECK(r.snap().driver_alive == in_turn);
+    if (in_turn) r.ends("t1", cut);
+    CHECK(!r.snap().driver_alive && r.snap().open_turn == 0 && r.snap().child_count == 0 && !r.snap().driver_down);
     CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-}
+    agent_ends("STOPPED-RESULT", "t1");
+    for (int i = 0; i < 20; ++i) r.poll();
+    CHECK(r.host.spawned_specs().size() == 1 && r.snap().open_turn == 0 && r.snap().queue.empty());
 
-void codex_drops_a_stopped_result() {
-    Rig r(Harness::Codex);
-    r.person("spawn");
-    r.takes("t1");
-    r.agent("ada", "started");
-    stop_then_lift(r);
-    r.agent_ends("ada", "STOPPED-RESULT");
-    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    // The next prompt says what ended, once; the same agent can then take new work, whose result is heard.
     r.person("next");
-    CHECK(r.count("STOPPED-RESULT") == 0);
+    r.opens_again();
+    CHECK(r.count("STOPPED-RESULT") == 0 && r.last("turn/start").dump().find("next") != std::string::npos);
+    CHECK(r.last("turn/start").dump().find("[nexus:") != std::string::npos);
     r.takes("t2");
-    r.ends("t2");
-    r.begins("goal");
-    CHECK(r.snap().open_turn_is_wake && r.snap().open_turn != 0);
-    r.ends("goal");
-}
-
-void codex_status_from_the_stopped_turn_cannot_restart_an_agent() {
-    Rig r(Harness::Codex);
-    r.person("spawn");
-    r.takes("t1");
-    r.agent("ada", "started");
-    CHECK(r.mgr->blank_slate("s").is_ok());
-    // A wait already in flight reports the same child running while the interrupt lands.
-    r.out(R"({"method":"item/completed","params":{"threadId":"root","turnId":"t1","item":{"type":"collabAgentToolCall","tool":"wait","agentsStates":{"ada":{"status":"running"}}}}})");
-    r.ends("t1", "interrupted");
-    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-    r.agent_ends("ada", "STOPPED-RESULT");
-    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0 && r.count("STOPPED-RESULT") == 0);
-
-    // The same thread can take a new assignment on the next turn.
-    r.person("reuse");
-    r.takes("t2");
-    r.agent("ada", "interacted", "t2");
-    r.ends("t2");
-    r.agent_ends("ada", "NEW-RESULT");
-    CHECK(r.snap().open_turn_is_wake && r.count("NEW-RESULT") == 1 && r.count("STOPPED-RESULT") == 0);
-}
-
-void codex_wait_on_a_new_turn_only_observes_a_stopped_agent() {
-    Rig r(Harness::Codex);
-    r.person("spawn");
-    r.takes("t1");
-    r.agent("ada", "started");
-    stop_then_lift(r);
-
-    r.person("check status");
-    r.takes("t2");
-    r.out(R"({"method":"item/completed","params":{"threadId":"root","turnId":"t2","item":{"type":"collabAgentToolCall","tool":"wait","agentsStates":{"ada":{"status":"running"}}}}})");
+    agent("t2");
+    CHECK(r.snap().child_count == 1 && !r.snap().stopped_children);
     r.ends("t2");
     CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
-    r.agent_ends("ada", "STOPPED-RESULT");
-    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0 && r.count("STOPPED-RESULT") == 0);
-
-    r.person("start again");
-    r.takes("t3");
-    r.agent("ada", "started", "t3");
-    r.ends("t3");
-    r.agent_ends("ada", "FRESH-RESULT");
-    CHECK(r.snap().open_turn_is_wake && r.count("FRESH-RESULT") == 1 && r.count("STOPPED-RESULT") == 0);
-}
-
-void muse_interrupts_a_stopped_result(bool reported_late) {
-    Rig r(Harness::Muse);
-    r.person("spawn");
-    r.takes("t1");
-    constexpr auto child_started = R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})";
-    if (reported_late) {
-        CHECK(r.mgr->blank_slate("s").is_ok());
-        r.ends("t1", "cancelled");
-        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
-        r.out(child_started);
-        CHECK(r.snap().child_count == 1 && r.snap().stopped_children);
-        CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-    } else {
-        r.out(child_started);
-        stop_then_lift(r);
-    }
-    r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":"FOUND-IT"},"turnId":"t1"}}})");
-    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
-    const auto interrupts = r.count("turn/interrupt");
-    r.begins("own");
-    CHECK(r.count("turn/interrupt") == interrupts + 1);
-    CHECK(r.snap().open_turn == 0 && r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
-    r.ends("own", "cancelled");
-    r.person("next");
-    CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake);
-}
-
-enum class MuseRetask { StatusOnly, FailedSend, NewWork, StoppedAgain };
-
-// The recorded Muse items retain the spawning turn and advance the item revision.
-// A fresh assignment through subagent_send_message can reuse that same child item.
-void muse_retasking_a_stopped_child_allows_its_result(MuseRetask outcome) {
-    const bool stopped_again = outcome == MuseRetask::StoppedAgain;
-    const bool retasked = outcome == MuseRetask::NewWork || stopped_again;
-    Rig r(Harness::Muse);
-    r.person("start the child");
-    r.takes("t1");
-    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":1,"kind":"subagent","status":"inProgress","controlStatus":"accepted","subagentId":"subagent-1"}}})");
-    constexpr auto running = R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":2,"kind":"subagent","status":"inProgress","controlStatus":"running","subagentId":"subagent-1","childSessionId":"child"}}})";
-    r.out(running);
-    CHECK(r.snap().child_count == 1);
-    // An idle stop marks the child but has no parent turn to mark as stopped.
-    if (stopped_again) r.ends("t1");
-    CHECK(r.mgr->blank_slate("s").is_ok());
-    if (!stopped_again) r.ends("t1", "cancelled");
-    if (retasked) {
-        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":3,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"OLD-RESULT"}}}})");
-    }
-    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-
-    r.person(outcome == MuseRetask::StatusOnly ? "check the stopped child's status" : "give the same child new work");
-    r.takes("t2");
-    if (outcome != MuseRetask::StatusOnly) {
-        r.out(std::string(R"({"method":"item/completed","params":{"sessionId":"root","item":{"itemId":"send","turnId":"t2","revision":2,"kind":"toolCall","status":")") +
-              (retasked ? "completed" : "failed") +
-              R"(","tool":"subagent_send_message","callId":"call-send","args":"{\"command_id\":\"send-new\",\"subagent_id\":\"subagent-1\",\"message\":\"Do the new work\"}"}}})");
-    }
-    if (stopped_again) {
-        // No running report has arrived for the re-tasked child. The second stop must use its new parent.
-        CHECK(r.snap().open_turn != 0 && r.snap().child_count == 0);
-        const auto interrupts = r.count("turn/interrupt");
-        CHECK(r.mgr->blank_slate("s").is_ok() && r.snap().stopped_by_person);
-        CHECK(r.count("turn/interrupt") == interrupts + 1);
-        CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "t2");
-        r.ends("t2", "cancelled");
-        CHECK(r.snap().open_turn == 0 && r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-    }
-    if (outcome != MuseRetask::StatusOnly) {
-        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":4,"kind":"subagent","status":"inProgress","controlStatus":"running","subagentId":"subagent-1","childSessionId":"child"}}})");
-    } else {
-        r.out(running);  // Reobserving the old assignment during a fresh turn is insufficient.
-    }
-    CHECK(r.snap().child_count == 1);
-    if (!stopped_again) {
-        CHECK(r.snap().open_turn != 0);
-        r.ends("t2");
-    }
-    r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","turnId":"t1","revision":5,"kind":"subagent","status":"inProgress","controlStatus":"resultReady","subagentId":"subagent-1","childSessionId":"child","result":{"summary":"WORK-RESULT"}}}})");
-    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
-    if (retasked) {
-        // A native turn can also open with no IDs. Check the reused child's fresh result before adoption consumes it.
+    agent_ends("NEW-RESULT", "t2");
+    if (h == Harness::Muse) {
         const auto pending = r.mgr->adapter("s")->snapshot_turn_context().muse_results;
-        CHECK(pending.size() == 1);
-        CHECK(pending.front().first == "c1" && pending.front().second == "subagent-1: WORK-RESULT");
+        CHECK(pending.size() == 1 && pending.front().second.find("NEW-RESULT") != std::string::npos);
+        r.begins("own");
     }
-    const auto interrupts = r.count("turn/interrupt");
-    r.begins("native-result");
-    if (outcome == MuseRetask::NewWork) {
-        CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake && r.count("turn/interrupt") == interrupts);
-        r.says("native-result", "RESULT-ANSWER");
-        r.ends("native-result");
-        CHECK(r.ai_text() == "RESULT-ANSWER|");
-    } else {
-        CHECK(r.snap().open_turn == 0 && r.count("turn/interrupt") == interrupts + 1);
-        CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "native-result");
-    }
-}
-
-void muse_distinguishes_overlapping_child_results(bool cancelled_first, bool reported_late) {
-    Rig r(Harness::Muse);
-    const auto start_child = [&](const std::string& child, const std::string& turn) {
-        r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":")" + child +
-              R"(","kind":"subagent","status":"inProgress","controlStatus":"running","turnId":")" + turn + R"("}}})");
-    };
-    const auto finish_child = [&](const std::string& child, const std::string& turn, const std::string& text) {
-        r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":")" + child +
-              R"(","kind":"subagent","status":"inProgress","controlStatus":"resultReady","turnId":")" + turn +
-              R"(","result":{"summary":")" + text + R"("}}}})");
-    };
-    r.person("start the old child");
-    r.takes("t1");
-    if (reported_late) {
-        CHECK(r.mgr->blank_slate("s").is_ok());
-        r.ends("t1", "cancelled");
-        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
-        start_child("c1", "t1");
-        CHECK(r.snap().child_count == 1 && r.snap().stopped_children);
-        CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-    } else {
-        start_child("c1", "t1");
-        stop_then_lift(r);
-    }
-
-    const auto turn = r.person("start the fresh child");
-    r.takes("t2");
-    start_child("c2", "t2");
-    CHECK(turn != 0 && r.snap().open_turn == turn);
-    CHECK(r.snap().child_count == 2 && !r.snap().stopped_children);
-
-    if (cancelled_first) finish_child("c1", "t1", "CANCELLED-RESULT");
-    else finish_child("c2", "t2", "FRESH-RESULT");
-    CHECK(r.snap().open_turn == turn && r.snap().child_count == 1);
-    r.ends("t2");
-    CHECK(r.snap().open_turn == 0);
-
-    if (cancelled_first) finish_child("c2", "t2", "FRESH-RESULT");
-    else finish_child("c1", "t1", "CANCELLED-RESULT");
-    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
-    const auto interrupts = r.count("turn/interrupt");
-    r.begins("own-result");
-    CHECK(r.snap().open_turn_is_wake && r.snap().open_turn != 0);
-    CHECK(r.count("turn/interrupt") == interrupts);
-    for (const auto& item : r.snap().transcript) {
-        CHECK(item.text.find("CANCELLED-RESULT") == std::string::npos);
-    }
-    r.says("own-result", "FRESH-ANSWER");
-    r.ends("own-result");
-    CHECK(r.ai_text() == "FRESH-ANSWER|");
-}
-
-void muse_repeated_result_cannot_admit_a_cancelled_wake() {
-    Rig r(Harness::Muse);
-    const std::string result = R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","controlStatus":"resultReady","turnId":"t1","result":{"summary":"ALREADY-HEARD"}}}})";
-    r.person("start the first child");
-    r.takes("t1");
-    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","controlStatus":"running","turnId":"t1"}}})");
-    r.ends("t1");
-    r.out(result);
-    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
-    r.begins("first-result");
     CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
-    r.says("first-result", "FIRST-ANSWER");
-    r.ends("first-result");
-    CHECK(r.snap().open_turn == 0 && r.ai_text() == "FIRST-ANSWER|");
-
-    r.person("start the child to stop");
-    r.takes("t2");
-    r.out(R"({"method":"item/started","params":{"sessionId":"root","item":{"itemId":"c2","kind":"subagent","controlStatus":"running","turnId":"t2"}}})");
-    r.ends("t2");
-    CHECK(r.snap().child_count == 1 && r.mgr->blank_slate("s").is_ok());
-    CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-    r.out(R"({"method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c2","kind":"subagent","controlStatus":"resultReady","turnId":"t2","result":{"summary":"CANCELLED-RESULT"}}}})");
-    r.out(result);  // Muse repeats the first child's result after its native turn was already adopted.
-    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
-    const auto interrupts = r.count("turn/interrupt");
-    r.begins("cancelled-result");
-    CHECK(r.snap().open_turn == 0 && r.count("turn/interrupt") == interrupts + 1);
-    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "cancelled-result");
+    if (h == Harness::Codex) CHECK(r.count("NEW-RESULT") == 1 && r.count("STOPPED-RESULT") == 0);
 }
 
-// Stopped by the person: a turn the harness begins itself is interrupted and shows nothing (v1 driver.ts stopOwn).
-void a_stopped_ais_own_turn_is_interrupted(Harness h) {
+// Stopped by the person: a turn the harness has begun itself ends with its driver and shows nothing.
+void a_stopped_ais_own_turn_ends_with_its_driver(Harness h) {
     Rig r(h);
     r.person("work");
     r.takes("t1");
     CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.count("turn/interrupt") == 1 && r.snap().driver_alive);
     r.ends("t1", h == Harness::Codex ? "interrupted" : "cancelled");
-    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().open_turn == 0 && !r.snap().driver_alive);
     r.begins("own");
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
     r.says("own", "NOT-SHOWN");
-    r.ends("own", h == Harness::Codex ? "interrupted" : "cancelled");
+    r.ends("own");
+    CHECK(r.snap().open_turn == 0 && r.host.spawned_specs().size() == 1);
     r.person("go on");
+    r.opens_again();
     r.takes("t3");
     r.says("t3", "ANSWER");
     r.ends("t3");
@@ -1158,19 +980,9 @@ int main(int argc, char** argv) {
     RUN(antigravity_ignores_an_old_prompt_end());
     RUN(a_message_claude_never_took_stays_another_ais());
     RUN(a_stops_answer_is_no_event_of_the_turn());
-    RUN(codex_drops_a_stopped_result());
-    RUN(codex_status_from_the_stopped_turn_cannot_restart_an_agent());
-    RUN(codex_wait_on_a_new_turn_only_observes_a_stopped_agent());
-    RUN(muse_repeated_result_cannot_admit_a_cancelled_wake());
-    for (const bool reported_late : {false, true}) {
-        RUN(muse_interrupts_a_stopped_result(reported_late));
-        RUN(muse_distinguishes_overlapping_child_results(true, reported_late));
-        RUN(muse_distinguishes_overlapping_child_results(false, reported_late));
+    for (const Harness h : {Harness::Codex, Harness::Muse}) {
+        for (const bool in_turn : {false, true}) RUN(a_stopped_agent_ends_with_its_driver(h, in_turn));
     }
-    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::StatusOnly));
-    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::FailedSend));
-    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::NewWork));
-    RUN(muse_retasking_a_stopped_child_allows_its_result(MuseRetask::StoppedAgain));
     for (const Harness h : {Harness::Claude, Harness::Codex, Harness::Muse, Harness::Grok, Harness::Antigravity}) {
         for (const bool in_turn : {false, true}) RUN(child_agents_do_not_keep_an_account(h, in_turn));
     }
@@ -1180,7 +992,7 @@ int main(int argc, char** argv) {
     RUN(the_whole_family_of_agents_counts());
     for (const Harness h : {Harness::Codex, Harness::Muse}) {
         RUN(the_harnesss_own_turn_is_shown(h));
-        RUN(a_stopped_ais_own_turn_is_interrupted(h));
+        RUN(a_stopped_ais_own_turn_ends_with_its_driver(h));
         RUN(an_agent_of_a_held_own_turn_is_counted_and_heard(h));
     }
     RUN(a_prompt_crosses_muses_own_turn());

@@ -32,14 +32,22 @@ int main(int argc, char** argv) {
     std::vector<std::string> rows;
     std::size_t stops = 0;
     bool mutated = false;
+    std::set<std::string> spawned, gone;
+    auto driver = r.mgr->driver_pid("s");
     const auto record = [&](const char* op) {
         const auto& s = r.snap();
         const auto context = r.adapter().snapshot_turn_context();
         std::set<std::string> ready;
         for (const auto& item : context.muse_results) ready.insert(item.first);
         auto cancelled = r.adapter().stopped_result_ids();
+        if (std::string_view(op) == "agentstarts") spawned.insert("c" + std::to_string(spawned.size() + 1));
+        if (r.mgr->driver_pid("s") != driver) {     // the stopped host is gone, and its children with it
+            driver = r.mgr->driver_pid("s");
+            if (driver < 0) gone = spawned;
+        }
+        cancelled.insert(gone.begin(), gone.end());
         const bool own = std::string_view(op) == "ownbegins";
-        bool interrupted = r.stops > stops;
+        const bool interrupted = r.stops > stops;
         stops = r.stops;
         // Reverse observations only, after executing the same production path.
         if (!mutated && fault == "--faulty-lostready" && !ready.empty()) {
@@ -47,11 +55,6 @@ int main(int argc, char** argv) {
             mutated = true;
         } else if (!mutated && fault == "--faulty-wrongfirst" && ready.size() == 1 && ready.count("c2")) {
             ready = {"c1"};  // same counts, wrong identity
-            mutated = true;
-        } else if (fault == "--faulty-sticky" && std::string_view(op) == "retask") {
-            mutated = cancelled.insert("c1").second;
-        } else if (fault == "--faulty-nointerrupt" && own && interrupted) {
-            interrupted = false;
             mutated = true;
         }
         const auto summary = s.held_wake.empty() ? "none"

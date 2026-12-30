@@ -336,9 +336,9 @@ void run_two_windows_interrupt_sync_test(const char* repo_root) {
         verify_transcript_matches(win_b.transcript(alpha_id), settled_transcript,
                                   "Window B transcript matches Window A verbatim");
         test::require(turn1_sends == 1u && turn2_sends == 1u && interrupt_requests == 1u &&
-                          host.spawned_specs().size() == 1u &&
+                          host.spawned_specs().size() == 2u &&
                           count_pending_outbox_rows(server.store()) == 0u,
-                      "exact single driver spawn, single interrupt, and 0 pending outbox rows");
+                      "one fresh driver after the stop, single interrupt, and 0 pending outbox rows");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 

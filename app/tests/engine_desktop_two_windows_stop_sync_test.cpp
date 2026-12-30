@@ -12,7 +12,7 @@
 //      zero duplicates, verify_render_clean()).
 //   4. Window A submits Turn 2 -> both windows observe stream & settle (sends == 2,
 //      spawned_specs == 1), and full server + desktop reopen preserves both turns
-//      verbatim with zero replay (sends == 2, stop_requests == 1, spawned_specs == 1).
+//      verbatim with zero replay (sends == 2, stop_requests == 1, spawned_specs == 2).
 #include "desktop_test_harness.h"
 #include "app/sync/session_action.h"
 
@@ -333,10 +333,10 @@ void run_two_windows_stop_sync_test(const char* repo_root) {
         check(sends == 1u && stop_requests == 1u && host.spawned_specs().size() == 1u,
               "/stop caused zero replay and zero driver respawn");
 
-        // 3. Window A submits Turn 2 -> both windows observe stream & settle (sends == 2, spawned_specs == 1).
+        // 3. Window A submits Turn 2 -> both windows observe stream & settle (sends == 2, spawned_specs == 2).
         win_a.type_and_enter(alpha_a, p2);
         check(pump_until([&]() { return sends == 2u; }), "Turn 2 prompt reached mock driver");
-        check(host.spawned_specs().size() == 1u, "Turn 2 reused existing alpha driver");
+        check(host.spawned_specs().size() == 2u, "Turn 2 is on a fresh driver: the stopped one ended with its turn");
         check(win_a.draft(alpha_sid).text.empty(), "Window A draft cleared after Turn 2 submit");
         check(pump_until([&]() {
             const auto* ta = win_a.transcript(alpha_sid);
@@ -362,8 +362,8 @@ void run_two_windows_stop_sync_test(const char* repo_root) {
         verify_turns(win_b.transcript(alpha_sid), {p1, p2}, {r1_part, r2_full});
         win_a.verify_render_clean();
         win_b.verify_render_clean();
-        check(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 1u,
-              "exact sends == 2, stop_requests == 1, spawned_specs == 1 after Turn 2 settle");
+        check(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 2u,
+              "exact sends == 2, stop_requests == 1, spawned_specs == 2 after Turn 2 settle");
 
         server.stop_sync_channel();
     }
@@ -391,8 +391,8 @@ void run_two_windows_stop_sync_test(const char* repo_root) {
 
         check(reopened_sends == 0u && reopened_host.spawned_specs().empty(),
               "full reopen must not replay prompts, /stop, or respawn driver");
-        check(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 1u,
-              "exact sends == 2, stop_requests == 1, spawned_specs == 1 across stop + Turn 2 + reopen");
+        check(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 2u,
+              "exact sends == 2, stop_requests == 1, spawned_specs == 2 across stop + Turn 2 + reopen");
     }
 }
 

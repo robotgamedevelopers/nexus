@@ -153,10 +153,18 @@ Refuses ==
        ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
             /\ runs' = 0 /\ UNCHANGED <<asked, used, turn, queue, spent, wrong>>
 
+\* The turn the person stopped is over: its host ends with it (end_stopped_driver), and what they typed since has another.
+StoppedHostEnds ==
+    /\ turn' = "none" /\ asked' = 0 /\ UNCHANGED <<queue, wrong>>
+    /\ IF queue > 0 THEN Begin
+       ELSE phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE /\ runs' = 0 /\ spent' = FALSE /\ UNCHANGED used
+EndsStopped == turn = "dropped" /\ Fault # "keepshost"
+
 ModelTaken ==
     /\ asked # 0
     /\ UNCHANGED <<chosen, prompts, lost>>
     /\ IF turn = "waits" THEN UNCHANGED <<phase, left, told, seen, used, queue, spent>> /\ Send(runs)
+       ELSE IF EndsStopped THEN StoppedHostEnds
        ELSE Next1(queue, runs)
 
 \* A matched error returns the open prompt and keeps the same model from draining it on every poll.
@@ -169,7 +177,7 @@ ModelRefused(retain) ==
             /\ IF chosen # asked THEN Next1(KeepDeferred, 0)
                ELSE /\ turn' = "none" /\ asked' = 0 /\ runs' = 0 /\ queue' = KeepDeferred
                     /\ UNCHANGED <<phase, left, told, seen, used, spent, wrong>>
-       ELSE Next1(queue, 0) /\ UNCHANGED <<refused, lost>>
+       ELSE (IF EndsStopped THEN StoppedHostEnds ELSE Next1(queue, 0)) /\ UNCHANGED <<refused, lost>>
 
 \* During close the old host stays in place, but no queued person prompt or recovery wake is left.
 Stop ==
@@ -182,12 +190,14 @@ TurnEnds == turn = "runs" /\ phase = "ready" /\ UNCHANGED <<chosen, prompts, los
 
 \* 45 s without the answer: the host cannot take another turn. Recovery has its own delay.
 ModelLate(retain) ==
-    /\ asked # 0 /\ asked' = 0 /\ turn' = "none"
-    /\ queue' = (IF retain THEN KeepDeferred ELSE queue)
+    /\ asked # 0
+    /\ UNCHANGED <<chosen, prompts>>
+    /\ IF EndsStopped THEN StoppedHostEnds
+       ELSE /\ asked' = 0 /\ turn' = "none" /\ UNCHANGED wrong
+            /\ queue' = (IF retain THEN KeepDeferred ELSE queue)
+            /\ IF ~retain /\ queue > 0 THEN Begin
+               ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
     /\ lost' = (lost \/ (retain /\ queue' # queue + 1))
-    /\ UNCHANGED <<chosen, prompts, wrong>>
-    /\ IF ~retain /\ queue > 0 THEN Begin
-       ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
 
 \* A poll can release the queued head after a model change or once timeout recovery is due.
 PollRetained(recoveryDue) ==
@@ -325,6 +335,8 @@ NothingStuck == queue > 0 => phase # "ready" \/ turn # "none" \/ closing \/ refu
 CloseHasWork == closing => phase = "ready" /\ turn = "none" /\ asked = 0 /\ (queue > 0 \/ stopped)
 \* A host that did not answer has no turn.
 SpentHasNoTurn == spent => turn = "none" /\ asked = 0
+\* No host stays up for a stopped AI once its turn is over: what Muse would do by itself ends with it.
+StopEndsHost == stopped /\ phase = "ready" => turn = "dropped" \/ closing
 StoppedDoesNotRestart == stopped => phase \in {"none", "ready"} /\ queue = 0
 QueuedWakeHasPrompt == wakePos \in 0..queue
 WaitsForAnAnswer == turn \in {"waits", "dropped"} <=> asked # 0

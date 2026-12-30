@@ -81,6 +81,23 @@ public:
             return answered_ == before + 1 && ds != nullptr && ds->open_turn == 0;
         }), "ada's turn ran");
     }
+    // One that goes on until end_turn: a tool is called in it.
+    void open_turn(const std::string& words) {
+        holds_ = true;
+        desktop_->type_and_submit(desktop_->tab("ada"), words);
+        require(desktop_->pump_until([&] {
+            const auto* ds = server_->drivers().session(std::to_string(ada_));
+            return ds != nullptr && ds->open_turn != 0;
+        }), "ada's turn is open");
+        holds_ = false;
+    }
+    void end_turn() {
+        host_.enqueue_stdout("ada", R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"interrupted"})");
+        require(desktop_->pump_until([&] {
+            const auto* ds = server_->drivers().session(std::to_string(ada_));
+            return ds != nullptr && ds->open_turn == 0 && !ds->driver_alive;
+        }), "the stopped turn is over, and its driver");
+    }
     void command(const std::string& words) {
         desktop_->type_and_submit(desktop_->tab("ada"), words);
         desktop_->pump();
@@ -153,9 +170,11 @@ private:
     Scratch state_{"nexus-waiting"};
     bus::ManualClock clock_;
     unsigned answered_ = 0;
+    bool holds_ = false;
     int request_ = 100;
     PerSessionMockHost host_{[this](const std::string& seat, std::string_view line) -> std::vector<std::string> {
         if (seat != "ada" || line.find("\"type\":\"user\"") == std::string_view::npos) return {};
+        if (holds_) return {make_text_delta("Working.")};
         ++answered_;
         return {make_text_delta("Done."), R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})",
                 R"({"type":"result","subtype":"success","is_error":false,"result":"Done."})"};
@@ -197,12 +216,14 @@ void run(const char* repo_root) {
     // late declare or automatic nexus_ssh declaration arrives while the AI is stopped.
     room.turn("go on");
     require(has(room.call("nexus_own", R"({"action":"declare","what":"another bench"})"), "Declared own-2"), "own-2");
+    room.open_turn("work");
     room.command("/stop");
-    room.shows(Look::Grey, "stopped by the person");
     const std::string late = room.call("nexus_own", R"({"action":"declare","what":"a late bench"})");
     require(has(room.call("nexus_own", R"({"action":"list"})"), "[nexus: your ledger]"), "list stays while stopped");
     require(!has(room.call("nexus_own", R"({"action":"release","id":"own-2"})"), "not while it is being stopped"),
             "release stays while stopped");
+    room.end_turn();
+    room.shows(Look::Grey, "stopped by the person");
     room.turn("again");
     room.shows(Look::Grey, "what was waited on before or during the stop is gone");
     room.close();

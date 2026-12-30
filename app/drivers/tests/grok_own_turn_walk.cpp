@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
     std::vector<Record> trace;
     bool mutated = false;
     std::set<int> discarded;
+    int fresh_drivers = 0;
     const auto own_id = [&] { return "subagent-completed-child-" + std::to_string(own); };
     const auto record = [&](const char* op) {
         const SessionSnapshot& s = r.snap();
@@ -110,9 +111,10 @@ int main(int argc, char** argv) {
     for (std::size_t tries = 0; trace.size() < steps && tries < steps * 40; ++tries) {
         const char* op = nullptr;
         bool good = true;
+        const auto driver = r.mgr->driver_pid("s");
         switch (roll(8)) {
             case 0: {
-                if (results >= 2) break;
+                if (results >= 2 || driver < 0) break;
                 const std::string child = "child-" + std::to_string(++children);
                 good = r.say(grok_rig::spawned(child)) && r.say(grok_rig::finished(child, "done"));
                 ++results;
@@ -131,7 +133,7 @@ int main(int argc, char** argv) {
                 break;
             case 3:
             case 4:
-                if (run == Run::None && results > 0) {
+                if (run == Run::None && results > 0 && driver > 0) {
                     --results;
                     ++own;
                     run = Run::Own;
@@ -171,7 +173,24 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "step %s failed\n", op ? op : "?");
             return 1;
         }
+        // The stopped driver has ended, and Grok with it. What waited opens on a fresh one, once that has loaded the session.
+        if (driver > 0 && r.mgr->driver_pid("s") != driver) {
+            for (int i = 0; i < 6 && r.snap().open_turn == 0 && !r.snap().queue.empty() && !r.snap().stopped_by_person; ++i)
+                good = good && r.poll();
+            run = Run::None;
+            answer_waits = false;
+            results = 0;
+            children = own;
+            begun = 0;
+            discarded.clear();
+            ++fresh_drivers;
+        }
         if (op) record(op);
+    }
+    // The faulty walks are short, or of one thing alone.
+    if (faulty.empty() && fresh_drivers == 0) {
+        std::fprintf(stderr, "no stop ended the driver\n");
+        return 1;
     }
 
     if (faulty == "lostcancel" && !mutated) return 1;

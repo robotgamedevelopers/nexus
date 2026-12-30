@@ -844,6 +844,10 @@ void test_slash_stop_cancels_only_target_seat_async_jobs() {
     std::vector<std::string> emma_replies;
     std::vector<std::string> rowan_replies;
 
+    // emma is in a turn, as a tool's caller is: her driver, and with it her endpoint, outlives the /stop until it ends.
+    CHECK(window.submit_session_prompt("41", "ask the fleet").is_ok());
+    pump();
+    CHECK(server.drivers().session("41")->open_turn != 0);
     // Both emma (session 41) and rowan (session 42) submit async jobs over their per-seat endpoints!
     CHECK(server.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/false,

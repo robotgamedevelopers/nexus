@@ -47,12 +47,12 @@ VARIABLES
     ended,     \* IDs of completed children, which may finish in either order on Muse
     results,   \* pending IDs; Muse retains stopped IDs too until the wake decision
     cancelled, \* IDs covered by a stop, including agents still running
-    retasked,  \* IDs given new work after the last stop
+    ending,    \* the person stopped the turn that is open: the driver ends with it
     gave,      \* live results settled by opening a turn (only Codex puts them in a prompt)
     prompts    \* history: prompts submitted
 
 vars == <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped, agents,
-          ended, results, gave, cancelled, retasked, interrupted, prompts>>
+          ended, results, gave, cancelled, ending, interrupted, prompts>>
 
 Started == Cardinality(ended) + agents
 Running == (1..Started) \ ended
@@ -60,7 +60,7 @@ Running == (1..Started) \ ended
 Init ==
     /\ run = "none" /\ mineIn = FALSE /\ n = 0 /\ open = "none" /\ unsent = FALSE /\ endWaits = FALSE /\ queued = 0
     /\ held = {} /\ heldRuns = FALSE /\ quelled = FALSE /\ stopped = FALSE /\ interrupted = FALSE /\ hold = FALSE
-    /\ shown = {} /\ dropped = {} /\ agents = 0 /\ ended = {} /\ cancelled = {} /\ retasked = {} /\ results = {} /\ gave = {} /\ prompts = 0
+    /\ shown = {} /\ dropped = {} /\ agents = 0 /\ ended = {} /\ cancelled = {} /\ results = {} /\ gave = {} /\ prompts = 0 /\ ending = FALSE
 
 \* A prompt's turn opens, what is held first. rq: the queue after this prompt has left it.
 OpenAs(kind, rq) ==
@@ -94,7 +94,7 @@ Close == IF queued > 0 /\ ~stopped THEN OpenAs("prompt", queued - 1) ELSE Rest(r
 
 \* The person's prompt: it ends a stop, and waits while a turn is open.
 Submit ==
-    /\ UNCHANGED <<cancelled, retasked, interrupted>>
+    /\ UNCHANGED <<cancelled, ending, interrupted>>
     /\ prompts < MaxPrompts /\ prompts' = prompts + 1 /\ stopped' = FALSE
     /\ hold' = (hold /\ (open # "none" \/ held = {}))  \* what is held is shown in the turn that opens
     /\ UNCHANGED <<run, n, endWaits, agents, ended>>
@@ -102,22 +102,37 @@ Submit ==
        ELSE /\ queued' = queued + 1
             /\ UNCHANGED <<open, unsent, mineIn, held, heldRuns, quelled, shown, dropped, results, gave>>
 
+\* The driver of an AI the person stopped ends once no turn is open (end_stopped_driver), and with it what the harness ran,
+\* its agents and their results. A prompt given since opens on a fresh one, in the same conversation.
+FreshDriver ==
+    /\ run' = "none" /\ unsent' = FALSE /\ endWaits' = FALSE /\ held' = {} /\ heldRuns' = FALSE /\ quelled' = FALSE
+    /\ interrupted' = FALSE /\ ending' = FALSE /\ dropped' = dropped \cup held
+    /\ agents' = 0 /\ results' = {} /\ ended' = ended \cup Running /\ cancelled' = cancelled \cup Running \cup results
+    /\ open' = (IF queued' < queued THEN "prompt" ELSE "none") /\ mineIn' = (queued' < queued)
+    /\ UNCHANGED <<n, shown, gave, prompts>>
+StoppedTurnEnds == queued' = (IF queued > 0 THEN queued - 1 ELSE 0) /\ FreshDriver /\ UNCHANGED stopped
+Ends == Fault # "keepsdriver"
+HasDriver == ~(stopped /\ open = "none" /\ Ends)
+
 \* The person's /stop, not while a prompt waits. What is held goes with it. When the harness ends what runs is its own
-\* affair.
-Stop ==
-    /\ ~stopped /\ ~unsent /\ ~mineIn
-    /\ stopped' = TRUE /\ queued' = 0
-    /\ interrupted' = (run \in {"mine", "joined"}) /\ retasked' = {}
+\* affair, and then its driver ends.
+StopAtRest == stopped' = TRUE /\ queued' = queued /\ FreshDriver /\ UNCHANGED hold
+StopAtWork ==
+    /\ stopped' = TRUE /\ queued' = 0 /\ ending' = Ends
+    /\ interrupted' = (run \in {"mine", "joined"})
     /\ dropped' = dropped \cup held /\ held' = {} /\ heldRuns' = FALSE /\ quelled' = (quelled \/ heldRuns)
     /\ cancelled' = cancelled \cup results \cup Running
     /\ results' = (IF Harness = "muse" /\ held = {} THEN results ELSE {})
     /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, hold, shown, agents, ended, gave, prompts>>
+Stop ==
+    /\ ~stopped /\ ~unsent /\ ~mineIn
+    /\ IF open = "none" /\ Ends THEN StopAtRest ELSE StopAtWork
 
 \* A sibling can lift the stop without opening a prompt on this session.
 Lift ==
     /\ Harness = "muse" /\ stopped /\ stopped' = FALSE
     /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, interrupted, hold,
-                   shown, dropped, agents, ended, results, gave, cancelled, retasked, prompts>>
+                   shown, dropped, agents, ended, results, gave, cancelled, ending, prompts>>
 
 \* A native turn without a result ID still runs. Only a nonempty batch
 \* consisting entirely of cancelled IDs is interrupted after Lift.
@@ -125,8 +140,8 @@ Eligible == IF Fault = "stoppedresult" THEN results ELSE results \ cancelled
 Suppress == stopped \/ (Harness = "muse" /\ results # {} /\ Eligible = {})
 
 OwnBegins ==
-    /\ UNCHANGED <<cancelled, retasked, interrupted>>
-    /\ run = "none" /\ ~mineIn /\ open = "none" /\ n < MaxOwn
+    /\ UNCHANGED <<cancelled, ending, interrupted>>
+    /\ HasDriver /\ run = "none" /\ ~mineIn /\ open = "none" /\ n < MaxOwn
     /\ run' = "own" /\ n' = n + 1
     /\ UNCHANGED <<mineIn, unsent, endWaits, queued, stopped, hold, agents, ended, prompts>>
     /\ LET consume == Harness = "muse" /\ (~hold \/ Suppress)
@@ -140,7 +155,8 @@ OwnBegins ==
        ELSE open' = "wake" /\ shown' = shown \cup {n + 1} /\ UNCHANGED <<held, heldRuns, quelled, dropped>>
 
 OwnEnds ==
-    /\ UNCHANGED <<cancelled, retasked, interrupted>>
+    IF ending /\ run = "own" /\ open = "wake" /\ ~quelled THEN StoppedTurnEnds /\ UNCHANGED hold ELSE
+    /\ UNCHANGED <<cancelled, ending, interrupted>>
     /\ run = "own" /\ run' = "none"
     /\ UNCHANGED <<n, stopped, hold, agents, ended, prompts>>
     /\ IF quelled
@@ -159,7 +175,7 @@ OwnEnds ==
 
 \* The harness begins the prompt and says so.
 MineBegins ==
-    /\ UNCHANGED <<cancelled, retasked, interrupted>>
+    /\ UNCHANGED <<cancelled, ending, interrupted>>
     /\ mineIn /\ (run = "none" \/ (run = "own" /\ Harness = "codex"))
     /\ run' = (IF run = "own" THEN "joined" ELSE "mine")
     /\ mineIn' = FALSE /\ endWaits' = FALSE
@@ -167,14 +183,15 @@ MineBegins ==
                    gave, prompts>>
 
 MineEnds ==
-    /\ interrupted' = FALSE /\ UNCHANGED <<cancelled, retasked>>
+    IF ending THEN run \in {"mine", "joined"} /\ hold' = FALSE /\ StoppedTurnEnds ELSE
+    /\ interrupted' = FALSE /\ UNCHANGED <<cancelled, ending>>
     /\ run \in {"mine", "joined"} /\ run' = "none" /\ hold' = FALSE
     /\ UNCHANGED <<n, endWaits, stopped, agents, ended, prompts>>
     /\ Close
 
 \* The harness refuses the prompt: the account must wait. The turn has failed.
 MineRefused ==
-    /\ UNCHANGED <<cancelled, retasked, interrupted>>
+    /\ UNCHANGED <<cancelled, ending, interrupted>>
     /\ mineIn /\ run = "none"
     /\ hold' = TRUE /\ endWaits' = FALSE
     /\ UNCHANGED <<run, n, stopped, agents, ended, prompts>>
@@ -183,7 +200,7 @@ MineRefused ==
             /\ UNCHANGED <<unsent, queued, held, heldRuns, quelled, shown, dropped, results, gave>>
 
 HoldEnds ==
-    /\ UNCHANGED <<cancelled, retasked, interrupted>>
+    /\ UNCHANGED <<cancelled, ending, interrupted>>
     /\ hold /\ hold' = FALSE
     /\ UNCHANGED <<run, n, endWaits, stopped, agents, ended, prompts>>
     /\ IF open = "none" THEN Rest(results, agents)
@@ -191,7 +208,7 @@ HoldEnds ==
 
 AgentStarts ==
     \* A running report from the interrupted parent can first identify a child after Stop.
-    /\ UNCHANGED <<interrupted, retasked>>
+    /\ UNCHANGED <<interrupted, ending>>
     /\ cancelled' = (IF interrupted THEN cancelled \cup {Started + 1} ELSE cancelled)
     /\ run \in {"mine", "joined"} /\ Started < MaxAgents
     /\ Harness = "codex" \/ ~stopped
@@ -199,21 +216,10 @@ AgentStarts ==
     /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, shown, dropped,
                    ended, results, gave, prompts>>
 
-\* A confirmed subagent_send_message from a new prompt assigns work to
-\* the same running child. Neither lifting Stop nor seeing running again
-\* changes the assignment. The child's reports retain its spawning turn.
-Retask(id) ==
-    /\ Harness = "muse" /\ run = "mine" /\ open = "prompt" /\ ~stopped /\ ~interrupted
-    /\ id \in (Running \cap cancelled)
-    /\ retasked' = retasked \cup {id}
-    /\ cancelled' = (IF Fault = "sticky" THEN cancelled ELSE cancelled \ {id})
-    /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, interrupted,
-                   hold, shown, dropped, agents, ended, results, gave, prompts>>
-
 AgentEndsId(id) ==
     /\ id \in Running
     /\ Harness = "muse" \/ id = Cardinality(ended) + 1
-    /\ UNCHANGED <<cancelled, retasked, interrupted>>
+    /\ UNCHANGED <<cancelled, ending, interrupted>>
     /\ agents > 0 /\ agents' = agents - 1 /\ ended' = ended \cup {id}
     /\ hold' = (hold /\ (open = "none" \/ agents = 1))  \* others still at work in an open turn
     /\ UNCHANGED <<run, n, endWaits, stopped, prompts>>
@@ -226,13 +232,13 @@ AgentEndsId(id) ==
 AgentEnds == \E id \in Running : AgentEndsId(id)
 
 Next == \/ Submit \/ Stop \/ Lift \/ OwnBegins \/ OwnEnds \/ MineBegins \/ MineEnds \/ MineRefused \/ HoldEnds \/ AgentStarts
-        \/ AgentEnds \/ (\E id \in Running : Retask(id))
+        \/ AgentEnds
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ (interrupted => run \in {"mine", "joined"})
-    /\ cancelled \cup retasked \cup ended \subseteq 1..Started
+    /\ cancelled \cup ended \subseteq 1..Started
     /\ run \in {"none", "mine", "own", "joined"} /\ open \in {"none", "prompt", "wake"}
     /\ held \subseteq 1..MaxOwn /\ shown \subseteq 1..MaxOwn /\ dropped \subseteq 1..MaxOwn
 
@@ -244,7 +250,8 @@ ShownOnce == shown \cap (held \cup dropped) = {}
 \* each completion exactly once as pending, given or deliberately cancelled.
 ResultsKept == /\ ended = (results \cup gave \cup (cancelled \cap ended))
                /\ results \cap gave = {}
-RetaskClears == retasked \cap cancelled = {}
+\* Nothing of the harness's is left to run in an AI the person stopped once its turn is over.
+StopEndsDriver == stopped /\ open = "none" => run = "none" /\ agents = 0 /\ results = {} /\ ~mineIn
 StoppedResult == /\ cancelled \cap gave = {}
                  /\ (Harness = "codex" => cancelled \cap results = {})
                  /\ (interrupted => Running \subseteq cancelled)

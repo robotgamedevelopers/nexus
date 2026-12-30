@@ -987,6 +987,7 @@ struct DriverContinuation {
     Recovery recovery;
     std::uint64_t stop_deadline_next_turn;
     std::uint64_t stop_deadline_ms;
+    bool end_after_stop;
     std::string unsent_prompt;
     std::string unsent_peer_text;
     std::shared_ptr<ToolNote> tool_note;
@@ -1035,6 +1036,7 @@ struct DriverContinuation {
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn), recovery(rt.recovery),
           stop_deadline_next_turn(rt.stop_deadline_next_turn), stop_deadline_ms(rt.stop_deadline_ms),
+          end_after_stop(rt.end_after_stop),
           unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text),
           tool_note(rt.tool_note), finished_since_start(rt.finished_since_start),
           unsent_peer_give(rt.unsent_peer_give), unsent_peer_replay_order(rt.unsent_peer_replay_order),
@@ -1093,6 +1095,7 @@ struct DriverContinuation {
         rt.recovery = recovery;
         rt.stop_deadline_next_turn = stop_deadline_next_turn;
         rt.stop_deadline_ms = stop_deadline_ms;
+        rt.end_after_stop = end_after_stop;
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
         rt.notice_cuts = std::move(cuts);
@@ -3956,6 +3959,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                                   std::uint64_t* turn_out) {
     if (now_ms > 0) last_now_ms_ = now_ms;
     const std::uint64_t effective_now = (now_ms > 0) ? now_ms : last_now_ms_;
+    if (Status es = end_stopped_driver(rt, effective_now); !es.is_ok()) return es;
     // The queue's oldest prompt leaves it before the open, so the open persists the queue without it. An open that
     // fails (a write, a driver down) puts it back at the front, as it was, so a queued prompt is never lost; it is
     // tried again at the next event. A prompt whose line is over the cap can never be sent: it leaves the queue
@@ -4166,6 +4170,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     Runtime& rt = it->second;
     // Nothing is kept for one that is closed: it would go when the session is next loaded (v1 Hub::apply, "is closed").
     if (rt.snap.closed) return Status::refused("session " + session_id + " is closed");
+    if (Status es = end_stopped_driver(rt, effective_now); !es.is_ok()) return es;
     if (bus_shown) {
         for (auto& shown : *bus_shown) shown = scrub_text(shown);
     }
@@ -5135,6 +5140,10 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         }
     }
     if (out) *out = rep;
+    if (!restarting && ps.is_ok() && rt.proc && stop_ends_driver(rt.snap.config.harness)) {
+        rt.end_after_stop = true;
+        ps = end_stopped_driver(rt, last_now_ms_);  // now, or once the stopped turn has ended
+    }
     return ps;
 }
 
@@ -6554,6 +6563,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         if (!rt.proc) return Status::ok();
     }
     if (Status hs; end_hung_stop(rt, now_ms, hs)) return hs;
+    if (Status es = end_stopped_driver(rt, now_ms > 0 ? now_ms : last_now_ms_); !es.is_ok() || !rt.proc) return es;
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
@@ -6980,6 +6990,7 @@ const HookCallLedger* DriverSessionManager::hook_call_ledger(const std::string& 
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.goal_clear_tried = false;
+    rt.end_after_stop = false;
     rt.stop_deadline_next_turn = 0;
     release_runtime_seat_mcp(rt);
     rt.hook_calls.end_launch();

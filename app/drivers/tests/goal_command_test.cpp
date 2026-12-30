@@ -86,6 +86,7 @@ struct Rig {
     std::function<void(std::string_view)> on_line;      // as the driver is given it
 
     explicit Rig(Harness harness, const char* home = nullptr, bool says_unwritten = false) {
+        host.ends_on_eof = true;
         host.set_reply_handler([this, harness](std::string_view line) -> std::vector<std::string> {
             lines.emplace_back(line);
             if (on_line) on_line(line);
@@ -430,10 +431,17 @@ void test_codex_is_asked_on_its_thread() {
     CHECK(!r.snap().goal_clear_owed);
     // Stopped before Codex has answered: the clear goes all the same.
     r.say(R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"t1","status":"interrupted"}}})");
-    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().open_turn == 0 && !r.snap().driver_alive);
     r.goal("late");
+    for (int i = 0; i < 8 && r.count(R"("objective":"late")") == 0; ++i) r.poll();
+    CHECK(r.count(R"("objective":"late")") == 1 && r.host.spawned_specs().size() == 2);
     CHECK(r.mgr->blank_slate("1").is_ok());
-    CHECK(r.count("thread/goal/clear") == 3 && r.snap().goal_clear_owed);
+    CHECK(r.count("thread/goal/clear") == 3 && r.snap().goal_clear_owed && !r.snap().driver_alive);
+    // Its driver ended before it could say so: the fresh one clears it before the next prompt.
+    r.send("two");
+    for (int i = 0; i < 8 && r.count("turn/start") < 2; ++i) r.poll();
+    CHECK(r.host.spawned_specs().size() == 3 && r.count("turn/start") == 2);
+    CHECK(r.count("thread/goal/clear") == 4 && r.lines.back().find("turn/start") != std::string::npos);
 }
 
 // A harness with no goals of its own: the text goes now, and again when due, once however late, never while it waits,

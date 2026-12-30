@@ -35,6 +35,7 @@ struct Rig {
     bool ok = false;
 
     explicit Rig(Harness harness, const char* name) : h(harness) {
+        host.ends_on_eof = true;
         host.set_reply_handler([this](std::string_view line) {
             JsonValue v;
             std::vector<std::string> out;

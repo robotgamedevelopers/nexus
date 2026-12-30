@@ -48,6 +48,7 @@ app_drivers_tlc(app_drivers_tlc_submit_skips AppDrivers witnesses/WAppDriversSub
 # Row 2.7: a driver's wake never queues, never opens a turn of a stopped AI, and nothing opens one signed out.
 app_drivers_tlc(app_drivers_tlc_queue_wake AppDrivers witnesses/WAppDriversQueueWake.cfg invariant PROPERTY WakeNeverQueued)
 app_drivers_tlc(app_drivers_tlc_wake_on_stopped AppDrivers witnesses/WAppDriversWakeOnStopped.cfg invariant PROPERTY StoppedOpensNothing)
+app_drivers_tlc(app_drivers_tlc_stop_keeps_driver AppDrivers witnesses/WAppDriversStopKeepsDriver.cfg invariant PROPERTY StopEndsDriver)
 app_drivers_tlc(app_drivers_tlc_wake_signed_out AppDrivers witnesses/WAppDriversWakeSignedOut.cfg invariant PROPERTY SignedOutOpensNothing)
 
 # Which conversation of its harness a session goes on in, and when a prompt carries a summary (v1's rules).
@@ -332,7 +333,7 @@ foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:Tol
           StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
           ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds Strands:WaitingIsOwed
           NeverDue:RecoversInTime LosesQueue:NothingLost ResumesCancelled:CancelledStaysCancelled
-          ChildAfterDone:CancelledStaysCancelled
+          KeepsDriver:StopEndsDriver
           RefusalCounts:RefusedCountsNothing FailureWaits:FailedIsTried)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
@@ -381,7 +382,8 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
 
 # The turns Grok begins itself (app/drivers/grok_own_turn.cpp): adopted as the wake's, none of their words lost.
 app_drivers_tlc(app_drivers_tlc_grok_own_turn GrokOwnTurn GrokOwnTurn.cfg pass NODEADLOCK)
-foreach(w Unread:NothingLost Folds:PromptNotFolded NeverEnds:WakeCloses StoppedResult:StoppedResult)
+foreach(w Unread:NothingLost Folds:PromptNotFolded NeverEnds:WakeCloses StoppedResult:StoppedResult
+          KeepsDriver:StopEndsDriver)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -394,13 +396,12 @@ foreach(seed 1 2 3 4 5 6)
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED ${seed} STEPS 160)
 endforeach()
 # Remove one observed cancellation, leaving the harness inputs and all other observations intact.
-# Grok: child ends, stop, submit, result begins. Codex: submit, begin, agent starts, agent ends, stop.
 app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_lostcancel GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
                 PROPERTY TraceMatches WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData
-                SEED 2046 STEPS 4 FAULTY lostcancel)
+                SEED 1 STEPS 160 FAULTY lostcancel)
 app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_faulty_lostcancel HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg
                 invariant PROPERTY TraceMatches WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData
-                SEED 78499 STEPS 5 FAULTY lostcancel)
+                SEED 1 STEPS 200 FAULTY lostcancel)
 # Faulty walks: the code does not get the line it must read, and the model refuses what it then does.
 foreach(fault unread neverends)
     app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_${fault} GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
@@ -429,7 +430,8 @@ app_drivers_tlc(app_drivers_tlc_muse_host_duplicatewake MuseHost witnesses/WMuse
                 PROPERTY DedupQueueKept NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_muse_host_stuck_close MuseHost witnesses/WMuseHostStuckClose.cfg temporal
                 PROPERTY ClosingProgress NODEADLOCK)
-foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept DropDeferred:WaitingTurnKept)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept DropDeferred:WaitingTurnKept
+          KeepsHost:StopEndsHost)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -492,7 +494,7 @@ foreach(harness Codex Muse)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn HarnessOwnTurn${harness}.cfg pass NODEADLOCK)
 endforeach()
 foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:PromptHasItsTurn StoppedResult:StoppedResult
-          MuseStoppedResult:StoppedResult MuseRetask:RetaskClears)
+          KeepsDriver:StopEndsDriver)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
@@ -511,11 +513,11 @@ foreach(fault unread noend)
 endforeach()
 
 # Both sides of parent completion and stop, then mixed stopped/live batches.
-foreach(seed RANGE 1 11)
+foreach(seed RANGE 1 5)
     app_drivers_tlc(app_drivers_tlc_harness_own_turn_muse_result_${seed} MuseResultTrace MuseResultTrace.cfg pass
                     WALK app_drivers_muse_result_walk DATA MuseResultTraceData SEED ${seed} STEPS 1)
 endforeach()
-foreach(pair lostready:1 nointerrupt:3 wrongfirst:8 sticky:10)
+foreach(pair lostready:1 wrongfirst:3)
     string(REPLACE ":" ";" parts "${pair}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
@@ -526,10 +528,12 @@ endforeach()
 
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
-# A server that stops ends its drivers (app/drivers/driver_ending.h).
+# How a driver is ended, by a server that stops too (app/drivers/driver_ending.h).
 app_drivers_tlc(app_drivers_tlc_driver_ending AppDriverEnding AppDriverEnding.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_driver_ending_no_time AppDriverEnding witnesses/WAppDriverEndingNoTime.cfg invariant
                 PROPERTY HasItsTime NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_driver_ending_forgets AppDriverEnding witnesses/WAppDriverEndingForgets.cfg invariant
+                PROPERTY NeverLeftBehind NODEADLOCK)
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_driver_ending_trace_${seed} AppDriverEndingTrace AppDriverEndingTrace.cfg pass
                     WALK app_drivers_driver_ending_walk DATA AppDriverEndingTraceData SEED ${seed} STEPS 300)
@@ -543,6 +547,7 @@ app_drivers_tlc(app_drivers_tlc_take_queue_lose AppTakeQueue witnesses/WAppTakeQ
 app_drivers_tlc(app_drivers_tlc_take_queue_lose_opener AppTakeQueue witnesses/WAppTakeQueueLoseOpener.cfg
                 invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_unsent AppTakeQueue witnesses/WAppTakeQueueUnsent.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_keeps_driver AppTakeQueue witnesses/WAppTakeQueueKeepsDriver.cfg invariant PROPERTY StopEndsDriver)
 app_drivers_tlc(app_drivers_tlc_take_queue_leave_call AppTakeQueue witnesses/WAppTakeQueueLeaveCall.cfg invariant PROPERTY EndsCall)
 app_drivers_tlc(app_drivers_tlc_take_queue_keep_join AppTakeQueue witnesses/WAppTakeQueueKeepJoin.cfg invariant PROPERTY JoinOnlyIfAsked)
 foreach(seed 1 2 3 4)

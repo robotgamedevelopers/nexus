@@ -152,74 +152,39 @@ void a_queued_prompt_waits_for_it() {
     std::printf("  PASS a_queued_prompt_waits_for_it\n");
 }
 
-// A queued prompt may cross the result before the manager can process a wake.
-void cancelled_results_do_not_cross_a_queued_prompt(bool mixed) {
-    Rig r;
-    CHECK(r.ok && r.submit("old") && r.say(spawned("a")) && r.answer(kEnd));
-    CHECK(r.say(finished("a", "old result")) && r.mgr->blank_slate("s").is_ok());
-    CHECK(r.submit("new") && r.submit("queued"));
-    CHECK(r.say(runs("subagent-completed-a")) && r.say(text(kSid, "CANCELLED.")));
-    if (mixed) {
-        CHECK(r.say(turn_completed("subagent-completed-a")));
-        CHECK(r.say(spawned("b")) && r.say(finished("b", "new result")));
-        CHECK(r.say(runs("subagent-completed-b")) && r.say(text(kSid, "FRESH.")));
-    }
-    CHECK(r.answer(kEnd));
-    CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake && r.prompts.empty());
-    CHECK(r.ai_text().find("CANCELLED.") == std::string::npos);
-    CHECK((r.ai_text().find("FRESH.") != std::string::npos) == mixed);
-    CHECK(r.say(turn_completed(mixed ? "subagent-completed-b" : "subagent-completed-a")));
-    CHECK(r.poll() && r.prompts.size() == 1 && r.answer(kEnd));
-    CHECK(r.snap().open_turn == 0);
-}
-
-// Result prompts can run out of completion order. The queued prompt takes the
-// finished fresh words, but its write must wait for the cancelled turn to end.
-void a_fresh_result_precedes_a_cancelled_one() {
-    Rig r;
-    CHECK(r.ok && r.submit("old") && r.say(spawned("a")) && r.answer(kEnd));
-    CHECK(r.say(finished("a", "old result")) && r.mgr->blank_slate("s").is_ok());
-    CHECK(r.submit("new") && r.submit("queued"));
-    CHECK(r.say(spawned("b")) && r.say(finished("b", "new result")));
-    CHECK(r.say(runs("subagent-completed-b")) && r.say(text(kSid, "FRESH.")));
-    CHECK(r.say(turn_completed("subagent-completed-b")));
-    CHECK(r.say(runs("subagent-completed-a")) && r.say(text(kSid, "CANCELLED.")));
-    CHECK(r.answer(kEnd));
-    CHECK(r.ai_text().find("FRESH.") != std::string::npos);
-    CHECK(r.ai_text().find("CANCELLED.") == std::string::npos);
-    CHECK(r.poll() && r.prompts.empty());
-    CHECK(r.say(turn_completed("subagent-completed-a")) && r.poll());
-    CHECK(r.prompts.size() == 1 && r.answer(kEnd) && r.snap().open_turn == 0);
-}
-
-// One summary can cover two children while their turns still start separately.
-void a_stop_still_cancels_the_second_result() {
+// Stopped at rest, with an agent at work or a finished one's result still to be told: Grok is told, and its driver ends with
+// both (v1 blankSlate, retire). Nothing of theirs is shown or starts a turn, whether or not a sibling lifts the stop. On the
+// fresh driver a new agent's result is heard before the queued prompt.
+void a_stopped_ai_runs_none(bool finished_one, bool lifted) {
     Rig r;
     CHECK(r.ok && r.submit("old") && r.say(spawned("a")) && r.say(spawned("b")) && r.answer(kEnd));
-    CHECK(r.say(finished("a", "first")) && r.say(finished("b", "second")));
-    CHECK(r.say(runs("subagent-completed-a")) && r.snap().open_turn_is_wake);
-    CHECK(r.say(turn_completed("subagent-completed-a")));
-    CHECK(r.mgr->blank_slate("s").is_ok() && r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-    CHECK(r.say(runs("subagent-completed-b")) && r.say(text(kSid, "CANCELLED.")));
-    CHECK(r.snap().open_turn == 0 && r.ai_text().find("CANCELLED.") == std::string::npos);
-    CHECK(r.say(turn_completed("subagent-completed-b", "cancelled")));
-}
-
-// The person has the AI stopped: it is told to stop, and none of it is shown.
-void a_stopped_ai_runs_none(bool lifted) {
-    Rig r;
-    CHECK(r.ok && r.submit("work") && r.say(spawned("c")) && r.answer(kEnd));
-    CHECK(r.mgr->blank_slate("s").is_ok());
-    if (lifted) CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
-    CHECK(r.say(finished("c", "all well")));
+    if (finished_one) {
+        CHECK(r.say(finished("a", "first")) && r.say(finished("b", "old result")));
+        CHECK(r.say(runs("subagent-completed-a")) && r.snap().open_turn_is_wake);
+        CHECK(r.say(turn_completed("subagent-completed-a")));
+    }
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == (finished_one ? 0u : 2u));
     const std::size_t before = r.written.size();
-    CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "OWN.")));
-    CHECK(r.snap().open_turn == 0 && r.written.size() == before + 1);
-    CHECK(r.written.back().find("session/cancel") != std::string::npos);
-    CHECK(r.written.back().find("\"id\"") == std::string::npos);  // ACP's cancel is a notification (driver.py:2061)
-    CHECK(r.say(turn_completed("subagent-completed-c", "cancelled")));
-    CHECK(r.ai_text().find("OWN.") == std::string::npos);
-    CHECK(r.submit("go on") && r.prompts.size() == 1);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    if (!finished_one) {
+        CHECK(r.written.size() == before + 1 && r.written.back().find("session/cancel") != std::string::npos);
+        CHECK(r.written.back().find("\"id\"") == std::string::npos);  // ACP's cancel is a notification (driver.py:2061)
+    }
+    CHECK(!r.snap().driver_alive && !r.snap().driver_down && r.snap().child_count == 0);
+    if (lifted) CHECK(r.mgr->end_stop_by_person("s", ++r.now).is_ok());
+    CHECK(r.say(runs("subagent-completed-b")) && r.say(text(kSid, "CANCELLED.")));
+    for (int i = 0; i < 20; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn == 0 && r.host.spawned_specs().size() == 1 && r.snap().queue.empty());
+
+    CHECK(r.submit("new") && r.submit("queued"));
+    CHECK(r.host.spawned_specs().size() == 2 && r.wrote("session/load") == 1 && r.prompts.size() == 1);
+    CHECK(r.wrote("old result") == 0 && r.ai_text().find("CANCELLED.") == std::string::npos);
+    CHECK(r.say(spawned("c")) && r.say(finished("c", "new result")));
+    CHECK(r.say(runs("subagent-completed-c")) && r.say(text(kSid, "FRESH.")) && r.answer(kEnd));
+    CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_wake && r.prompts.empty());
+    CHECK(r.ai_text().find("FRESH.") != std::string::npos);
+    CHECK(r.say(turn_completed("subagent-completed-c")) && r.poll());
+    CHECK(r.prompts.size() == 1 && r.answer(kEnd) && r.snap().open_turn == 0);
     std::printf("  PASS a_stopped_ai_runs_none\n");
 }
 
@@ -253,12 +218,9 @@ int main() {
     one_that_begins_before_the_answer_is_the_next_turn();
     a_stop_cancels_the_buffered_handoff();
     a_queued_prompt_waits_for_it();
-    cancelled_results_do_not_cross_a_queued_prompt(false);
-    cancelled_results_do_not_cross_a_queued_prompt(true);
-    a_fresh_result_precedes_a_cancelled_one();
-    a_stop_still_cancels_the_second_result();
-    a_stopped_ai_runs_none(false);
-    a_stopped_ai_runs_none(true);
+    for (const bool finished_one : {false, true}) {
+        for (const bool lifted : {false, true}) a_stopped_ai_runs_none(finished_one, lifted);
+    }
     std::printf("grok own turn: all passed\n");
     return 0;
 }

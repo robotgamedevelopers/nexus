@@ -66,6 +66,7 @@ bool submit_window_prompt(engine::UnifiedServerEngine& server, std::uint64_t& se
 class Host final : public dr::ProcessHost {
 public:
     explicit Host(bool fail_second_b) : fail_second_b_(fail_second_b) {
+        inner_.ends_on_eof = true;
         inner_.set_reply_handler([this](std::string_view line) {
             writes_.emplace_back(line);
             if (!antigravity_ && !muse_) return std::vector<std::string>{};
@@ -1640,8 +1641,9 @@ void test_muse_timer_waiting_for_model(MuseSelfTimerInterruption interruption) {
     CHECK(box.eng->drivers().session(sid)->open_turn == 0);
     CHECK(box.count_from(0, timer_body) == 0);
 
+    CHECK(!box.eng->drivers().session(sid)->driver_alive);
     CHECK(submit_window_prompt(*box.eng, box.seq, sid, resume_body));
-    box.settle();
+    for (int i = 0; i < 4; ++i) box.settle();    // a fresh host opens the conversation first
     CHECK(box.count_from(0, resume_body) == 1);
     box.host.inner().enqueue_stdout_all(
         R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"fixture-mail-turn","terminal":"completed"}})");
@@ -2014,11 +2016,24 @@ void test_stop_all_stops_every_tab() {
     CHECK(box.eng->bus().stopped("wren") && !box.eng->bus().stopped("ivy"));
     for (const auto& sid : {a, b}) {
         const auto* s = box.eng->drivers().session(sid);
-        CHECK(s && s->stopped_by_person && s->queue.empty());
+        CHECK(s && s->stopped_by_person && s->queue.empty() && s->open_turn != 0);
     }
     const auto* other = box.eng->drivers().session(c);
     CHECK(other && !other->stopped_by_person && other->queue.size() == 1);
     CHECK(box.count_from(0, "QUEUED-PROMPT") == 0);
+    // Each tab's driver ends once its stopped turn has, and none starts again by itself; the other AI goes on.
+    box.done(box.eng->drivers().session(a)->open_turn);
+    box.settle();
+    for (int i = 0; i < 20; ++i) {
+        box.clock.advance(10'000);
+        box.settle();
+    }
+    for (const auto& sid : {a, b}) {
+        const auto* s = box.eng->drivers().session(sid);
+        CHECK(s && s->stopped_by_person && !s->driver_alive && !s->driver_down && s->open_turn == 0);
+    }
+    CHECK(box.host.inner().spawned_specs().size() == 3);
+    CHECK(box.eng->drivers().session(c)->driver_alive && box.count_from(0, "QUEUED-PROMPT") == 1);
 }
 
 std::string mid_of(const std::string& sent) {

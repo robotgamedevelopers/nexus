@@ -8,8 +8,9 @@ bool play_muse_results(rpc_rig::Rig& r, int scenario, const std::function<void(c
     const auto begin = [&](int n) {
         const std::string child = std::to_string(n);
         const std::string turn = "mine-" + child;
-        if (!step("submit", r.submit("PROMPT " + child, false)) || r.starts.size() < static_cast<std::size_t>(n))
-            return false;
+        bool sent = r.submit("PROMPT " + child, false);
+        for (int i = 0; sent && i < 12 && r.snap().open_turn == 0; ++i) sent = r.poll();    // a fresh host starts first
+        if (!step("submit", sent) || r.starts.size() < static_cast<std::size_t>(n)) return false;
         return step("minebegins", r.say(r.start_answer(r.starts[n - 1].id, turn)) && r.say(r.started(turn)));
     };
     const auto spawn = [&](int n) {
@@ -45,56 +46,12 @@ bool play_muse_results(rpc_rig::Rig& r, int scenario, const std::function<void(c
     };
 
     if (!spawn(1)) return false;
-    switch (scenario) {
-        case 1:
-            if (!ready(1) || !finish(1) || !stop_and_lift()) return false;
-            break;
-        case 2:
-            if (!stop_and_lift() || !ready(1) || !finish(1)) return false;
-            break;
-        case 3:
-            if (!finish(1) || !stop_and_lift() || !ready(1)) return false;
-            break;
-        case 5:
-            if (!finish(1) || !ready(1) || !stop_and_lift()) return false;
-            break;
-        case 4:
-        case 6:
-        case 7:
-            if (!finish(1) || !stop_and_lift() || !spawn(2)) return false;
-            if (scenario != 6 && !finish(2)) return false;
-            if (scenario == 7 && !hold()) return false;
-            if (!ready(1) || !ready(2)) return false;
-            if (scenario == 6 && !finish(2)) return false;
-            break;
-        case 8:
-        case 9:
-            // Both mixed orders from the native regression: one result while
-            // the fresh parent runs, the other after its completion.
-            if (!finish(1) || !stop_and_lift() || !spawn(2)) return false;
-            if (!ready(scenario == 8 ? 2 : 1) || !finish(2) || !ready(scenario == 8 ? 1 : 2)) return false;
-            break;
-        case 10:
-        case 11: {
-            // The same child still names mine-1. A running update on its own
-            // must not release the stop, even during a fresh prompt.
-            if (!step("stop", r.mgr->blank_slate("s").is_ok() && r.poll()) || !finish(1) ||
-                !step("lift", r.mgr->end_stop_by_person("s", r.now += 10).is_ok() && r.poll()) || !begin(2))
-                return false;
-            if (scenario == 10 && !step("retask", r.say(
-                R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"root","item":{"itemId":"send",)"
-                R"("turnId":"mine-2","revision":2,"kind":"toolCall","status":"completed","tool":"subagent_send_message",)"
-                R"("callId":"call-send","args":"{\"command_id\":\"send-new\",\"subagent_id\":\"subagent-1\",)"
-                R"(\"message\":\"Do the new work\"}"}}})"))) return false;
-            if (!step("running", r.say(
-                R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1",)"
-                R"("turnId":"mine-1","revision":3,"kind":"subagent","status":"inProgress","controlStatus":"running",)"
-                R"("subagentId":"subagent-1","childSessionId":"child"}}})")) || !finish(2) || !ready(1))
-                return false;
-            break;
-        }
-        default:
-            return false;
-    }
+    // The stop ends the host with the turn, or at rest.
+    if (scenario == 1 && (!ready(1) || !finish(1) || !stop_and_lift())) return false;
+    if (scenario == 2 && (!stop_and_lift() || !ready(1) || !finish(1))) return false;
+    if (scenario >= 3 && (!finish(1) || !stop_and_lift())) return false;
+    if (scenario < 1 || scenario > 5 || r.mgr->driver_pid("s") > 0 || !spawn(2)) return false;
+    if (scenario == 5 && !ready(2)) return false;
+    if (!finish(2) || (scenario == 4 && !hold()) || (scenario != 5 && !ready(2))) return false;
     return step("ownbegins", r.say(r.started("own-1")));
 }
