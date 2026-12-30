@@ -14,7 +14,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -365,12 +364,9 @@ void merge_holds_prompts_for_the_opening(const char* root) {
             "the pass was sent its prompt");
     const auto pass = r.pass_session();
     require(pass != 0 && r.snap(pass).open_turn != 0, "the pass is running");
-    std::fprintf(stderr, "merge-debug: hold shown=%llu pass=%llu open_turn_shown=%llu closed_shown=%d\n",
-                 (unsigned long long)r.shown(), (unsigned long long)pass,
-                 (unsigned long long)r.snap(r.shown()).open_turn, (int)r.snap(r.shown()).closed);
-    std::string open_ids;
-    for (const auto id : r.open_sessions()) open_ids += std::to_string(id) + ",";
-    std::fprintf(stderr, "merge-debug: tab sessions: %s\n", open_ids.c_str());
+    // The merged session opens in the tab, as v1's does: the prompt goes to it, not to an archived tab.
+    require(r.desktop->pump_until([&] { return !r.snap(r.shown()).closed; }), "the tab shows the merged session");
+    require(r.shown() != pass, "the tab shows the merged session, not the pass");
     r.type("later");
     require(r.desktop->pump_until([&] {
                 return r.last_entry(r.shown()).find("waits and will go after the opening") != std::string::npos;
