@@ -1,18 +1,19 @@
-// nexus opened again after a crash, by launchd (macOS). tools/nexus-switch makes nexus's login item one that is started again
+// nexus opened again after a crash, by launchd (macOS). tools/nexus-at-login makes a login item that is started again
 // whenever it ended by a fault: a signal, or a status that is not 0. So 0 is said of every end that somebody chose (quit from
 // the menu or in the window, SIGTERM, a log-out, a shutdown), and nothing else brings nexus back from it.
 //
 // launchd sees the end only of what it started. Opened by a person, nexus has launchd start it, and ends (macos_client_main.mm).
 #pragma once
 
+#include <csignal>
 #include <cstring>
 #include <functional>
 #include <string>
 
 namespace nexus::app::engine {
 
-// v1's name for it (macos/com.robotgamedevelopers.nexus-client.plist), which tools/nexus-switch knows as ITEM.
-inline constexpr char kLoginItem[] = "com.robotgamedevelopers.nexus-client";
+// v2's own, beside v1's (macos/com.robotgamedevelopers.nexus-client.plist), which is left alone.
+inline constexpr char kLoginItem[] = "com.robotgamedevelopers.nexus-v2";
 
 // `service`: XPC_SERVICE_NAME, which launchd gives what it starts. An app that is opened has "application.<identifier>...".
 inline bool opened_by_login_item(const char* service) {
@@ -50,7 +51,11 @@ HandOver hand_over(const std::function<Asked()>& ask);
 // (core/platform/posix.cpp Listener::close), and one that crashed does neither. So launchd's comes up after the crash of one it did
 // not start. Where the two do not agree, or cannot be looked at, it is not known: a nexus that was quit has to stay so, and
 // launchd's does not come up.
+//
+// It has nothing to end in order: SIGTERM ends the process with 0 while it holds still, for launchd opens it again after an end by
+// a signal. `asked`: what the caller's own handler of SIGTERM sets; one that came before is not waited past (unknown). That
+// handler is there again when this returns.
 enum class Ended { in_order, crashed, unknown };
-Ended holder_ended(const std::string& socket);
+Ended holder_ended(const std::string& socket, const volatile std::sig_atomic_t& asked);
 
 }  // namespace nexus::app::engine

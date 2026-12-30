@@ -14,10 +14,12 @@
 #include "core/tests/check.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -275,12 +277,42 @@ int stand_in_harness() {
     }
 }
 
+// The engine's clock: the machine's, until a test holds it. A held one goes on only by what it is told to pass, so that a
+// command's deadline comes when the test has seen what it waits for, however long a full machine takes to get there.
+class RigClock final : public nexus::app::bus::Clock {
+public:
+    std::uint64_t now_ms() const override {
+        const auto held = held_.load();
+        return held != 0 ? held : real_.now_ms() + ahead_.load();
+    }
+    void hold() { held_ = now_ms(); }
+    void pass(std::uint64_t ms) { held_ += ms; }
+    void go_on() {      // from where it stands, never back
+        const auto real = real_.now_ms();
+        const auto held = held_.load();
+        ahead_ = held > real ? held - real : 0;
+        held_ = 0;
+    }
+
+private:
+    nexus::app::bus::SystemClock real_;
+    std::atomic<std::uint64_t> held_{0}, ahead_{0};
+};
+
+// The processor time this thread has used, in ms: what the loop does itself, whatever else the machine is doing.
+double own_ms() {
+    timespec t{};
+    (void)::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return static_cast<double>(t.tv_sec) * 1e3 + static_cast<double>(t.tv_nsec) / 1e6;
+}
+
 // ---- The rig -----------------------------------------------------------------------------------------------------
 
 struct Rig {
     fs::path root, project, home;
     [[nodiscard]] fs::path home_tmp() const { return home.string().find("/grok/") != std::string::npos ? home / ".grok" / "tmp" : home / "tmp"; }
     std::string state, sid;
+    RigClock clock;
     std::unique_ptr<nexus::app::test::GitHostFixture> host;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::uint64_t seq = 0, next_id = 0;
@@ -322,6 +354,7 @@ struct Rig {
 
         engine::EngineConfig cfg;
         cfg.state_dir = state;
+        cfg.clock_override = &clock;
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.game_dir = NEXUS_REPO_ROOT;  // the slash commands' words
         cfg.ssh_home_override = host->home.string();
@@ -372,18 +405,18 @@ struct Rig {
         fs::remove_all(root, ec);
     }
 
-    double slowest_turn_ms = 0;  // the longest the loop was away
-    bool until(const std::function<bool()>& done, int seconds) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    double busiest_turn_ms = 0;  // the most the loop did in one turn (own_ms)
+    // Turns the loop until `done`. The limit is for what never comes, and judges nothing.
+    bool until(const std::function<bool()>& done) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::minutes(4);
         while (std::chrono::steady_clock::now() < end) {
-            const auto t0 = std::chrono::steady_clock::now();
+            const double t0 = own_ms();
             eng->pump_seat_endpoints();
             (void)eng->check_async_deadlines();
             (void)eng->drain_async_completions();
             eng->pump_seat_endpoints();
             if (!sid.empty()) (void)eng->drivers().poll_session(sid, 0, eng->engine_now_ms());
-            slowest_turn_ms = std::max(slowest_turn_ms, std::chrono::duration<double, std::milli>(
-                                                            std::chrono::steady_clock::now() - t0).count());
+            busiest_turn_ms = std::max(busiest_turn_ms, own_ms() - t0);
             if (done()) return true;
             (void)eng->wait_for_seat_or_async_wakeup(5);
         }
@@ -436,7 +469,7 @@ struct Rig {
     void turn(const std::vector<JsonValue>& lines) {
         JsonValue all = JsonValue::make_array();
         all.array_val = lines;
-        CHECK(until([&]() { return eng->drivers().session(sid)->open_turn == 0; }, 20));
+        CHECK(until([&]() { return eng->drivers().session(sid)->open_turn == 0; }));
         CHECK(prompt("LINES:" + broker::dump_json(all)));
     }
     struct Answer {
@@ -462,7 +495,8 @@ struct Rig {
         }
         return a;
     }
-    std::vector<Answer> run(const std::vector<std::pair<std::string, std::int64_t>>& commands, int seconds = 40) {
+    // Sends the calls in one turn; their ids.
+    std::vector<std::int64_t> send(const std::vector<std::pair<std::string, std::int64_t>>& commands) {
         std::vector<JsonValue> lines;
         std::vector<std::int64_t> ids;
         for (const auto& [command, limit] : commands) {
@@ -470,17 +504,34 @@ struct Rig {
             lines.push_back(call_of(ids.back(), command, limit));
         }
         turn(lines);
-        CHECK(until([&]() {
-            read_answers();
-            return std::all_of(ids.begin(), ids.end(), [&](std::int64_t i) { return answers.count(i) != 0; });
-        }, seconds));
+        return ids;
+    }
+    bool answered(std::int64_t id) {
+        read_answers();
+        return answers.count(id) != 0;
+    }
+    std::vector<Answer> all_of(const std::vector<std::int64_t>& ids) {
+        CHECK(until([&]() { return std::all_of(ids.begin(), ids.end(), [&](std::int64_t i) { return answered(i); }); }));
         std::vector<Answer> out;
         for (const std::int64_t i : ids) out.push_back(answer(i));
         return out;
     }
+    std::vector<Answer> run(const std::vector<std::pair<std::string, std::int64_t>>& commands) { return all_of(send(commands)); }
     Answer one(const std::string& command, std::int64_t limit = 0) {
         std::fprintf(stderr, "- %.70s\n", command.c_str());
         return run({{command, limit}})[0];
+    }
+    // One whose deadline comes once `there` says it got as far as the test needs.
+    Answer cut_off(const std::string& command, std::int64_t limit, const std::function<bool()>& there) {
+        std::fprintf(stderr, "- %.70s\n", command.c_str());
+        clock.hold();
+        const auto ids = send({{command, limit}});
+        CHECK(until(there));
+        CHECK(!answered(ids[0]));
+        clock.pass(static_cast<std::uint64_t>(limit) * 1000);
+        const auto a = all_of(ids)[0];
+        clock.go_on();
+        return a;
     }
 };
 
@@ -504,7 +555,7 @@ std::string hanging(const std::string& name) {
 #else
     const std::string away = "(perl -e 'setpgrp(0,0); exec \"sleep\",\"777\"' & echo $! > " + name + ".away; wait) & ";
 #endif
-    return away + "sleep 777 & echo $! > " + name + ".group; echo $$ > " + name + ".self; echo waiting; sleep 777";
+    return away + "sleep 777 & echo $! > " + name + ".group; echo waiting; echo $$ > " + name + ".self; sleep 777";
 }
 
 std::vector<long> pids_of(Rig& rig, const std::string& name) {
@@ -515,19 +566,22 @@ std::vector<long> pids_of(Rig& rig, const std::string& name) {
     return out;
 }
 
+bool all_there(const std::vector<long>& pids) {
+    return std::all_of(pids.begin(), pids.end(), [](long v) { return v > 1; });
+}
+
 std::vector<long> start_hanging(Rig& rig, const std::string& name) {
     rig.turn({Rig::call_of(static_cast<std::int64_t>(++rig.next_id), hanging(name), 0)});
     CHECK(rig.until([&]() {
-        const auto p = pids_of(rig, name);
-        return std::all_of(p.begin(), p.end(), [](long v) { return v > 1; });
-    }, 20));
+        return all_there(pids_of(rig, name));
+    }));
     const auto pids = pids_of(rig, name);
     for (const long p : pids) CHECK(!gone(p));
     return pids;
 }
 
 bool all_gone(Rig& rig, const std::vector<long>& pids) {
-    return rig.until([&]() { return std::all_of(pids.begin(), pids.end(), gone); }, 10);
+    return rig.until([&]() { return std::all_of(pids.begin(), pids.end(), gone); });
 }
 
 void test_harness(drivers::Harness harness, const std::string& name) {
@@ -537,7 +591,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
 
     // Listed, first, with v1's words.
     rig.turn({Rig::request(static_cast<std::int64_t>(++rig.next_id), "tools/list", JsonValue::make_object())});
-    CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(1) != 0; }, 20));
+    CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(1) != 0; }));
     if (rig.answers.count(1) == 0) {
         const auto* snap = rig.eng->drivers().session(rig.sid);
         std::fprintf(stderr, "no answer: driver alive %d down %d open turn %llu queue %zu conversation '%s' exit %d error '%s'; the stand-in heard:\n%.6000s\n",
@@ -664,37 +718,45 @@ void test_harness(drivers::Harness harness, const std::string& name) {
                               "<command> | tail -c +12289 | head -c "));
     a = rig.one("kill -9 $$");
     EXPECT(a, a.error && starts(a.text, "Exit -9\n"));
-    // Ten seconds: on a full machine the shell takes some of them to start.
-    a = rig.one("echo so far; sleep 60", 10);
+    a = rig.cut_off("echo so far; : > said; sleep 777", 10, [&]() { return fs::exists(rig.project / "said"); });
     EXPECT(a, a.error && starts(a.text, "Timed out after 10 s (the limit), killed:") &&
                   has(a.text, "Its output so far:\nso far\n"));
     {
-        const auto left = rig.one(hanging("late"), 2);
+        const auto left = rig.cut_off(hanging("late"), 2, [&]() { return all_there(pids_of(rig, "late")); });
         EXPECT(left, left.error && has(left.text, "Its output so far:\nwaiting\n"));
         CHECK(all_gone(rig, pids_of(rig, "late")));
     }
     // What the shell leaves writing is waited for; what it leaves silent is ended with it.
     a = rig.one("(sleep 1; echo late) & sleep 777 >/dev/null 2>&1 & echo $! > silent.group; echo early");
     EXPECT(a, a.text == "Exit 0\nearly\nlate\n");
-    CHECK(rig.until([&]() { return gone(std::atol(slurp(rig.project / "silent.group").c_str())); }, 10));
+    CHECK(rig.until([&]() { return gone(std::atol(slurp(rig.project / "silent.group").c_str())); }));
     // A program that never stops writing has a deadline too.
     a = rig.one("yes", 1);
     EXPECT(a, a.error && starts(a.text, "Timed out after 1 s"));
 
-    // Several at once: the long one holds none of the others.
-    const auto t0 = std::chrono::steady_clock::now();
-    const auto many = rig.run({{"sleep 3; echo slow", 0}, {"echo 1", 0}, {"echo 2", 0}, {"echo 3", 0}, {"sleep 3; echo 4", 0}});
-    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20));
+    // Several at once: the long ones, which end only after the others' answers are there, hold none of them.
+    const std::string wait_for = "while [ ! -e go-on ]; do sleep 0.05; done; ";
+    const auto five = rig.send({{wait_for + "echo slow", 0}, {"echo 1", 0}, {"echo 2", 0}, {"echo 3", 0}, {wait_for + "echo 4", 0}});
+    CHECK(rig.until([&]() { return rig.answered(five[1]) && rig.answered(five[2]) && rig.answered(five[3]); }));
+    CHECK(!rig.answered(five[0]) && !rig.answered(five[4]));
+    write_file(rig.project / "go-on", "");
+    const auto many = rig.all_of(five);
     CHECK(many[0].text == "Exit 0\nslow\n" && many[1].text == "Exit 0\n1\n" && many[2].text == "Exit 0\n2\n" &&
           many[3].text == "Exit 0\n3\n" && many[4].text == "Exit 0\n4\n");
 
-    // 64 MB: bounded, and the loop goes on meanwhile.
-    rig.slowest_turn_ms = 0;
-    a = rig.run({{"yes 'one line of the sixty-four megabytes' | head -c 67108864; echo; echo END", 0}}, 120)[0];
+    // 64 MB: bounded, and the loop goes on meanwhile: a call sent with it is answered before it ends, and no turn is long by
+    // what the loop itself does.
+    rig.busiest_turn_ms = 0;
+    const auto two = rig.send({{"yes 'one line of the sixty-four megabytes' | head -c 67108864; echo; : > sent; "
+                                "while [ ! -e end-it ]; do sleep 0.05; done; echo END", 0}, {"echo meanwhile", 0}});
+    CHECK(rig.until([&]() { return rig.answered(two[1]) && fs::exists(rig.project / "sent"); }));
+    CHECK(!rig.answered(two[0]) && rig.answer(two[1]).text == "Exit 0\nmeanwhile\n");
+    write_file(rig.project / "end-it", "");
+    a = rig.all_of(two)[0];
     EXPECT(a, !a.error && a.text.size() < 17000 && has(a.text, " of 67108869 were left out here") &&
                   a.text.compare(a.text.size() - 4, 4, "END\n") == 0);
-    std::fprintf(stderr, "64 MB: the loop's longest turn %.1f ms\n", rig.slowest_turn_ms);
-    CHECK(rig.slowest_turn_ms < 1000);
+    std::fprintf(stderr, "64 MB: the most the loop did in a turn %.1f ms\n", rig.busiest_turn_ms);
+    CHECK(rig.busiest_turn_ms < 1000);
 
     // Text that only looks like a secret is the AI's own output, and stays (test_files_as_they_are).
     a = rig.one("printf 'key sk-ant-%s end' api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
@@ -707,7 +769,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         params.set("name", JsonValue::make_string("somebody_elses_shell"));
         params.set("arguments", JsonValue::make_object());
         rig.turn({Rig::request(id, "tools/call", std::move(params))});
-        CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }, 20));
+        CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }));
         CHECK(has(rig.answers[id], "\"refused\":true"));
         a = rig.one("echo served");
         EXPECT(a, a.text == "Exit 0\nserved\n");
@@ -716,14 +778,12 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     // The harness gives a call up: the command ends, and the call is answered.
     {
         const std::int64_t id = static_cast<std::int64_t>(++rig.next_id);
-        const auto t1 = std::chrono::steady_clock::now();
         JsonValue which = JsonValue::make_object();
         which.set("requestId", JsonValue::make_int(id));
         rig.turn({Rig::call_of(id, "echo $$ > given-up; sleep 777", 0)});
-        CHECK(rig.until([&]() { return std::atol(slurp(rig.project / "given-up").c_str()) > 1; }, 20));
+        CHECK(rig.until([&]() { return std::atol(slurp(rig.project / "given-up").c_str()) > 1; }));
         write_file(rig.home_tmp() / "say", broker::dump_json(Rig::request(0, "notifications/cancelled", std::move(which))));
-        CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }, 20));
-        CHECK(std::chrono::steady_clock::now() - t1 < std::chrono::seconds(15));
+        CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }));
         const auto given = rig.answer(id);
         EXPECT(given, !given.error && starts(given.text, "[nexus: interrupted"));
     }
@@ -733,7 +793,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         const auto pids = start_hanging(rig, "steered");
         const std::int64_t id = static_cast<std::int64_t>(rig.next_id);
         CHECK(rig.prompt("stop that and look here"));
-        CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }, 20));
+        CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }));
         const auto cut = rig.answer(id);
         EXPECT(cut, !cut.error && starts(cut.text, "[nexus: interrupted"));
         CHECK(all_gone(rig, pids));
@@ -752,7 +812,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     CHECK(rig.until([&]() {
         const auto* s = rig.eng->drivers().session(rig.sid);
         return s->open_turn == 0 && s->queue.empty();
-    }, 20));
+    }));
     if (rig.eng->drivers().session(rig.sid)->open_turn == 0) {
         a = rig.one("echo back");
         EXPECT(a, a.text == "Exit 0\nback\n");

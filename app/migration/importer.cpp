@@ -1787,7 +1787,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     // v1's own store lock, tried once and kept to the end of the run (V1Source::stopped). A v1 with no store directory
     // cannot be confirmed stopped, and one that holds its lock is running: read as a running one.
     Fd v1_lock(::openat(v1->root_fd(), "store", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-    const bool stopped = !opts.trial && v1_lock.get() >= 0 && ::flock(v1_lock.get(), LOCK_EX | LOCK_NB) == 0;
+    const bool stopped = v1_lock.get() >= 0 && ::flock(v1_lock.get(), LOCK_EX | LOCK_NB) == 0;
     report.stopped = stopped;
     if (const Status st = open_others(*v1, stopped); !st.ok()) {
         tell(opts.observer, "refuse");

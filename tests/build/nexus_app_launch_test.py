@@ -89,7 +89,7 @@ def main():
             check(status == 2 and "Nexus.app:" in said, f"{words[0]}...{words[-1]!r} is refused ({status}): {said[-200:]}")
         # The same as launchd starts the login item: a start that is refused is not tried again and again.
         for words in (["window", str(never)], []):
-            r = subprocess.run([PROGRAM, *words], env={**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-client"},
+            r = subprocess.run([PROGRAM, *words], env={**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-v2"},
                                capture_output=True, text=True, timeout=10)
             check(r.returncode == 0 and "Nexus.app:" in r.stderr, f"started by launchd, {words or 'a copy'} is refused with 0 "
                   f"({r.returncode}): {r.stderr[-200:]}")
@@ -164,7 +164,7 @@ def main():
                   f"with a shell that hangs it has v1's three places ({time.monotonic() - began:.1f} s): {seen}")
             # As launchd starts it beside one that was opened by hand: it holds still, ends when that one is quit, and is there when
             # that one crashes.
-            item = {**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-client"}
+            item = {**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-v2"}
             both = scratch / "both"
 
             def behind():
@@ -176,6 +176,12 @@ def main():
                 check(started[-1].poll() is None and len(servers(both)) == 1, "the login item beside one opened by hand holds still")
                 return started[-2:]
             first, job = behind()
+            job.send_signal(signal.SIGTERM)
+            check(job.wait(60) == 0 and first.poll() is None, f"the login item is asked to end as it holds still: it ends with 0 ({job.returncode})")
+            started.append(subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(both)], env=item,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
+            job = started[-1]
+            time.sleep(3)
             first.send_signal(signal.SIGTERM)
             check(first.wait(60) == 0 and job.wait(60) == 0 and not servers(both), "that one is quit: the login item ends too, and nothing runs")
             first, job = behind()

@@ -101,6 +101,19 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as at:
             wrong.append(what)
             print("FAIL", what, e)
         shutil.rmtree(to, ignore_errors=True)
+    # A file the import could not take stays in v1, and it says which: without that one all the rest is compared as ever.
+    client, to = root / "client-shut", root / "v2-shut"
+    shutil.copytree(root / "v1-client", client)
+    (client / "composers.txt").rename(root / "typed")
+    (client / "composers.txt").symlink_to(root / "typed")
+    out = said(ENGINE, "import", "--from", root / "v1", "--to", to, "--home", root / "v1-home", "--client", client)
+    assert "came over with something missing: v1's composers.txt is not carried: " in out, out
+    counted = lambda *how: said(sys.executable, "-I", COUNT, root / "v1", root / "v1-home", client, "--quick", *how)
+    without = ("--without", "client:composers.txt")
+    v2 = said(ACCEPT, "counts", to, "--quick")
+    assert counted() != v2 and counted(*without) == v2, "the notice frees the file it names, whole, and no more"
+    (to / "session-quiet.txt").unlink()
+    assert counted(*without) != said(ACCEPT, "counts", to, "--quick"), "a quiet conversation that is lost is hidden by a notice about the drafts"
 assert not wrong, wrong
 assert len(seen) > 12, "the cases hardly differ: the lines compared say too little"
 print("engine_import_accept_window_test: passed")

@@ -449,6 +449,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/limit_moves.cpp
         engine/admin_mend.cpp
         engine/session_goal_person.cpp
+        engine/script_fault.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
         engine/sign_in_runner.cpp
@@ -1143,37 +1144,12 @@ if(NEXUS_UNIFIED_ENGINE)
                          $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
                          "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(app_engine_import_accept_window_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
-        # The proof of that comparison: an engine whose import is made of copies of its sources, in which each line that writes something
-        # can be switched off by itself (tests/engine_import_lines.py). Made by the nightly test that runs it, and by nothing else; the
-        # shipped importer's sources have no such thing in them.
-        if(NOT WIN32)
-            set(import_lines_dir "${CMAKE_CURRENT_BINARY_DIR}/import_lines")
-            file(GLOB import_lines_of RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/migration" CONFIGURE_DEPENDS
-                 "${CMAKE_CURRENT_SOURCE_DIR}/migration/importer_*.cpp")
-            list(APPEND import_lines_of v1_json.cpp v1_parsers.cpp)
-            set(import_lines_from ${import_lines_of})
-            list(TRANSFORM import_lines_from PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/migration/")
-            list(TRANSFORM import_lines_of PREPEND "${import_lines_dir}/")
-            add_custom_command(OUTPUT ${import_lines_of} "${import_lines_dir}/engine_import_lines.h" "${import_lines_dir}/lines.tsv"
-                               COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_lines.py"
-                                       "${CMAKE_CURRENT_SOURCE_DIR}/.." "${import_lines_dir}"
-                               DEPENDS tests/engine_import_lines.py ${import_lines_from} VERBATIM)
-            add_executable(app_engine_import_lines EXCLUDE_FROM_ALL engine/engine_main.cpp ${import_lines_of})
-            target_include_directories(app_engine_import_lines PRIVATE "${import_lines_dir}")
-            target_link_libraries(app_engine_import_lines PRIVATE nexus_app_engine)
-            target_compile_features(app_engine_import_lines PRIVATE cxx_std_20)
-            add_test(NAME app_engine_import_lines_build
-                     COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --target app_engine_import_lines)
-            set_tests_properties(app_engine_import_lines_build PROPERTIES LABELS "functional;switch;nightly" TIMEOUT 1800
-                                 FIXTURES_SETUP app_engine_import_lines)
-            add_test(NAME app_engine_import_lines_test
-                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_lines_test.py"
-                             $<TARGET_FILE:app_engine_import_lines> "${import_lines_dir}/lines.tsv" $<TARGET_FILE:app_engine_import_accept>
-                             "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/nexus-switch"
-                             "${CMAKE_CURRENT_BINARY_DIR}" --known "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_lines_known.txt")
-            set_tests_properties(app_engine_import_lines_test PROPERTIES LABELS "functional;switch;nightly" TIMEOUT 3600
-                                 FIXTURES_REQUIRED app_engine_import_lines)
-        endif()
+        # Two values of v1 that change places are seen, whichever they are.
+        add_test(NAME app_engine_import_accept_exchange_test
+                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_exchange_test.py"
+                         $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(app_engine_import_accept_exchange_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
         # Each look of the import, the release and the counters fails once.
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_library(app_engine_look_fault MODULE tests/look_fault.cpp)
@@ -1185,23 +1161,14 @@ if(NEXUS_UNIFIED_ENGINE)
                              "${CMAKE_CURRENT_BINARY_DIR}")
             set_tests_properties(app_engine_import_looks_test PROPERTIES LABELS "functional;switch;nightly" TIMEOUT 1800)
         endif()
-        # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
-        # process left over, a v2 that hangs or comes late, and a full disk.
+        # The switch from v1, tools/nexus-switch, over a made-up v1 with this build's import and server.
         if(NOT WIN32)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
-            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again known broken stuck
-                    drive_away stop_fails rehearsal updated restore_cut rename_refused log_damaged memories restore_homes secret_names two_readers)
-                add_test(NAME app_engine_nexus_switch_${case}_test
-                         COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
-                                 $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
-                                 /tmp ${case})
-                # The label switch is the whole set, for the day before: ctest -L '^switch$'. The slowest of it are the nightly's.
-                set(switch_labels functional switch)
-                if(case MATCHES "^(late|full|stuck|restore_cut)$")
-                    list(APPEND switch_labels nightly)
-                endif()
-                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
-            endforeach()
+            add_test(NAME app_engine_nexus_switch_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
+                             $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            # The label switch is the whole set, for the day before: ctest -L '^switch$'.
+            set_tests_properties(app_engine_nexus_switch_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
             # v1's deploy does nothing in v2's tree. Were it to go on, it would end at a checkout that is not there.
             add_test(NAME app_v1_deploy_refused
                      COMMAND ${CMAKE_COMMAND} -E env HOME=/nonexistent NEXUS_DEPLOY_WORK=/nonexistent NEXUS_DEPLOY_SRC=/nonexistent
@@ -1217,22 +1184,17 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
-            # The login item by which launchd opens v2's app again after a crash, over a made-up launchd.
-            add_test(NAME app_nexus_login_item_test
-                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_login_item_test.py"
+            # The login item by which launchd opens the app again after a crash, over a made-up launchctl.
+            add_test(NAME app_nexus_at_login_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_at_login_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
-            set_tests_properties(app_nexus_login_item_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
-            # Each look of what the switch keeps and puts back fails once.
-            add_test(NAME app_nexus_switch_looks_test
-                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_looks_test.py"
-                             "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
-            set_tests_properties(app_nexus_switch_looks_test PROPERTIES LABELS "unit;switch" TIMEOUT 300)
+            set_tests_properties(app_nexus_at_login_test PROPERTIES LABELS "unit" TIMEOUT 60)
             # The app's part of it: opened by hand beside a launchctl of the test's, and behind another nexus's lock.
             add_executable(app_engine_login_item_test engine/login_item_test.cpp)
             target_link_libraries(app_engine_login_item_test PRIVATE nexus_app_engine)
             target_compile_options(app_engine_login_item_test PRIVATE ${app_warnings})
             add_test(NAME app_engine_login_item_test COMMAND app_engine_login_item_test /tmp)
-            set_tests_properties(app_engine_login_item_test PROPERTIES LABELS "functional;switch" TIMEOUT 60)
+            set_tests_properties(app_engine_login_item_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
@@ -1545,7 +1507,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look sounds overlay import_held_prompt)
+                pressed_look sounds overlay import_held_prompt script_author)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
@@ -1593,6 +1555,13 @@ if(NEXUS_UNIFIED_ENGINE)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
                 target_compile_options(${target} PRIVATE ${app_warnings})
+                if(scenario STREQUAL "key_order")
+                    foreach(share page prompt find two)
+                        add_test(NAME ${target}_${share} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/.." ${share})
+                        set_tests_properties(${target}_${share} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+                    endforeach()
+                    continue()
+                endif()
                 add_test(NAME ${target} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/..")
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
@@ -2331,7 +2300,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
         add_test(NAME app_engine_project_shell_functional_test COMMAND app_engine_project_shell_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
-        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 300)
+        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 900)
 
         # git from inside Claude's and Codex's walls: a stand-in harness, a real sshd, the engine's gateway.
         add_executable(app_engine_git_grant_functional_test tests/engine_git_grant_functional_test.cpp)

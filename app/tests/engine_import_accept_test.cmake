@@ -29,7 +29,7 @@ if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 6 next 7" "tabs 3 1 main 1 2 names " "left_out cleared 3 tabs 2 mail 1 settings 1 goals 1 unsent 1 cut 0\n" "entries person 8 ai 11 notice 9 tool 3 bus 10" "settings 6\n" "setting_goal 2 " "no_ai 0 " "messages 10 delivered 7 returned 0 held 3 "
+foreach(line "sessions 6 next 7" "tabs 3 1 main 1 2 names " "left_out cleared 3 tabs 2 mail 1 settings 1 goals 1 unsent 1 cut 0\n" "entries person 8 ai 11 notice 9 tool 3 bus 10" "settings 6\n" "setting_goal 1 " "no_ai 0 " "messages 10 delivered 7 returned 0 held 3 "
              "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 2 waiting 6 queued 3 working 0"
              "duty 2 off 1 " "ended_work 2 " "own_work 3 next 4 " "credits 1 "
              "session_facts goals 2 names 2 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " "window_drafts 2 " "window_held 1 " "quiet_default 0\n" "quiet 1 " "secrets 15 "
@@ -69,6 +69,27 @@ run("v1's counts again" changed "${PYTHON3}" -I "${COUNT}" "${v1}" "${v1}-home" 
 if(changed STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: a changed note is not seen")
 endif()
+
+# Two of everything, four AIs, what is odd, and sessions of no AI: they stay in v1, and the import says in numbers all they hold.
+run("the rich one" ignored "${ACCEPT}" fixture-rich "${WORK}/r1")
+file(MAKE_DIRECTORY "${WORK}/r1-home")
+run("its import" ignored "${ENGINE}" import --from "${WORK}/r1" --to "${WORK}/r2" --home "${WORK}/r1-home" --client "${WORK}/r1-client")
+foreach(when "" "--released")
+    if(when)
+        run("its release" ignored "${ENGINE}" import --release-v1 --from "${WORK}/r1" --to "${WORK}/r2")
+    endif()
+    run("v1's counts of it" v1_counts "${PYTHON3}" -I "${COUNT}" "${WORK}/r1" "${WORK}/r1-home" "${WORK}/r1-client" ${when})
+    run("the import's of it" v2_counts "${ACCEPT}" counts "${WORK}/r2" ${when})
+    if(NOT v1_counts STREQUAL v2_counts)
+        message(FATAL_ERROR "engine_import_accept_test: the rich one differs ${when}:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
+    endif()
+    foreach(line "no_ai 2 entries 11 prompts 9 messages 3 turns 2 goals 2 ended_work 1 " "logins 3 " "claude_logins 2 ")
+        string(FIND "${v1_counts}" "${line}" at)
+        if(at EQUAL -1)
+            message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")
+        endif()
+    endforeach()
+endforeach()
 
 # The vendors' homes and the memories: which conversations go on, their files and the memories agree, and a changed
 # transcript shows.

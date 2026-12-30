@@ -45,10 +45,12 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
         const bool in_turn = snap.open_turn != 0 && rt.proc && !rt.closing_since_ms && !snap.stopped_by_person &&
                              !turn_stopping(rt);
         if (in_turn && snap.config.harness == Harness::Codex && rt.codex_boot == Runtime::CodexBoot::Ready) {
-            if (snap.goal_clear_owed && !clear) {
-                if (Status ws = write_codex_goal(rt, std::string(kGoalClear), true); !ws.is_ok()) return ws;
-            }
-            return write_codex_goal(rt, command, clear);
+            rt.prompt_unwritten = false;
+            Status ws = Status::ok();
+            if (snap.goal_clear_owed && !clear) ws = write_codex_goal(rt, std::string(kGoalClear), true);
+            if (ws.is_ok()) ws = write_codex_goal(rt, command, clear);
+            if (ws.is_ok() || !rt.prompt_unwritten) return ws;
+            // Codex had died: it waits behind the turn, as a prompt does.
         }
         // Not while the open turn's own prompt waits for a turn of Claude's own: it goes after that prompt, once, as what
         // is queued does (take_queue). Nor while a message on its way into the turn waits for its pictures: it goes in
@@ -223,6 +225,8 @@ void DriverSessionManager::put_back_goal(Runtime& rt, std::uint64_t failed_turn)
     // A clear that nexus owes goes by itself before the next prompt.
     if (command.empty() || (command == kGoalClear && rt.snap.goal_clear_owed)) return;
     auto& queue = rt.snap.queue;
+    // One typed since waits already, for a driver that had died: the thread holds one goal, the last one set.
+    if (std::any_of(queue.begin(), queue.end(), [](const auto& p) { return p.command; })) return;
     SessionSnapshot::QueuedPrompt again{std::move(command), false, false, true};
     again.command = true;
     const bool behind = failed_turn != 0 && rt.settings.codex_command_turn == failed_turn && !queue.empty();
@@ -233,6 +237,8 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
     const std::string line = rt.adapter->encode_goal_command(command);
     if (line.empty()) return Status::refused("not a goal command");
     const auto entries = rt.snap.transcript.size();
+    const bool was_tried = rt.goal_clear_tried;
+    const bool was_asked = rt.settings.codex_asked;
     if (command == kGoalClear) {
         rt.goal_clear_tried = true;
     } else {
@@ -247,7 +253,11 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
     // Written first, stored as gone from the queue after: a server that dies in between gives it again to a fresh Codex,
     // whose thread holds one goal, the last one set. The other way round it would be lost.
     if (const Status ws = rt.proc->write_line(line); !ws.is_ok()) {
+        // Codex was asked nothing: a prompt that waits for the next driver, as any other whose driver had died.
         rt.snap.transcript.resize(entries);
+        rt.goal_clear_tried = was_tried;
+        rt.settings.codex_asked = was_asked;
+        rt.prompt_unwritten = true;
         return ws;
     }
     rt.settings.codex_command = command;
