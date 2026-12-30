@@ -308,13 +308,11 @@ void unfinished_merge_gives_back_once(const char* root) {
     // that the restart owes it (the stock RETURNED re-entry). Either way it reaches the AI exactly once.
     const auto twos = [&] {
         std::size_t n = 0;
-        for (const auto& line : r.prompts) {
-            if (line.find("two") == std::string::npos) continue;
-            for (const auto& q : r.snap(second).queue)
-                if (line.find(q.text) != std::string::npos) continue;
-            ++n;
-        }
-        return n + r.snap(second).queue.size();
+        for (const auto& line : r.prompts)
+            if (line.find("two") != std::string::npos) ++n;
+        for (const auto& q : r.snap(second).queue)
+            if (q.text == "two") ++n;
+        return n;
     };
     require(r.desktop->pump_until([&] { return twos() == 1; }), "what its stop dropped is queued again");
     const auto said = r.last_entry(first);
