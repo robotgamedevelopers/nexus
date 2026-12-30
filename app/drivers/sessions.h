@@ -237,6 +237,9 @@ struct SessionSnapshot {
     // The session goes to another account or harness: its harness conversation stays with the old one, and a summary of it is
     // owed when anything was said.
     void disown_conversation();
+    // The harness went before it had named the conversation of `turn`, so none can resume it: the next one is told what the
+    // person said there. A message of another AI's comes again by the bus.
+    void lose_unnamed(std::uint64_t turn);
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;

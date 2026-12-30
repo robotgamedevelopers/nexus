@@ -1846,6 +1846,21 @@ void SessionSnapshot::disown_conversation() {
     instructions_carried = false;
 }
 
+void SessionSnapshot::lose_unnamed(std::uint64_t turn) {
+    if (turn == 0 || !vendor_session_id.empty() || config.harness == Harness::Mock) return;     // a Mock names none
+    bool said = false;
+    for (const auto& item : transcript) {
+        if (item.turn != turn) continue;
+        // It names the conversation before it says a word of it: one that has spoken is not of this kind.
+        if (item.kind == TranscriptItem::Kind::AiText || item.kind == TranscriptItem::Kind::Tool) return;
+        said = said || (item.kind == TranscriptItem::Kind::UserPrompt && !item.peer);
+    }
+    if (!said) return;
+    summary_owed = true;
+    summary_carried = false;
+    summary_text.clear();   // one put together before that turn does not have it
+}
+
 void SessionSnapshot::cut_by_restart() {
     const bool was_open = open_turn != 0;
     durable_live = false;
@@ -1965,6 +1980,7 @@ Status DriverSessionManager::recover_from_store(
         mutated = mutated || empty_prompts != s.queue.end();
         s.queue.erase(empty_prompts, s.queue.end());
         bool self_timer_delivery_uncertain = false;
+        const bool never_written = s.deferred_person_prompt || s.deferred_bus_prompt;   // it goes again itself
         if (!adopted_proc) {
             // Saved reply text belongs to the interrupted turn. A live handover keeps its stream open instead.
             if (!s.growing_text.empty()) {
@@ -2062,6 +2078,7 @@ Status DriverSessionManager::recover_from_store(
         }
         const bool idle_live = s.durable_live && s.open_turn == 0;
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
+            if (!never_written) s.lose_unnamed(s.open_turn);
             s.cut_by_restart();
             if (self_timer_delivery_uncertain) s.last_return_notice.append(" ").append(kUnconfirmedSelfTimer);
             if (faults_.drop_turn_return_on_crash) {
@@ -6971,6 +6988,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.account_check_since_ms = 0;
     rt.refused_login = false;
     seal_growing_internal(rt, false);
+    if (rt.unsent_prompt.empty() && !rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt) rt.snap.lose_unnamed(rt.snap.open_turn);
     clear_compaction(rt, "its driver ended");
     say_cut_with_turn(rt);
     // Store the warning with the closed turn. A crash before this checkpoint leaves the

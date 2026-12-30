@@ -212,6 +212,7 @@ constexpr auto kLaterQueuedPrompt = "later prompt in the queue";
 
 std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r, bool steer = false, bool lifts_a_stop = false) {
     claude_with_a_held_own_turn(r, "2");
+    r.out(R"({"type":"system","subtype":"init","session_id":"vend-1"})", 1410);   // named long since: it is resumed
     // The AI stopped in another tab, which this one was not told of: the prompt here lifts that stop.
     if (lifts_a_stop) r.mgr->set_ai_stopped([](const std::string&) { return true; });
     std::uint64_t original_turn = 0;

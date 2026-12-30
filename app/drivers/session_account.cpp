@@ -229,8 +229,9 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
                  "afresh, given a summary with the next prompt");
     }
     if (snap.config.harness != next.harness) {
-        // One switched again before its first turn has said nothing there: the summary owed is still the whole of it.
-        if (!snap.summary_owed) owe_summary(snap);
+        // One switched again before its first turn has said nothing there: the summary owed is still the whole of it. One to be
+        // made as the next prompt goes is made here, as the conversation leaves its harness.
+        if (!snap.summary_owed || snap.summary_text.empty()) owe_summary(snap);
         snap.vendor_session_id.clear();
         snap.vendor_session_dir.clear();
         snap.config.model = next.model;
