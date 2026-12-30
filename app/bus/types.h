@@ -303,12 +303,31 @@ struct [[nodiscard]] SendReceipt {
 };
 
 struct BridgeReceiveRequest {
-    std::string stream_name;   // must be lowercase "nexus/<ai>.<id>" or "nexus/<ai>-<slug>"
+    std::string stream_name;   // lowercase bare "<ai>" or "nexus/<short>"
     std::string upstream_id;   // unique upstream idempotency token
     std::string sender_name;   // e.g., "rowan-code"
     std::string subject;
     std::string body;
     std::string reply_to;      // the outside bus's id of the message it answers: shown to the AI, never resolved
+    std::string outside_id = {};    // raw outside bus stream entry id; derived from upstream_id when empty
+    std::string outside_note = {};  // optional nexus note apart from sender's text (e.g. sprint deal note)
+};
+
+// Observed unacknowledged head mail on an AI's outside bus stream while the AI is stopped, off duty, or unwakeable.
+struct OutsideWaitingMail {
+    std::string outside_id;
+    std::string sender;
+    std::string subject;
+    std::uint64_t seen_at_ms = 0;
+};
+
+// One refused inbound outside-bus delivery: logged with zero subject or body text.
+struct BridgeRefusalLog {
+    std::string stream_name;
+    std::string upstream_id;
+    std::string sender_name;
+    std::string code;
+    std::string reason;
 };
 
 struct ScheduleRequest {

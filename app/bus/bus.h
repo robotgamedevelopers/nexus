@@ -122,6 +122,22 @@ public:
     // The names outside nexus an AI may send to: its message bus roster (v1 Hub::busSenders_).
     using OutsideNamesFn = std::function<std::set<std::string>(const std::string& ai)>;
     void set_outside_names_fn(OutsideNamesFn fn);
+    // Optional sender roster admission for inbound outside-bus mail ("sprint" is always admitted).
+    using OutsideSenderAllowFn = std::function<bool(const std::string& recipient_ai, const std::string& sender_lower)>;
+    void set_outside_sender_allow_fn(OutsideSenderAllowFn fn);
+    // Non-silent log for refused inbound outside-bus deliveries (never receives subject or body text).
+    using BridgeRefusalLogFn = std::function<void(const BridgeRefusalLog& entry)>;
+    void set_bridge_refusal_log_fn(BridgeRefusalLogFn fn);
+    // Optional extra engine wakeability refusal for inbound outside-bus mail (non-empty reason leaves mail on stream).
+    using OutsideWakeRefusalFn = std::function<std::string(const std::string& recipient_ai, std::uint64_t session_id)>;
+    void set_outside_wake_refusal_fn(OutsideWakeRefusalFn fn);
+    // Stream-held outside mail observed while an AI is stopped, off duty, or unwakeable: visible in pending & who.
+    void note_outside_waiting(std::string_view ai_name, std::string outside_id, std::string sender,
+                              std::string subject, std::uint64_t seen_at_ms = 0, std::uint64_t target_session = 0);
+    void clear_outside_waiting(std::string_view ai_name, std::string_view outside_id = {});
+    std::vector<OutsideWaitingMail> outside_waiting_for_ai(std::string_view ai_name) const;
+    std::vector<OutsideWaitingMail> outside_waiting_for_session(const BusState& st, std::uint64_t session_id) const;
+    std::string pending_summary(std::uint64_t session_id, const std::vector<HeldByDriver>& in_driver = {}) const;
 
     // What an AI says of itself (nexus_bus_status status), which its friends read with who. In memory, as v1's.
     struct SaidStatus {
@@ -319,7 +335,14 @@ private:
                                   ReplayRetry& retry);
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
     // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
-    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only = nullptr);
+    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only = nullptr,
+                           bool from_outside_bridge = false, std::string_view outside_id = {},
+                           std::string_view outside_note = {});
+    void log_bridge_refusal(std::string_view stream_name, std::string_view upstream_id,
+                            std::string_view sender_name, std::string_view code, std::string_view reason) const;
+    void note_outside_waiting_unlocked(std::string_view ai_low, std::string outside_id, std::string sender,
+                                       std::string subject, std::uint64_t seen_at_ms, std::uint64_t target_session);
+    void clear_outside_waiting_unlocked(std::string_view ai_low, std::string_view outside_id = {});
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;
@@ -407,7 +430,15 @@ private:
     std::map<std::string, std::uint64_t> stuck_seen_;    // message id -> when it was first seen undelivered
     std::set<std::string> stuck_told_;                   // those told stuck and still so
     std::map<std::string, SaidStatus> said_;             // lower(ai)
+    struct StoredOutsideWaiting {
+        OutsideWaitingMail mail;
+        std::uint64_t target_session = 0;
+    };
+    std::map<std::string, std::vector<StoredOutsideWaiting>> outside_waiting_;  // lower(ai)
     OutsideNamesFn outside_names_fn_;
+    OutsideSenderAllowFn outside_sender_allow_fn_;
+    BridgeRefusalLogFn bridge_refusal_log_fn_;
+    OutsideWakeRefusalFn outside_wake_refusal_fn_;
     std::map<std::string, KindsOff> muted_;              // lower(ai) -> the kinds it turned off
     KeepMutedFn keep_muted_fn_;
     ReliesOnFn relies_on_fn_;

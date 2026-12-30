@@ -639,6 +639,131 @@ void test_inbound_sender_must_be_an_outside_name() {
           "one of 128 bytes is taken");
 }
 
+
+void test_commit1_bare_spoof_header_and_stream_hold() {
+    std::printf("-- commit1_bare_spoof_header_and_stream_hold\n");
+    Rig rig;
+    std::uint64_t e_sid = 0, r_sid = 0;
+    check(rig.bus->open_session("emma", e_sid, "ops", "studio", true).ok, "open emma with slug ops");
+    check(rig.bus->open_session("rowan", r_sid, "main", "studio", true).ok, "open rowan");
+
+    // (a) Bare stream name "emma" accepted alongside "nexus/emma"; uppercase "Emma" still refused.
+    const InboundResult bare_ok = rig.bridge->receive(
+        InboundMail{"emma", "1796000000000-0", "rowan-code", "bare-stream", "hi from code", {}});
+    check(bare_ok.kind == InboundResult::Kind::Applied && bare_ok.acknowledge(), "bare stream accepted");
+    const auto bare_msg = rig.bus_message("bare-stream");
+    check(bare_msg.has_value() &&
+              bare_msg->prompt.rfind(
+                  "Message from rowan-code on the message bus (id 1796000000000-0)\nSent: 2026-11-30T00:53:20Z\n",
+                  0) == 0,
+          "outside header uses Message from <sender> on the message bus (id <outside_id>) and Sent UTC");
+
+    const InboundResult no_ts = rig.bridge->receive(
+        InboundMail{"emma", "0-1", "sprint", "DEAL", "card@1", {}});
+    const auto no_ts_msg = rig.bus_message("DEAL");
+    check(no_ts.kind == InboundResult::Kind::Applied && no_ts_msg.has_value() &&
+              no_ts_msg->prompt.rfind(
+                  "Message from sprint on the message bus (id 0-1)\nSent: at a time not known\n", 0) == 0,
+          "sprint sender allowed and 0-ms stream id prints Sent: at a time not known");
+
+    const InboundResult bare_upper = rig.bridge->receive(InboundMail{"Emma", "11-0", "rowan-code", "s", "b", {}});
+    check(bare_upper.kind == InboundResult::Kind::Refused && bare_upper.status.code == "bad_bridge_stream",
+          "uppercase bare stream refused");
+
+    // (d) Spoof & look-alike sender wall (case-insensitive): own AIs, nexus, nexus-*, nexus.*, <ai>-<digits>, <ai>.<digits>, <ai>-<slug>.
+    int idx = 20;
+    for (const char* spoof : {"emma", "EMMA", "rowan", "Rowan", "nexus", "NEXUS",
+                              "nexus-rowan-1", "nexus-emma", "nexus.emma.1",
+                              "rowan-202", "ROWAN-1", "emma.1", "EMMA.99", "emma-ops", "EMMA-OPS"}) {
+        const std::string oid = std::to_string(++idx) + "-0";
+        const InboundResult res = rig.bridge->receive(InboundMail{"emma", oid, spoof, "spoof-subj", "spoof-body", {}});
+        check(res.kind == InboundResult::Kind::Refused && res.acknowledge() && res.status.code == "own_ai_sender",
+              spoof);
+    }
+    check(rig.bus_messages_with_subject("spoof-subj") == 0, "no spoofed sender ever entered BusState");
+
+    // Tombstoned own AI name is ALSO blocked from spoofing!
+    check(rig.bus->add_ai("retired-ai", "studio").ok && rig.bus->remove_ai("retired-ai").ok, "add & remove retired-ai");
+    const InboundResult tomb = rig.bridge->receive(InboundMail{"emma", "99-0", "RETIRED-AI", "tomb", "b", {}});
+    check(tomb.kind == InboundResult::Kind::Refused && tomb.status.code == "own_ai_sender",
+          "tombstoned local AI cannot be spoofed from outside");
+
+    // (e) Off-duty, stopped, and signed-out AIs return Retry (!acknowledge()) with v1's exact words and show up in who!
+    check(rig.bus->set_duty("rowan", Duty::Off, {}, "lunch").ok, "rowan off duty");
+    const InboundResult hold_off = rig.bridge->receive(
+        InboundMail{"rowan", "1796000005000-0", "emma-code", "while-off", "wait on stream", {}});
+    check(hold_off.kind == InboundResult::Kind::Retry && !hold_off.acknowledge(),
+          "off-duty recipient leaves outside mail on stream (Retry)");
+    check(hold_off.status.message ==
+              "rowan is off duty; the message stays in its inbox and is delivered when it is back.",
+          "v1 exact off-duty refusal words");
+    check(rig.bus_messages_with_subject("while-off") == 0, "not taken into BusState while off duty");
+    const std::string who_off = rig.bus->who_for("emma", "rowan", {});
+    check(who_off.find("waiting\t1 messages from other AIs") != std::string::npos,
+          "who counts stream-held outside mail while off duty");
+    const std::string pend_off = rig.bus->pending_summary(r_sid);
+    check(pend_off ==
+              "Waiting 1\nMessage from emma-code on the message bus (id 1796000005000-0)  while-off  (waiting on the message bus)",
+          "pending_summary shows stream-held outside mail with id and waiting on the message bus");
+
+    // Back on duty, now stopped by person -> still Retry with v1's exact stopped words!
+    check(rig.bus->set_duty("rowan", Duty::On).ok, "rowan back on duty");
+    check(rig.bus->stop_by_person("rowan").ok, "rowan stopped by person");
+    const InboundResult hold_stop = rig.bridge->receive(
+        InboundMail{"rowan", "1796000005000-0", "emma-code", "while-off", "wait on stream", {}});
+    check(hold_stop.kind == InboundResult::Kind::Retry && !hold_stop.acknowledge() &&
+              hold_stop.status.message ==
+                  "rowan is stopped by the person; the message stays in its inbox and is delivered once the person prompts rowan.",
+          "v1 exact stopped-by-person words");
+
+    // Prompted by person, now signed out -> Retry with v1's exact signed-out words!
+    check(rig.bus->prompted_by_person("rowan").ok, "person prompts rowan");
+    RuntimeAvailability av;
+    av.signed_out = true;
+    rig.bus->set_availability("rowan", av);
+    const InboundResult hold_sign = rig.bridge->receive(
+        InboundMail{"rowan", "1796000005000-0", "emma-code", "while-off", "wait on stream", {}});
+    check(hold_sign.kind == InboundResult::Kind::Retry && !hold_sign.acknowledge() &&
+              hold_sign.status.message == "Sign in to the recipient's account to receive this message.",
+          "v1 exact signed-out words");
+
+    // Signed back in -> redelivery now applies once and clears the stream-held waiting entry!
+    rig.bus->set_availability("rowan", RuntimeAvailability{});
+    const InboundResult landed = rig.bridge->receive(
+        InboundMail{"rowan", "1796000005000-0", "emma-code", "while-off", "wait on stream", {}});
+    check(landed.kind == InboundResult::Kind::Applied && landed.acknowledge(),
+          "redelivery after sign-in applies and acknowledges");
+    check(rig.bus_messages_with_subject("while-off") == 1, "delivered once");
+    check(rig.bus->outside_waiting_for_ai("rowan").empty(), "stream-held entry cleared once applied");
+
+    // Refusal logger callback & sender roster allowlist: logs stream/id/sender/reason with ZERO subject or body text!
+    std::vector<BridgeRefusalLog> logs;
+    rig.bus->set_bridge_refusal_log_fn([&](const BridgeRefusalLog& entry) { logs.push_back(entry); });
+    rig.bus->set_outside_sender_allow_fn([](const std::string&, const std::string& sender_low) {
+        return sender_low == "rowan-code" || sender_low == "emma-code";
+    });
+    const InboundResult unlisted = rig.bridge->receive(
+        InboundMail{"emma", "200-0", "stranger-bot", "SECRET_SUBJECT_NEVER_LOG", "SECRET_BODY_NEVER_LOG", {}});
+    check(unlisted.kind == InboundResult::Kind::Refused && unlisted.acknowledge() &&
+              unlisted.status.code == "outside_sender_not_in_roster",
+          "unlisted outside sender refused and acknowledged");
+    const InboundResult spoof2 = rig.bridge->receive(
+        InboundMail{"emma", "201-0", "rowan", "SECRET_SUBJECT_NEVER_LOG", "SECRET_BODY_NEVER_LOG", {}});
+    check(spoof2.kind == InboundResult::Kind::Refused && spoof2.status.code == "own_ai_sender",
+          "spoofed own AI refused");
+    const InboundResult sprint_ok = rig.bridge->receive(
+        InboundMail{"emma", "202-0", "sprint", "STREAM LANDED", "done", {}});
+    check(sprint_ok.kind == InboundResult::Kind::Applied,
+          "sprint sender is always admitted even when sender roster filter is active");
+    check(logs.size() == 2, "two refusals logged");
+    for (const auto& l : logs) {
+        const std::string joined = l.stream_name + "|" + l.upstream_id + "|" + l.sender_name + "|" + l.code + "|" + l.reason;
+        check(joined.find("SECRET_SUBJECT_NEVER_LOG") == std::string::npos &&
+                  joined.find("SECRET_BODY_NEVER_LOG") == std::string::npos,
+              "refusal log never carries subject or body");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -667,6 +792,7 @@ int main() {
     test_recover_on_tick_after_a_failed_save();
     test_receipt_says_queued();
     test_inbound_sender_must_be_an_outside_name();
+    test_commit1_bare_spoof_header_and_stream_hold();
     std::printf("bridge_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

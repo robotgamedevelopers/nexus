@@ -1,5 +1,7 @@
 #include "nova_bus.h"
 
+#include <charconv>
+
 namespace nexus::app::bus {
 
 namespace {
@@ -50,6 +52,28 @@ std::string outside_bus_name(std::string_view ai, bool prefixed) {
     return (prefixed ? std::string("nexus/") : std::string()) + std::string(ai);
 }
 
+std::vector<std::string> outside_bus_as(std::string_view ai, bool prefixed) {
+    std::vector<std::string> words{"--as", outside_bus_name(ai, prefixed)};
+    if (prefixed) words.emplace_back("--nexus-server");
+    return words;
+}
+
+std::optional<std::uint64_t> outside_bus_stream_ms(std::string_view id) {
+    if (!outside_bus_id(id)) return std::nullopt;
+    const auto dash = id.find('-');
+    if (dash == 0 || dash == std::string_view::npos) return std::nullopt;
+    std::uint64_t ms = 0;
+    const auto [end, ec] = std::from_chars(id.data(), id.data() + dash, ms);
+    if (ec != std::errc{} || end != id.data() + dash) return std::nullopt;
+    return ms;
+}
+
+std::string outside_bus_sent_line(std::uint64_t unix_ms) {
+    if (unix_ms == 0) return "Sent: at a time not known";
+    const std::string t = utc_time(unix_ms);
+    return t.empty() ? std::string("Sent: at a time not known") : ("Sent: " + t);
+}
+
 Status nova_bus_send(const OutboundMail& mail, bool prefixed, NovaBusSend& out) {
     out = NovaBusSend{};
     if (!bus_peer_name(mail.endpoint) || mail.endpoint.front() == '-') {
@@ -63,8 +87,9 @@ Status nova_bus_send(const OutboundMail& mail, bool prefixed, NovaBusSend& out) 
         return Status::Refused("bad_name", "the sending AI's name is not a message bus name", "send as a named AI");
     }
     NovaBusSend& s = out;
-    s.args = {"send", "--as", outside_bus_name(mail.from_ai, prefixed)};
-    if (prefixed) s.args.emplace_back("--nexus-server");
+    s.args = {"send"};
+    const auto as_words = outside_bus_as(mail.from_ai, prefixed);
+    s.args.insert(s.args.end(), as_words.begin(), as_words.end());
     s.args.insert(s.args.end(), {"--to", mail.endpoint});
     if (outside_bus_id(mail.reply_to)) s.args.insert(s.args.end(), {"--re", mail.reply_to});
     s.args.insert(s.args.end(), {"--", mail.subject, "-"});

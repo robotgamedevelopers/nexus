@@ -74,20 +74,25 @@ void test_messages_of_one_delivery_each_have_an_entry() {
 void test_outside_sender_goes_by_its_bare_name() {
     World w;
     BridgeReceiveRequest r;
-    r.stream_name = "nexus/rowan";
+    r.stream_name = "rowan";  // bare stream name (Point a)
     r.upstream_id = "1796000000000-0";
     r.sender_name = "stella-code";
     r.subject = "hello";
     r.body = "from outside";
-    check(w.bus.receive_bridge(r).status.ok, "received");
+    check(w.bus.receive_bridge(r).status.ok, "received on bare stream");
     const auto shown = w.give();
     check(shown.size() == 1, "one entry");
     if (shown.size() == 1) check_eq(shown[0], "stella-code\nfrom outside", "v1 shows an outside message's text alone");
-    // An outside session of its own name (a broadcast come back) is not shown.
+    check(!w.sink.delivered.empty() &&
+              w.sink.delivered[0].prompt.rfind(
+                  "Message from stella-code on the message bus (id 1796000000000-0)\nSent: 2026-11-30T00:53:20Z\n",
+                  0) == 0,
+          "v1 outside bus envelope header and stream Sent timestamp");
+    // Point (d): an outside sender signing as one of our own AIs is refused permanently.
     r.upstream_id = "1796000000001-0";
     r.sender_name = "Rowan";
-    check(w.bus.receive_bridge(r).status.ok, "received its own");
-    check(w.give().empty(), "its own broadcast has no entry");
+    const SendReceipt spoof = w.bus.receive_bridge(r);
+    check(!spoof.status.ok && spoof.status.code == "own_ai_sender", "own AI name refused from outside bridge");
 }
 
 // The mark that fences a message, as v1's tests/sync/bus_envelope_test.cpp has it: from the source it is given, drawn again

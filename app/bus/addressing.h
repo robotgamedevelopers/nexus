@@ -41,6 +41,9 @@ void retire_bridge_stream(BusState& state, std::string_view stream_lower, std::u
                           std::string_view ai_name, std::uint64_t now_ms);
 void prune_retired_bridges(BusState& state, std::uint64_t now_ms);
 
+// Non-empty reason when an outside-bus sender name spoofs or looks like a local nexus AI, session, or 'nexus'.
+std::string refused_outside_sender_reason(const BusState& state, std::string_view sender);
+
 ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to);
 
 } // namespace nexus::app::bus

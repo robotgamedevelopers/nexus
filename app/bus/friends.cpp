@@ -62,7 +62,11 @@ void BusEngine::complete_friend(const BusState& st, FriendStatus& f) const {
     }
     for (const auto& m : st.messages) {
         if (m.from_timer || m.stage == MessageStage::Held || !undelivered_stage(m.stage)) continue;
-        if (ascii_lower(m.to_ai) == low && find_ai(st, m.from_ai) != nullptr) ++f.waiting;
+        const bool outside_peer = !m.upstream_id.empty() && m.upstream_id.rfind(kOwnUpstreamPrefix, 0) != 0;
+        if (ascii_lower(m.to_ai) == low && (find_ai(st, m.from_ai) != nullptr || outside_peer)) ++f.waiting;
+    }
+    if (const auto ow = outside_waiting_.find(low); ow != outside_waiting_.end()) {
+        f.waiting += ow->second.size();
     }
 }
 
@@ -187,7 +191,9 @@ std::vector<BusEngine::FriendWake> BusEngine::friend_wakes() const {
         const bool working = std::any_of(st->sessions.begin(), st->sessions.end(), [&](const SessionEndpoint& s) {
             return s.ai_uid == ai->ai_uid && !s.archived && turn_open(s.id);
         });
-        const bool waiting = std::any_of(st->messages.begin(), st->messages.end(), [&](const BusMessage& m) {
+        const auto ow = outside_waiting_.find(ascii_lower(ai->name));
+        const bool stream_waiting = ow != outside_waiting_.end() && !ow->second.empty();
+        const bool waiting = stream_waiting || std::any_of(st->messages.begin(), st->messages.end(), [&](const BusMessage& m) {
             return m.to_session == *sid && undelivered_stage(m.stage);
         });
         if (working || waiting || person_queued(*sid) != 0 ||

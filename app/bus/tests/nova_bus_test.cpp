@@ -32,7 +32,23 @@ NovaBusSend built(const OutboundMail& mail, bool prefixed) {
 
 void test_command() {
     std::printf("-- command\n");
+    check(kPrefixedBusNamesDefault == false, "bare --as <ai> is the default");
+    check(outside_bus_name("emma") == "emma" && outside_bus_name("emma", true) == "nexus/emma",
+          "outside_bus_name defaults to bare <ai>");
+    check(outside_bus_as("emma") == std::vector<std::string>{"--as", "emma"} &&
+              outside_bus_as("emma", true) == std::vector<std::string>{"--as", "nexus/emma", "--nexus-server"},
+          "outside_bus_as defaults to bare --as <ai>");
+    NovaBusSend def_send;
+    check(nova_bus_send(kMail, def_send).ok, "2-arg nova_bus_send uses bare default");
     const NovaBusSend bare = built(kMail, false);
+    check(def_send.args == bare.args && def_send.stdin_text == bare.stdin_text,
+          "2-arg nova_bus_send matches bare --as <ai>");
+    check(outside_bus_stream_ms("1796000000000-0") == std::optional<std::uint64_t>{1796000000000ull} &&
+              !outside_bus_stream_ms("not-an-id").has_value(),
+          "outside_bus_stream_ms parses Redis stream timestamp");
+    check(outside_bus_sent_line(1796000000000ull) == "Sent: 2026-11-30T00:53:20Z" &&
+              outside_bus_sent_line(0) == "Sent: at a time not known",
+          "outside_bus_sent_line formats UTC and unknown timestamp");
     check(bare.args == std::vector<std::string>{"send", "--as", "emma", "--to", "rowan-code", "--", "hello there", "-"},
           "bare names: send --as <ai> --to <to> -- <subject> -, as v1");
     check(bare.stdin_text == "line one\nline two\n", "the body on standard input, with a newline");

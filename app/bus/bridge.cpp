@@ -432,7 +432,7 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
         return res;
     }
     const SendReceipt rc =
-        apply_(BridgeReceiveRequest{mail.inbox, key, mail.from, mail.subject, mail.body, mail.reply_to});
+        apply_(BridgeReceiveRequest{mail.inbox, key, mail.from, mail.subject, mail.body, mail.reply_to, mail.outside_id, {}});
     if (rc.status.ok) {
         // receive_bridge answers a key it has already recorded with Ok and no message id.
         res.kind = rc.message_id.empty() ? InboundResult::Kind::Duplicate : InboundResult::Kind::Applied;
@@ -442,7 +442,7 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
     res.status = rc.status;
     if (rc.status.code == "duplicate_upstream") {
         res.kind = InboundResult::Kind::Duplicate;
-    } else if (store_failure(rc.status.code)) {
+    } else if (store_failure(rc.status.code) || rc.status.code == "outside_retry") {
         res.kind = InboundResult::Kind::Retry;
     } else {
         res.kind = InboundResult::Kind::Refused;

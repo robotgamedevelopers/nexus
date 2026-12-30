@@ -27,7 +27,8 @@ inline std::string bus_age(std::uint64_t ms) {
 // v1 Hub's pending: what the driver holds and has not confirmed first, with how long it has held it, so that pending
 // never says 0 while mail is held; then what waits here, one whose driver did not start among it.
 inline std::string bus_pending_list(const bus::BusState& st, std::uint64_t session, std::uint64_t now,
-                                    const std::vector<HeldByDriver>& in_driver = {}) {
+                                    const std::vector<HeldByDriver>& in_driver = {},
+                                    const std::vector<bus::OutsideWaitingMail>& on_stream = {}) {
     std::vector<const bus::BusMessage*> held, waiting;
     for (const auto& m : st.messages) {
         if (m.to_session != session) continue;
@@ -41,12 +42,20 @@ inline std::string bus_pending_list(const bus::BusState& st, std::uint64_t sessi
     };
     std::stable_sort(held.begin(), held.end(), by_time);
     std::stable_sort(waiting.begin(), waiting.end(), by_time);
-    const std::size_t count = held.size() + waiting.size();
+    const std::size_t count = held.size() + waiting.size() + on_stream.size();
     std::string out = "Waiting " + std::to_string(count), items;
     std::uint64_t oldest = 0;
     std::size_t shown = 0;
     const auto show = [&](const bus::BusMessage& m, const std::string& where) {
-        if (++shown <= 100) items += "\nNexus message from " + m.from_ai + "  " + bus_one_cell(m.subject) + where;
+        if (++shown <= 100) {
+            const std::size_t nl = m.prompt.find('\n');
+            const std::string_view first = nl == std::string::npos ? std::string_view(m.prompt)
+                                                                   : std::string_view(m.prompt).substr(0, nl);
+            const std::string head = (first.rfind("Message from ", 0) == 0)
+                ? std::string(first)
+                : ("Nexus message from " + m.from_ai);
+            items += "\n" + head + "  " + bus_one_cell(m.subject) + where;
+        }
     };
     for (const auto* m : held) {
         const std::uint64_t given = m->stage == bus::MessageStage::Delivered ? m->delivered_at_ms : m->given_at_ms;
@@ -55,6 +64,12 @@ inline std::string bus_pending_list(const bus::BusState& st, std::uint64_t sessi
         show(*m, "  (held in the driver, " + bus_age(age) + ")");
     }
     for (const auto* m : waiting) show(*m, {});
+    for (const auto& w : on_stream) {
+        if (++shown <= 100) {
+            items += "\nMessage from " + w.sender + " on the message bus (id " + w.outside_id + ")  " +
+                     bus_one_cell(w.subject) + "  (waiting on the message bus)";
+        }
+    }
     if (!held.empty()) out += " (" + std::to_string(held.size()) + " in driver, oldest " + bus_age(oldest) + ")";
     if (count > 100) items += "\nShowing the first 100.";
     return out + items;
@@ -119,7 +134,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
     if (query.action == "pending") {
         if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
         if (mine == nullptr) return not_live();
-        return {true, bus_pending_list(st, mine->id, clock_.now_ms(), held_by(mine->id))};
+        return {true, bus_pending_list(st, mine->id, clock_.now_ms(), held_by(mine->id), bus_.outside_waiting_for_session(st, mine->id))};
     }
     if (query.action == "show agents" || query.action == "show codex-agents") {
         if (const auto refused = bus_session_gate(caller, st, session)) return *refused;
@@ -142,7 +157,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
         }
         std::string line = reported->turn_open ? "Active turn" : "Idle";
         line.push_back('\n');
-        line += bus_pending_list(st, mine->id, clock_.now_ms(), held_by(mine->id));
+        line += bus_pending_list(st, mine->id, clock_.now_ms(), held_by(mine->id), bus_.outside_waiting_for_session(st, mine->id));
         return {true, line};
     }
     if (query.action == "status") {

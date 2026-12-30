@@ -264,6 +264,56 @@ void prune_retired_bridges(BusState& state, std::uint64_t now_ms) {
         state.retired_bridges.end());
 }
 
+namespace {
+
+bool all_ascii_digits(std::string_view s) {
+    if (s.empty()) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::string refused_outside_sender_reason(const BusState& state, std::string_view sender) {
+    const std::string low = ascii_lower(sender);
+    if (low == "nexus" || low.rfind("nexus-", 0) == 0 || low.rfind("nexus.", 0) == 0) {
+        return "outside sender '" + std::string(sender) + "' uses a reserved nexus sender prefix";
+    }
+    for (const auto& ai : state.ais) {
+        const std::string ai_low = ascii_lower(ai.name);
+        if (low == ai_low) {
+            return "outside sender '" + std::string(sender) + "' matches local nexus AI '" + ai.name + "'";
+        }
+        if (low.size() > ai_low.size() + 1 && low.compare(0, ai_low.size(), ai_low) == 0) {
+            const char sep = low[ai_low.size()];
+            const std::string_view tail = std::string_view(low).substr(ai_low.size() + 1);
+            if ((sep == '-' || sep == '.') && all_ascii_digits(tail)) {
+                return "outside sender '" + std::string(sender) + "' mimics a session address of local AI '" + ai.name + "'";
+            }
+        }
+    }
+    for (const auto& sess : state.sessions) {
+        const std::string slug_addr = session_short_slug_address(sess);
+        if (!slug_addr.empty() && slug_addr == low) {
+            bool registered_outside = false;
+            for (const auto& ai : state.ais) {
+                for (const auto& ep : ai.outside_endpoints) {
+                    if (ascii_lower(ep) == low) {
+                        registered_outside = true;
+                        break;
+                    }
+                }
+            }
+            if (!registered_outside) {
+                return "outside sender '" + std::string(sender) + "' matches local session address '" + slug_addr + "'";
+            }
+        }
+    }
+    return {};
+}
+
 ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
     ResolvedTarget res;
     if (raw_to.empty()) {
