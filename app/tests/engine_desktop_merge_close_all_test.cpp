@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -304,6 +305,12 @@ void unfinished_merge_gives_back_once(const char* root) {
     r.reopen();
     require(r.desktop->pump_until([&] { return r.is_open(first) && r.is_open(second); }),
             "the failure loads every archived session back");
+    {
+        std::string queued;
+        for (const auto& q : r.snap(second).queue) queued += "[" + q.text + "]";
+        std::fprintf(stderr, "merge-debug: second queue size=%zu %s prompts=%zu\n", r.snap(second).queue.size(),
+                     queued.c_str(), r.prompts.size());
+    }
     require(r.snap(second).queue.size() == 1 && r.snap(second).queue.front().text == "two",
             "what its stop dropped is queued again");
     const auto said = r.last_entry(first);
