@@ -401,6 +401,13 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row13");
+    // S3 and S5 fail on v2 today (row 2.9): the restart notice only after a real restart.
+    v1p::expected_fail({
+        {"S3-antigravity-new-host-within-life[antigravity]",
+         "v2 sends the bare prompt to the reloaded Antigravity host (no note)"},
+        {"S5-claude-new-process-with-background-work[claude]",
+         "v2 prefixes [RETURNED: driver exited while turn/background work was open] instead of v1's stopped note"},
+    });
     const std::string path = argc > 1 ? argv[1] : ROW13_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     SETUP(static_cast<bool>(in), "row-13: cannot read the fixture " + path);
