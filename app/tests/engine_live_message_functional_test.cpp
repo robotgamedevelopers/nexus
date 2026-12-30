@@ -282,6 +282,22 @@ void test_nexus_ssh() {
     put(rig.machine / "go", "");
     CHECK(ended("nexus_ssh", look + "20}") == "Exit 0\nfinished\n");
     CHECK(text_of(rig.machine / "starts") == "ran\n");
+
+    // Its driver goes while it waits for another: no one is told of that job, which runs on, so it is on the ledger.
+    std::error_code ec;
+    fs::remove(rig.machine / "go", ec);
+    const auto lost = rig.ask("nexus_ssh", R"({"action":"run","host":"bench1","timeoutSeconds":3600,"command":"echo ran >> )" + m +
+                                               "/second; while [ ! -e " + m + R"(/go ]; do sleep 0.05; done"})");
+    CHECK(rig.until([&] { return !text_of(rig.machine / "second").empty(); }));
+    rig.eng->seat_endpoints()->release(rig.tab, /*is_child=*/false);
+    (void)rig.until([] { return false; }, 300);
+    CHECK(lost->empty());
+    std::string kept;
+    const std::string now = rig.eng->handle_rpc_async(
+        "bo", R"({"jsonrpc":"2.0","id":900,"method":"tools/call","params":{"name":"nexus_own","arguments":{"action":"list"}}})",
+        rig.eng->open_async_connection(901), [&kept](std::string late) { kept = std::move(late); });
+    kept = now.empty() ? kept : now;
+    CHECK(has(kept, " on bench1: echo ran") && !has(kept, job));
 }
 
 void test_nexus_github() {
