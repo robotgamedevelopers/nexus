@@ -7,6 +7,7 @@
 #include "app/engine/secret_service.h"
 #include "app/outbound/tests/check.h"
 #include "app/store/fs.h"
+#include "app/sync/prompt_outbox.h"
 #include "app/sync/session_action.h"
 #include "app/sync/sync.h"
 #include "claude_token_fixture.h"
@@ -48,6 +49,7 @@ public:
             else if (method == "thread/start") result = "{\"thread\":{\"id\":\"thread-" + std::to_string(++threads) + "\"}}";
             else if (method == "thread/resume") result = "{\"thread\":{\"id\":\"" + (doc.get("params") ? doc.get("params")->get_str("threadId").value_or("") : "") + "\"}}";
             else if (method == "turn/start") result = "{\"turn\":{\"id\":\"t-" + std::to_string(++turns) + "\"}}";
+            else if (method == "model/list") result = R"({"data":[{"id":"gpt-5.3","model":"gpt-5.3","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}]})";
             else if (method != "initialize") return {};
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}"};
         });
@@ -379,6 +381,51 @@ void between_kinds() {
     s.logins_stay();
 }
 
+// While a turn of Claude's runs the person goes to a Codex account, and types /model and /effort: they are Codex's, judged by
+// what Codex offers and set for it, and Claude's own stay.
+void a_setting_for_the_harness_to_come() {
+    Server s("settings");
+    const std::string id = s.tab_of("bo");
+    s.prompt(id, "first-words");    // Codex says what it offers on this account
+    s.answer(id);
+    CHECK(s.choose(id, "sun").empty());
+    s.goes_on(id);
+    s.prompt(id, "second-words");
+    CHECK(s.choose(id, "one").empty());
+    CHECK(s.snap(id).config.harness == drv::Harness::Claude && s.snap(id).shown_harness() == drv::Harness::Codex);
+    const auto claudes = s.snap(id).config;
+    sync::MemoryChannelPair link;
+    CHECK(s.eng->start_sync_channel(link.server_side()).ok());
+    {
+        sync::WindowSync window(link.window_side());
+        const auto pump = [&] {
+            for (int n = 0; n < 8; ++n) {
+                s.eng->pump_sync();
+                CHECK(window.tick().is_ok());
+            }
+        };
+        pump();
+        const auto type = [&](const char* words) {
+            sync::SubmitPromptRequest typed;
+            typed.session_id = id;
+            typed.prompt = words;
+            CHECK(window.send_command(sync::kCmdSessionSubmitPrompt, sync::encode_submit_prompt_payload(typed)).is_ok());
+            pump();
+            (void)s.eng->tick_bus();
+        };
+        type("/effort max");        // Claude's alone
+        CHECK_MSG(s.snap(id).shown_effort().empty(), s.snap(id).shown_effort());
+        type("/model opus");
+        CHECK_MSG(s.snap(id).shown_model().empty(), s.snap(id).shown_model());
+        type("/model gpt-5.3 medium");
+        CHECK(s.snap(id).shown_model() == "gpt-5.3" && s.snap(id).shown_effort() == "medium");
+        CHECK(s.snap(id).config.model == claudes.model && s.snap(id).config.effort == claudes.effort);
+    }
+    s.eng->stop_sync_channel();
+    s.answer(id);
+    CHECK(s.snap(id).config.harness == drv::Harness::Codex && s.snap(id).config.model == "gpt-5.3" && s.snap(id).config.effort == "medium");
+}
+
 // There and straight back: the driver that left the account may still be storing the login it renewed, so nothing starts on
 // that login until it has gone, whoever asks for the start: another AI's message (bus_wake_sink.cpp), or the person.
 void back_before_the_old_driver_has_gone() {
@@ -499,6 +546,7 @@ int main() {
     the_next_morning_still();
     two_tabs_beside_each_other();
     between_kinds();
+    a_setting_for_the_harness_to_come();
     a_stopped_ai_stays_stopped();
     the_first_account_leaves();
     back_before_the_old_driver_has_gone();
