@@ -379,7 +379,8 @@ private:
         if (!exists) return Status::Ok();
         // Read and in the receipt all the same, so that the release still finds it as it was. v1 takes none of what such a file
         // says (tools/capabilities ReadOwned), so nobody is given a secret by it.
-        std::string why = v1_others_can_write(v1, "nexus-config/credentials.json");
+        std::string why;
+        if (const Status st = v1_others_can_write(v1, "nexus-config/credentials.json", why); !st.ok()) return st;
         if (why.empty() && text.size() > (1u << 20)) why = "it is over 1 MiB, which v1 does not read";
         if (!why.empty()) {
             notices_.push_back("nexus-config/credentials.json is not used, so no AI is given its bot, mailbox or account: " + why);

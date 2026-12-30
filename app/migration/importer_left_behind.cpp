@@ -88,7 +88,9 @@ public:
             if (const Status st = policy(*v1.client(), "client"); !st.ok()) return st;
         }
         for (const char* name : {"nightly", "push-guard", "profile"}) {
-            if (type_of(v1, name) != std::filesystem::file_type::not_found) left_["installed"].insert(name);
+            std::filesystem::file_type type{};
+            if (const Status st = type_of(v1, name, type); !st.ok()) return st;
+            if (type != std::filesystem::file_type::not_found) left_["installed"].insert(name);
         }
         say("setting", "v1's settings v2 does not have, not carried");
         say("window_setting", "settings of v1's window v2's does not have, not carried");
@@ -151,9 +153,10 @@ private:
     }
 
     // By name only, and unrecorded: what is in v1's directory itself, which v1 changes all the time.
-    static std::filesystem::file_type type_of(const V1Source& v1, const std::string& name) {
+    static Status type_of(const V1Source& v1, const std::string& name, std::filesystem::file_type& type) {
         std::error_code ec;
-        return std::filesystem::symlink_status(v1.root() + "/" + name, ec).type();
+        type = std::filesystem::symlink_status(v1.root() + "/" + name, ec).type();
+        return type == std::filesystem::file_type::none ? Status::IoError("import: lstat " + name + ": " + ec.message()) : Status::Ok();
     }
 
     void settings(const std::string& text, const char* group, const std::set<std::string>& known,
@@ -179,7 +182,9 @@ private:
     }
 
     Status vault_jobs(V1Source& v1) {
-        if (type_of(v1, "vault-jobs") != std::filesystem::file_type::directory) return Status::Ok();
+        std::filesystem::file_type type{};
+        if (const Status st = type_of(v1, "vault-jobs", type); !st.ok()) return st;
+        if (type != std::filesystem::file_type::directory) return Status::Ok();
         return vault_jobs(v1, "vault-jobs", "", 0);
     }
     Status vault_jobs(V1Source& v1, const std::string& dir, const std::string& name, int depth) {
@@ -224,7 +229,8 @@ private:
     }
 
     Status policy(V1Source& from, const std::string& side) {
-        const auto type = type_of(from, "policy.bundle.json");
+        std::filesystem::file_type type{};
+        if (const Status st = type_of(from, "policy.bundle.json", type); !st.ok()) return st;
         std::string text, why;
         bool exists = false;
         if (type != std::filesystem::file_type::regular && type != std::filesystem::file_type::not_found) {

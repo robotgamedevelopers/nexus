@@ -1140,6 +1140,17 @@ if(NEXUS_UNIFIED_ENGINE)
                          $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
                          "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(app_engine_import_accept_window_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
+        # Each look of the import, the release and the counters fails once.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_library(app_engine_look_fault MODULE tests/look_fault.cpp)
+            target_link_libraries(app_engine_look_fault PRIVATE ${CMAKE_DL_LIBS})
+            add_test(NAME app_engine_import_looks_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_looks_test.py"
+                             $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
+                             "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" $<TARGET_FILE:app_engine_look_fault>
+                             "${CMAKE_CURRENT_BINARY_DIR}")
+            set_tests_properties(app_engine_import_looks_test PROPERTIES LABELS "functional;switch;nightly" TIMEOUT 1800)
+        endif()
         # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
         # process left over, a v2 that hangs or comes late, and a full disk.
         if(NOT WIN32)
@@ -1177,6 +1188,11 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_login_item_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
             set_tests_properties(app_nexus_login_item_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
+            # Each look of what the switch keeps and puts back fails once.
+            add_test(NAME app_nexus_switch_looks_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_looks_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(app_nexus_switch_looks_test PROPERTIES LABELS "unit;switch" TIMEOUT 300)
             # The app's part of it: opened by hand beside a launchctl of the test's, and behind another nexus's lock.
             add_executable(app_engine_login_item_test engine/login_item_test.cpp)
             target_link_libraries(app_engine_login_item_test PRIVATE nexus_app_engine)

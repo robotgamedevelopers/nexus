@@ -203,6 +203,12 @@ def readable(path, st):
         raise not_looked(path, e)
 
 
+def stop_walk(e):
+    """os.walk's word for a directory that does not list: by itself it goes past it."""
+    if not isinstance(e, FileNotFoundError):
+        raise not_looked(e.filename, e)
+
+
 def gone(path):
     """Removes a file or a link, if it is there."""
     try:
@@ -694,12 +700,12 @@ class Run:
         stays until the caller takes it out of `moving`. `ai`: it is that AI's memory. None: there is nothing, and nothing was moved."""
         moving = self.s.setdefault("moving", {})
         to = moving.get(path)
-        if not to or not os.path.lexists(to):
-            if not os.path.lexists(path):
+        if not to or not there(to):
+            if not there(path):
                 moving.pop(path, None)
                 return None
             n = 1
-            while os.path.lexists(self.path("aside", "%d-%s" % (n, os.path.basename(path)))):
+            while there(self.path("aside", "%d-%s" % (n, os.path.basename(path)))):
                 n += 1
             to = moving[path] = self.path("aside", "%d-%s" % (n, os.path.basename(path)))
             if ai:
@@ -718,7 +724,7 @@ class Run:
                 shutil.copytree(path, to + ".part", symlinks=True)
                 os.rename(to + ".part", to)
                 shutil.rmtree(path)
-        elif os.path.lexists(path):
+        elif there(path):
             self.put_aside(path, "what a move that was cut left there")
         if ai:
             self.s.setdefault("memories", {})[ai] = to
@@ -1176,7 +1182,7 @@ class Run:
         would find the place taken."""
         out = {}
         for ai, place in self.moved_memories().items():
-            to = self.move_noted(place, ai + "'s memory as v2 had it", ai) if os.path.isdir(place) or place in self.s.get("moving", {}) else None
+            to = self.move_noted(place, ai + "'s memory as v2 had it", ai) if is_dir(place) or place in self.s.get("moving", {}) else None
             if to:
                 out[ai] = to
         return out
@@ -1223,8 +1229,10 @@ class Run:
                 return h.hexdigest()
         except FileNotFoundError:
             return None
-        except OSError:
-            return ""
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.ENXIO):
+                return ""
+            raise not_looked(os.path.join(own, rel), e)
 
     def bring(self, ai, look=False):
         """The files of an AI's memory that v2 had and v1 has not so, into v1's; how many. One that v1 has as at the switch is
@@ -1232,14 +1240,14 @@ class Run:
         on where another has that name. None is removed."""
         place, own = self.s["memories"][ai], os.path.join(self.v1, "ais", ai, "memory")
         at_switch, n, shut = self.path("backup", "v1", "ais", ai, "memory"), 0, {}
-        for rel, st in entries(place, nothing, shut) if os.path.isdir(place) else ():
+        for rel, st in entries(place, nothing, shut) if is_dir(place) else ():
             if not stat.S_ISREG(st.st_mode) or os.path.basename(rel) == ".DS_Store":
                 continue
             was = os.path.join(at_switch, rel)
-            has = [digest(os.path.join(place, rel)), self.own_digest(own, rel), digest(was) if os.path.isfile(was) and not os.path.islink(was) else None]
+            has = [digest(os.path.join(place, rel)), self.own_digest(own, rel), digest(was) if is_file(was) and not is_link(was) else None]
             # Beside v1's own under a name nothing has: one that was brought before may have been written in since.
             twins, twin = [], rel + ".from-v2"
-            while os.path.lexists(os.path.join(own, twin)):
+            while there(os.path.join(own, twin)):
                 twins.append(self.own_digest(own, twin))
                 twin = "%s.from-v2.%d" % (rel, len(twins) + 1)
             if has[0] in (has[1], has[2], *twins):  # nothing new in it, or brought before
@@ -1351,10 +1359,10 @@ class Run:
         """Of each login the import reads in v1's homes of the vendors (importer_roster.cpp): its place and its digest."""
         out = {}
         for provider, rel in LOGINS.items():
-            for home in named(os.path.join(self.v1, "harness", provider), os.path.isdir):
+            for home in named(os.path.join(self.v1, "harness", provider), is_dir):
                 at = os.path.join(home, rel)
-                if os.path.isfile(at):
-                    out[os.path.relpath(at, self.v1)] = digest(at) if os.access(at, os.R_OK) else "shut"
+                if is_file(at):
+                    out[os.path.relpath(at, self.v1)] = digest(at) if readable(at, seen(at, follow=True)) else "shut"
         return out
 
     def logins(self):
@@ -2093,11 +2101,11 @@ class Run:
             pass
         for name in LATER if n == "v1" else ():  # saved once v2 was up: as they were at the switch, when that was reached
             saved, to = self.path("backup", n, name), os.path.join(src, name)
-            if not os.path.isdir(saved):
+            if not is_dir(saved):
                 continue
             left.pop(name, None)
-            if not os.path.lexists(to):
-                if os.path.lexists(to + ".new"):
+            if not there(to):
+                if there(to + ".new"):
                     shutil.rmtree(to + ".new")
                 clone_whole(saved, to + ".new")
                 os.rename(to + ".new", to)
@@ -2113,9 +2121,9 @@ class Run:
 
     def look_at_v1(self, restore):
         """What was changed in v1 since the switch, said; and that v1 can start on what is there, or that there is what to restore."""
-        if restore and ("backup" not in self.s or not os.path.isdir(self.path("backup", "v1"))):
+        if restore and ("backup" not in self.s or not is_dir(self.path("backup", "v1"))):
             raise Stop("there is no whole backup to put back: nothing was moved")
-        if not os.path.exists(self.path("manifest.v1")):
+        if not there(self.path("manifest.v1")):
             return []
         if self.s.get("build") != self.build():
             say("  v1 has another build than at the backup (%s): it stays" % self.build())
@@ -2171,16 +2179,16 @@ class Run:
         kept = self.s.setdefault("memories", {})
         try:
             kept.update(self.take_back_memories())
-        except OSError as e:
+        except (OSError, NotLooked) as e:
             say("  an AI's memory of v2 stays where it is: %s" % e)
         self.save()
         for p in (self.to, self.to + "-vault-wrap"):
             to = self.move_noted(p, "v2's state")
-            if os.path.lexists(p):
+            if there(p):
                 raise Stop(p + " is still there: v1's AIs could read it")
             if to and p == self.to and is_dir(os.path.join(to, "ais")):  # those that had no home to go to
                 kept.update({ai: os.path.join(to, "ais", ai, "memory") for ai in os.listdir(os.path.join(to, "ais"))
-                             if os.path.isdir(os.path.join(to, "ais", ai, "memory"))})
+                             if is_dir(os.path.join(to, "ais", ai, "memory"))})
         self.s.pop("moving", None)
         self.save()
 
@@ -2245,7 +2253,7 @@ class Run:
         kept = self.s.setdefault("memories", {})
         try:
             new = {ai: n for ai, n in ((ai, self.bring(ai, look=True)) for ai in sorted(kept)) if n}
-        except OSError as e:
+        except (OSError, NotLooked) as e:
             new = {}
             say("  MEMORIES: what the AIs wrote in v2 is kept, and could not be compared (%s): look at it with `memories`" % e)
         if new:
@@ -2326,10 +2334,10 @@ def probe(work, live, outside, port, person):
     refused("a program", lambda: subprocess.run(["/bin/echo"], stdout=subprocess.DEVNULL))
     refused("launchctl", lambda: subprocess.run(["/bin/launchctl", "version"], stdout=subprocess.DEVNULL))
     refused("the live directory read", lambda: open(os.path.join(live, "nexus-config/ais.json"), "rb").close())
-    if os.path.isdir(person + "/.nexus"):
+    if is_dir(person + "/.nexus"):
         refused("the person's own ~/.nexus listed", lambda: os.listdir(person + "/.nexus"))
     for n in V2_HOMES:
-        if os.path.isdir(person + n):
+        if is_dir(person + n):
             refused("the person's own ~%s listed" % n, lambda n=n: os.listdir(person + n))
     refused("the live store read", lambda: open(os.path.join(live, "store/snapshot"), "rb").close())
     try:
@@ -2379,10 +2387,10 @@ def own_rooms(work, root):
             os.makedirs(i["dir"], mode=0o700, exist_ok=True)
         if isinstance(a.get("memory"), str):
             live, a["memory"] = a["memory"], os.path.join(root, a["name"], "memory")
-            if os.path.isdir(live):
+            if is_dir(live):
                 left = {}
                 os.makedirs(a["memory"], mode=0o700)
-                copy_tree(live, a["memory"], lambda rel, is_dir: "secret" if not is_dir and is_secret(rel) else "link" if os.path.islink(os.path.join(live, rel)) else None,
+                copy_tree(live, a["memory"], lambda rel, is_dir: "secret" if not is_dir and is_secret(rel) else "link" if is_link(os.path.join(live, rel)) else None,
                           left, modes=False, what=a["name"] + "'s memory")
                 if left:
                     say("  not copied of %s's memory: %s" % (a["name"], reasons(left)))
@@ -2517,7 +2525,7 @@ def make_up_secrets(work, bin_dir, left):
             put(rel, "made-up\n")
     for s in sorted(slots):
         shutil.copytree(slot, os.path.join(v1, s), dirs_exist_ok=True)
-        for top, _d, names in os.walk(slot):
+        for top, _d, names in os.walk(slot, onerror=stop_walk):
             for n in names:
                 p = os.path.join(top, n)
                 wrote[s + "/" + os.path.relpath(p, slot)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
@@ -2525,17 +2533,17 @@ def make_up_secrets(work, bin_dir, left):
     shutil.rmtree(made + "-home")
     shutil.rmtree(made + "-client", ignore_errors=True)
     shutil.rmtree(made + "-profile", ignore_errors=True)
-    seen = 0
-    for top, _d, names in os.walk(v1):
+    looked = 0
+    for top, _d, names in os.walk(v1, onerror=stop_walk):
         for n in names:
             p = os.path.join(top, n)
             rel = os.path.relpath(p, v1)
             if is_link(p) or not is_secret(rel):
                 continue
-            seen += 1
+            looked += 1
             if wrote.get(rel) != hashlib.sha256(open(p, "rb").read()).hexdigest():
                 raise Stop("a file that may be a secret is in the copy: " + rel)
-    say("no file that is a secret or a login by its place or its name is in the copy: %d were left where they are, unopened; %d made-up ones stand for them" % (len(left), seen))
+    say("no file that is a secret or a login by its place or its name is in the copy: %d were left where they are, unopened; %d made-up ones stand for them" % (len(left), looked))
     without = sorted({r.split("/")[0] for r in left} & set(NOT_REHEARSED))
     if without:
         say("  not rehearsed, since they may hold secrets: " + ", ".join(without))

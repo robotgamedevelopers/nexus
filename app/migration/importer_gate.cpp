@@ -213,7 +213,8 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         const std::string file = opts.to + "/nexus-config/identities.json";
         std::error_code ec;
         const auto put = std::filesystem::symlink_status(file, ec).type();
-        const bool there = put != std::filesystem::file_type::not_found && put != std::filesystem::file_type::none;
+        if (put == std::filesystem::file_type::none) return Status::IoError("release: lstat " + file + ": " + ec.message());
+        const bool there = put != std::filesystem::file_type::not_found;
         for (std::string& line : definitions) {
             if (there && line.rfind(kNoDefinition, 0) == 0) {
                 line = file + " was put there after the import, which found none in v1: check that v2 reads it, and that the "
@@ -675,7 +676,9 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back. One that did, and
     // whose store is gone, is no import any more.
     struct stat sst {};
-    if (::lstat((opts.to + "/store").c_str(), &sst) != 0 && errno == ENOENT) {
+    const bool no_store = ::lstat((opts.to + "/store").c_str(), &sst) != 0;
+    if (no_store && errno != ENOENT) return Status::IoError("release: lstat " + opts.to + "/store: " + std::strerror(errno));
+    if (no_store) {
         if (!wrote.none) {
             return Status::Refused("release: the v2 store this import wrote, " + opts.to + "/store, is not there", kImportAgain);
         }

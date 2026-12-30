@@ -1976,7 +1976,8 @@ Status check_flock_not_busy(const std::string& lock_target) {
 #if !defined(_WIN32)
     std::error_code ec;
     const auto st = fs::symlink_status(lock_target, ec);
-    if (ec || !fs::exists(st)) return Status::Ok();
+    if (st.type() == fs::file_type::none) return Status::IoError("could not look at the lock target " + lock_target);
+    if (!fs::exists(st)) return Status::Ok();
     if (fs::is_symlink(st)) {
         return Status::Refused("refusing symlink lock target: " + lock_target);
     }
@@ -2010,7 +2011,8 @@ Status walk_dir_digests(const std::string& root, const std::string& scope,
                         const std::string& rel_prefix, std::vector<V1FileDigest>& out) {
     std::error_code ec;
     const auto root_st = fs::symlink_status(root, ec);
-    if (ec || !fs::exists(root_st)) return Status::Ok();
+    if (root_st.type() == fs::file_type::none) return Status::IoError("could not look at " + root);
+    if (!fs::exists(root_st)) return Status::Ok();
     if (fs::is_symlink(root_st)) {
         return Status::Refused("refusing symlink directory at " + root);
     }
@@ -2270,6 +2272,8 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
                 if ((cst.st_mode & 0022) != 0) {
                     return Status::Refused("credentials.json is writable by group/others");
                 }
+            } else {
+                return Status::IoError("could not look at credentials.json");
             }
 #endif
             out.registry.credentials_present = true;
@@ -2328,12 +2332,14 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
         const std::string acc_root = paths.v1_server_dir + "/accounts";
         std::error_code ec;
         const auto acc_st = fs::symlink_status(acc_root, ec);
-        if (!ec && fs::exists(acc_st)) {
+        if (acc_st.type() == fs::file_type::none) return Status::IoError("could not look at " + acc_root);
+        if (fs::exists(acc_st)) {
             if (fs::is_symlink(acc_st)) return Status::Refused("refusing symlink accounts/ dir");
             std::vector<fs::path> acct_dirs;
             for (fs::directory_iterator it(acc_root, ec), end; !ec && it != end; it.increment(ec)) {
                 acct_dirs.push_back(it->path());
             }
+            if (ec) return Status::IoError("directory listing failed at " + acc_root);
             std::sort(acct_dirs.begin(), acct_dirs.end());
             for (const fs::path& adir : acct_dirs) {
                 const auto ast = fs::symlink_status(adir, ec);
@@ -2350,6 +2356,7 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
                 for (fs::directory_iterator sit(adir, ec), send; !ec && sit != send; sit.increment(ec)) {
                     sfiles.push_back(sit->path());
                 }
+                if (ec) return Status::IoError("directory listing failed at " + adir.string());
                 std::sort(sfiles.begin(), sfiles.end());
                 for (const fs::path& sf : sfiles) {
                     const std::string sname = sf.filename().string();
@@ -2414,7 +2421,8 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
     if (!paths.v1_client_dir.empty()) {
         std::error_code ec;
         const auto cst = fs::symlink_status(paths.v1_client_dir, ec);
-        if (!ec && fs::exists(cst)) {
+        if (cst.type() == fs::file_type::none) return Status::IoError("could not look at " + paths.v1_client_dir);
+        if (fs::exists(cst)) {
             if (fs::is_symlink(cst)) return Status::Refused("refusing symlink ~/.nexus/client");
             out.client.present = true;
             std::string txt, hist;

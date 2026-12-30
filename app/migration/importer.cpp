@@ -187,6 +187,7 @@ Status canonical_dir(const std::string& path, std::string& out, bool& exists) {
     // realpath said ENOENT, so anything here is a symbolic link to nowhere: never made into, never followed.
     struct stat lst{};
     if (::lstat(out.c_str(), &lst) == 0) return Status::Refused(path + " is a symbolic link to nothing");
+    if (errno != ENOENT) return Status::IoError("lstat " + path + ": " + errno_text(errno));
     return Status::Ok();
 }
 
@@ -390,6 +391,7 @@ public:
         if (::fstatat(parent.get(), leaf.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0) {
             return Status::Refused("import: " + path + " is there already");
         }
+        if (errno != ENOENT) return Status::IoError("import: lstat " + path + ": " + errno_text(errno));
         return make(parent.get(), leaf);
     }
     int root_fd() const noexcept { return root_fd_.get(); }
@@ -1037,7 +1039,9 @@ Status V1Source::open_profile(const std::string& dir, const std::string& name, V
         if (sealed_) return Status::Refused("import: the profile " + dir + " was not read before");
         std::error_code ec;
         const std::string plain = dir.substr(0, dir.find_last_not_of('/') + 1);  // v1 sees a link through its slash
-        if (std::filesystem::symlink_status(plain, ec).type() != std::filesystem::file_type::directory) return Status::Ok();
+        const auto is = std::filesystem::symlink_status(plain, ec).type();
+        if (is == std::filesystem::file_type::none) return Status::IoError("import: lstat the profile " + dir + ": " + ec.message());
+        if (is != std::filesystem::file_type::directory) return Status::Ok();
         std::unique_ptr<V1Source> made;
         if (const Status st = V1Source::open(plain, made); !st.ok()) return st;
 #if !defined(_WIN32)
@@ -1428,6 +1432,10 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
             else if (S_ISREG(st.st_mode)) entry.type = V1DirEntry::Type::File;
             entry.shared = S_ISREG(st.st_mode) && st.st_nlink != 1;
             entry.executable = S_ISREG(st.st_mode) && (st.st_mode & S_IXUSR) != 0;
+        } else if (errno != ENOENT) {  // what it is nobody saw: it is not passed over as what no kind takes
+            const Status failed = Status::IoError("import: lstat " + std::string(rel) + "/" + entry.name + ": " + errno_text(errno));
+            ::closedir(d);
+            return failed;
         }
         out.push_back(std::move(entry));
     }
@@ -1759,7 +1767,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                 if (const Status st = is_self_or_ancestor(parent.get(), to_parent, other.st_dev, other.st_ino, found); !st.ok()) return st;
             }
             struct stat to_st{};
-            if (!found && ::fstatat(parent.get(), to_leaf.c_str(), &to_st, AT_SYMLINK_NOFOLLOW) == 0) {
+            const bool to_there = !found && ::fstatat(parent.get(), to_leaf.c_str(), &to_st, AT_SYMLINK_NOFOLLOW) == 0;
+            if (!found && !to_there && errno != ENOENT) return Status::IoError("import: lstat " + to + ": " + errno_text(errno));
+            if (to_there) {
                 if (const Status st = is_self_or_ancestor((*out)->root_fd(), (*out)->root(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
                     return st;
                 }

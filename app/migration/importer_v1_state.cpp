@@ -4,6 +4,8 @@
 #include "v1_json.h"
 #include "v1_parsers.h"
 
+#include <cerrno>
+#include <cstring>
 #include <algorithm>
 #include <cstdint>
 #include <random>
@@ -179,17 +181,20 @@ std::uint64_t v1_applied(const V1StoreState& store, const std::string& key) {
     return it == store.raw_applied.end() ? 0 : it->second;
 }
 
-std::string v1_others_can_write(const V1Source& v1, const std::string& rel) {
+Status v1_others_can_write(const V1Source& v1, const std::string& rel, std::string& why) {
+    why.clear();
 #if !defined(_WIN32)
     struct stat st {};
-    if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode) &&
-        ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
-        return "another login could write it, so v1 does not read it";
+    if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        return errno == ENOENT || errno == ENOTDIR ? Status::Ok() : Status::IoError("import: lstat " + rel + ": " + std::strerror(errno));
+    }
+    if (!S_ISLNK(st.st_mode) && ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
+        why = "another login could write it, so v1 does not read it";
     }
 #else
     (void)v1, (void)rel;
 #endif
-    return {};
+    return Status::Ok();
 }
 
 std::string v2_instance(std::string_view v1_instance) {

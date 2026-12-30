@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import socket
 import struct
 import sys
@@ -468,8 +469,8 @@ def secrets(v1, home):
     store = os.path.join(home or "", ".config", "nova-secrets")
     admins = [a["name"].encode() for a in ais if a.get("admin")]
     held, servers = set(), set()
-    has_server_key = os.path.exists(os.path.join(store, "nexus-server.key"))
-    if home and os.path.isdir(store):
+    has_server_key = stat_of(os.path.join(store, "nexus-server.key")) is not None
+    if home and is_dir(store):
         seats = {f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"}
         machines, host = seats - {"nexus-server"}, os.uname().nodename.split(".")[0]
         for seat in (seats & {"nexus-server"}) | (machines if len(machines) == 1 else machines & {host}):
@@ -486,7 +487,7 @@ def secrets(v1, home):
             if name in seat and name.startswith(kind):
                 out.add((a["name"].encode(), name))
         vault = os.path.join(v1, "vault", a["name"])
-        for account in os.listdir(vault) if os.path.isdir(vault) else []:
+        for account in os.listdir(vault) if is_dir(vault) else []:
             for tail in ("owner.yaml", "owner.grants.yaml"):
                 path = os.path.join(vault, account, ".config", "nova-secrets", "store", tail)
                 out |= {(a["name"].encode(), n) for n in sops_names(path)}
@@ -506,6 +507,44 @@ def read(path):
             return f.read()
     except FileNotFoundError:
         return None
+
+
+def stat_of(path, follow=True):
+    """None: it is not there. A look that fails is an error, and never that."""
+    try:
+        return os.stat(path) if follow else os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def is_dir(path):
+    st = stat_of(path)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def is_file(path):
+    st = stat_of(path)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def is_link(path):
+    st = stat_of(path, follow=False)
+    return st is not None and stat.S_ISLNK(st.st_mode)
+
+
+def is_open_to_us(path):
+    try:
+        os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+        return True
+    except PermissionError:
+        return False
+
+
+def walk(top):
+    def failed(e):
+        if not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            raise e
+    return os.walk(top, onerror=failed)
 
 
 def beginning(text):
@@ -700,11 +739,11 @@ HELD_IN = {"claude": "projects", "codex": ".codex/sessions", "grok": ".grok/sess
 
 def tree(path):
     """Every plain file at or under a path, by its path there ("" for the file itself)."""
-    if os.path.isfile(path) and not os.path.islink(path):
+    if is_file(path) and not is_link(path):
         return [""]
     out = []
-    for top, _dirs, names in os.walk(path):
-        out += [os.path.relpath(os.path.join(top, n), path) for n in names if not os.path.islink(os.path.join(top, n))]
+    for top, _dirs, names in walk(path):
+        out += [os.path.relpath(os.path.join(top, n), path) for n in names if not is_link(os.path.join(top, n))]
     return out
 
 
@@ -720,20 +759,20 @@ def conversation(root, sid, own, merge, quick):
     `own`: the folder names v1's session was filed under; `merge`: whatever folder it is in, v2 has it in one.
     `quick`: of a directory what is directly in it, and no file's bytes (nexus-engine import --check-homes looks deeper)."""
     whole, found = re.compile("(?<![0-9A-Za-z])" + re.escape(sid) + "(?![0-9A-Za-z])"), {}
-    for top, dirs, names in os.walk(root):
-        hits = [n for n in dirs + names if whole.search(n) and not os.path.islink(os.path.join(top, n))]
+    for top, dirs, names in walk(root):
+        hits = [n for n in dirs + names if whole.search(n) and not is_link(os.path.join(top, n))]
         dirs[:] = [n for n in dirs if n not in hits and n not in ("log", "logs", "cache", "tmp") and not CHILD.match(n)]
         for n in hits:
             at = os.path.join(top, n)
-            if not os.path.isdir(at) and os.stat(at).st_nlink != 1:
+            if not is_dir(at) and os.stat(at).st_nlink != 1:
                 continue
-            for rel in sorted(os.listdir(at)) if quick and os.path.isdir(at) else tree(at):
+            for rel in sorted(os.listdir(at)) if quick and is_dir(at) else tree(at):
                 here = os.path.basename(top) in own
                 key = (n, rel) if here or merge else (top, n, rel)
                 if key not in found or here:
                     if quick:
                         one = os.path.join(at, rel) if rel else at
-                        size = os.path.getsize(one) if os.path.isfile(one) and not os.path.islink(one) else -1
+                        size = os.path.getsize(one) if is_file(one) and not is_link(one) else -1
                         found[key] = "%s/%s %d\n" % (n, rel, size)
                     else:
                         data = read(os.path.join(at, rel) if rel else at)
@@ -750,7 +789,7 @@ def stopped(v1):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return True
-    except OSError:
+    except BlockingIOError:
         return False
     finally:
         os.close(fd)
@@ -878,7 +917,7 @@ def homes(v1, sessions, on):
     for name in sorted(ais) if free else []:
         root = os.path.join(v1, "ais", name, "memory")
         # One shut to this login stays in v1, and the import names it.
-        rels = [r for r in tree(root) if os.stat(os.path.join(root, r)).st_nlink == 1 and os.access(os.path.join(root, r), os.R_OK)] if ais[name].get("memory", roster.get("memory", True)) is True else []
+        rels = [r for r in tree(root) if os.stat(os.path.join(root, r)).st_nlink == 1 and is_open_to_us(os.path.join(root, r))] if ais[name].get("memory", roster.get("memory", True)) is True else []
         brought += bool(rels)
         for rel in rels:
             data = read(os.path.join(root, rel))
@@ -1153,9 +1192,9 @@ def main():
     for kind in ("cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json", "services.json", "ssh-identities.json",
                  "tool-grants"):
         found, top = {}, os.path.join(v1, kind)
-        for path in [top] if os.path.isfile(top) else [os.path.join(at, f) for at, _dirs, fs in os.walk(top) for f in fs]:
+        for path in [top] if is_file(top) else [os.path.join(at, f) for at, _dirs, fs in walk(top) for f in fs]:
             rel = os.path.relpath(path, v1)
-            if os.path.islink(path) or not os.path.isfile(path) or os.stat(path).st_nlink != 1:
+            if is_link(path) or not is_file(path) or os.stat(path).st_nlink != 1:
                 continue  # no plain file of its own: the import leaves it, and says so
             if not rel.startswith("fleet-config/runs/") and not rel.endswith((".tmp", "/lock")):
                 found[rel] = read(path)
@@ -1180,11 +1219,11 @@ def main():
         elif words and words[0].startswith(b"primary") and words[0] != b"primary-driver":
             left.append(b"drivers\t" + words[0])
     jobs = os.path.join(v1, "vault-jobs")
-    for at, _dirs, names in os.walk(jobs):
+    for at, _dirs, names in walk(jobs):
         if os.path.relpath(at, jobs).count("/") == 1:
             left += [b"vault_job\t" + os.fsencode(os.path.relpath(at, jobs) + "/" + n[:-5]) for n in names if n.endswith(".json")]
     left += [b"installed\t" + n.encode() for n in ("nightly", "push-guard", "profile")
-             if os.path.lexists(os.path.join(v1, n))]
+             if stat_of(os.path.join(v1, n), follow=False) is not None]
     print("left_behind", len(set(left)), "sha256", sha(b"".join(line + b"\n" for line in sorted(set(left)))))
     asked = [w[1] for w in map(bytes.split, settings) if w[:1] == [b"asked-every"] and len(w) == 2]
     print("asked_every", (asked or [b"none"])[0].decode())

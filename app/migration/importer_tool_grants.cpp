@@ -9,6 +9,8 @@
 
 #include "v1_parsers.h"
 
+#include <cerrno>
+#include <cstring>
 #include <algorithm>
 #include <sstream>
 
@@ -50,7 +52,9 @@ public:
 #else
         carried_ = true;
         struct stat st {};
-        if (::fstatat(v1.root_fd(), kFile, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+        const bool there = ::fstatat(v1.root_fd(), kFile, &st, AT_SYMLINK_NOFOLLOW) == 0;
+        if (!there && errno != ENOENT) return Status::IoError(std::string("import: lstat ") + kFile + ": " + std::strerror(errno));
+        if (there &&
             (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (st.st_mode & 0077) != 0 || st.st_uid != ::geteuid() ||
              static_cast<std::uint64_t>(st.st_size) > kMaxBytes)) {
             notices_.push_back("v1 grants nothing by its tool-grants (it must be a plain file of at most 64 KiB that only its "

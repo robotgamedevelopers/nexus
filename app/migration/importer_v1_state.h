@@ -109,7 +109,7 @@ std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
 // Why v1 does not read `rel`, a file or directory below its root that another login could have written (its ReadOwned and
 // ownerPath: this login's, with no write for its group or the others); empty when only this login can. A link is the reader's
 // to refuse, and one that is missing is empty too.
-std::string v1_others_can_write(const V1Source& v1, const std::string& rel);
+[[nodiscard]] Status v1_others_can_write(const V1Source& v1, const std::string& rel, std::string& why);
 
 // The bus's own name for a v1 instance: v1 writes none for the default instance of an AI that has none named, v2 says "local".
 std::string v2_instance(std::string_view v1_instance);

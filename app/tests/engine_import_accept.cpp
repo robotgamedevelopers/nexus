@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -80,9 +81,30 @@ std::string sorted_sha(std::vector<std::string> lines) {
     return mig::sha256_hex_str(all);
 }
 
+// What could not be looked at is no answer: nothing is counted then.
+[[noreturn]] void not_looked(const std::string& path, const std::string& why) {
+    (void)fail(path + " could not be looked at: " + why);
+    std::exit(1);
+}
+
+bool absent(const std::error_code& ec) { return ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory; }
+
+bool is_there(const std::string& path) {
+    std::error_code ec;
+    const auto type = std::filesystem::status(path, ec).type();
+    if (type == std::filesystem::file_type::none) not_looked(path, ec.message());
+    return type != std::filesystem::file_type::not_found;
+}
+
+// Empty when there is none.
 std::string slurp(const std::string& path) {
+    if (!is_there(path)) return {};
     std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (!in) not_looked(path, "it does not open");
+    std::ostringstream all;
+    all << in.rdbuf();
+    if (in.bad()) not_looked(path, "it does not read");
+    return all.str();
 }
 
 // Every plain file under `dir`, by its path there.
@@ -92,6 +114,7 @@ std::vector<std::string> files_under(const std::filesystem::path& dir) {
     for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         if (it->is_regular_file()) out.push_back(it->path().lexically_relative(dir).generic_string());
     }
+    if (ec && !absent(ec)) not_looked(dir.string(), ec.message());
     return out;
 }
 
@@ -131,10 +154,12 @@ void units_of(const std::filesystem::path& root, const std::string& under, const
             for (fs::directory_iterator in(it->path(), ec), last; !ec && in != last; in.increment(ec)) {
                 lines.push_back(name + "/" + in->path().filename().string() + " " + size(*in) + "\n");
             }
+            if (ec) not_looked(it->path().string(), ec.message());
         } else if (dir && depth < 6 && !(name.size() == 36 && std::count(name.begin(), name.end(), '-') == 4)) {  // another conversation
             units_of(root, under.empty() ? name : under + "/" + name, sid, depth + 1, lines);
         }
     }
+    if (ec && !absent(ec)) not_looked((root / under).string(), ec.message());
 }
 
 void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::SessionSnapshot>& sessions, bool quick) {
@@ -214,6 +239,7 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
                             mig::sha256_hex_str(bytes) + "\n");
         }
     }
+    if (ec && !absent(ec)) not_looked(dir + "/ais", ec.message());
     std::printf("memories %zu files %zu bytes %llu sha256 %s\n", brought, files, ull(size), sorted_sha(lines).c_str());
 }
 
@@ -505,7 +531,7 @@ int counts(const std::string& dir, bool quick = false) {
     // The vault's names, seat by seat, each value decrypted (never printed): the receipt's own checksum for the kind.
     std::map<std::string, std::vector<std::string>> kept;
     std::error_code ec;
-    if (std::filesystem::exists(dir + "/vault", ec)) {
+    if (is_there(dir + "/vault")) {
         std::shared_ptr<vault::WrapKeyStore> wrap;
         if (const auto ws = vault::make_file_server_wrap_key_store(dir, wrap); !ws.ok()) return fail(ws.message);
         vault::VaultStore seats(dir + "/vault", wrap);
