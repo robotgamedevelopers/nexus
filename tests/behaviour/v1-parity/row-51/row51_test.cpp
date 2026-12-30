@@ -249,6 +249,28 @@ int main(int argc, char** argv) {
     v1p::card("v1_parity_row51_v1");
 #else
     v1p::card("v1_parity_row51_v2");
+    // Whole-line log gathering is not ported on v2 (row 2.12).
+    v1p::expected_fail({
+        {"whole_lines/fragment-held-until-end", "whole-line log gathering is not ported on v2"},
+        {"whole_lines/batch-keeps-last-fragment", "whole-line log gathering is not ported on v2"},
+        {"whole_lines/rest-gives-tail-once", "whole-line log gathering is not ported on v2"},
+        {"whole_lines/under-max-held-is-held", "whole-line log gathering is not ported on v2"},
+        {"whole_lines/max-held-spills-as-is", "whole-line log gathering is not ported on v2"},
+        {"append_lines/batch-one-request-per-line", "whole-line log gathering is not ported on v2"},
+        {"append_lines/refusal-stops-at-first", "whole-line log gathering is not ported on v2"},
+        {"append_lines/empty-input-no-request", "whole-line log gathering is not ported on v2"},
+        {"append_lines/single-line", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.pipe/driver-mid-retirement-notice", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.pipe/stdout-on-same-pipe-gathered-too", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.pipe/rollback-drains-going-back-tail", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.pipe/failed-exec-keeps-stream-in-service", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.pipe/batch-of-lines-then-driver", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.file/driver-mid-retirement-notice", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.file/stdout-on-same-pipe-gathered-too", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.file/rollback-drains-going-back-tail", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.file/failed-exec-keeps-stream-in-service", "whole-line log gathering is not ported on v2"},
+        {"shared_stderr.file/batch-of-lines-then-driver", "whole-line log gathering is not ported on v2"},
+    });
 #endif
     SETUP(argc >= 2, "usage: row51_test <fixture dir> [scratch dir]");
     const std::string dir = argv[1];
