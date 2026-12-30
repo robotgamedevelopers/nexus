@@ -211,6 +211,36 @@ void test_mail_before_the_reset() {
     CHECK(r.lines.size() == before && r.snap().open_turn == 0 && r.snap().limit.waits == Waits::Left);
 }
 
+// Mail that opened the refused turn keeps its attempt on the next one, so a server's end there has the bus give it again;
+// a timer's note stays one.
+void test_mail_keeps_its_attempt() {
+    for (const bool model : {false, true}) {
+        Rig r;
+        CHECK(r.mgr->submit_bus_prompt("1", "words-mail", BusGive{1, 42}, nullptr, true,
+                                       std::vector<std::string>{"nexus/bo\nhi\n\nwords-mail"}).is_ok());
+        const auto rows = [&] {
+            const std::vector<SessionSnapshot::TranscriptItem>& all = r.snap().transcript;
+            return std::count_if(all.begin(), all.end(), [](const auto& t) { return t.text.find("words-mail") != std::string::npos; });
+        };
+        CHECK(r.snap().opening_give == 42 && rows() == 1);
+        r.limit(kResetS, model ? "seven_day_fable" : "five_hour");
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().give == 42 && r.snap().queue.front().shown);
+        CHECK(r.mgr->has_queued_bus_attempt(42));
+        CHECK((model ? r.mgr->switch_model_after_limit("1", "opus", "", ++r.now) : r.move("home")).is_ok());
+        r.poll(2);
+        CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_peer && r.snap().opening_give == 42 && rows() == 1);
+        CHECK(r.snap().turn_gives == std::vector<std::uint64_t>{42} && !r.mgr->has_queued_bus_attempt(42));
+        r.open();
+        CHECK(r.mgr->cut_gives("1") == std::vector<std::uint64_t>{42} && rows() == 1);
+    }
+    Rig r;
+    BusGive timer{1, 43};
+    timer.contains_mail = false;
+    CHECK(r.mgr->submit_bus_prompt("1", "words-timer", timer).is_ok());
+    r.limit(kResetS);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().timer_only && r.snap().queue.front().give == 0);
+}
+
 // A stop lets the request go, and other AIs' mail starts nothing: only the person's next prompt does, and alone.
 void test_stopped() {
     for (const bool left : {false, true}) {
@@ -468,6 +498,7 @@ int main() {
     test_another_provider();
     test_left();
     test_mail_before_the_reset();
+    test_mail_keeps_its_attempt();
     test_stopped();
     test_model();
     test_fable_by_readings_and_words();
