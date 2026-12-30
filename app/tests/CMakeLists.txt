@@ -95,6 +95,15 @@ target_compile_options(app_house_tools_test PRIVATE ${test_warnings})
 add_test(NAME app_house_tools_test COMMAND app_house_tools_test)
 set_tests_properties(app_house_tools_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# A tool's answer too large for one turn (app/broker/long_answer.h). Files under its own working directory.
+add_executable(app_long_answer_test long_answer_test.cpp)
+target_compile_definitions(app_long_answer_test PRIVATE ${test_definitions})
+target_link_libraries(app_long_answer_test PRIVATE nexus_app_broker)
+target_include_directories(app_long_answer_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_long_answer_test PRIVATE ${test_warnings})
+add_test(NAME app_long_answer_test COMMAND app_long_answer_test)
+set_tests_properties(app_long_answer_test PROPERTIES LABELS unit TIMEOUT 60)
+
 # nexus_ssh action login (app/broker/ssh_login.h): v1.0.80's test_ssh_login.py, ported. Files under its own working
 # directory, ssh a recording runner: no clock, socket or network.
 add_executable(app_broker_ssh_login_test broker_ssh_login_test.cpp)
@@ -295,7 +304,7 @@ add_test(NAME app_walled_runner_broker_test COMMAND app_walled_runner_broker_tes
 set_tests_properties(app_walled_runner_broker_test PROPERTIES LABELS unit TIMEOUT 60)
 
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_tools_real_test app_house_tools_test app_ui_tool_test app_registry_tool_test
+    DEPENDS app_runtime_test app_broker_test app_tools_real_test app_house_tools_test app_long_answer_test app_ui_tool_test app_registry_tool_test
             app_broker_fleet_secrets_test
             app_async_jobs_unit_test app_async_jobs_functional_test
             app_walled_runner_unit_test app_helper_bridge_unit_test app_walled_runner_broker_test

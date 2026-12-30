@@ -19,7 +19,7 @@
 //     secrets + shared vault redactor).
 //  4. Bounded Head+Tail Capture: Stdout and stderr are truncated incrementally in O(head + tail) RAM
 //     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
-//     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
+//     `nexus_go_cache_clean` 0+131072, the tools v1 ran through its own helpers 1 MiB+0, the others 131072+0).
 //     A helper runs only while its file has the SHA-256 it had when the server started (engine/helper_pins.h).
 //  5. Worker Thread Bound: `WalledProcessRunner` starts one short-lived thread, which takes the
 //     helpers' pins at start, and no other. Every job executes

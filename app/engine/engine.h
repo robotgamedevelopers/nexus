@@ -6,6 +6,7 @@
 #pragma once
 
 #include "app/broker/board_bus_host.h"
+#include "app/broker/long_answer.h"
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
@@ -458,6 +459,8 @@ public:
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    // Tests of what a connection carries: a harness is given a long answer whole (hold_long_answer).
+    void give_long_answers_whole_for_test() noexcept { long_answers_whole_ = true; }
     jobs::JobManager& job_manager() noexcept { return *job_mgr_; }
     jobs::EndedWorkTracker& ended_work() noexcept { return *ended_work_; }
     jobs::TimerWheel& timer_wheel() noexcept { return *timer_wheel_; }
@@ -790,6 +793,12 @@ private:
                                                std::string_view bound_session_id = "0",
                                                bool bound_is_child = false,
                                                bool mcp_only = false);
+    // Whether `said`, the broker's answer to a harness's nexus_* call, is too long to be given at once: then it is taken, and
+    // `reply` is called, on the loop, with what the AI is given of it (broker/long_answer.h; long_answers_engine.cpp).
+    [[nodiscard]] bool hold_long_answer(AsyncConnectionTag conn, const broker::CallerContext& caller, const std::string& tool,
+                                        std::string& said, const broker::McpServer::Reply& reply);
+    std::map<std::string, std::shared_ptr<broker::LongAnswerFiles>> long_answers_;  // by session
+    bool long_answers_whole_ = false;
     [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
     // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
     [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);

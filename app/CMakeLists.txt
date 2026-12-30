@@ -97,6 +97,8 @@ add_library(nexus_app_broker STATIC
     broker/house.cpp
     broker/house_tools.h
     broker/house_tools.cpp
+    broker/long_answer.h
+    broker/long_answer.cpp
     broker/line_regex.h
     broker/line_regex.cpp
     broker/source_tool.cpp
@@ -532,6 +534,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/reply_image.h
         engine/reply_image.cpp
         engine/reply_image_engine.cpp
+        engine/long_answers_engine.cpp
         engine/attachment_receive.h
         engine/attachment_receive.cpp
         engine/attachment_engine.cpp
@@ -2091,7 +2094,7 @@ if(NEXUS_UNIFIED_ENGINE)
                     offered=each_harness_is_offered_v1s_tools
                     called=every_field_v1_had_reaches_its_handler,tools_from_a_session,an_ai_is_told_the_names_of_its_own_secrets,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
                     steers=a_message_the_harness_has_not_taken,antigravity_steer_taken_when_p0_ends,rpc_steers_delivered_at_ack_on_codex_muse_and_grok,muse_stuck_line_and_held_end_ack,given_back_mail_in_ledger_and_admin_restart
-                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
+                    kept=a_long_answer_is_kept_in_the_ais_project,a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
                 add_test(NAME app_${name}_test COMMAND app_${name}_test
