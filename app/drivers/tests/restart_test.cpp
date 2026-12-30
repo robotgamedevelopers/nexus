@@ -1429,7 +1429,9 @@ void test_a_stop_ends_the_driver_once_idle() {
             if (at_work) {
                 CHECK(r.mgr->driver_pid("cl") == first);    // it is told to stop, and is read to the turn's end
                 if (typed_meanwhile) CHECK(r.mgr->submit_prompt("cl", "the next prompt", nullptr, false, 1250).is_ok());
-                out(result, 1300);
+                // As the recorded Claude ends a turn that was interrupted (claude-2.1.322-interrupt-agent.jsonl).
+                out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] result_type=user"]})", 1300);
+                CHECK(!snap().last_turn_errored && snap().last_error_message.empty());
             }
             CHECK(r.ends.ended.count(first) == 1);
             for (std::uint64_t now = 2000; now < 9000; now += 500) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());

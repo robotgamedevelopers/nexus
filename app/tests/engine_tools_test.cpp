@@ -810,8 +810,9 @@ void test_rpc_steers_delivered_at_ack_on_codex_muse_and_grok() {
         CHECK(eng.drivers().session(rsid)->open_turn == 0 && eng.drivers().session(rsid)->queue.size() == 1);
         const std::string requeued = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}});
         CHECK(requeued.rfind("QUEUED at ", 0) == 0 && !has(requeued, "DELIVERED"));
-        std::fprintf(stderr, "DEBUG <%s>\n", rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}).c_str());
-        CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 1\nNexus message from emma  rpc-refused");
+        // rowan's driver ended with the stopped turn, so nothing of its asks now: its friend is told what waits for it.
+        CHECK(!eng.drivers().session(rsid)->driver_alive);
+        CHECK(has(rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "who"}, {"name", "rowan"}}), "\nrowan\twaiting\t1 messages from other AIs\n"));
         eng.close();
     }
 }

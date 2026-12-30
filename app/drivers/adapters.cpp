@@ -3548,8 +3548,12 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             }
             proto::Done done;
             done.turn = active_turn;
-            const bool is_err = doc.get_bool("is_error").value_or(false);
-            done.outcome = is_err ? proto::Outcome::Error : proto::Outcome::Ok;
+            // Claude calls a turn that was interrupted an error. One the person stopped ended as they asked: no failure, and
+            // no limit of the account's (v1 driver.ts resultOf, t.stopping).
+            const bool failed = doc.get_bool("is_error").value_or(false);
+            const bool stopping = claude_stopping_turn_ == active_turn;
+            const bool is_err = failed && !stopping;
+            done.outcome = is_err ? proto::Outcome::Error : failed ? proto::Outcome::Stopped : proto::Outcome::Ok;
             // The turn failed after Claude rejected a window of it: that is the turn's limit (v1 driver.ts:2508-2529),
             // with the window's reset time for a usage or a rate limit.
             // With no window rejected, or beside one, Claude's error message may name the limit in words alone.
