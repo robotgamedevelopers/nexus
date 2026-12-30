@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Nexus v2 opened at login, and again after a crash: on or off.
+
+  nexus-at-login on      launchd opens the installed Nexus.app at login, and again whenever it ends by a fault, never after a quit
+  nexus-at-login off     no more
+
+A nexus that runs is not ended by either. v1's login item is another one: it is named where it is there, and left as it is.
+"""
+import argparse
+import os
+from pathlib import Path
+import plistlib
+import re
+import shlex
+import subprocess
+import sys
+
+LABEL = "com.robotgamedevelopers.nexus-v2"   # app/engine/login_item.h kLoginItem
+
+
+def main():
+    home = Path.home()
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("verb", choices=["on", "off"])
+    p.add_argument("--installed", type=Path, default=home / "Applications/nexus.app")
+    p.add_argument("--launchctl", default="/bin/launchctl", help=argparse.SUPPRESS)
+    a = p.parse_args()
+    item, v1s = (home / f"Library/LaunchAgents/{name}.plist" for name in (LABEL, "com.robotgamedevelopers.nexus-client"))
+    domain, log = f"gui/{os.getuid()}", home / ".nexus/updates/nexus.log"
+
+    def launchctl(*words):
+        r = subprocess.run([*shlex.split(a.launchctl), *map(str, words)], capture_output=True, text=True, timeout=60)
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    code, said = launchctl("print", f"{domain}/{LABEL}")
+    if code not in (0, 113):    # 113: it does not have it
+        sys.exit(f"launchd does not say what it has, and nothing was changed: {said}")
+    if a.verb == "off":
+        item.unlink(missing_ok=True)
+        runs = code == 0 and re.search(r"(?m)^\s*pid = \d+", said)
+        if code == 0 and not runs:
+            launchctl("bootout", f"{domain}/{LABEL}")
+        print("off" + (": nexus runs on, and until you log out it is opened again after a crash" if runs else ""))
+        return
+    with open(a.installed / "Contents/Info.plist", "rb") as f:
+        version = str(plistlib.load(f).get("CFBundleShortVersionString", ""))
+    if version.split(".")[0] != "2":    # v1 has the same name and identifier
+        sys.exit(f"{a.installed} is version {version or 'unknown'}, not 2: nothing was changed (--installed names another)")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))   # launchd would make it readable to all
+    item.parent.mkdir(parents=True, exist_ok=True)
+    new = item.with_suffix(".new")
+    new.write_bytes(plistlib.dumps({
+        "Label": LABEL, "AssociatedBundleIdentifiers": "com.robotgamedevelopers.nexus", "LimitLoadToSessionType": "Aqua",
+        "ProcessType": "Interactive", "ProgramArguments": [str(a.installed.absolute() / "Contents/MacOS/Nexus")],
+        # Every end that was asked for exits 0. Never sooner than 10 s after the last start, as v1's server.
+        "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10,
+        # As long as the app may take to end in order (core/boot/ordered_stop.h kServiceEndSeconds).
+        "ExitTimeOut": 72, "AbandonProcessGroup": True, "StandardOutPath": str(log), "StandardErrorPath": str(log)}))
+    os.replace(new, item)
+    if code != 0:       # one that it has would have to end first: it takes this file at the next login
+        code, said = launchctl("bootstrap", domain, item)
+        if code != 0 and launchctl("print", f"{domain}/{LABEL}")[0] != 0:
+            item.unlink()
+            sys.exit(f"launchd did not take it, and it is off: {said}. Is nexus allowed in System Settings, General, Login Items?")
+    print("on")
+    if v1s.exists():
+        print(f"v1's login item is there too, so at login both open: {v1s}. It is left as it is; to have v2 alone, move it away")
+
+
+if __name__ == "__main__":
+    main()

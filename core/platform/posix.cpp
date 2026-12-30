@@ -579,7 +579,9 @@ void Lock::release() {
     if (!file_.valid()) return;
     int fd = static_cast<int>(file_.get());
     // Empty the holder's id while still holding: once unlocked, the next holder writes its own.
-    if (::ftruncate(fd, 0) != 0) {
+    int emptied = 0;
+    while ((emptied = ::ftruncate(fd, 0)) != 0 && errno == EINTR) {}
+    if (emptied != 0) {
         // Only the message of a later refusal is affected; the lock itself is released below.
     }
     ::flock(fd, LOCK_UN);

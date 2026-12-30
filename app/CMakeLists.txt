@@ -407,6 +407,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/protected_paths.cpp
         engine/shell_setup.h
         engine/shell_setup.cpp
+        engine/login_item.h
+        engine/login_item.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_layout.h
@@ -615,9 +617,9 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(nexus_app_engine PUBLIC "-framework CoreServices")   # url_opener.cpp
     endif()
     if(APPLE)
-        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm engine/system_notices_mac.mm)
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm engine/system_notices_mac.mm engine/login_item_mac.mm)
         target_link_libraries(nexus_app_engine PUBLIC "-framework UserNotifications")
-        set_source_files_properties(engine/window_comfort_mac.mm engine/system_notices_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(engine/window_comfort_mac.mm engine/system_notices_mac.mm engine/login_item_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(nexus_app_engine PUBLIC "-framework AppKit" "-framework IOKit")
     else()
         target_sources(nexus_app_engine PRIVATE engine/window_comfort.cpp)
@@ -1164,6 +1166,17 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
+            # The login item by which launchd opens the app again after a crash, over a made-up launchctl.
+            add_test(NAME app_nexus_at_login_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_at_login_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(app_nexus_at_login_test PROPERTIES LABELS "unit" TIMEOUT 60)
+            # The app's part of it: opened by hand beside a launchctl of the test's, and behind another nexus's lock.
+            add_executable(app_engine_login_item_test engine/login_item_test.cpp)
+            target_link_libraries(app_engine_login_item_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_login_item_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_login_item_test COMMAND app_engine_login_item_test /tmp)
+            set_tests_properties(app_engine_login_item_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
