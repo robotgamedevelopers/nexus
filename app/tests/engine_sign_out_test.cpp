@@ -88,7 +88,7 @@ struct Rig {
         test::write_fixture(state / "nexus-config/accounts.json",
                             R"({"version":3,"owner":"pat","accounts":[{"name":"acct-one","provider":")" + provider +
                                 R"(","billing":"subscription"},{"name":"acct-two","provider":")" + provider +
-                                R"(","billing":"subscription"}]})");
+                                R"(","billing":"subscription"},{"name":"acct-main","provider":"claude","billing":"subscription"}]})");
         test::write_fixture(state / "nexus-config/ais.json",
                             R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-one","acct-two"],"default":"acct-one","admin":true},)"
                             R"({"name":"beta","accounts":["acct-one"]}]})");
@@ -241,8 +241,19 @@ void codex(const std::string& root) {
     require(r.server->drivers().account_signed_out("acct-one"), "and its starts wait for a sign-in");
     r.until([&] { return r.offered(); }, "the sign-in is offered for the same account again");
     // The retirement closes the driver's input; the exit path reaps it after the grace, on the engine's polls.
-    r.until([&] { return !r.session("alpha").driver_alive; }, "the idle driver is retired");
-    r.until([&] { return !r.host.seat_alive("alpha"); }, "and reaped");
+    // The retirement closes the driver's input; the exit path reaps it after the grace, on the engine's
+    // polls. The grace is by the engine's clock, so move it while waiting.
+    const auto retire_end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    for (;;) {
+        if (!r.session("alpha").driver_alive && !r.host.seat_alive("alpha")) break;
+        if (std::chrono::steady_clock::now() > retire_end) {
+            throw std::runtime_error("the idle driver is retired; the store: " +
+                                     test::stored_session_bytes(*r.server, r.session("alpha").config.session_id));
+        }
+        r.clock.advance(1000);
+        r.desktop->pump(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 // A claude login lives in the server's vault seat: /logout takes it out of there too.
@@ -264,8 +275,19 @@ void claude(const std::string& root) {
     require(r.server->drivers().account_signed_out("acct-one"), "and its starts wait for a sign-in");
     r.until([&] { return r.offered(); }, "the sign-in is offered for the same account again");
     // The retirement closes the driver's input; the exit path reaps it after the grace, on the engine's polls.
-    r.until([&] { return !r.session("alpha").driver_alive; }, "the idle driver is retired");
-    r.until([&] { return !r.host.seat_alive("alpha"); }, "and reaped");
+    // The retirement closes the driver's input; the exit path reaps it after the grace, on the engine's
+    // polls. The grace is by the engine's clock, so move it while waiting.
+    const auto retire_end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    for (;;) {
+        if (!r.session("alpha").driver_alive && !r.host.seat_alive("alpha")) break;
+        if (std::chrono::steady_clock::now() > retire_end) {
+            throw std::runtime_error("the idle driver is retired; the store: " +
+                                     test::stored_session_bytes(*r.server, r.session("alpha").config.session_id));
+        }
+        r.clock.advance(1000);
+        r.desktop->pump(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 // An active turn must finish first (v1.0.80 docs/policy.md): /logout during one says so and keeps the login.
