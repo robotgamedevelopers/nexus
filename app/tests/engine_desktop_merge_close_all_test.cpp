@@ -310,6 +310,8 @@ void unfinished_merge_gives_back_once(const char* root) {
         for (const auto& q : r.snap(second).queue) queued += "[" + q.text + "]";
         std::fprintf(stderr, "merge-debug: second queue size=%zu %s prompts=%zu\n", r.snap(second).queue.size(),
                      queued.c_str(), r.prompts.size());
+        for (std::size_t i = 0; i < r.prompts.size(); ++i)
+            std::fprintf(stderr, "merge-debug: prompt %zu: %.150s\n", i, r.prompts[i].c_str());
     }
     require(r.snap(second).queue.size() == 1 && r.snap(second).queue.front().text == "two",
             "what its stop dropped is queued again");
