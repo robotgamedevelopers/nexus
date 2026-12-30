@@ -6790,6 +6790,21 @@ void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     }
 }
 
+void DriverSessionManager::tools_connection_ended(const std::string& session_id, std::string_view cause, bool by_nexus) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return;
+    Runtime& rt = it->second;
+    const Harness h = rt.snap.config.harness;
+    // One that ends with its driver is no drop.
+    if (!rt.proc || !rt.adapter || rt.closing_since_ms || rt.codex_boot_reaping ||
+        (h != Harness::Codex && h != Harness::Grok && h != Harness::Antigravity)) {
+        return;
+    }
+    std::vector<std::string> log;
+    rt.adapter->tool_link().ended(harness_name(h), cause, by_nexus, log);
+    for (const auto& line : log) log_line("nexus drivers[" + session_id + "]: " + line);
+}
+
 std::shared_ptr<ToolNote> DriverSessionManager::tool_note(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end() || !it->second.adapter) return nullptr;

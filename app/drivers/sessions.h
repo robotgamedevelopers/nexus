@@ -881,6 +881,9 @@ public:
     bool driver_not_ready(const std::string& session_id) const;
     // What the AI is owed about its connection to the nexus tools (tool_link.h), for its next tool result; null for nothing.
     std::shared_ptr<ToolNote> tool_note(const std::string& session_id) const;
+    // The last of the session's connections to its nexus tools ended (seat_endpoints.cpp): logged, and the next turn has a
+    // new host (replace_host_without_tools). No turn at work is cut.
+    void tools_connection_ended(const std::string& session_id, std::string_view cause, bool by_nexus);
     // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
     // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
     // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
