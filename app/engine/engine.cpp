@@ -2725,8 +2725,8 @@ Status UnifiedServerEngine::open_components(
         });
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
-        scripts_good_.clear();
         scripts_edited_.clear();
+        script_fault_told_.reset();
         const auto rep = starlark_->load_game_tree(s_root);
         if (!rep.ok) {
             {
@@ -2744,7 +2744,6 @@ Status UnifiedServerEngine::open_components(
             starlark_modules_ = rep.module_count;
             starlark_tests_ = rep.test_count;
         }
-        if (rep.ok) scripts_are_good(true);
     }
     pending_failed_login_seeds_ = true;
     seed_notice_tried_with_.reset();
@@ -7416,7 +7415,10 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_ = rep.error;
         }
     }
-    if (rep.ok && (changed || !scripts_edited_.empty())) scripts_are_good(changed);
+    if (rep.ok) {   // what was edited so far is in it, or put back
+        scripts_edited_.clear();
+        script_fault_told_.reset();
+    }
     if (out_changed) *out_changed = changed;
     return rep;
 }

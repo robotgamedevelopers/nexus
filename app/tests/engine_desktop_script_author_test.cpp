@@ -153,6 +153,35 @@ void its_author_alone(const char* root) {
     }
 }
 
+// The same words of refusal, of another's version: that one hears them.
+void the_same_words_again(const char* root) {
+    Room r(root);
+    const auto write = [&](const char* ai, const char* more) {
+        const auto asked = r.asks_with(ai, "Write", "a_new_one.star", R"("content":"def one(:\n# )" + std::string(more) + "\"");
+        write_fixture(r.script("a_new_one.star"), "def one(:\n# " + std::string(more));
+        r.answered(ai, asked, false);
+    };
+    write("ada", "hers");
+    require(r.told("ada") && !r.told("ada") && !r.told("bo"), "hers");
+    const auto why = r.server->starlark_last_error();
+    write("bo", "his own");
+    require(r.server->starlark_last_error() == why, "refused in the same words");
+    require(!r.told("ada") && r.told("bo") && !r.told("bo"), "his");
+}
+
+// A script saved after the look that refused hers is no part of what she is told, nor she of it.
+void saved_since(const char* root) {
+    Room r(root);
+    r.edits("ada", "window_tabs.star", true);
+    r.by_hand("window_cards.star", true);
+    r.by_hand("window_cards.star", false);
+    require(r.told("ada"), "hers alone again");
+    r.by_hand("window_tabs.star", false);
+    require(!r.told("ada"), "whole again");
+    r.edits("bo", "window_tabs.star", true);
+    require(!r.told("ada") && r.told("bo"), "his, though it is to the byte what hers was");
+}
+
 // Neither calls nexus in between.
 void one_right_one_wrong(const char* root) {
     for (const char* first : {"theme.star", "window_tabs.star"}) {
@@ -241,6 +270,7 @@ int main(int argc, char** argv) {
     using Phase = void (*)(const char*);
     for (const auto& [name, phase] : std::vector<std::pair<const char*, Phase>>{
              {"its_author_alone", its_author_alone}, {"one_right_one_wrong", one_right_one_wrong},
+             {"the_same_words_again", the_same_words_again}, {"saved_since", saved_since},
              {"where_it_is_not_sure", where_it_is_not_sure}, {"its_other_tools", its_other_tools},
              {"a_game_call", a_game_call}}) {
         if (argc != 2) break;

@@ -826,16 +826,13 @@ private:
     std::string starlark_last_error_;
     // Whose edit the refused scripts are, where that is sure, and what that AI has been told of it (script_fault.cpp).
     void script_edited(const std::string& ai, const drivers::FileEdit& edit);
-    void scripts_are_good(bool changed);
-    std::string refused_scripts_author() const;
     void tell_script_author(std::string& reply, const std::string& ai);
     struct ScriptEdit {
         std::string ai;     // empty: of more than one, or not known
         std::string text;   // what its edits make of the script
     };
     std::map<std::string, ScriptEdit> scripts_edited_;      // by script, since they were last good
-    std::map<std::string, std::string> scripts_good_;       // by script, the text of the version in use; empty: not known
-    std::string script_fault_told_;
+    std::optional<std::pair<std::string, std::map<std::string, std::string>>> script_fault_told_;   // who, and of which version
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;
