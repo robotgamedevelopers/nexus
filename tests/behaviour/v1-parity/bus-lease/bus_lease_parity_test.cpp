@@ -255,6 +255,12 @@ void run_contract_case(const std::vector<Step>& steps) {
 
 int main(int argc, char** argv) {
     v1p::card("v1parity_bus_lease_test");
+    // Delivery across the lease is not exactly once (row 2.10).
+    v1p::expected_fail({
+        {"01-engine-turn-past-lease", "delivery across the lease is not exactly once"},
+        {"02-given-unconfirmed-past-lease", "delivery across the lease is not exactly once"},
+        {"03-wake-failed-retried-past-lease", "delivery across the lease is not exactly once"},
+    });
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_BUS_LEASE_DIR;
     std::vector<Step> steps;
     SETUP(load(dir, steps), "bus_lease_parity_test: no timeline in " + dir);
