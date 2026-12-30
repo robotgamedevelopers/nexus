@@ -379,7 +379,7 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
     for (const auto& ai : meta.ais) lines.push_back(ai.name + (ai.removed ? " 1\n" : " 0\n"));
     std::printf("ais %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
     lines.clear();
-    for (const char* field : {"ai", "archived", "instance", "harness", "account", "model", "effort", "title", "pinned", "stopped", "replied", "turns", "declared", "dir", "goal"}) {
+    for (const char* field : {"ai", "archived", "instance", "harness", "account", "model", "effort", "title", "pinned", "stopped", "replied", "turns", "declared", "goal", "dir"}) {
         std::printf("setting_%s %zu sha256 %s\n", field, of[field].size(), sorted_sha(of[field]).c_str());
     }
     lines.clear();
