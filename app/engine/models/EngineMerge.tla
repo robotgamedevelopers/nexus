@@ -91,11 +91,14 @@ TypeHeld(i) ==
 PassPrompt == UNCHANGED vars
 
 \* /merge: every open session is taken in, and what each one's queue holds is written down first.
+\* Every source is taken as mid-turn: the merge must stop busy sessions first, and a merge of idle
+\* sessions is the special case where there is nothing to stop.
 Merge ==
     /\ phase = "none"
     /\ phase' = "merging" /\ src' = open /\ dropped' = queued /\ owed' = queued /\ queued' = Zero
+    /\ turn' = turn \cup open
     /\ gave' = Zero /\ after' = Zero
-    /\ UNCHANGED <<open, arch, new, pass, turn, stopped, held, opened, answered, back,
+    /\ UNCHANGED <<open, arch, new, pass, stopped, held, opened, answered, back,
                    fresh, lives, passruns, crashes>>
 
 \* The merged session opens, named for the merge.
@@ -105,13 +108,14 @@ MkNew ==
     /\ UNCHANGED <<phase, arch, src, pass, turn, stopped, dropped, owed, queued, held, opened, answered, back, gave, after,
                    lives, passruns, crashes>>
 
-\* A source is stopped first, then archived at once. The stop drops the queue (the record already wrote
-\* down what it holds); a prompt typed after the snapshot never comes back.
+\* A source is stopped first, then archived at once: its turn ends at the harness, and the stop drops the
+\* queue (the record already wrote down what it holds); a prompt typed after the snapshot never comes back.
+\* Without the stop ("nostop"), the archived session's turn runs on.
 StopArchive(i) ==
     /\ phase = "merging" /\ i \in src /\ i \in open
-    /\ IF Fault = "nostop" THEN UNCHANGED stopped
-       ELSE stopped' = stopped \cup {i}
-    /\ turn' = turn \ {i} /\ open' = open \ {i} /\ arch' = arch \cup {i} /\ queued' = [queued EXCEPT ![i] = 0]
+    /\ IF Fault = "nostop" THEN UNCHANGED <<stopped, turn>>
+       ELSE /\ stopped' = stopped \cup {i} /\ turn' = turn \ {i}
+    /\ open' = open \ {i} /\ arch' = arch \cup {i} /\ queued' = [queued EXCEPT ![i] = 0]
     /\ UNCHANGED <<phase, src, new, pass, dropped, owed, held, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
