@@ -514,6 +514,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         request.is_peer = asked->get_bool("is_peer").value_or(true);
         request.is_wake = asked->get_bool("is_wake").value_or(false);
         request.command = asked->get_bool("command").value_or(false);
+        request.timer_only = asked->get_bool("timer_only").value_or(false);
         request.unfinished = asked->get_bool("unfinished").value_or(false);
         request.shown = true;
         if (!request.text.empty()) out.turn_request = std::move(request);
@@ -3767,6 +3768,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!adopt && !prompt.empty() && !rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt) {
         rt.snap.turn_request = SessionSnapshot::QueuedPrompt{scrub_text(prompt), is_peer, is_wake, true};
         rt.snap.turn_request->command = command;
+        rt.snap.turn_request->timer_only = timer_only;
         rt.snap.turn_request->unfinished = queued != nullptr && queued->unfinished;
     }
     rt.snap.turn_gives.clear();
@@ -6066,7 +6068,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.adapter->set_turn_active(false);
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
-        rt.snap.opening_give = 0;
+        const auto opening_give = std::exchange(rt.snap.opening_give, 0);
         rt.last_errored_turn = failed_turn;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
@@ -6080,11 +6082,11 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (retry_or_unbegun) rt.snap.queue.push_front(*retry_or_unbegun);
         const bool model_limit = er->code == proto::ErrorCode::ModelLimit;
         if (!retry_prompt && !stopped_turn && (er->code == proto::ErrorCode::UsageLimit || (model_limit && failed_turn != 0))) {
-            hold_at_limit(rt, model_limit, failed_turn);
+            hold_at_limit(rt, model_limit, failed_turn, opening_give);
         } else if (failed_turn != 0) {
             rt.snap.limit = {};
         }
-        if (no_tools && failed_turn != 0 && !stopped_turn && !retry_or_unbegun) put_back_request(rt, failed_turn);
+        if (no_tools && failed_turn != 0 && !stopped_turn && !retry_or_unbegun) put_back_request(rt, failed_turn, opening_give);
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
         settle_ended_turn(rt);

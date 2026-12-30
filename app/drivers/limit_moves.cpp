@@ -19,7 +19,7 @@ namespace nexus::app::drivers {
 
 using Waits = SessionSnapshot::Limit::Waits;
 
-void DriverSessionManager::put_back_request(Runtime& rt, std::uint64_t turn) const {
+void DriverSessionManager::put_back_request(Runtime& rt, std::uint64_t turn, std::uint64_t opening_give) const {
     auto& snap = rt.snap;
     auto request = std::exchange(snap.turn_request, std::nullopt);
     if (!request) {
@@ -38,14 +38,15 @@ void DriverSessionManager::put_back_request(Runtime& rt, std::uint64_t turn) con
     }
     request->shown = true;
     request->unfinished = true;
+    request->give = opening_give;
     snap.queue.push_front(std::move(*request));
 }
 
-void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const {
+void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn, std::uint64_t opening_give) const {
     auto& snap = rt.snap;
     if (turn == 0 && snap.limit.waits != Waits::No) return;     // it waits already
     if (turn != 0) {
-        put_back_request(rt, turn);
+        put_back_request(rt, turn, opening_give);
         snap.wake_pending = !snap.held_wake.empty();    // the request is what goes on at the reset
     }
     auto& limit = snap.limit;
