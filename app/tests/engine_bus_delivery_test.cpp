@@ -397,10 +397,13 @@ void test_window_prompt_turn(bool recover_uncertain, bool between = false) {
         };
         if (!between) {
             // A command is no word that the AI has a prompt; the next prompt the person sends is, and the doubt goes.
-            CHECK(window.submit_session_prompt("42", "/info").is_ok());
-            pump();
-            CHECK(in_doubt(server));
-            CHECK(window.submit_session_prompt("42", "sent after it").is_ok());
+            for (const char* gives_nothing : {"/info", "/goal", "/goal clear", "/goal off", "  /goal \t off \n", "/goal\nclear"}) {
+                CHECK(window.submit_session_prompt("42", gives_nothing).is_ok());
+                pump();
+                CHECK(in_doubt(server));
+            }
+            // Only those words as they stand clear a goal (scripts/policy/goal.star): this sets one, which the AI is given.
+            CHECK(window.submit_session_prompt("42", "/goal Off").is_ok());
             pump();
             const auto after = sync::read_replicated_session_status(*replica, std::uint64_t{42});
             CHECK(after && !after->uncertain_dispatch && after->uncertain_request_id.empty() && after->error_code.empty());

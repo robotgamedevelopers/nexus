@@ -4526,9 +4526,12 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 }  // namespace
 
 // Whether a typed line gives the AI something: a prompt, or a goal set.
-static bool gives_the_ai(const std::optional<SlashRoute>& route) {
-    return route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
-                                               !route->args[0].empty() && route->args[0] != "clear"));
+static bool gives_the_ai(starlark::StarlarkHost* host, const std::optional<SlashRoute>& route) {
+    if (!route) return false;
+    if (route->op != "goal" || route->args.size() != 1) return route->op == "prompt";
+    const auto sets = ask_game(host, "scripts/policy/goal.star", "sets_goal", "[" + starlark::detail::json_escape(route->args[0]) + "]");
+    const auto* yes = sets ? std::get_if<bool>(&sets->data) : nullptr;
+    return yes != nullptr && *yes;
 }
 
 bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {
@@ -4947,7 +4950,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         status.error_message = "The driver could not accept this prompt.";
         if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
     } else if (status.uncertain_dispatch && row.action.empty() && after_doubt(row) &&
-               gives_the_ai(route_slash_command(starlark_.get(), row.prompt))) {
+               gives_the_ai(starlark_.get(), route_slash_command(starlark_.get(), row.prompt))) {
         // The person sent it with the doubt before them. One that waited here already did not have their eye on it.
         status.uncertain_dispatch = false;
         status.uncertain_request_id.clear();
@@ -5052,7 +5055,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
             bool goal_set = false;
-            const bool sets_goal = is_goal && !route->args[0].empty() && route->args[0] != "clear";
+            const bool sets_goal = is_goal && gives_the_ai(starlark_.get(), route);
             if ((is_prompt || sets_goal) && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
@@ -5158,7 +5161,7 @@ sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord
         const bool stops = route && (route->op == "stop" || route->op == "restart");
         return stops ? sync::PromptFate::Always : sync::PromptFate::Again;
     }
-    if (gives_the_ai(route) && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
+    if (gives_the_ai(starlark_.get(), route) && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
     return sync::PromptFate::Taken;
 }
 
