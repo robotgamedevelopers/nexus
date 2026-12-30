@@ -37,6 +37,7 @@ namespace fs = std::filesystem;
 using namespace nexus::app;
 using test::Desktop;
 using test::require;
+namespace ci = nexus::core::interface;
 
 const std::string kSecret = "fakeRt8vQmTrXw4kGdHbN2pL7cJ9sZ1";
 const std::string kToken = "sk-ant-oat01-fakeTkZq8wX3cV6bN9mA2sD5fG7hJ1kL4pO0iU" + std::string(55, 'q') + "AA";
@@ -77,7 +78,8 @@ struct Rig {
     std::unique_ptr<engine::UnifiedServerEngine> server;
     std::unique_ptr<Desktop> desktop;
 
-    Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root)
+    Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root,
+        const std::string& email = {}, bool real_driver = false)
         : provider(std::move(provider_name)) {
         base = fs::canonical(fs::current_path()) / name;
         fs::remove_all(base);
@@ -85,10 +87,12 @@ struct Rig {
         fs::create_directories(state / "nexus-config");
         fs::create_directories(base / "bin");
         fs::permissions(state, fs::perms::owner_all);
+        const std::string one = "{\"name\":\"acct-one\",\"provider\":\"" + provider +
+                                  "\",\"billing\":\"subscription\"" + (email.empty() ? "" : ",\"email\":\"" + email + "\"") + "}";
         test::write_fixture(state / "nexus-config/accounts.json",
-                            R"({"version":3,"owner":"pat","accounts":[{"name":"acct-one","provider":")" + provider +
-                                R"(","billing":"subscription"},{"name":"acct-two","provider":")" + provider +
-                                R"(","billing":"subscription"},{"name":"acct-main","provider":"claude","billing":"subscription"}]})");
+                            "{\"version\":3,\"owner\":\"pat\",\"accounts\":[" + one +
+                                ",{\"name\":\"acct-two\",\"provider\":\"" + provider +
+                                "\",\"billing\":\"subscription\"},{\"name\":\"acct-main\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}");
         test::write_fixture(state / "nexus-config/ais.json",
                             R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-one","acct-two"],"default":"acct-one","admin":true},)"
                             R"({"name":"beta","accounts":["acct-one"]}]})");
@@ -126,6 +130,7 @@ struct Rig {
         const auto opened = server->open();
         if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
         for (const std::string& sid : server->drivers().session_ids()) {
+            if (real_driver) break;
             auto cfg = server->drivers().session(sid)->config;
             cfg.harness = drivers::Harness::Mock;
             require(server->drivers().create_or_update_session(std::move(cfg)).is_ok(), "a mock driver");
@@ -168,6 +173,20 @@ struct Rig {
         host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(e));
         until([&] { return session("alpha").sign_in_held; }, "the hold");
         until([&] { return offered(); }, "the offer");
+    }
+    void key(std::uint32_t sym) {
+        ci::Input in;
+        in.kind = ci::InputKind::key_down;
+        in.key_sym = sym;
+        desktop->window().route_input(in);
+    }
+    // Enter on the typed /logout, then Enter on its question: the window asks first, naming the account.
+    void logout_through_its_question(const char* tab_name) {
+        const auto tab = desktop->tab(tab_name);
+        desktop->type_and_submit(tab, "/logout");
+        desktop->pump(4);
+        key(13);
+        desktop->pump(4);
     }
     void press() {
         const auto tab = desktop->tab("alpha");
@@ -313,6 +332,23 @@ void open_turn(const std::string& root) {
             "the refusal says to finish or stop the work first");
 }
 
+// A start that waits for the login ends refused when its account is signed out (the gate answers Refused):
+// the queue is kept, the wait is said once, and the sign-in is offered again.
+void waiting_start(const std::string& root) {
+    Rig r("engine-sign-out-waiting", "claude", "exit 0", root, "pat@example.com", true);
+    const std::string sid = r.session("alpha").config.session_id;
+    require(r.server->drivers().submit_prompt(sid, "hello", nullptr, false, r.clock.now_ms()).is_ok(), "the prompt is taken");
+    r.until([&] { return r.server->drivers().start_waits(sid); }, "the wait");
+    r.logout_through_its_question("alpha");
+    r.until([&] { return !r.server->drivers().start_waits(sid); }, "the wait ends refused");
+    require(r.session("alpha").queue.size() == 1, "the prompt stays queued");
+    const std::uint64_t shown = r.desktop->tab("alpha").session_id;
+    require(r.transcript_says(shown, "Not sent yet: the driver could not start."), "the wait is said once");
+    require(r.transcript_says(shown, "signed out of acct-one"), "naming the logout");
+    require(r.server->secrets()->hub().signed_in().count("acct-one") == 0, "the account is signed out");
+    r.until([&] { return r.offered(); }, "the sign-in is offered for the same account again");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -334,12 +370,14 @@ int main(int argc, char** argv) {
             const std::string which = ::getenv("SIGN_OUT_ONLY");
             if (which == "codex") codex(root);
             else if (which == "claude") claude(root);
+            else if (which == "waiting start") waiting_start(root);
             else open_turn(root);
         });
     } else {
         run("codex", [&] { codex(root); });
         run("claude", [&] { claude(root); });
         run("open turn", [&] { open_turn(root); });
+        run("waiting start", [&] { waiting_start(root); });
     }
     return failed == 0 ? 0 : 1;
 }

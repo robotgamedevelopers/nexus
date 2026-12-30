@@ -43,7 +43,7 @@ _SLASH_COMMANDS = {
     "/goal": ("goal", -1),
     "/help": ("unavailable", 0),
     "/load": ("unavailable", 0),
-    "/logout": ("unavailable", 0),
+    "/logout": ("sign_out", 0),
     "/loud": ("unavailable", 0),
     "/merge": ("unavailable", 0),
     # The server answers /name itself, when the window sends it (app/sync/prompt_outbox.cpp apply_session_name):
@@ -100,14 +100,8 @@ def route_slash_command(text):
     if op == "quit_window" and args:
         return {"op": "notice", "args": [COMMAND_PROBLEMS[verb]]}
     if len(args) > max_args:
-        usage = {
-            "model": "/model [model [effort]]",
-            "effort": "/effort [effort]",
-            "sign_in": "/signin",
-            "clear": "/clear on its own.",
-            "compact": "/compact on its own.",
-            "update": "/update on its own to refresh all harnesses.",
-        }
+        usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]", "sign_in": "/signin",
+                 "sign_out": "/logout"}
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
     return {"op": op, "args": args}
 
@@ -147,6 +141,9 @@ def test_route_slash_command():
         ("/select example", "notice", ["Use /account"]),
         ("/signin", "sign_in", []),
         ("/signin now", "notice", ["Use /signin"]),
+        ("/logout", "sign_out", []),
+        ("  /logout  ", "sign_out", []),
+        ("/logout now", "notice", ["Use /logout"]),
         ("/help", "notice", ["/help is unavailable in this client"]),
         ("/tmp/example", "prompt", []),
         ("/model_card", "prompt", []),

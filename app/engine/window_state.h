@@ -92,7 +92,8 @@ std::string picker(const WindowStateInput& in);
 std::string archived_sessions_json(const sync::WindowSync* sync, const std::string& ai);
 // The accounts linked to an AI, [{"name", "label", "email", "needs_sign_in"}]; null when the server has not told of it.
 std::string linked_accounts_json(const sync::WindowSync* sync, const std::string& ai);
-std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "secret" | "archive", "session": the archive question's}
+std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "secret" | "archive" | "logout", "session": the archive
+                                                    // question's; "account" and "label": the logout question's}
 std::string secrets(const WindowStateInput& in);    // what the server asks for and the sign-ins (window_secrets.h facts_json)
 std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped", "loading"
 std::string transcript(const WindowStateInput& in); // {"serial", "session", "what", "selected"}: the last thing asked of it

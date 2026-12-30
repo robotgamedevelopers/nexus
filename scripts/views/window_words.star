@@ -100,6 +100,7 @@ RESTART_FAILED_WHY = {
 }
 MERGE_TAKES_NOTHING = "Use /merge on its own: it merges every session of this AI into one."
 LOGOUT_NEEDS_ENTER = "Press Enter to log out of the selected account."
+LOGOUT_NO_ACCOUNT = "The server has not confirmed a selected account for this conversation."
 
 # The draft that closes the session with a final close; the layer rewords it with close_session.
 CLOSE_CONFIRM = "/close confirm"

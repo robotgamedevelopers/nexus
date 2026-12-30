@@ -1085,6 +1085,9 @@ public:
     void clear_draft();
     void clear_composer(double now_sec);   // Command-Backspace: draft, held, files above the prompt, and a goal
     void prompt_notice(const std::string& text);
+    // /logout's question for the shown conversation's account (window_actions.cpp ask_logout): opens it and clears
+    // the draft; its answer submits the sign-out to the server. False, with why, when no conversation is shown.
+    bool request_logout(const std::string& account, std::string& why);
     // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
     void enter_command(const std::string& text, double now_sec);
     void command_ran(bool remember);

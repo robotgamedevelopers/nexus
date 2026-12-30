@@ -35,7 +35,7 @@ load("scripts/views/window_words.star", "ACCOUNTS_KNOWN", "ACCOUNTS_NONE", "ACT_
 
 # What prompt_key may ask for that this window does itself. Its other window commands (/merge, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
-_CARRIED_OUT = ["load", "new_session", "open_terminal", "close", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
+_CARRIED_OUT = ["load", "new_session", "open_terminal", "close", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice", "ask_logout"]
 
 def prompt_chords(layer = {}, platform = "macos"):
     """Every chord that is the prompt's own, with its name."""
@@ -154,6 +154,11 @@ def prompt_actions(state, layer = {}):
         return [{"do": "sign_in"}]
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
+    if names == ["sign_out"]:
+        # /logout asks first, naming the account: the window's logout question, cleared of its draft. The question's
+        # answer submits the sign-out to the server (window_actions.cpp ask_logout). A slash command runs the same on
+        # every send key (commands.star prompt_key), so every one asks.
+        return [{"do": "ask_logout", "account": state.get("account", "")}]
     if names == ["help"] and state.get("cards", True):   # a window that draws no card has no sheet to show
         return [{"do": "show_help"}, {"do": "clear_draft"}]     # it ran, so it leaves the draft; what is held stays
     if [n for n in names if n not in _CARRIED_OUT or (n in ["load", "open_terminal"] and not pickers)] or (command and words[0] == "/account"):
@@ -488,8 +493,9 @@ def test_events():
     if event(dict(_STATE, menu = {"open": "session"}), press, layer) != [] or event(_STATE, dict(press, chord = "A"), layer) != []:
         fail("a key that is not the prompt's")
 
-def _press(key, text = "", held = False, busy = False, queued = 0, **more):
-    state = {"key": key, "text": text, "held": held, "busy": busy, "queued": queued, "waits": held or bool(text.strip())}
+def _press(key, text = "", held = False, busy = False, queued = 0, linked = True, account = "acct-one", **more):
+    state = {"key": key, "text": text, "held": held, "busy": busy, "queued": queued, "linked": linked,
+             "account": account, "waits": held or bool(text.strip())}
     state.update(more)
     out = []
     for action in prompt_actions(state, {}):
@@ -551,6 +557,11 @@ def test_refusals_and_commands():
         ("a goal while files go", _press("Enter", "/goal win", uploading = True), [SEND_CUE, "send_draft+after"]),
         ("a goal", _press("Enter", "/goal win"), [SEND_CUE, "send_draft"]),
         ("a goal cleared", _press("Enter", "/goal clear"), ["send_draft"]),
+        ("a logout", _press("Enter", "/logout"), ["ask_logout"]),
+        ("a logout on a full send", _press("Command+Enter", "/logout"), ["ask_logout"]),
+        ("a logout with words after it", _press("Enter", "/logout now"), ["prompt_notice"]),
+        ("a logout with no server", _press("Enter", "/logout", linked = False), ["prompt_notice"]),
+        ("a logout with no confirmed account", _press("Enter", "/logout", account = ""), ["prompt_notice"]),
         ("a window command not carried out here yet", _press("Enter", "/merge"), ["send_draft"]),
         ("a new session", _press("Enter", "/new"), ["command_ran", "new_session"]),
         ("a new session with a name", _press("Command+Enter", "/new release notes"), ["command_ran", "new_session"]),
