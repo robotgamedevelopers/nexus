@@ -752,12 +752,21 @@ class Run:
             return {}
         except (Stop, OSError) as e:
             return {"v1-counted": str(e)}
-        finally:
-            self.trial_end()
+
+    def tried(self):
+        """readers_fault, and that nothing of it is left: a copy of conversations that lies there is a fault of its own, and v1 is not ended."""
+        found = self.readers_fault()
+        self.trial_end()
+        if "trial" in self.s:
+            found["trial"] = "what was made to try the import is there still: %s. Remove it (`rm -r %s`), and type the same again" % (
+                self.s["trial"]["at"], shlex.quote(self.s["trial"]["at"]))
+        return found
 
     def trial_begin(self):
         """A new directory of this run's alone. Its name is noted before it is made, and what it is right after: nothing else is ever removed."""
         self.trial_end()
+        if "trial" in self.s:
+            raise Stop("what an earlier trial left could not be removed: %s" % self.s["trial"]["at"])
         at = self.path("trial-%d-%s" % (os.getpid(), os.urandom(6).hex()))
         for what, p in (("v1", self.v1), ("v2", self.to), ("the window's directory", self.client), ("the backup", self.path("backup"))):
             p = os.path.realpath(p)
@@ -1226,7 +1235,7 @@ class Run:
                                    "it again, or without some of it, once it has ended. Leave it running, do not restart it, and look at this first"
                                    if looking and locked(self.v1 + "/store") else ". This is v1's own store: v1 may not open it either")
         if looking and not found.keys() & {"store-log", "v1-data"}:
-            found.update(self.readers_fault())
+            found.update(self.tried())
         why = self.names_fault()  # whatever is wrong with the programs, and accepted: one that cannot be asked is no yes
         if why:
             found["secret-names"] = why
@@ -1291,7 +1300,7 @@ class Run:
                 if n != m and (d + "/").startswith(e + "/"):
                     found["home " + n] = "%s's home is in %s's" % (n, m)
         # What the import itself refuses is not to be found once v1 is down: no --accept lets it by.
-        accept = self.accept - {"secret-names", "store-log", "v1-data", "v1-counted"}
+        accept = self.accept - {"secret-names", "store-log", "v1-data", "v1-counted", "trial"}
         for name, why in found.items():
             say("  %s: %s%s" % (name, why, "   [accepted]" if name in accept else ""))
         self.s["would_stop"] = {n: w for n, w in found.items() if n not in accept}

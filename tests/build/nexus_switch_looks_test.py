@@ -457,6 +457,67 @@ def one_moment():
     print("ok   what the two readers get is of one moment, in a directory of this run's own", flush=True)
 
 
+def v1_is_not_ended():
+    """`go`, as far as the end of v1: a mismatch behind a v1 that writes, an import that says each time that v1 changed, a full disk and a trial
+    that cannot be removed each keep v1 up; and with none of them it is ended."""
+    class Ended(Exception):
+        pass
+    for what in ("nothing", "moving", "changes", "full", "left"):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as at:
+            at = Path(at).resolve()
+            os.environ["HOME"] = str(at)
+            for name, text in {"v1/store/snapshot": "1", "v1/store/log": "1", "v1/notes/notes": "1", "client/config": "", "home/x": "",
+                               "v1/nexus-config/ais.json": '{"ais": [{"name": "alder", "admin": true, "accounts": ["north"]}]}',
+                               "v1/nexus-config/accounts.json": '{"owner": "casey", "accounts": [{"name": "north", "provider": "claude"}]}'}.items():
+                (at / name).parent.mkdir(parents=True, exist_ok=True)
+                (at / name).write_text(text)
+            run, text, n = switch(at), io.StringIO(), [0]
+            run.rehearsal, run.app = False, str(at / "new.app")
+            for name, answer in (("app_faults", {}), ("keep_programs", None), ("import_fault", {}), ("names_fault", None), ("left_over", []), ("guard_fault", None),
+                                 ("v2_processes", []), ("late_start", False), ("v2_up", False), ("running", "v1 is running")):
+                setattr(run, name, lambda *_a, answer=answer: answer)
+
+            def end():
+                raise Ended
+            run.end_v1 = end
+
+            def count(*_how, of):
+                assert Path(of[0]).parent.name.startswith("trial-"), of
+                n[0] += 1
+                return "sessions 2\nentries 7\nmessages %d\n" % (n[0] if what == "moving" else 1)
+
+            def engine(name, *args, **_k):
+                if name == "nexus-engine":
+                    assert "--trial" in args and args[args.index("--from") + 1].startswith(run.work), args
+                    os.makedirs(args[args.index("--to") + 1])
+                    if what == "changes":
+                        raise tool["Stop"]("nexus-engine import exited 1: ConcurrentV1Mutation: v1 changed what the import read")
+                    return ""
+                return "sessions %d\nentries %d\nmessages 1\n" % ((1, 0) if what == "moving" else (2, 7))
+            run.count_v1, run.tool = count, engine
+            rm, usage = shutil.rmtree, shutil.disk_usage
+            if what == "left":
+                shutil.rmtree = lambda p, *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error")) if "trial-" in str(p) else rm(p, *a, **k)
+            if what == "full":
+                shutil.disk_usage = lambda _p: type(usage("/"))(1, 1, 0)
+            ended = why = None
+            try:
+                with contextlib.redirect_stdout(text):
+                    run.go()
+            except Ended:
+                ended = True
+            except tool["Stop"] as e:
+                why = str(e)
+            finally:
+                shutil.rmtree, shutil.disk_usage = rm, usage
+            where = f"{what}: {why}\n{text.getvalue()}"
+            assert bool(ended) == (what == "nothing"), where
+            if why:
+                assert ("trial" if what == "left" else "v1-counted") in why, where
+            assert bool(list(Path(run.work).glob("trial-*"))) == (what == "left"), where
+    print("ok   v1 is not ended before its trial was good and is gone", flush=True)
+
+
 def whose_login():
     """Two accounts of one provider, each with the login of the other; one in a home of an AI that does not use it; one in a home of
     nobody's; and a roster that cannot be read. None passes for all there."""
@@ -515,6 +576,6 @@ def whose_login():
     print("ok   each login is where it was meant for, or it stops", flush=True)
 
 
-for case in (memories, restore, aside, logins, half_a_copy, notes_lost, fails_once, later_vouched, v1_would_not_open, start_is_owed, one_moment, whose_login):
+for case in (memories, restore, aside, logins, half_a_copy, notes_lost, fails_once, later_vouched, v1_would_not_open, start_is_owed, one_moment, v1_is_not_ended, whose_login):
     case()
 print("nexus_switch_looks_test: passed")
