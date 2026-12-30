@@ -122,8 +122,7 @@ struct Rig {
     NoWall wall;
     Codex codex;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
-    engine::AsyncConnectionTag conn;
-    std::string tab, seat;  // the session, and what its endpoint calls as
+    std::string tab;
     int id = 0;
 
     explicit Rig(const std::string& name)
@@ -171,9 +170,6 @@ struct Rig {
         CHECK(eng->vault().accept_secret("server", "GH_TOKEN", nexus::app::vault::SecretBytes(std::string_view("made-up-token-of-the-fixture")), server).ok());
         tab = eng->drivers().session_ids().front();
         CHECK(eng->drivers().session(tab)->config.harness == drivers::Harness::Codex);
-        conn = eng->open_async_connection(601);
-        CHECK(eng->bind_async_connection_session(conn, "bo", tab));
-        CHECK(eng->issue_seat_credential("bo", tab, /*is_child=*/false, seat).ok());
     }
     ~Rig() {
         put(machine / "go", "");  // a command still there ends
@@ -199,14 +195,14 @@ struct Rig {
     }
     void say(const std::string& line) { codex.enqueue_stdout_all(line); }
 
-    // One tool call as Codex makes it: said on its own stream, asked on its connection.
+    // One tool call, asked at the endpoint Codex was given.
     std::shared_ptr<std::string> ask(const std::string& tool, const std::string& args) {
         auto answer = std::make_shared<std::string>();
         ++id;
-        const std::string now = eng->handle_driver_rpc_async(
-            seat, R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + R"(,"method":"tools/call","params":{"name":")" + tool +
+        const std::string now = eng->seat_endpoints()->send_virtual_request(
+            tab, /*is_child=*/false, R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + R"(,"method":"tools/call","params":{"name":")" + tool +
                       R"(","arguments":)" + args + "}}",
-            conn, [answer](std::string late) { *answer = std::move(late); }, /*mcp_only=*/true);
+            [answer](std::string late) { *answer = std::move(late); });
         if (!now.empty()) *answer = now;
         return answer;
     }
@@ -259,7 +255,7 @@ struct Rig {
 
 void test_nexus_ssh() {
     Rig rig("ssh");
-    if (!rig.conn.connection_id) return;
+    if (rig.tab.empty()) return;
     const std::string m = rig.machine.string();
     const std::string said = rig.interrupted(
         "nexus_ssh",
@@ -290,7 +286,7 @@ void test_nexus_ssh() {
 
 void test_nexus_github() {
     Rig rig("gh");
-    if (!rig.conn.connection_id) return;
+    if (rig.tab.empty()) return;
     long pid = 0;
     const std::string said = rig.interrupted("nexus_github", R"({"args":["run","watch","42","--repo","robotgamedevelopers/nexus"]})",
                                              [&] { return (pid = std::atol(text_of(rig.machine / "gh.pid").c_str())) > 1; });
