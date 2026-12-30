@@ -1098,7 +1098,8 @@ private:
         // The last start made for a turn was refused, or failed (start_gate.cpp says which); never both.
         bool start_refused = false;
         bool start_failed = false;
-        // The last prompt submitted opened no turn: its write failed, and none of it reached the driver.
+        // The last prompt submitted opened no turn: its write, or a setting's before it, failed, and none of it reached the
+        // driver.
         bool prompt_unwritten = false;
         bool codex_boot_reaping = false;
         // Muse (muse_host.cpp): the check of the account that is asked (account/read, then usage/refresh), what is left to
@@ -1477,6 +1478,7 @@ private:
     Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
+    static Status write_setting(Runtime& rt, const std::string& line);
     Status apply_next_account(Runtime& rt, std::uint64_t now_ms);   // session_account.cpp
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);

@@ -553,6 +553,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     made.on_page = false;
     const auto sid = made.made;
     if (auto* tab = shell_.tab_strip().find_tab_mut(made.tab_id); tab != nullptr) tab->session_id = sid;
+    shell_.picker_follows(made.page, sid);
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
     // What stood unsent in a loaded session's prompt goes with nothing that was entered on the page.
     auto own = std::exchange(shell_.draft_for_session(sid), {});

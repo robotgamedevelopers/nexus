@@ -1099,16 +1099,14 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
         // What the area changed in what shows, as a change of the draft: a quote it touched goes whole.
         const std::string_view now(changed.data, changed.size);
         const auto selection = prUiTextEditSelection(f.ui, edit);
-        auto change = window::editPrompt(draft_, shown_, now, selection.caret);
-        const std::size_t given = change.draft.size();
-        const std::size_t kept = cut_to(change.draft, spec_.limit);
-        change.draft.resize(kept);
-        if (kept != given) {
-            f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(given) + ",\"kept\":" + std::to_string(kept) + "}");
+        auto change = window::editPrompt(draft_, shown_, now, selection.caret, spec_.limit,
+                                         {std::min(anchor_before_, caret_before_), std::max(anchor_before_, caret_before_)});
+        if (const auto kept = change.draft.size(); change.omitted != 0) {
+            f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(kept + change.omitted) + ",\"kept\":" + std::to_string(kept) + "}");
         }
         const std::string typed(now);       // the change is Prax's until the edit's next call
         set_draft(std::move(change.draft));
-        const auto caret = static_cast<std::uint32_t>(shown_.toShown(std::min(change.caret, kept)));
+        const auto caret = static_cast<std::uint32_t>(shown_.toShown(change.caret));
         if (shown_.text != typed) caret_next_ = caret;
         else if (caret != selection.caret || selection.anchor != selection.caret)
             prUiTextEditSetSelection(f.ui, edit, PrUiTextSelection{caret, caret});

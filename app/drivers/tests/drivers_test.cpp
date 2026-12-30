@@ -6353,7 +6353,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(kept.is_ok() && turn == 0);   // none of it was written: it waits, and goes first
         const auto snap = mgr->session("h3-wf");
         CHECK(snap != nullptr && snap->open_turn == 0);
-        CHECK(snap->transcript.empty());
+        CHECK(snap->transcript.size() == 1 && snap->transcript.back().text == "prompt into dead pipe");
         CHECK(snap->queue.size() == 1 && snap->queue.front().text == "prompt into dead pipe");
 
         host.last->fail_write = false;
@@ -6531,7 +6531,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->session("h3-agy")->queue.size() == 1);
         CHECK(mgr->session("h3-agy")->open_turn == 0);
         CHECK(mgr->session("h3-agy")->next_turn == 1);
-        CHECK(mgr->session("h3-agy")->transcript.empty());
+        CHECK(mgr->session("h3-agy")->transcript.size() == 1);
         // Adapter turn context rolled back (Item 2):
         const HarnessAdapter* ad = mgr->adapter("h3-agy");
         CHECK(ad != nullptr);
@@ -7259,7 +7259,7 @@ void test_a_prompt_to_a_driver_just_dead_is_kept() {
         const std::deque<std::string> waits = definitely_unwritten ? std::deque<std::string>{words} : std::deque<std::string>{};
         CHECK(r.stored_queue() == waits);
         CHECK(pr1280::has_notice(r.snap(), "simulated EPIPE") == !definitely_unwritten);
-        CHECK(shown() == (definitely_unwritten ? 0 : 1));
+        CHECK(shown() == 1);
 
         r.host.fail_writes = false;
         std::size_t given = 0;

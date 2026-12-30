@@ -23,7 +23,9 @@ void TextSelection::begin(PrLayoutTree* tree, std::uint64_t session, std::uint64
     places_ = places;
     blocks_.clear();
     paragraphs_.clear();
+    asides_.clear();
     images_.clear();
+    goes_on_.clear();
     quote_as_.clear();
 }
 
@@ -47,7 +49,7 @@ void TextSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Te
     paragraphs_.push_back(root);
     if (block) blocks_.emplace_back(*block, root);
     if (ranges_.empty()) return;
-    text_nodes(tree_, root, [&](PrLayoutNode node) {
+    text_nodes(root, [&](PrLayoutNode node) {
         const auto it = std::find_if(ranges_.begin(), ranges_.end(), [&](const Range& r) { return r.node == node; });
         if (it == ranges_.end()) return;
         const auto source = prLayoutNodeText(tree_, node);
@@ -59,6 +61,8 @@ void TextSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Te
         prLayoutTreeFrameSetHighlights(tree_, node, &h, 1);
     });
 }
+
+void TextSelection::goes_on(PrLayoutNode node, std::string_view between) { goes_on_.emplace_back(node, between); }
 
 void TextSelection::quote_as(PrLayoutNode node, std::string text) { quote_as_.emplace_back(node, std::move(text)); }
 
@@ -78,7 +82,7 @@ void TextSelection::select(PrLayoutTextPosition end) {
     for (std::size_t i = 0; i < paragraphs_.size(); ++i) {
         images_after(i);
         const auto p = paragraphs_[i];
-        text_nodes(tree_, p, [&](PrLayoutNode n) { nodes.push_back({n, p, nullptr}); });
+        text_nodes(p, [&](PrLayoutNode n) { nodes.push_back({n, p, nullptr}); });
     }
     images_after(paragraphs_.size());
     const auto locate = [&](PrLayoutNode n) {
@@ -110,7 +114,8 @@ void TextSelection::select(PrLayoutTextPosition end) {
         if (pieces_.empty() || pieces_.back().image) {
             pieces_.push_back({});
         } else if (new_paragraph) {
-            pieces_.back().text += "\n\n";
+            const auto on = std::find_if(goes_on_.begin(), goes_on_.end(), [&](const auto& g) { return g.first == it->paragraph; });
+            pieces_.back().text += on != goes_on_.end() ? on->second : "\n\n";
         }
         previous = it->paragraph;
         ranges_.push_back({it->node, a, b, std::string(s.data, s.size)});
@@ -156,7 +161,7 @@ bool TextSelection::event(const Frame& f, const PrAppEvent& e, PrLayoutNode view
         if (!prLayoutNodeIsValid(tree_, p)) continue;
         auto r = prLayoutRectToPx(prLayoutNodeBounds(tree_, p, PrLayoutCoordinates_Viewport));
         PrLayoutTextPosition first{}, last{};
-        text_nodes(tree_, p, [&](PrLayoutNode leaf) {
+        text_nodes(p, [&](PrLayoutNode leaf) {
             const auto length = static_cast<std::uint32_t>(prLayoutNodeText(tree_, leaf).size);
             if (length == 0) return;
             const auto bounds = prLayoutRectToPx(prLayoutNodeBounds(tree_, leaf, PrLayoutCoordinates_Viewport));
@@ -179,6 +184,11 @@ bool TextSelection::event(const Frame& f, const PrAppEvent& e, PrLayoutNode view
             candidate = pos.y < r.top ? first : last;
         } else {
             prLayoutTextPositionFromPoint(tree_, p, {prLayoutUnitFromPx(pos.x), prLayoutUnitFromPx(pos.y)}, &candidate);
+            if (!asides_.empty()) {
+                bool text = false;
+                text_nodes(p, [&](PrLayoutNode leaf) { text = text || leaf == candidate.node; });
+                if (!text) candidate = first;
+            }
         }
         if (candidate.node == kPrLayoutNodeNone) continue;
         nearest_line = dy;
@@ -211,7 +221,7 @@ bool TextSelection::event(const Frame& f, const PrAppEvent& e, PrLayoutNode view
             }
             if (!quote.text.empty()) quote.block.reset();
             if (!quote.block && quote.text.empty()) {
-                text_nodes(tree_, hit_paragraph, [&](PrLayoutNode leaf) {
+                text_nodes(hit_paragraph, [&](PrLayoutNode leaf) {
                     const auto text = prLayoutNodeText(tree_, leaf);
                     quote.text.append(text.data, text.size);
                 });

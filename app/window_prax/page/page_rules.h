@@ -55,7 +55,7 @@ enum class PageRoute {
 // `pressInPage` is true if the button now held was pressed over the page. Every Command chord (Command-1 to Command-0,
 // Command-T, Command-W, the text scale's keys) and Escape (which hides the overlay) stay with the window, but for
 // Command-Up and Command-Down, which scroll the page to its top and its bottom as on macOS; other keys,
-// text and input-method composition go to the page; the pointer's presses and the wheel go where the pointer is, and a
+// text, a paste and input-method composition go to the page; the pointer's presses and the wheel go where the pointer is, and a
 // release where its press went.
 PageRoute route_page_event(const PrAppEvent& event, bool inPage, bool pressInPage);
 

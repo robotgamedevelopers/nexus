@@ -68,6 +68,18 @@ void anEditTouchingAQuoteRemovesItWhole() {
     CHECK(edit("ab\n\n> q\n\ncd", 1, 6, "").draft == "ad");
     // Typing over a selection that holds a quote replaces it whole.
     CHECK(edit("> q\n\ncd", 0, 3, "X").draft == "Xd");
+    // What is typed can begin as the quote does, or be some of it.
+    const auto over = [](const std::string& draft, std::size_t from, std::size_t to, const std::string& put) {
+        const auto shown = showPrompt(draft);
+        std::string edited = shown.text;
+        edited.replace(from, to - from, put);
+        return editPrompt(draft, shown, edited, from + put.size(), std::string_view::npos, {from, to});
+    };
+    CHECK(over("> hello\n\n", 0, 6, "h").draft == "h" && over("> hello\n\n", 0, 6, "h").caret == 1);
+    CHECK(over("ab\n\n> hello\n\ncd", 1, 10, "bold").draft == "aboldd");
+    CHECK(over("ab\n\n> hello\n\ncd", 2, 9, "\nhe").draft == "ab\nhecd");
+    // A selection that did not make the edit says nothing: the caret places it.
+    CHECK(editPrompt("> q\n\n", showPrompt("> q\n\n"), "q", 1, std::string_view::npos, {0, 1}).draft.empty());
 }
 
 // A deletion beside a quote is placed by the caret: Delete after a quote takes the text after it, not the quote.
@@ -113,6 +125,24 @@ void typingKeepsTheQuotes() {
     CHECK(showPrompt(edit("", 0, 0, "> pasted\n\n").draft).quotes.size() == 1);
 }
 
+// A full draft takes only what fits: what is after the caret stays, and so does a quote.
+void whatWasThereIsNeverCut() {
+    const auto put = [](const std::string& draft, std::size_t at, const std::string& text, std::size_t limit) {
+        const auto shown = showPrompt(draft);
+        std::string edited = shown.text;
+        edited.insert(at, text);
+        return editPrompt(draft, shown, edited, at + text.size(), limit);
+    };
+    const auto full = put("abcZ", 3, "\n", 4);
+    CHECK(full.draft == "abcZ" && full.caret == 3 && full.omitted == 1);
+    const auto some = put("abZ", 2, "x\xC3\xA9", 5);
+    CHECK(some.draft == "abxZ" && some.caret == 3 && some.omitted == 2);
+    // The blank line that keeps a quote a quote is counted too.
+    CHECK(put("> q\n\n", 0, "x", 7).draft == "> q\n\n");
+    CHECK(put("> q\n\n", 0, "xy", 8).draft == "x\n\n> q\n\n");
+    CHECK(put("abcZ", 3, "\n", 5).draft == "abc\nZ");
+}
+
 // The caret and a selection's ends step over a quote: to its far side in the way they moved.
 void arrowsStepOverAQuote() {
     const auto shown = showPrompt("> q\n\nab");    // "q\nab", the quote [0, 2)
@@ -154,6 +184,7 @@ int main() {
     anEditTouchingAQuoteRemovesItWhole();
     theCaretPlacesADeletion();
     typingKeepsTheQuotes();
+    whatWasThereIsNeverCut();
     arrowsStepOverAQuote();
     quotesKeepTheirOrder();
     copyIsTheMarkdown();

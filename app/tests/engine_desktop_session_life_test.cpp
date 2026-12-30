@@ -711,6 +711,28 @@ void stopped_twice_before_it_is_made(const char* root, bool closed) {
     require(in_order() && !r.given("/goal first") && !r.given("/goal second"), "and still, with nothing sent");
 }
 
+// A command that would buy usage is answered at once, by itself: no words of the person's go with it, before it or after.
+void a_buying_command_goes_alone(const char* root) {
+    Rig r(root);
+    r.answer = true;
+    const auto sid = r.shown();
+    const auto answered = [&](std::size_t times) {
+        const auto& said = r.snap(sid).transcript;
+        return static_cast<std::size_t>(std::count_if(said.begin(), said.end(), [](const auto& e) { return e.text.rfind("nexus never buys usage", 0) == 0; })) == times;
+    };
+    r.type("/upgrade now");
+    r.press(kEnter);
+    r.type("look at the tests");
+    r.press(kEnter);
+    r.type("/Extra-Usage");
+    r.press(kEnter);
+    require(r.draft(sid).held_text == "look at the tests" && r.draft(sid).text.empty(), "only the words are held");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return r.given("look at the tests"); }), "they go to the AI");
+    require(r.desktop->pump_until([&] { return answered(2); }), "each command is answered");
+    require(!r.given("/upgrade") && !r.given("/Extra-Usage"), "and the AI is given neither");
+}
+
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
 void closed_before_it_is_made(const char* root) {
     Rig r(root);
@@ -1075,7 +1097,27 @@ void a_goal(const char* root) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 2, "expected the Nexus source root");
+        // Two halves, each in a time limit of its own (app/CMakeLists.txt): the page of a session on its way, and the rest.
+        const bool page = argc == 3 && std::string_view(argv[2]) == "page";
+        require(argc == 2 || page, "expected the Nexus source root");
+        if (page) {
+            pressed_before_it_is_made(argv[1]);
+            stopped_before_it_is_made(argv[1]);
+            closed_before_it_is_made(argv[1]);
+            commands_that_wait_on_its_page(argv[1]);
+            stopped_twice_before_it_is_made(argv[1], false);
+            stopped_twice_before_it_is_made(argv[1], true);
+            a_buying_command_goes_alone(argv[1]);
+            a_stop_gives_back_what_waits(argv[1], true);
+            a_stop_gives_back_what_waits(argv[1], false);
+            a_stop_there_waits_for_no_file(argv[1], "/stop");
+            a_stop_there_waits_for_no_file(argv[1], "/stop all");
+            pressed_while_it_loads(argv[1]);
+            restarted_while_it_loads(argv[1]);
+            a_file_on_its_page(argv[1]);
+            std::cout << "desktop session life, its page: every phase passed\n";
+            return 0;
+        }
         closed_and_loaded(argv[1]);
         closed_from_elsewhere(argv[1]);
         closed_while_waiting(argv[1]);
@@ -1085,25 +1127,12 @@ int main(int argc, char** argv) {
         a_goal(argv[1]);
         a_new_session(argv[1]);
         an_account_billed_by_use(argv[1]);
-        pressed_before_it_is_made(argv[1]);
-        stopped_before_it_is_made(argv[1]);
-        closed_before_it_is_made(argv[1]);
-        commands_that_wait_on_its_page(argv[1]);
-        stopped_twice_before_it_is_made(argv[1], false);
-        stopped_twice_before_it_is_made(argv[1], true);
-        a_stop_gives_back_what_waits(argv[1], true);
-        a_stop_gives_back_what_waits(argv[1], false);
-        a_stop_there_waits_for_no_file(argv[1], "/stop");
-        a_stop_there_waits_for_no_file(argv[1], "/stop all");
-        pressed_while_it_loads(argv[1]);
-        restarted_while_it_loads(argv[1]);
         where_it_works(argv[1], false);
         where_it_works(argv[1], true);
-        a_file_on_its_page(argv[1]);
         files_of_a_closed_session(argv[1]);
         typed_new_and_close(argv[1]);
         a_long_one_is_handed_over(argv[1]);
-        std::cout << "desktop session life: 11/11 phases passed\n";
+        std::cout << "desktop session life: every phase passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -238,6 +238,7 @@ PrLayoutNode ReplyDrawer::Draw::table(PrLayoutNode parent, const ChatParagraph& 
 
     for (int which = 0; sized != nullptr && which < 2; ++which) {
         const auto row = prLayoutTreeFrameElement(f.tree, table, 0, row_index);
+        sink.aside(row);
         for (std::size_t c = 0; c < count; ++c) {
             const auto text = span(cell_of(row, 0, c, true), PrKitTextRole_Body, PrKitWrap_Wrap);
             // No height, its overflow hidden and unseen: it sizes the column alone.
