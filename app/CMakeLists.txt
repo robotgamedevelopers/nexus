@@ -3106,6 +3106,7 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_project_shell EngineProjectShell EngineProjectShell.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_project_shell_ssh EngineProjectShell EngineProjectShellSsh.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_project_shell_two EngineProjectShell EngineProjectShellTwo.cfg pass NODEADLOCK)
+            set_tests_properties(app_engine_tlc_project_shell_two PROPERTIES TIMEOUT 600)  # 1.9 million states, a minute alone
             foreach(w IN ITEMS "GroupOnly NothingLeft" "AnswerAfterClose NoAnswerAfterClose"
                                "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed"
                                "EndsFar FarRunsOn" "EndsApart NoneWronged" "NotSaid FarIsSaid")
