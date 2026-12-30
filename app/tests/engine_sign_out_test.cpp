@@ -259,7 +259,7 @@ void codex(const std::string& root) {
 // A claude login lives in the server's vault seat: /logout takes it out of there too.
 void claude(const std::string& root) {
     Rig r("engine-sign-out-claude", "claude",
-          "[ \"$1\" = setup-token ] || no arguments\nopen '" + kCallback + "' || no opener\nprintf '%s\r\n' '" + kToken + "'", root);
+          "[ \"$1\" = setup-token ] || no arguments\nopen '" + kCallback + "' || no opener\nprintf '%s\\r\\n' '" + kToken + "'", root);
     r.refuse();
     r.press();
     r.released();
