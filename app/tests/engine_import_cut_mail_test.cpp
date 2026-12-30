@@ -9,6 +9,8 @@
 //   two      a turn of two                                  each once, in the order v1 wrote them
 //   person   the person's turn, a message in one before it  nothing is given again: that turn ended
 //   back     a message v1 had returned to its sender        not given again
+//   paused   an AI v1 has a session of and ais.json does not name, with old mail v1 held for it: no start gives it,
+//            returns it or says a word of it to its sender (boss); put back in ais.json, the AI is given it once
 // Then the engine closes and opens again, and nothing is given a second time.
 //
 // The store is written with v1's layout (v1_parsers.cpp encode_v1_snapshot_payload, v1.0.80 src/store/store.cpp:1027-1054):
@@ -82,7 +84,10 @@ const Mail kOne{"nx-1-000000000000000000000000000000a1", "Water the beans."};
 const Mail kTwo[] = {{"nx-1-000000000000000000000000000000b1", "Water the peas."},
                      {"nx-1-000000000000000000000000000000b2", "And the kale."}};
 const Mail kEnded{"nx-1-000000000000000000000000000000c1", "Read before."};
+const Mail kLies{"nx-6-000000000000000000000000000000e1", "Prune the plum."};
 const Mail kBack{"nx-1-000000000000000000000000000000d1", "Went back."};
+
+std::string g_paused;    // what ais.json says of the paused AI, once it is put back
 
 void make_v1(const std::string& v1, const std::string& homes, const std::string& machine) {
     std::string ais;
@@ -91,6 +96,9 @@ void make_v1(const std::string& v1, const std::string& homes, const std::string&
                "\",\"dir\":\"" + homes + "/" + name + "\"}]}";
         fs::create_directories(homes + "/" + name);
     }
+    g_paused = std::string(",{\"name\":\"paused\",\"accounts\":[\"acct-claude\"],\"instances\":[{\"name\":\"main\",\"machine\":\"") +
+               machine + "\",\"dir\":\"" + homes + "/paused\"}]}";
+    fs::create_directories(homes + "/paused");
     fixture::fixture_put(v1 + "/nexus-config/accounts.json",
                          "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-claude\",\"provider\":\"claude\","
                          "\"billing\":\"subscription\"}]}\n");
@@ -98,7 +106,19 @@ void make_v1(const std::string& v1, const std::string& homes, const std::string&
                          "{\"version\":2,\"ais\":[{\"name\":\"boss\",\"accounts\":[\"acct-claude\"],\"admin\":true}" + ais +
                              "]}\n");
     mig::V1StoreState st;
-    st.next_session = 5;
+    st.next_session = 7;
+    for (const std::uint64_t id : {5, 6}) {     // at rest
+        mig::V1Session& s = st.sessions[id];
+        s.id = id;
+        s.info.ai_name = id == 5 ? "paused" : "boss";
+        s.info.harness = "claude";
+        s.info.account = "acct-claude";
+        s.driver.next_turn = 3;
+        s.transcript.push_back(fixture::fixture_entry(0, "Hello.", fixture::kT0));
+    }
+    given(st, st.sessions[5], kLies);
+    st.raw_applied.erase("nexus:mail:5:" + kLies.id);
+    st.raw_applied["nexus:held:5:" + kLies.id] = 1;
     const char* names[] = {"one", "two", "person", "back"};
     for (std::uint64_t id = 1; id <= 4; ++id) {
         mig::V1Session& s = st.sessions[id];
@@ -171,7 +191,15 @@ int main() {
         for (const std::string& p : prompts) n += p.find(m.id) != std::string::npos;
         return n;
     };
-    for (int open = 0; open < 2; ++open) {
+    for (int open = 0; open < 3; ++open) {
+        const bool back = open == 2;    // the paused AI is on the person's list again
+        if (back) {
+            std::ifstream in(to + "/nexus-config/ais.json");
+            std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const auto end = all.rfind(']');
+            check(end != std::string::npos && all.find("\"paused\"") == std::string::npos, "v2's list does not name it");
+            std::ofstream(to + "/nexus-config/ais.json", std::ios::trunc) << all.insert(end, g_paused);
+        }
         engine::EngineConfig config;
         std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
         config.state_dir = to;
@@ -199,6 +227,25 @@ int main() {
             const auto* s = eng.drivers().session(sid);
             check(s != nullptr && s->open_turn == 0 && s->queue.empty(), std::string("nothing waits in session ") + sid);
         }
+        const std::size_t before_boss = prompts.size();
+        check(eng.drivers().submit_prompt("6", "Go on.", nullptr, false, now).is_ok(), "boss is given a prompt");
+        for (int i = 0; i < 40; ++i) {
+            (void)eng.tick_bus();
+            for (const char* sid : {"5", "6"}) (void)eng.drivers().poll_session(sid, 0, now += 10);
+        }
+        const auto* paused = eng.drivers().session("5");
+        const std::string fate = eng.bus().delivery_status("boss", kLies.id);
+        std::size_t boss_told = 0;
+        for (std::size_t i = before_boss; i < prompts.size(); ++i) {
+            boss_told += prompts[i].find("returned") != std::string::npos || prompts[i].find("removed from this nexus") != std::string::npos ||
+                         prompts[i].find("WAKE FAILED") != std::string::npos;
+        }
+        std::printf("open %d: the old mail: %s (given %zu)\n", open, fate.c_str(), times(kLies));
+        check(boss_told == 0 && prompts.size() == before_boss + 1, "its sender is told nothing of the old mail");
+        check(fate.find("RETURNED") == std::string::npos && fate.find("WAKE FAILED") == std::string::npos,
+              "the old mail is neither returned nor tried: " + fate);
+        check(paused != nullptr && (back || (paused->driver_down && !paused->driver_alive)), "nothing starts the paused AI");
+        check(times(kLies) == (back ? 1u : 0u), "the old mail is given once the AI is back, and not before");
         const std::string at = open == 0 ? " after the import" : " after another restart";
         check(times(kOne) == 1, "the one message is given once" + at + ": " + std::to_string(times(kOne)));
         check(times(kTwo[0]) == 1 && times(kTwo[1]) == 1, "each of the two is given once" + at);
@@ -210,6 +257,7 @@ int main() {
     for (std::size_t i = 0; i < prompts.size(); ++i) {
         if (prompts[i].find("nx-1-") != std::string::npos) {
             const Mail& m = prompts[i].find(kOne.id) != std::string::npos ? kOne : prompts[i].find(kTwo[0].id) != std::string::npos ? kTwo[0] : kTwo[1];
+            if (prompts[i].find(kLies.id) != std::string::npos) continue;
             check(prompts[i].size() >= again_of(m).size() &&
                       prompts[i].compare(prompts[i].size() - again_of(m).size(), std::string::npos, again_of(m)) == 0,
                   "the harness gets v1's whole frame, and that it comes again:\n" + prompts[i]);

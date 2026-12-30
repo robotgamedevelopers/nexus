@@ -227,6 +227,12 @@ void push_nexus_notice(BusState& st, std::string_view to_ai, std::string_view su
     st.messages.push_back(std::move(notice));
 }
 
+// The session of an AI that is no longer one of this nexus. What waits in it (old mail an import brought over) starts
+// nothing and is not tried: it lies until the AI is put back.
+bool of_removed_ai(const BusState& st, const SessionEndpoint& sess) {
+    return std::any_of(st.ais.begin(), st.ais.end(), [&](const AiEndpoint& ai) { return ai.ai_uid == sess.ai_uid && ai.removed; });
+}
+
 void claim_homeless_held(BusState& st, std::string_view ai_name, std::uint64_t cont, std::uint64_t now_ms) {
     const std::string ai_low = ascii_lower(ai_name);
     for (auto& m : st.messages) {
@@ -2403,6 +2409,10 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                     rep.status = Status::Refused("not_live", "session is not live", "dispatch live session");
                     return rep;
                 }
+                if (of_removed_ai(scratch.st, *fast_sess)) {
+                    rep.status = Status::Ok();
+                    return rep;
+                }
                 const Presence fast_pres = find_presence_ci(scratch.st, fast_sess->ai_name);
                 const std::string fast_ai = ascii_lower(fast_sess->ai_name);
                 if (scratch.st.stopped.count(fast_ai) != 0 || scratch.st.await_person.count(fast_ai) != 0) {
@@ -2450,6 +2460,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             if (!sess || sess->archived) {
                 return Status::Refused("not_live", "session is not live", "dispatch live session");
             }
+            if (of_removed_ai(st, *sess)) return Status::Ok();
             const std::string ai_low = ascii_lower(sess->ai_name);
             const Presence pres = st.presences.count(ai_low) ? st.presences.at(ai_low) : Presence{};
             const DriverSessionState drv = drivers_.count(session_id) ? drivers_.at(session_id) : DriverSessionState{};
