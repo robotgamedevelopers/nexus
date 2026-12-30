@@ -38,4 +38,5 @@ v1_parity_timers
 v1_parity_ui
 v1_parity_wakes
 v1_parity_wakes_timers
+v1parity_row32_window_test
 v1parity_row41_fixture_self_check	not a card: checks only row-41's fixture
