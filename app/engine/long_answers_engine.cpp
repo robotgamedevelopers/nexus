@@ -15,9 +15,11 @@ using core::platform::Status;
 bool UnifiedServerEngine::hold_long_answer(AsyncConnectionTag conn, const broker::CallerContext& caller,
                                            const std::string& tool, std::string& said, const broker::McpServer::Reply& reply) {
     if (said.size() <= broker::kLongAnswerBytes) return false;
-    // What the file holds is what the harness would be told: nothing the vault names.
-    const auto whole = std::make_shared<const std::string>(shared_redactor_ ? shared_redactor_->scrub(said) : std::move(said));
-    said.clear();
+    const auto whole = std::make_shared<const std::string>(std::exchange(said, {}));
+    // What the file holds is what the harness would be told: nothing the vault names. The jobs end before the redactor goes.
+    const auto fit = [whole, tool, redactor = shared_redactor_.get()](broker::LongAnswerFiles* files, const std::string& why) {
+        return broker::fit_long_answer(redactor != nullptr ? redactor->scrub(*whole) : *whole, tool, files, why);
+    };
 
     const auto* tab = drivers_ ? drivers_->session(caller.session_id) : nullptr;
     const std::string work_dir = tab != nullptr && tab->config.ai_name == caller.ai_name ? tab->config.project_dir : std::string();
@@ -30,16 +32,14 @@ bool UnifiedServerEngine::hold_long_answer(AsyncConnectionTag conn, const broker
         }
     }
 
-    const auto unkept = [whole, tool](const std::string& why) { return broker::fit_long_answer(*whole, tool, nullptr, why); };
+    const auto unkept = [fit](const std::string& why) { return fit(nullptr, why); };
     AsyncJobSpec spec;
     spec.ai_name = caller.ai_name;
     spec.session_id = caller.session_id;
     spec.conn = conn;
     spec.tool_name = tool;
     spec.started_at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-    spec.work = [whole, tool, files = kept](const std::atomic<bool>&) {
-        return broker::fit_long_answer(*whole, tool, files.get(), {});
-    };
+    spec.work = [fit, files = kept](const std::atomic<bool>&) { return fit(files.get(), {}); };
     spec.on_reply = reply;
     spec.make_cancel_reply = [unkept] { return unkept("its writing was cancelled"); };
     spec.make_stop_reply = [unkept] { return unkept("the AI was stopped"); };

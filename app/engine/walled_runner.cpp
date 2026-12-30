@@ -1,5 +1,4 @@
 #include "app/engine/walled_runner.h"
-#include "app/broker/long_answer.h"
 #include "app/wall/kept_out.h"
 
 #include "app/engine/process_tree.h"
@@ -1166,11 +1165,12 @@ OutputCapSpec OutputCapSpec::for_tool(std::string_view tool_name) noexcept {
     OutputCapSpec s;
     s.head_bytes = 131072;
     s.tail_bytes = 0;
-    // v1's own helpers' output reached the driver whole, up to what a file of a long answer holds (tool-helper.ts
-    // kHelperOutputMax): the AI is given its start and that file (broker/long_answer.h).
+    // v1's drivers read their own helpers' output whole (tool-helper.ts): an inventory cut short is no JSON, and the AI has
+    // the whole of it in a file (broker/long_answer.h). 1 MiB, as an exec's, where v1 had 64: the answer is redacted on the
+    // server's loop, a quarter of a second for each.
     for (const std::string_view helper : {"nexus_registry", "nexus_config", "nexus_sprint", "nexus_cairn", "nexus_roadmap",
                                           "nexus_reserve", "nexus_secrets", "nexus_tools"}) {
-        if (tool_name == helper) s.head_bytes = broker::kLongAnswerFileBytes;
+        if (tool_name == helper) s.head_bytes = 1024u * 1024u;
     }
     return s;
 }
