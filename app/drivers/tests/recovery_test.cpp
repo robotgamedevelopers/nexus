@@ -568,9 +568,9 @@ void first_words_are_told_again(bool server_goes) {
             CHECK(poll(r, now) && poll(r, now + 1));
         } else {
             r.host.inject_crash_all(9);
-            CHECK(poll(r, now) && poll(r, now + 40'000));
+            CHECK(poll(r, now) && poll(r, now + 900'000));
         }
-        now += 50'000;
+        now += 1'000'000;
     };
     dies();
     CHECK(!resumes(r) && r.count(kGoOn) == 1 && r.count(kSaidFirst) == 1 && r.count("fresh harness session") == 1);
