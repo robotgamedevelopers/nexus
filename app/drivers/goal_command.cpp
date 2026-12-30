@@ -172,7 +172,7 @@ Status DriverSessionManager::goal_into_turn(Runtime& rt, const std::string& comm
     written = rt.adapter->in_flight_steers().count(steer_id) != 0;
     if (!written) return ss;
     note_goal_command(rt, rt.snap.open_turn, command);
-    if (command != kGoalClear) show_in_turn(rt, command, was_peer);
+    if (command != kGoalClear) show_in_turn(rt, command, was_peer, true);
     rt.take.steered.push_back({steer_id, command});     // given back when the turn fails, and said when its driver goes
     return persist_session(rt.snap);
 }
@@ -239,7 +239,7 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
         rt.settings.codex_asked = true;
     }
     if (!shown && rt.snap.open_turn != 0) {
-        show_in_turn(rt, command, rt.snap.open_turn_is_peer);
+        show_in_turn(rt, command, rt.snap.open_turn_is_peer, true);
     } else if (!shown) {
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, 0, command, false});
@@ -253,6 +253,7 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
     rt.settings.codex_command = command;
     rt.settings.codex_command_turn = rt.snap.open_turn;
     rt.settings.codex_command_answered = false;
+    rt.settings.codex_request = rt.adapter->last_goal_request();
     const Status ps = command == kGoalClear ? persist_session(rt.snap) : persist_session_given(rt.snap, BusGivenAs::Sending);
     if (!ps.is_ok()) rt.snap.transcript.resize(entries);
     return ps;

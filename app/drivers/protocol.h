@@ -279,6 +279,8 @@ struct Ready {};
 struct Goal {
     std::string state;
     std::string text;
+    // The request of nexus's that this answers (HarnessAdapter alone, never on the wire); empty: none. "answered" says no more.
+    std::string request{};
 };
 
 // The harness's own name for this session (kind "name"). Empty clears that half. The person's name is elsewhere.

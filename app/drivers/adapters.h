@@ -175,7 +175,9 @@ public:
     std::string encode_goal_query() const;
     // Codex: "/goal <objective>" or "/goal clear" as its thread's request, whose answer is read as the query's is. Empty
     // for anything else.
-    std::string encode_goal_command(std::string_view command) const;
+    // Each has an id of its own, which the Goal that answers it names.
+    std::string encode_goal_command(std::string_view command);
+    const std::string& last_goal_request() const { return goal_request_; }
     // Codex's account/read with refreshToken false (v1 backends.py:1736), the step of its boot between initialize and
     // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
     std::string encode_account_read(std::uint64_t req_id) const;
@@ -546,6 +548,8 @@ private:
     std::uint64_t next_account_check_id_ = kAccountCheckFirstId;
     bool account_check_failed_ = false;
     bool tools_failed_ = false;
+    std::string goal_request_;
+    std::uint64_t goal_requests_ = 0;
     void send_account_check(std::string_view method);
     bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
                                 std::vector<proto::DriverMessage>& events_out);

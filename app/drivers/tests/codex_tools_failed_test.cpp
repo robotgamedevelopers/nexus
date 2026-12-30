@@ -169,6 +169,36 @@ void test_a_goal_goes_back() {
         CHECK(r.say(status("nexus", "root", "failed")));
         CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "The session was interrupted. Please continue");
     }
+    {   // into a turn of Codex's own: its row is no prompt that turn was asked, also when it is read again
+        Rig r("codex-tools-goal-own");
+        CHECK(r.say(r.started("own")) && r.poll());
+        CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+        CHECK(r.mgr->set_goal("s", "next", 300'000, r.now += 10).is_ok() && r.entries(Kind::UserPrompt, "/goal next") == 1);
+        const auto stored = whole_session_record(*r.store, "s");
+        SessionSnapshot read;
+        CHECK(stored && decode_session_record(ByteSpan(stored->value), read).is_ok() && read.transcript.back().goal_command);
+        CHECK(r.say(status("nexus", "root", "failed")));
+        CHECK(r.snap().queue.size() == 2);
+        CHECK(r.snap().queue[0].text == "The session was interrupted. Please continue" && !r.snap().queue[0].command);
+        CHECK(r.snap().queue[1].text == "/goal next" && r.snap().queue[1].command);
+    }
+    for (const bool refused : {true, false}) {  // the answer to one goal says nothing of the one set after it
+        Rig r(refused ? "codex-tools-goal-refused" : "codex-tools-goal-first");
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok());
+        const std::string first = r.goal_id;
+        CHECK(r.mgr->set_goal("s", "draw", 300'000, r.now += 10).is_ok() && r.goal_id != first);
+        CHECK(r.say(R"({"id":)" + first + (refused ? R"(,"error":{"code":-32600,"message":"no"}})" : kSet)));
+        // Nor does a turn that ends meanwhile.
+        CHECK(r.submit("water the roses", false) && r.say(r.start_answer(r.starts[0].id, "t")) && r.say(r.started("t")) && r.say(r.completed("t")));
+        CHECK(r.snap().open_turn == 0 && r.say(status("nexus", "root", "failed")));
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "/goal draw" && r.snap().queue[0].command);
+    }
+    {   // its own refusal ends it
+        Rig r("codex-tools-goal-own-refusal");
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok());
+        CHECK(r.say(R"({"id":)" + r.goal_id + R"(,"error":{"code":-32600,"message":"no"}})") && r.say(status("nexus", "root", "failed")));
+        CHECK(r.snap().queue.empty());
+    }
     {   // each fresh driver fails: held after so many, and the next prompt sends it first
         Rig r("codex-tools-goal-always");
         count(r);

@@ -292,6 +292,8 @@ struct SessionSnapshot {
         // lookup is.
         std::uint64_t usage_card = 0;
         Harness usage_harness = Harness::Mock;  // of a usage card: whose it is, for its lines (format_usage_report)
+        // Of a UserPrompt: a goal command shown in the turn it was given into. It is no prompt that the turn was asked.
+        bool goal_command = false;
         bool time_unknown = false;  // read from a record that has no time for it: none is made up. In memory only
     };
     TranscriptList<TranscriptItem> transcript;
@@ -1192,13 +1194,14 @@ private:
             std::uint64_t goal_turn = 0;        // the turn whose goal command the harness has not answered
             std::uint32_t goal_waits = 0;       // how many it has and has not answered
             bool goal_clears = false;           // a clear is among them
-            bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
+            bool codex_asked = false;           // Codex was asked to set one and has not answered
             // The last goal command Codex was written, until it has refused or cleared the goal or begun to work at it: it opens
             // no turn that would keep it, and a driver ended before that gives it back (put_back_goal). And the turn it was
             // written into; 0: outside any.
             std::string codex_command = {};
             std::uint64_t codex_command_turn = 0;
             bool codex_command_answered = false;    // the thread holds the goal
+            std::string codex_request = {};         // its id: only its own answer says anything of it
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
             // Grok, Antigravity: the choice as the turn opened, which is what the session is told for it; a later one is the
@@ -1521,7 +1524,7 @@ private:
     // The setting's answer never came: what was told goes back, and the unbegun turn ends, as at Muse's 45 s limit.
     Status check_settings_deadline(Runtime& rt, std::uint64_t now_ms);
     // take_queue.cpp
-    void show_in_turn(Runtime& rt, const std::string& text, bool was_peer);     // the person's words, after the reply so far
+    void show_in_turn(Runtime& rt, const std::string& text, bool was_peer, bool goal_command = false);     // the person's words, after the reply so far
     bool turn_stopping(const Runtime& rt) const;
     ProcessWriteResult stop_open_turn(Runtime& rt);
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that

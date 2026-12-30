@@ -2678,12 +2678,15 @@ std::string HarnessAdapter::encode_goal_query() const {
     return JsonValue(std::move(root)).dump();
 }
 
-std::string HarnessAdapter::encode_goal_command(std::string_view command) const {
+std::string HarnessAdapter::encode_goal_command(std::string_view command) {
     auto request = goal_.make_request(command);
     if (!request || request->first == "thread/goal/get") return {};
     JsonValue::Object root;
     root["jsonrpc"] = "2.0";
-    root["id"] = std::string(request->first == "thread/goal/set" ? kGoalSetId : kGoalClearId) + std::to_string(goal_.revision);
+    // The goal's revision as it was asked, which the answer is read by, then the request's own number.
+    goal_request_ = std::string(request->first == "thread/goal/set" ? kGoalSetId : kGoalClearId) + std::to_string(goal_.revision) +
+                    "-" + std::to_string(++goal_requests_);
+    root["id"] = goal_request_;
     root["method"] = request->first;
     root["params"] = std::move(request->second);
     return JsonValue(std::move(root)).dump();
@@ -2704,13 +2707,15 @@ bool HarnessAdapter::take_codex_goal_answer(const JsonValue& doc, std::vector<pr
             // A command refused leaves the goal as it was; why goes to the log (docs/goals.md).
             const JsonValue* error = doc.get("error");
             if (method != "thread/goal/get")
-                events_out.push_back(proto::Goal{"refused", error ? error->get_str("message").value_or("") : ""});
+                events_out.push_back(proto::Goal{"refused", error ? error->get_str("message").value_or("") : "", *id});
             return true;
         }
         if (method == "thread/goal/get" && result->get("goal") == nullptr) return true;
         bool changed = false;
         const std::uint64_t asked_at = std::strtoull(id->c_str() + head.size(), nullptr, 10);
         if (goal_.on_answer(method, *result, asked_at, &changed).is_ok() && changed) report_codex_goal(events_out);
+        else if (method != "thread/goal/get") events_out.push_back(proto::Goal{"answered", {}});
+        if (method != "thread/goal/get") std::get<proto::Goal>(events_out.back()).request = *id;
         return true;
     }
     return false;

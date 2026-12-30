@@ -149,6 +149,7 @@ JsonValue::Object transcript_item_json(const SessionSnapshot::TranscriptItem& ti
     if (ti.continues) to["continues"] = true;
     if (ti.answer) to["answer"] = true;
     if (ti.compaction) to["compaction"] = true;
+    if (ti.goal_command) to["goal_command"] = true;
     if (ti.detail_start != 0) to["detail_start"] = JsonValue(static_cast<std::uint64_t>(ti.detail_start));
     if (ti.account_email_end != 0)
         to["account_email_end"] = JsonValue(static_cast<std::uint64_t>(ti.account_email_end));
@@ -402,6 +403,7 @@ SessionSnapshot::TranscriptItem transcript_item_of(const JsonValue& item) {
     ti.continues = item.get_bool("continues").value_or(false);
     ti.answer = item.get_bool("answer").value_or(false);
     ti.compaction = item.get_bool("compaction").value_or(false);
+    ti.goal_command = item.get_bool("goal_command").value_or(false);
     // A mark past the text's end marks nothing (v1 src/server/durable.cpp).
     const auto mark = [&](const char* name) -> std::uint32_t {
         const auto at = item.get_u64(name).value_or(0);

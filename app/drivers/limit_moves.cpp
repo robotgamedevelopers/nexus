@@ -31,7 +31,8 @@ void DriverSessionManager::put_back_request(Runtime& rt, std::uint64_t turn, std
         for (std::size_t i = snap.transcript.size(); i-- > 0 && !request;) {
             const auto& entry = snap.transcript[i];
             if (entry.turn < turn && entry.turn != 0) break;
-            if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer && !given_back(entry.text))
+            if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer && !entry.goal_command &&
+                !given_back(entry.text))
                 request = SessionSnapshot::QueuedPrompt{entry.text};
         }
         if (!request) request = SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt));

@@ -12,6 +12,12 @@ namespace nexus::app::drivers {
 
 Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said) {
     const std::string head = "nexus drivers[" + rt.snap.config.session_id + "]: goal ";
+    if (!said.request.empty() && said.request == rt.settings.codex_request) {
+        rt.settings.codex_asked = false;
+        rt.settings.codex_command_answered = true;
+        if (said.state == "refused" || rt.settings.codex_command == kGoalClear) rt.settings.codex_command.clear();
+    }
+    if (said.state == "answered") return Status::ok();
     std::string next;
     if (said.state == "set") {
         next = scrub_text(said.text);
@@ -20,8 +26,6 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         // Claude answers its other commands in the same way: only one it was given for a goal is an answer to it.
         if (said.state == "said" && (rt.settings.goal_waits == 0 || rt.settings.goal_turn != rt.snap.open_turn)) return Status::ok();
         if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
-        rt.settings.codex_asked = false;
-        rt.settings.codex_command.clear();
         // Redacted whole, then cut, between characters: a secret cut in two would pass for none.
         std::string why = said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text);
         if (constexpr std::size_t kMost = 400; why.size() > kMost) {
@@ -32,12 +36,10 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         goal_refused(rt, why);
         return persist_session(rt.snap);
     }
-    rt.settings.codex_asked = false;
     if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
     if (next.empty()) {
         rt.settings.goal_clears = false;
-        // Not one set since the clear that this answers.
-        if (rt.settings.codex_command_answered || rt.settings.codex_command == kGoalClear) rt.settings.codex_command.clear();
+        if (rt.settings.codex_command_answered) rt.settings.codex_command.clear();  // not one set since and not answered
         // The harness holds none: nothing is owed there any more.
         if (std::exchange(rt.snap.goal_clear_owed, false) && rt.snap.goal.empty()) return persist_session(rt.snap);
     } else if (rt.snap.stopped_by_person ||
@@ -48,7 +50,6 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         return persist_session(rt.snap);
     } else {
         rt.snap.goal_clear_owed = false;    // the goal they set since stands in the other's place
-        rt.settings.codex_command_answered = true;
     }
     if (rt.snap.goal == next && rt.snap.goal_next_ms == 0) return Status::ok();
     const std::size_t length = next.empty() ? rt.snap.goal.size() : next.size();
