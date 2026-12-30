@@ -790,6 +790,10 @@ public:
     // owed with no turn open, or one the turn refused, stays owed for the next turn on the same host.
     bool say_muse_stuck_line(const std::string& session_id, std::string text, std::uint64_t now_ms = 0);
 
+    // Queues the person's prompts behind the session's own, sending nothing: what a failed /merge gives back
+    // to the sessions it archived (merge_record.h), exactly once across restarts.
+    Status requeue_prompts(const std::string& session_id, const std::vector<std::string>& texts);
+
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
     // `declared_before`: see SessionSnapshot.

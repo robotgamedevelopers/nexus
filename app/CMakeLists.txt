@@ -437,6 +437,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/attention_facts.cpp
         engine/picker_facts.h
         engine/picker_facts.cpp
+        engine/merge_close_all.cpp
         engine/merge_ranking.cpp
         engine/merge_transcript.cpp
         engine/session_actions.cpp
@@ -1427,6 +1428,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_desktop_two_session_switch_test COMMAND app_engine_desktop_two_session_switch_test
             "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(app_engine_desktop_two_session_switch_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        # /merge and /close all through the real window and server, with mock drivers.
+        add_executable(app_engine_desktop_merge_close_all_test tests/engine_desktop_merge_close_all_test.cpp)
+        target_link_libraries(app_engine_desktop_merge_close_all_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_merge_close_all_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_merge_close_all_test COMMAND app_engine_desktop_merge_close_all_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_merge_close_all_test PROPERTIES LABELS "e2e;functional" TIMEOUT 120)
         add_executable(app_engine_desktop_non_admin_first_turn_test tests/engine_desktop_non_admin_first_turn_test.cpp)
         target_link_libraries(app_engine_desktop_non_admin_first_turn_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_desktop_non_admin_first_turn_test PRIVATE ${app_warnings})

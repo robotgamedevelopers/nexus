@@ -10,6 +10,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/merge_record.h"
 #include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
 #include "app/engine/tab_layout.h"
@@ -698,6 +699,34 @@ private:
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
     drivers::Status load_session(const std::string& sid);
     drivers::Status close_session(const std::string& sid);
+    // /merge and /close all, typed (merge_close_all.cpp; v1.0.80 docs/merge.md): every open session of the AI
+    // stopped first and archived at once, never waited on, and one session left. fail_merge_record is the merge's
+    // failure path and settle_merges finishes what a restart left behind, exactly once across restarts.
+    drivers::Status merge_sessions(const std::string& sid, std::uint64_t now_ms);
+    drivers::Status close_all_sessions(const std::string& sid, std::uint64_t now_ms);
+    drivers::Status fail_merge_record(const StoredMerge& stored, const std::string& why);
+    drivers::Status abort_merge(const StoredMerge& stored, const std::string& why);
+    drivers::Status settle_merges();
+    drivers::Status serve_merges(std::uint64_t now_ms);
+    drivers::Status serve_merge_record(const StoredMerge& stored, std::uint64_t now_ms);
+    drivers::Status start_merge_pass(const std::string& key, MergeRecord& record, const std::string& fresh,
+                                     std::uint64_t now_ms);
+    drivers::Status adopt_or_start_pass(const std::string& key, MergeRecord& record);
+    drivers::Status complete_merge_pass(const StoredMerge& stored, const std::string& summary, std::uint64_t now_ms);
+    drivers::Status make_merge_fresh(const StoredMerge& stored);
+    drivers::Status end_merge_for_clear(const std::string& sid);
+    drivers::Status hold_merge_prompt(const std::string& key, const MergeRecord& record, const std::string& text);
+    drivers::Status refuse_pass_prompt(const std::string& sid);
+    bool find_mid_pass(const std::string& sid, std::string& key, MergeRecord& record);
+    std::vector<merge::Stream> merge_streams(const std::string& ai, const std::vector<std::uint64_t>& included,
+                                             const MergeRecord& record);
+    std::uint64_t merge_now_ms() const;
+    std::vector<MergeWork> merge_sources(const std::string& ai);
+    drivers::Status write_merge_record(const StoredMerge& stored);
+    drivers::Status open_fresh_session(const std::string& ai, const std::string& template_sid,
+                                      const std::vector<std::uint64_t>& excluded, const std::string& name,
+                                      std::string& fresh);
+    drivers::Status stop_archive_sources(const std::vector<MergeWork>& sources, const std::string& heir);
     // v1 Drivers::waitingInSession: the session waits on a one-shot wake its AI set for itself, or on a declaration of
     // its AI's that is not released, made in it or in one that is closed now.
     bool waits_on_own_work(const drivers::SessionSnapshot& snap, std::uint64_t sid) const;

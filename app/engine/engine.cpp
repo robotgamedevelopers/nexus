@@ -5034,6 +5034,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         // While an import holds the AIs only a load is done, and the rest of this is done with the person's word.
         if (!import_held_) {
             if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
+            if (const auto merges = settle_merges(); !merges.is_ok()) return store::Status::failed(merges.message());
         }
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
@@ -5066,6 +5067,18 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                                          : route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
+            const bool is_merge = route && !is_action && route->op == "merge" && route->args.empty();
+            const bool is_close_all = route && !is_action && route->op == "close_all" && route->args.empty();
+            const bool is_clear = route && !is_action && route->op == "clear" && route->args.empty();
+            // Prompts for a session whose merge still summarizes wait for the opening; the pass takes none.
+            std::string hold_key;
+            MergeRecord hold_record;
+            const bool is_held_prompt = route && !is_action && route->op == "prompt" &&
+                                        find_mid_pass(row.session_id, hold_key, hold_record) &&
+                                        hold_record.new_id == numeric_session_id(row.session_id);
+            const bool is_pass_prompt = route && !is_action && route->op == "prompt" && !is_held_prompt &&
+                                        find_mid_pass(row.session_id, hold_key, hold_record) &&
+                                        hold_record.pass_id == numeric_session_id(row.session_id);
             bool goal_set = false;
             const bool sets_goal = is_goal && gives_the_ai(starlark_.get(), route);
             if ((is_prompt || sets_goal) && ai_facts_) {
@@ -5089,6 +5102,13 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             if (!cursor_cleared)
                 std::fprintf(stderr, "nexus engine: could not clear the cursor of %s\n", seat_name.c_str());
             if (!is_action) drivers_->person_gives(row.session_id, row.request_id);
+            // /clear in the merged session ends its merge with no summary; the clear below runs as usual.
+            if (is_clear) {
+                if (const auto cleared = end_merge_for_clear(row.session_id); !cleared.is_ok()) {
+                    std::fprintf(stderr, "nexus engine: could not end merge for /clear in session %s: %s\n",
+                                 row.session_id.c_str(), cleared.message().c_str());
+                }
+            }
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : route && route->op == "sign_in" && secrets_
@@ -5099,6 +5119,14 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? *typed
                 : is_goal
                 ? goal_command(row.session_id, route->args[0], now_ms, goal_set)
+                : is_merge
+                ? merge_sessions(row.session_id, now_ms)
+                : is_close_all
+                ? close_all_sessions(row.session_id, now_ms)
+                : is_held_prompt
+                ? hold_merge_prompt(hold_key, hold_record, row.prompt)
+                : is_pass_prompt
+                ? refuse_pass_prompt(row.session_id)
                 : refusal
                 ? drivers_->append_answer(row.session_id, *refusal)
                 : route && route->op == "usage" && route->args.empty()
@@ -5627,6 +5655,9 @@ std::size_t UnifiedServerEngine::tick_bus() {
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
+        }
+        if (cfg_.allow_window_prompt && !serve_merges(now_ms).is_ok()) {
+            std::fprintf(stderr, "nexus engine: merge pass needs recovery\n");
         }
         serve_admin_asks(now_ms);
         const auto local_routes = window_prompt_routes();
