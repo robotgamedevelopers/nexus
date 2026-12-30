@@ -112,6 +112,9 @@ public:
     WalledPreparedSpawn last;
     std::map<std::string, std::string> last_secrets;
     std::function<void()> meanwhile;  // while the program runs, after it has printed
+    std::function<void()> before;     // when the backend has the run and has not started its program
+    bool returning = false;           // `meanwhile` is as the backend returns: its handle on the program is let go of
+    bool no_launch = false;
     std::string hosts_seen, config_seen;  // gh's own files as it would read them
     unsigned hosts_mode = 0;
     std::uint64_t last_deadline_ms = 0;
@@ -176,6 +179,8 @@ public:
             }
             if (!write_payload.empty()) std::ofstream(fs::path(prepared.scratch_dir) / "payload") << write_payload;
         }
+        if (before) before();
+        if (no_launch) return Status{nexus::core::platform::Code::os, 0, "the program could not be started"};
         if (cb.on_spawned) cb.on_spawned();
         out.launched = true;
         for (const auto& [kind, text] : next.chunks) {
@@ -183,6 +188,7 @@ public:
         }
         if (meanwhile) {
             if (cb.register_live_cancel) (void)cb.register_live_cancel([] {});
+            if (returning && cb.clear_live_cancel) cb.clear_live_cancel();
             meanwhile();
         }
         out.cancelled = cancel.load();
@@ -1681,6 +1687,113 @@ void test_a_live_message_ends_the_fleet_read() {
     CHECK(f.rig->backend->calls == 0 && f.rig->live.size() == 0);
 }
 
+// A call ended when its fleet read is over and its command not yet submitted: nothing is run. A person's stop there ends it
+// as well, though the AI is started again before the loop comes round.
+void test_a_call_is_ended_between_its_two_jobs() {
+    for (const int how : {0, 1, 2}) {
+        FleetRig f;
+        bool is_err = false;
+        std::string late;
+        const std::string rpc = R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_ssh","arguments":)"
+                                R"({"action":"run","host":"bench2.tailfake.ts.net","command":"uptime"}}})";
+        CHECK(f.rig->srv->handle_json(admin_named("ada"), rpc, [&late](std::string s) { late = std::move(s); }).empty());
+        CHECK(f.rig->coord.run_next_manual_work());
+        if (how == 0) CHECK(f.rig->live.end("s-ada"));
+        if (how == 1) f.rig->live.give_up(admin_named("ada"), "i:1");
+        if (how == 2) {
+            f.rig->coord.on_ai_stopped("ada");
+            f.rig->coord.on_ai_resumed("ada");
+        }
+        for (int i = 0; i < 4; ++i) {
+            (void)f.rig->coord.drain_completions();
+            (void)f.rig->coord.run_next_manual_work();
+        }
+        const std::string said = reply_text(late, is_err);
+        CHECK(f.rig->backend->calls == 0 && f.rig->live.size() == 0);
+        CHECK(how == 2 ? is_err && contains(said, "STOPPED") : !is_err && said == kLive);
+    }
+}
+
+// A command that may run on a machine is named to an AI that reads the answer, or is on the ledger, once, whatever ended the
+// call, how often and when. `then`: once the call has begun to be ended; ledger: what is on it at last.
+void test_a_remote_job_is_never_lost() {
+    enum When { kRuns, kReturning, kBefore };
+    struct Case {
+        const char* name;
+        When when;
+        bool started;               // the machine has said so
+        std::string does;           // m: the message, g: the harness gives up, c: the connection closes, d: the loop's turn, s: a stop
+        const char* says;           // left, unsure, or none: no answer is given
+        std::size_t ledger;
+    };
+    const Case cases[] = {
+        {"the message", kRuns, true, "md", "left", 0},
+        {"as the backend returns", kReturning, true, "md", "left", 0},
+        {"as the backend returns, unsaid", kReturning, false, "md", "unsure", 0},
+        {"before the start", kBefore, false, "md", "unsure", 0},
+        {"given up as the backend returns", kReturning, true, "gd", "left", 1},
+        {"the message, then given up", kRuns, true, "mgd", "left", 1},
+        {"given up, then the message", kRuns, true, "gmd", "left", 1},
+        {"given up as the answer went out", kRuns, true, "mdg", "left", 1},
+        {"given up, then closed", kRuns, true, "gcd", "none", 1},
+        {"the message, then closed", kRuns, true, "mcd", "none", 1},
+        {"closed", kRuns, true, "cd", "none", 1},
+        {"closed before the start", kBefore, false, "cd", "none", 1},
+        {"stopped, then closed", kRuns, true, "scd", "none", 1},
+        {"closed and stopped", kReturning, true, "csd", "none", 1},
+    };
+    const std::string job = "00000000000000ab";
+    for (const Case& c : cases) {
+        Rig rig([&job](Rig&, BrokerConfig& cfg) { cfg.directory.ssh_job_id = [job] { return job; }; });
+        const auto turn = [&rig] {
+            rig.live.look();
+            (void)rig.coord.drain_completions();
+        };
+        const auto act = [&] {
+            for (const char what : c.does) {
+                if (what == 'm') (void)rig.live.end("s-ada");
+                if (what == 'g') rig.live.give_up(caller_named("ada"), "i:1");
+                if (what == 'c') rig.coord.on_connection_closed(7);
+                if (what == 's') rig.coord.on_ai_stopped("ada");
+                if (what == 'd') turn();
+            }
+        };
+        (c.when == kBefore ? rig.backend->before : rig.backend->meanwhile) = act;
+        rig.backend->returning = c.when == kReturning;
+        if (c.started) rig.backend->next.chunks = {{WalledStreamKind::Stdout, "nexus-job-started " + job + "\n"}};
+        std::string late;
+        CHECK(rig.srv->handle_json(caller_named("ada"),
+                                   R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_ssh","arguments":)"
+                                   R"({"action":"run","host":"bench1","command":"make all","timeoutSeconds":3600}}})",
+                                   [&late](std::string s) { late = std::move(s); }).empty());
+        CHECK(rig.coord.run_next_manual_work());
+        turn();
+        turn();
+        bool is_err = false;
+        const std::string text = reply_text(late, is_err);
+        const std::string says = late.empty()                                                       ? "none"
+                                 : contains(text, "job " + job + " on bench1 continues running")   ? "left"
+                                 : contains(text, "may or may not have started") && contains(text, job) ? "unsure"
+                                                                                                    : "nothing of it: " + text;
+        const std::size_t kept = rig.srv->ledger().list("ada").size();
+        if (says != c.says || kept != c.ledger) {
+            std::fprintf(stderr, "%s: said %s, %zu on the ledger\n", c.name, says.c_str(), kept);
+        }
+        CHECK(says == c.says && kept == c.ledger);
+        CHECK(rig.backend->calls == 1 && rig.live.size() == 0);
+    }
+    // One that never started is on no ledger.
+    Rig rig;
+    rig.backend->no_launch = true;
+    rig.backend->before = [&rig] { rig.coord.on_connection_closed(7); };
+    (void)rig.srv->handle_json(caller_named("ada"),
+                               R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_ssh","arguments":)"
+                               R"({"action":"run","host":"bench1","command":"make all"}}})", [](std::string) {});
+    CHECK(rig.coord.run_next_manual_work());
+    rig.live.look();
+    CHECK(rig.backend->calls == 1 && rig.srv->ledger().list("ada").empty());
+}
+
 // Whose calls a message ends: the AI's own, and with them its sub-agents' of the same turn over their own connection.
 void test_whose_calls_a_message_ends() {
     AsyncJobCoordinator jobs{/*manual_executor=*/true};
@@ -1728,6 +1841,8 @@ int main() {
     test_github_timed_out_words();
     test_a_live_message_ends_a_call();
     test_a_live_message_ends_the_fleet_read();
+    test_a_call_is_ended_between_its_two_jobs();
+    test_a_remote_job_is_never_lost();
     test_whose_calls_a_message_ends();
     test_github_without_token_runs_nothing();
     test_github_non_admin_runs_as_broker();
