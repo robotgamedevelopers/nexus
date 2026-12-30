@@ -1612,7 +1612,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(started.is_ok());
         // The driver's own endpoint takes no connection by a path on Linux: one that does, for the same session.
         drivers::DriverSessionManager::SeatMcpBinding bind;
-        CHECK(seps->acquire(sc, /*admin=*/true, /*is_child=*/false, bind).is_ok());
+        auto by_path = sc;
+        by_path.harness = drivers::Harness::Claude;
+        CHECK(seps->acquire(by_path, /*admin=*/true, /*is_child=*/false, bind).is_ok());
         if (started.is_ok()) {
             const int first = connect_with_the_lane_done(eng, bind.mcp_socket), second = connect_unix_stream(bind.mcp_socket);
             for (int i = 0; i < 8 && seps->active_client_count("64", false) < 2u; ++i) eng.pump_seat_endpoints();
