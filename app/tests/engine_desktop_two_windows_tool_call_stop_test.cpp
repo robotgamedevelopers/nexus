@@ -266,7 +266,7 @@ void test_two_windows_tool_call_stop(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 3: Window B issues /stop mid-tool-call -> interrupt sent, driver stays alive, both windows settle to Grey.
+        // Phase 3: Window B issues /stop mid-tool-call -> interrupt sent, driver ends with the turn, both windows settle to Grey.
         win_b.type_and_enter(alpha_b, "/stop");
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(alpha_sid);
@@ -275,7 +275,7 @@ void test_two_windows_tool_call_stop(const char* repo_root) {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
                           return stop_requests == 1u && drv && drv->open_turn == 0 &&
-                                 drv->driver_alive && !drv->driver_down &&
+                                 !drv->driver_alive && !drv->driver_down &&
                                  (!sa || (!sa->driver_down && !sa->has_terminal_error)) &&
                                  (!sb || (!sb->driver_down && !sb->has_terminal_error)) &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Grey &&
@@ -296,7 +296,7 @@ void test_two_windows_tool_call_stop(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
-                          return turn2_sends == 1u && host.spawned_specs().size() == 1u &&
+                          return turn2_sends == 1u && host.spawned_specs().size() == 2u &&
                                  va && test::is_visible_stream_prefix(va->streaming_text(), kTurn2Partial) &&
                                  vb && test::is_visible_stream_prefix(vb->streaming_text(), kTurn2Partial);
                       }),
@@ -316,7 +316,7 @@ void test_two_windows_tool_call_stop(const char* repo_root) {
                       "both windows settled Turn 2 identically");
         test::require(count_pending_outbox_rows(server.store()) == 0u &&
                           turn1_sends == 1u && stop_requests == 1u && turn2_sends == 1u &&
-                          host.spawned_specs().size() == 1u,
+                          host.spawned_specs().size() == 2u,
                       "all turns ran on 1 driver process with zero pending outbox rows");
         win_a.verify_render_clean();
         win_b.verify_render_clean();

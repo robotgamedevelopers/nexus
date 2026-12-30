@@ -283,7 +283,7 @@ void test_two_windows_queued_stop_clear(const char* repo_root) {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
                           return stop_requests == 1u && drv && drv->open_turn == 0 &&
-                                 drv->driver_alive && !drv->driver_down && drv->queue.empty() &&
+                                 !drv->driver_alive && !drv->driver_down && drv->queue.empty() &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  va && va->streaming_text().empty() && va->committed_entries().size() == 2 &&
@@ -303,7 +303,7 @@ void test_two_windows_queued_stop_clear(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
-                          return turn2_sends == 1u && host.spawned_specs().size() == 1u &&
+                          return turn2_sends == 1u && host.spawned_specs().size() == 2u &&
                                  va && test::is_visible_stream_prefix(va->streaming_text(), kTurn2Partial) &&
                                  vb && test::is_visible_stream_prefix(vb->streaming_text(), kTurn2Partial);
                       }),
@@ -324,7 +324,7 @@ void test_two_windows_queued_stop_clear(const char* repo_root) {
                              "Window B all 4 entries verbatim");
         test::require(discarded_sends == 0u && count_pending_outbox_rows(server.store()) == 0u &&
                           turn1_sends == 1u && stop_requests == 1u && turn2_sends == 1u &&
-                          host.spawned_specs().size() == 1u,
+                          host.spawned_specs().size() == 2u,
                       "exact dispatch counts on 1 live driver process with 0 pending outbox rows");
         win_a.verify_render_clean();
         win_b.verify_render_clean();

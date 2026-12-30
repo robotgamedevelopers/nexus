@@ -149,7 +149,7 @@ void test_midturn_stop_slash_command_and_reopen(const char* repo_root) {
                     view->committed_entries()[3].text == kTurn2Answer,
                 "reopened desktop window preserved stopped Turn 1 and completed Turn 2 verbatim");
         desktop.verify_render_clean();
-        require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 1u,
+        require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 2u,
                 "reopen did not replay Turn 1, /stop, or Turn 2");
     }
 }

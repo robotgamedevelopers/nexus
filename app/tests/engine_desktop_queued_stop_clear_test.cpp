@@ -166,7 +166,7 @@ void test_queued_stop_clear_and_reopen(const char* repo_root) {
                     view->committed_entries()[3].text == kTurn2Answer,
                 "reopened desktop window preserved both turns verbatim");
         desktop.verify_render_clean();
-        require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 1u,
+        require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 2u,
                 "reopen did not replay any turn or /stop");
     }
 }

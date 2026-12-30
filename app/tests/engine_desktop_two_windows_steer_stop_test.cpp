@@ -297,7 +297,7 @@ void test_two_windows_steer_stop(const char* repo_root) {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
                           return stop_requests == 1u && drv && drv->open_turn == 0 &&
-                                 drv->driver_alive && !drv->driver_down &&
+                                 !drv->driver_alive && !drv->driver_down &&
                                  drv->in_flight_steers.empty() && drv->delivered_steers.size() == 1u &&
                                  drv->delivered_steers.front() == steer_id &&
                                  (!sa || (!sa->driver_down && !sa->has_terminal_error)) &&
@@ -319,7 +319,7 @@ void test_two_windows_steer_stop(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* va = win_a.transcript(alpha_id);
                           const auto* vb = win_b.transcript(alpha_id);
-                          return turn2_sends == 1u && host.spawned_specs().size() == 1u &&
+                          return turn2_sends == 1u && host.spawned_specs().size() == 2u &&
                                  va && test::is_visible_stream_prefix(va->streaming_text(), kTurn2Partial) &&
                                  vb && test::is_visible_stream_prefix(vb->streaming_text(), kTurn2Partial);
                       }),
@@ -339,7 +339,7 @@ void test_two_windows_steer_stop(const char* repo_root) {
         test::require(count_pending_outbox_rows(server.store()) == 0u &&
                           turn1_sends == 1u && alpha_peer_steers == 1u &&
                           stop_requests == 1u && turn2_sends == 1u &&
-                          host.spawned_specs().size() == 1u,
+                          host.spawned_specs().size() == 2u,
                       "all turns ran on 1 live driver process with zero pending outbox rows");
         win_a.verify_render_clean();
         win_b.verify_render_clean();

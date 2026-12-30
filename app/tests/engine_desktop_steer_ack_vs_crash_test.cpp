@@ -205,7 +205,7 @@ void test_desktop_steer_ack_vs_crash(const char* repo_root) {
                     return turn2_sends == 1u && v &&
                            is_visible_stream_prefix(v->streaming_text(), kTurn2Partial);
                 }),
-                "turn 2 streamed partial text on live driver #1");
+                "turn 2 streamed partial text on live driver #2");
 
         bus::SendRequest sreq2;
         sreq2.from_ai = "beta";
@@ -245,17 +245,17 @@ void test_desktop_steer_ack_vs_crash(const char* repo_root) {
         const auto banner = desktop.shell().active_session_status_banner();
         require(banner.has_value() && banner->active && !banner->summary.empty(),
                 "visible error banner surfaced after unconfirmed-steer crash");
-        require(host.spawned_specs().size() == 1u, "crash did not silently respawn driver");
+        require(host.spawned_specs().size() == 2u, "crash did not silently respawn driver");
         desktop.verify_render_clean();
 
         // === Case C: Recovery Turn 3 clears error banner and settles cleanly ===
         desktop.type_and_submit(alpha, kTurn3Prompt);
         require(desktop.pump_until([&] {
                     const auto* v = desktop.transcript(alpha_id);
-                    return turn3_sends == 1u && host.spawned_specs().size() == 2u &&
+                    return turn3_sends == 1u && host.spawned_specs().size() == 3u &&
                            v && is_visible_stream_prefix(v->streaming_text(), kTurn3Partial);
                 }),
-                "recovery Turn 3 spawned driver #2 and streamed partial reply");
+                "recovery Turn 3 spawned driver #3 and streamed partial reply");
         enqueue_completion(host, "alpha", kTurn3Tail, kTurn3Answer);
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
@@ -312,7 +312,7 @@ void test_desktop_steer_ack_vs_crash(const char* repo_root) {
         }
         require(turn1_sends == 1u && turn2_sends == 1u && turn3_sends == 1u &&
                     steer1_sends == 1u && steer2_sends == 1u &&
-                    host.spawned_specs().size() == 2u,
+                    host.spawned_specs().size() == 3u,
                 "reopen caused zero duplicate sends or driver relaunches");
     }
 }

@@ -124,7 +124,7 @@ void test_mid_tool_call_stop_and_reopen(const char* repo_root) {
         // 3. Immediately submit Turn 2 on same live driver process -> streams & settles cleanly.
         desktop.type_and_submit(alpha, kTurn2Prompt);
         const auto* t2_stream = wait_for_stream(desktop, alpha_id);
-        require(sends == 2u && host.spawned_specs().size() == 1u && t2_stream &&
+        require(sends == 2u && host.spawned_specs().size() == 2u && t2_stream &&
                     is_visible_stream_prefix(t2_stream->streaming_text(), kTurn2Partial),
                 "turn 2 streamed cleanly on same live driver after mid-tool /stop");
         enqueue_completion(host, "alpha", kTurn2Suffix, kTurn2Answer);
@@ -160,7 +160,7 @@ void test_mid_tool_call_stop_and_reopen(const char* repo_root) {
                     nexus::app::test::spoken(*view)[3].text == kTurn2Answer,
                 "reopened desktop window preserved both turns verbatim");
         desktop.verify_render_clean();
-        require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 1u,
+        require(sends == 2u && stop_requests == 1u && host.spawned_specs().size() == 2u,
                 "reopen did not replay Turn 1, /stop, or Turn 2");
     }
 }
