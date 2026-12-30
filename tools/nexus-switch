@@ -2837,6 +2837,18 @@ def own_file(work, at):
 MARKED = ("store", "notes", "nexus-config")
 
 
+def build_marks(src, dst):
+    """Of v1's builds what says which one writes this state: the links, and each one's list of formats."""
+    for rel, st in entries(os.path.join(src, "builds"), lambda r, d: None if r.count("/") == 0 or os.path.basename(r) in ("formats", "current", "previous") else "x"):
+        to = os.path.join(dst, "builds", rel)
+        if stat.S_ISLNK(st.st_mode):
+            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
+            os.symlink(os.readlink(os.path.join(src, "builds", rel)), to)
+        elif stat.S_ISREG(st.st_mode) and os.path.basename(rel) == "formats":
+            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
+            shutil.copyfile(os.path.join(src, "builds", rel), to)
+
+
 def copy_without_secrets(src, dst):
     """src into dst, but for its secrets, which are not opened, and for what is beside its state. The secrets' paths are returned.
     What v1 writes together (MARKED) is copied last and together, and again when v1 wrote its snapshot meanwhile."""
@@ -2854,15 +2866,7 @@ def copy_without_secrets(src, dst):
         n = copy_tree(src, dst, leave, left, only=lambda top, name=name: top == name, modes=False, what=name)
         if time.time() - at > 0.5:
             say("  %s: %d files, %.1f s" % (name, n, time.time() - at))
-    # Of the builds what says which one writes this state: the links, and each one's list of formats.
-    for rel, st in entries(os.path.join(src, "builds"), lambda r, d: None if r.count("/") == 0 or os.path.basename(r) in ("formats", "current", "previous") else "x"):
-        to = os.path.join(dst, "builds", rel)
-        if stat.S_ISLNK(st.st_mode):
-            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
-            os.symlink(os.readlink(os.path.join(src, "builds", rel)), to)
-        elif stat.S_ISREG(st.st_mode) and os.path.basename(rel) == "formats":
-            os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
-            shutil.copyfile(os.path.join(src, "builds", rel), to)
+    build_marks(src, dst)
     for _ in range(5):
         was, at = marks(src), time.time()
         for name in MARKED:
@@ -2903,6 +2907,7 @@ def freeze(v1, client, to_v1, to_client):
         os.mkdir(to_client, 0o700)
         was = marks(v1), window()
         copy_tree(v1, to_v1, not_frozen, {}, only=lambda top: top in FROZEN, what="v1's store, notes and roster")
+        build_marks(v1, to_v1)
         for n in WINDOW_FILES:
             if is_file(os.path.join(client, n)) and not is_link(os.path.join(client, n)):
                 shutil.copy2(os.path.join(client, n), os.path.join(to_client, n))

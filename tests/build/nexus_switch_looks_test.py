@@ -474,7 +474,7 @@ def v1_is_not_ended():
             run, text, n = switch(at), io.StringIO(), [0]
             run.rehearsal, run.app = False, str(at / "new.app")
             for name, answer in (("app_faults", {}), ("keep_programs", None), ("import_fault", {}), ("names_fault", None), ("left_over", []), ("guard_fault", None),
-                                 ("v2_processes", []), ("late_start", False), ("v2_up", False), ("running", "v1 is running")):
+                                 ("v2_processes", []), ("late_start", False), ("try_first", None), ("v2_up", False), ("running", "v1 is running")):
                 setattr(run, name, lambda *_a, answer=answer: answer)
 
             def end():

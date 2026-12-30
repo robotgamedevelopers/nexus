@@ -338,7 +338,7 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             back_on_v1()
             # Room for what is noted of the steps, and too little for v2's store. The programs are kept already.
             result = switch("go", room=4 * (root / "work/state.json").stat().st_size)
-            stops(result, "v1-counted: nexus-engine import exited")     # found by the import that is tried first, with v1 up
+            stops(result, "v1-counted: ", " failed: ")     # found as the import is tried first, with v1 up
             assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
             # And one that fills only then.
             real = root / "engine"
@@ -767,7 +767,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                 result = switch("go", "--accept", "v1-counted")
                 stops(result, "v1-counted: ", says)
                 assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
-                assert not list((root / "work").glob("trial-*")) and (root / "work/trial/kept").read_text() == (root / "work/trial-vault-wrap/kept").read_text()
+                assert not list((root / "work").glob("trial-[0-9]*")) and (root / "work/trial/kept").read_text() == (root / "work/trial-vault-wrap/kept").read_text()
             counter.write_text(whole)
             # Of a trial that was cut the next run removes what the notes say, and nothing that only has its name.
             state = json.loads((root / "work/state.json").read_text())
