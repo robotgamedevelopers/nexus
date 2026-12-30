@@ -45,6 +45,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -742,6 +743,75 @@ void harness_change_drops_model_and_effort() {
     check(b.config.harness == drivers::Harness::Claude, "birch's session keeps its harness");
     check(b.config.model.empty() && b.config.effort.empty(), "with nothing to clear");
 }
+// Before v1 is ended the import is asked (ImportOptions::look_only) what it would refuse: each refusal of v1's store once, as the import
+// itself says it, and nothing is written in either case.
+void looked_at_first() {
+    const auto put32 = [](std::vector<std::uint8_t>& b, std::size_t at, std::uint32_t v) {
+        for (std::size_t i = 0; i < 4; ++i) b[at + i] = static_cast<std::uint8_t>(v >> (8 * i));
+    };
+    using Bytes = std::vector<std::uint8_t>;
+    const Bytes payload = encode_v1_snapshot_payload(fixture_store());
+    const Bytes good = encode_v1_snapshot_file(10000, payload);
+    const auto with = [&](const std::function<void(Bytes&)>& change) {
+        Bytes b = good;
+        change(b);
+        return b;
+    };
+    V1Change append;
+    append.kind = V1Change::Kind::Append;
+    append.entry = fixture_entry(1, "Record", kT0);
+    const Bytes next = encode_v1_log_record(10001, encode_v1_record_payload(2, {append}));
+    const auto record = [&](const std::function<void(Bytes&)>& change) {
+        Bytes p = encode_v1_record_payload(2, {append});
+        change(p);
+        return encode_v1_log_record(10001, p);
+    };
+    Bytes later = encode_v1_log_record(10002, encode_v1_record_payload(2, {append}));
+    struct Case {
+        const char* what;
+        Bytes snapshot, log;
+        const char* says;   // empty: it is taken
+        bool no_log = false;
+    };
+    const Case cases[] = {
+        {"a whole store", good, next, ""},
+        {"no records since", good, {}, ""},
+        {"a snapshot cut in its header", Bytes(good.begin(), good.begin() + 20), next, "truncated"},
+        {"a snapshot with another magic", with([](Bytes& b) { b[0] ^= 1; }), next, "magic or header format"},
+        {"a snapshot of another file format", with([&](Bytes& b) { put32(b, 4, 2); }), next, "magic or header format"},
+        {"a snapshot of record 0", encode_v1_snapshot_file(0, payload), next, "seq 0"},
+        {"a snapshot cut at its end", Bytes(good.begin(), good.end() - 1), next, "length mismatch"},
+        {"a snapshot with a checksum of 0", with([&](Bytes& b) { put32(b, 20, 0); }), next, "CRC-32C mismatch"},
+        {"a snapshot with a byte changed", with([](Bytes& b) { b.back() ^= 1; }), next, "CRC-32C mismatch"},
+        {"a snapshot payload of a newer format", encode_v1_snapshot_file(10000, [&] { Bytes p = payload; p[0] = 9; p[1] = 9; return p; }()), next, "store/snapshot payload"},
+        {"a record of a newer format", good, record([](Bytes& p) { p[0] = 9; p[1] = 9; }), "store/log record 10001"},
+        {"a change of an unknown kind", good, record([](Bytes& p) { p[14] = 9; }), "is of kind 9"},
+        {"a record for no session", good, record([](Bytes& p) { p[2] = 0; }), "store/log record 10001"},
+        {"a record cut inside", good, record([](Bytes& p) { p.resize(p.size() - 3); }), "store/log record 10001"},
+        {"a record missing", good, later, "store/log"},
+        {"no log beside the snapshot", good, {}, "store/log is not", true},
+    };
+    for (const Case& c : cases) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", what = c.what, wanted = c.says;
+        make_v1_with_sessions(v1);
+        fixture_put(v1 + "/store/snapshot", std::string(c.snapshot.begin(), c.snapshot.end()));
+        fixture_put(v1 + "/store/log", std::string(c.log.begin(), c.log.end()));
+        if (c.no_log) fs::remove(v1 + "/store/log");
+        ImportReport rep;
+        ImportOptions o;
+        o.from = v1;
+        o.to = t.path + "/v2";
+        o.look_only = true;
+        const Status looked = run_import(o, rep);
+        check(!fs::exists(o.to), what + ": the look writes nothing");
+        o.look_only = false;
+        const Status got = run_import(o, rep);
+        check(looked.ok() == wanted.empty() && looked.message.find(wanted) != std::string::npos, what + ", looked at: " + looked.message);
+        check(got.ok() == looked.ok() && got.message == looked.message, what + ": the import says the same: " + got.message);
+    }
+}
+
 // A session v1 closed for good, before it archived them, with a prompt that never went: named, by its tab and where the words are. And an
 // archived one with no name, which v1 lists by its first prompt, though a /clear put that behind it.
 void closed_for_good() {
@@ -1014,6 +1084,7 @@ int main() {
     harness_change_drops_model_and_effort();
     log_and_snapshot();
     closed_for_good();
+    looked_at_first();
     bad_store_refuses();
     stopped_stays_stopped();
     too_long_is_no_length();

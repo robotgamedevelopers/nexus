@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
     std::string import_mas_owner, import_workspace_org, import_profile;
     bool check_homes = false;
     bool check_names = false;
+    bool import_look = false;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -143,6 +144,7 @@ int main(int argc, char** argv) {
         else if (arg == "--release-v1") release_v1 = true;
         else if (arg == "--check-homes") check_homes = true;
         else if (arg == "--check-names") check_names = true;
+        else if (arg == "--look") import_look = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
@@ -412,6 +414,7 @@ int main(int argc, char** argv) {
         iopts.mas_owner = import_mas_owner;
         iopts.workspace_org = import_workspace_org;
         iopts.profile = import_profile;
+        iopts.look_only = import_look;
         nexus::app::migration::ImportReport irep;
         // What took its time, of a switch in which v1 is stopped meanwhile.
         struct Times final : nexus::app::migration::ImportObserver {
@@ -449,6 +452,10 @@ int main(int argc, char** argv) {
                          nexus::app::migration::status_code_name(st.code), st.message.c_str(),
                          fix_words.empty() ? "" : "; ", fix_words.c_str());
             return 1;
+        }
+        if (import_look) {
+            std::printf("nexus-engine import --look ok\n");
+            return 0;
         }
         std::printf("nexus-engine import ok: kinds=%zu reads=%zu\n", irep.kinds.size(), irep.v1_reads.size());
         for (const auto& [name, tally] : irep.kinds) {

@@ -247,16 +247,6 @@ def records(log, covers):
     return after
 
 
-def look(v1):
-    """v1's store as a whole, before v1 is ended: what stops the reading of it then stops it now. No word of it is in what is said."""
-    log_alone(v1)
-    try:
-        store(v1)
-    except (ValueError, KeyError, IndexError, TypeError, struct.error) as e:
-        said = str(e)  # this reader's own words name the file; another error may quote what it is about
-        raise ValueError(said if said.startswith("store/") else "store does not read to its end (%s)" % type(e).__name__)
-
-
 def log_alone(v1):
     """store/log against the snapshot's number, and nothing read of what is in them."""
     try:
@@ -931,9 +921,9 @@ AS_V1 = "--as-v1" in sys.argv
 
 
 def main():
-    if sys.argv[1:2] in (["--log"], ["--look"]) and len(sys.argv) == 3:
+    if sys.argv[1:2] == ["--log"] and len(sys.argv) == 3:
         try:
-            (look if sys.argv[1] == "--look" else log_alone)(sys.argv[2])
+            log_alone(sys.argv[2])
         except (ValueError, struct.error) as e:
             sys.exit(str(e) or "store/snapshot is not v1's")
         return

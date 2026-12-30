@@ -1876,6 +1876,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     }
     v1->seal();
     tell(opts.observer, "verified");
+    if (opts.look_only) return Status::Ok();
 
     // Pin --to: made (if absent) and opened through the descriptor of its parent, O_DIRECTORY | O_NOFOLLOW, once.
     // Another run making it first is fine here: the emptiness check and the exclusive marker decide between them.

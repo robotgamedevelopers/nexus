@@ -653,6 +653,9 @@ struct ImportOptions {
     std::string mas_owner, workspace_org;
     // The profile directory v2 takes when v1's drivers name more than one and they differ (importer_identities.cpp).
     std::string profile;
+    // Everything of v1 is read as an import reads it, and compared once more; then it ends, with --to not looked into and nothing written.
+    // For before v1 is ended: what refuses here would refuse once it is down.
+    bool look_only = false;
     std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
     std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a
