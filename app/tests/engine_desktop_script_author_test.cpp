@@ -59,8 +59,9 @@ struct Room {
     // What `ai`'s harness says it does with a file.
     void uses(const char* ai, const char* tool, const fs::path& file) {
         const auto before = snap(ai).transcript.size();
-        host.enqueue_stdout(ai, R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m)" + std::to_string(++said) +
-                                    R"(","content":[{"type":"tool_use","id":"t)" + std::to_string(said) + R"(","name":")" + tool +
+        const std::string n = std::to_string(++said);
+        host.enqueue_stdout(ai, R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m)" + n +
+                                    R"(","content":[{"type":"tool_use","id":"t)" + n + R"(","name":")" + tool +
                                     R"(","input":{"file_path":")" + file.generic_string() + R"("}}]}})");
         require(desktop->pump_until([&] { return snap(ai).transcript.size() == before + 1; }), "the tool is seen");
     }

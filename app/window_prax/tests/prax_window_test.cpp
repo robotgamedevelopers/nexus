@@ -122,19 +122,6 @@ bool draw(Game& game, PraxWindow& window, const std::string& state, const std::s
     return true;
 }
 
-std::string json_string(const std::string& s) {
-    std::string out = "\"";
-    for (const char c : s) {
-        if (c == '"' || c == '\\') out.push_back('\\');
-        if (c == '\n') {
-            out += "\\n";
-            continue;
-        }
-        out.push_back(c);
-    }
-    return out + "\"";
-}
-
 // A tree the engine must refuse, and why it says it did.
 void refused(PraxWindow& window, const std::string& tree, const std::string& why_has, const std::string& what) {
     std::string error;
