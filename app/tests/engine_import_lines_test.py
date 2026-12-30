@@ -12,8 +12,6 @@ its reason: `<source> <function> <what stands there> | <how> | <reason>`; one th
 import argparse
 import collections
 import concurrent.futures
-import importlib.machinery
-import importlib.util
 import os
 from pathlib import Path
 import queue
@@ -24,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 p = argparse.ArgumentParser()
 for one in ("engine", "lines", "accept", "count", "switch", "scratch"):
@@ -31,17 +30,19 @@ for one in ("engine", "lines", "accept", "count", "switch", "scratch"):
 p.add_argument("--table")
 p.add_argument("--known")
 p.add_argument("--only")
+p.add_argument("--old", action="store_true", help="a comparison from before --released and the logins' own look")
 p.add_argument("--jobs", type=int, default=8)
 p.add_argument("--fixtures", default="fixture-rich,fixture,fixture-homes,fixture-live")
 o = p.parse_args()
 
-loader = importlib.machinery.SourceFileLoader("nexus_switch", o.switch)
-switch = importlib.util.module_from_spec(importlib.util.spec_from_loader("nexus_switch", loader))
-sys.dont_write_bytecode = True
-loader.exec_module(switch)
+switch = types.ModuleType("nexus_switch")   # nexus-switch as it is, but for its last line, which runs it
+switch.__file__ = o.switch
+source = Path(o.switch).read_text().rstrip()
+assert source.endswith("sys.exit(main())")
+exec(compile(source[:-len("sys.exit(main())")], o.switch, "exec"), switch.__dict__)
 switch.say = lambda *_a: None
 LIMIT = 60
-RELEASED = ["--released"]
+RELEASED = [] if o.old else ["--released"]
 
 
 def run(words, **env):
@@ -106,7 +107,7 @@ class Room:
             return "differs: " + ", ".join(dict.fromkeys(" ".join(l.split()[:1]) for l in [*(l for l in b if l not in a), *(l for l in a if l not in b)])) if set(a) != set(b) else "differs in order"
         try:
             compared.logins()
-        except switch.Stop as e:
+        except (switch.Stop, AttributeError, OSError) as e:
             return "the logins differ: " + re.sub(r"/\S+/", "", str(e))[:120]
         code, _out, err = run([o.engine, "import", "--release-v1", "--from", self.v1, "--to", self.v2], **env)
         if code != 0:
@@ -115,6 +116,8 @@ class Room:
         if code != 0:
             return "released, v2 does not count: " + err.strip()[:160]
         out, want = out.splitlines(), self.released.splitlines()
+        if o.old:  # what it looked at then
+            out, want = ([l for l in x if l.startswith(("session ", "entries "))] for x in (out, want))
         if out != want:
             return "released, differs: " + ", ".join(dict.fromkeys(l.split()[0] for l in [*(l for l in out if l not in want), *(l for l in want if l not in out)]))
         got = run([o.accept, "resolve", self.v2])[:2]
@@ -185,7 +188,7 @@ began = time.monotonic()
 seen, reached = {}, collections.defaultdict(set)
 blind = []
 with tempfile.TemporaryDirectory(dir=o.scratch) as at:
-    if "fixture-rich" in o.fixtures:
+    if "fixture-rich" in o.fixtures and not o.only:
         exchanged = swaps(Path(at).resolve() / "swaps")
         for what, seen_in, wrong_with in exchanged:
             if wrong_with or not seen_in:
