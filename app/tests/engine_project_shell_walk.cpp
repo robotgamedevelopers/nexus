@@ -387,7 +387,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
         }();
         const int c = 1 + static_cast<int>(random.below(2));
         const std::size_t ci = static_cast<std::size_t>(c);
-        switch (random.below(18)) {
+        switch (random.below(32)) {
             case 0:
             case 1:
             case 2:
@@ -456,7 +456,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 ++turn;
                 emit("turn", 0);
                 return;
-            default:
+            case 17:
                 if (!stopped) {
                     jobs.on_ai_stopped("emma");
                     for (Call& call : calls) ended(call);
@@ -465,6 +465,15 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 }
                 stopped = !stopped;
                 emit(stopped ? "stop" : "resume", 0);
+                return;
+            case 18:
+            case 19:
+            case 20:
+                (void)jobs.drain_completions();
+                emit("deliver", 0);
+                return;
+            default:
+                if (depth < 3) begin();
                 return;
         }
     };
@@ -508,5 +517,5 @@ int main(int argc, char** argv) {
     for (unsigned attempt = 0; attempt < 500; ++attempt) {
         if (walk_from(args, args.seed * 1000 + attempt)) return 0;
     }
-    fail("no walk came upon a call at every place");
+    fail("no walk came upon a call at every place: read, launching, running, returning, given up when ended and when answered");
 }
