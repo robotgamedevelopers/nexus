@@ -4371,6 +4371,7 @@ void UnifiedServerEngine::close() {
     committed_conns_.clear();
     if (drivers_) drivers_->set_end_calls({});
     project_shell_.reset();
+    if (live_calls_) live_calls_->settle();     // the jobs whose calls the close has just ended
     live_calls_.reset();
     git_grant_.reset();
     walled_runner_.reset();

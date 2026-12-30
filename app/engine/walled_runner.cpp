@@ -2079,10 +2079,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     struct LiveCancelSlot {
         std::mutex mu;
         bool cancelled = false;
-        bool ran = false;  // when it was cancelled its program was running: the reply may come before the worker says so
+        // WalledRunRequest::may_have_run. Set under this lock, so an end and a start are one after the other.
+        std::shared_ptr<std::atomic<bool>> may_have_run;
         AsyncJobSpec::CancelFn fn;
     };
     auto cancel_slot = std::make_shared<LiveCancelSlot>();
+    cancel_slot->may_have_run = req.may_have_run ? req.may_have_run : std::make_shared<std::atomic<bool>>(false);
 
     struct RunState {
         // What the run's start needs: the request (secret names and their fetch, never values) and the runner.
@@ -2177,7 +2179,6 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             std::lock_guard<std::mutex> lk(cancel_slot->mu);
             cancel_slot->cancelled = true;
             fn = cancel_slot->fn;
-            cancel_slot->ran = static_cast<bool>(fn);
         }
         if (fn) fn();
     };
@@ -2370,8 +2371,16 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         }
         if (exec_st.ok() && state->request.broker_before) exec_st = state->request.broker_before(state->prepared.scratch_dir, cancel_requested);
         if (exec_st.ok()) {
-            exec_st = state->backend->execute(
-                state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+            {
+                std::lock_guard<std::mutex> lk(cancel_slot->mu);
+                bout.cancelled = cancel_slot->cancelled;
+                if (!bout.cancelled) cancel_slot->may_have_run->store(true);
+            }
+            if (!bout.cancelled) {
+                exec_st = state->backend->execute(
+                    state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+                if (!bout.launched) cancel_slot->may_have_run->store(false);
+            }
         }
         release_post_spawn();
         if (bout.launched && state->request.broker_stdio) {
@@ -2474,10 +2483,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             }
         }
 
-        {
-            std::lock_guard<std::mutex> lk(cancel_slot->mu);
-            final_res.launched = final_res.launched || cancel_slot->ran;
-        }
+        // The reply may come before the worker's result does.
+        final_res.launched = final_res.launched || cancel_slot->may_have_run->load();
         if (tag == "timeout") {
             final_res.ok = false;
             final_res.timed_out = true;

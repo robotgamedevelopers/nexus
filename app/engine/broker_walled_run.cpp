@@ -205,13 +205,23 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         req.broker_secret_files.push_back(std::move(out));
     }
     const std::shared_ptr<LiveCalls::Listed> listed = live != nullptr ? live->put(caller) : nullptr;
+    const auto may_run = std::make_shared<std::atomic<bool>>(false);
+    req.may_have_run = may_run;
+    if (listed && plan.keep_job) listed->keeps(may_run, plan.keep_job);
     std::uint64_t job = 0;
     const core::platform::Status st = runner.submit(
         std::move(req),
-        [done = std::move(done), listed](WalledRunResult r) {
+        [done = std::move(done), listed, ssh_job = plan.ssh_job](WalledRunResult r) {
             broker::CommandOutput out = broker_output_from(r);
-            out.by_message = out.call_ended && listed && listed->by_message();
+            if (listed) {
+                out.by_message = out.call_ended && listed->by_message();
+                out.unread = listed->unread();
+            }
             done(out);
+            if (!listed) return;
+            // The machine said that it is over, or never was: nothing is left to know of.
+            const auto said = [&](const char* what) { return out.stdout_text.find(what + ssh_job) != std::string::npos; };
+            listed->answered(said("nexus-job-exit ") || said("nexus-job-refused "));
         },
         &job);
     if (!st.ok()) {
@@ -363,6 +373,7 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
         return "ok";
     };
     static constexpr const char* kCancelled = "CANCELLED: nexus_ssh was cancelled while it read the fleet";
+    job.more_follows = true;
     job.on_reply = [slot, done = std::move(done), host, listed](std::string kind) {
         if (kind == "ok") {
             done(std::move(*slot));

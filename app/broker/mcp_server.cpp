@@ -533,6 +533,7 @@ std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, con
             ? plan_secrets_exec(caller, tool_args, policy, config_.directory)
             : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
     if (!plan->ready) return make_tool_response(&request_id, tool_name, plan->refusal, caller, start_ms);
+    if (tool_name == "nexus_ssh" && plan->action == "run") plan->keep_job = ssh_job_keeper(ledger_, caller, *plan);
     BrokerRunDone done = [this, caller, tool_name, request_id, start_ms, shared_reply, plan](const CommandOutput& out) {
         const BrokerInfraResult result =
             tool_name == "nexus_ssh"       ? finish_ssh(caller, *plan, out, ledger_)

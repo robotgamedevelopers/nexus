@@ -12,11 +12,18 @@
 // A message waits behind the AI's own calls only. A sub-agent's alone holds nothing up, and is never ended; one over the
 // sub-agents' own connection ends with the AI's own of the same turn, as in v1.
 //
-// The third way, give_up(), is the harness's: it cancelled the request (MCP notifications/cancelled).
+// The third way, give_up(), is the harness's: it cancelled the request (MCP notifications/cancelled). It may do so when the
+// call is ended already, or its answer on the way: who ended a call and whether anybody reads its answer are two facts.
+//
+// A command nexus_ssh may have started on a machine is known to its AI: an answer it reads names it, or it is on the AI's
+// ledger (BrokerRunPlan::keep_job). It is put there, once and on the loop, when the answer is given and says so
+// (ssh_github.cpp finish_ssh), when the harness gives the call up after that, and when no answer is ever given, the call's
+// connection having closed, or the server closing (settle).
 //
 // On the loop only, but for a Listed's end. app/engine/models/EngineProjectShell.tla; tests/engine_project_shell_walk.cpp.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,6 +44,11 @@ public:
         std::uint64_t turn = 0;   // the turn open when it was asked
         std::uint64_t job = 0;
         bool by_message = false;  // the person's message ended it
+        bool unread = false;      // the harness gave it up
+        // Listed::keeps, and that no answer came of it.
+        std::shared_ptr<std::atomic<bool>> may_run;
+        std::function<void()> keep;
+        bool dropped = false;
     };
     struct Config {
         std::function<std::uint64_t(const std::string& session)> open_turn;
@@ -59,6 +71,11 @@ public:
         Listed& operator=(const Listed&) = delete;
         void set_job(std::uint64_t job);
         [[nodiscard]] bool by_message() const;
+        [[nodiscard]] bool unread() const;
+        // The call starts something elsewhere that outlives it: `keep`, on the loop, when nobody reads its answer and `may_run`.
+        void keeps(std::shared_ptr<std::atomic<bool>> may_run, std::function<void()> keep);
+        // Its answer is given; `over`: with nothing left running.
+        void answered(bool over);
 
     private:
         std::shared_ptr<State> state_;
@@ -74,6 +91,8 @@ public:
     // Whether a call was ended.
     bool end(const std::string& session);
     void look();
+    // Keeps what the calls started that are gone with no answer; look() does too.
+    void settle();
     void give_up(const broker::CallerContext& caller, const std::string& request);
 
     [[nodiscard]] std::size_t size() const;

@@ -1229,29 +1229,36 @@ bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir,
                                      plan.stage->target.rel, why, cancel);
 }
 
+// v1 _record_ssh_ledger: a run the machine may still be running is on the caller's ledger until a wait finds it ended.
+std::function<void()> ssh_job_keeper(OwnedWorkLedger& ledger, const CallerContext& caller, const BrokerRunPlan& plan) {
+    return [&ledger, ai = caller.ai_name, session = session_number(caller), host = plan.target, job = plan.ssh_job,
+            what = ssh_job::job_what(plan.target, plan.ssh_job, plan.ssh_command)] {
+        const std::string prefix = "nexus_ssh job " + job + " on " + host;
+        for (const OwnedWorkItem& item : ledger.list(ai)) {
+            if (item.what == prefix || item.what.rfind(prefix + ":", 0) == 0) return;
+        }
+        std::string own_id, own_err;
+        const std::pair<std::string, std::string> at{host, job};
+        if (ledger.declare(ai, what, "", "nexus_ssh action wait, host " + host + ", job " + job, own_id, own_err, session, &at)) {
+            ledger.link_ssh_job(ai, host, job, own_id);
+        }
+    };
+}
+
 BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
                              OwnedWorkLedger& ledger) {
     const std::string& action = plan.action;
     const std::string& host = plan.target;
     if (action == "login") return finish_ssh_login(plan, out);
-    // v1 _record_ssh_ledger: a run the machine may still be running is on the caller's ledger until a wait finds it ended.
-    const auto declare_job = [&] {
-        std::string own_id, own_err;
-        const std::pair<std::string, std::string> at{host, plan.ssh_job};
-        if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                           "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err,
-                           session_number(caller), &at)) {
-            ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
-        }
-    };
+    const auto declare_job = [&] { ssh_job_keeper(ledger, caller, plan)(); };
     if (out.call_ended) {
         // v1 _call: what waited here is over, and the job on the machine is not. One the person's message ended is not put on
-        // the ledger, as in v1: the answer names it. One the harness gave up on is, since no one reads that answer.
+        // the ledger, as in v1: the answer names it. It is when the harness gave the call up as well, since no one reads that.
         std::string text = kProjectShellInterrupted;
         const bool runs = action == "wait" || out.stdout_text.find("nexus-job-started " + plan.ssh_job) != std::string::npos;
         if ((action == "run" && out.interrupted) || action == "wait") {
             text += "\n" + ssh_job::left_running_words(host, plan.ssh_job, runs);
-            if (action == "run" && !out.by_message) declare_job();
+            if (action == "run" && (!out.by_message || out.unread)) declare_job();
         }
         return BrokerInfraResult{true, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
     }
@@ -1287,7 +1294,7 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
         const ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
-        if (action == "run" && r.said == "running") {
+        if (action == "run" && (r.said == "running" || (out.unread && !r.completed && r.said != "refused"))) {
             declare_job();
         } else if (action == "wait" && r.completed) {
             std::string own_id, rel_err;

@@ -233,9 +233,11 @@ struct CommandOutput {
     bool truncated = false;  // the runner kept less than the program wrote
     // The program had started and the server ended the run (the AI was stopped, the call cancelled): its words are in spawn_error.
     bool interrupted = false;
-    // The call was ended, not its AI: for the person's message (by_message), or because the harness gave it up.
+    // The call was ended, not its AI: by the person's message (by_message) or by the harness.
     bool call_ended = false;
     bool by_message = false;
+    // The harness gave the call up, before or after whatever ended it: nobody reads the answer.
+    bool unread = false;
     std::string stdout_text, stderr_text, spawn_error;
 };
 

@@ -1,7 +1,10 @@
 // A seeded walk over the real LiveCalls and the calls that stand in it, ProjectShell's and submit_broker_run's for
 // nexus_ssh, with the real WalledProcessRunner and AsyncJobCoordinator beneath them,
 // whose state after every step TLC checks against app/engine/models/EngineProjectShell.tla. The commands' processes
-// are a set in this program (the runner's backend is a stand-in), so there is no process, thread, clock or sleep; the
+// are a set in this program (the runner's backend is a stand-in), so there is no process, thread, clock or sleep; a
+// nexus_ssh call reads its fleet first (submit_fleet_read), and the walk goes on where the code can be come upon: between the
+// read and the command, as the program is started, and when it is over and its worker has not said so. A walk that did not end
+// a call in each of these, nor had one given up after it was decided, tries again: it would pass for the wrong reason. The
 // real ends of real processes are engine_project_shell_functional_test.cpp's and engine_shell_files_test.cpp's.
 #include "app/engine/project_shell.h"
 #include "app/broker/ssh_github.h"
@@ -15,6 +18,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <memory>
 #include <set>
 #include <string>
@@ -49,6 +54,8 @@ struct Call {
     int conn = 0, of = 0;
     bool apart = false, ssh = false;
     int starts = 0;  // how often its command was started on the machine
+    bool unread = false, closed = false;
+    std::string at = "reading";  // a nexus_ssh call's place, where it can be come upon
     // What the walk supposes, only to choose steps the model allows: a wrong supposition fails the trace.
     bool undecided = false, dropped = false;
     std::set<std::string> alive;
@@ -63,23 +70,28 @@ struct Backend final : engine::WalledProcessBackend {
                        const std::atomic<bool>& cancel, const engine::WalledBackendCallbacks& cb,
                        engine::WalledBackendOutcome& out) override {
         if (prepared.own_command && (!prepared.whole_tree || !prepared.one_stream)) fail("the run would leave processes, or two streams");
-        if (cancel.load() || !cb.register_live_cancel([] {})) {
-            out.cancelled = true;
-            return {};
-        }
+        if (cancel.load()) fail("a run that was ended was started all the same");
         run(std::atoi(prepared.argv.back().substr(5).c_str()), cancel, cb, out);
-        cb.clear_live_cancel();
+        if (!out.launched) return cp::Status{cp::Code::os, 0, "the program could not be started"};
         return {};
     }
 };
 
-}  // namespace
+// nova-config, as a call's read of the fleet runs it.
+struct Registry final : broker::ProcessRunner {
+    std::function<void()> ran;
+    broker::CommandOutput run(const broker::CommandSpec&, int, std::string_view) override {
+        ran();
+        broker::CommandOutput out;
+        out.exit_code = 0;
+        out.stdout_text = R"({"items":[]})";
+        return out;
+    }
+};
 
-int main(int argc, char** argv) {
-    walk::Args args;
-    if (!walk::parse(argc, argv, args)) return 2;
-    if (!args.faulty.empty() && args.faulty != "answer" && args.faulty != "step") fail("unknown fault " + args.faulty);
-    walk::Random random(args.seed);
+// Whether the walk from `seed` did what it is about, and was written.
+bool walk_from(const walk::Args& args, unsigned seed) {
+    walk::Random random(seed);
     constexpr int kMaxCalls = 24;
 
     const fs::path base = fs::temp_directory_path() / ("nx_ps_walk_" + std::to_string(cp::current_process_id()));
@@ -137,9 +149,20 @@ int main(int argc, char** argv) {
     engine::ProjectShell shell(runner, live, sc);
 
     std::vector<Call> calls(1);  // from 1
+    std::map<std::string, int> reached;  // calls ended at each place, and given up after they were decided
     std::vector<std::string> records;
+    auto job_of = [](int r) {
+        const std::string n = std::to_string(r);
+        return std::string(16 - n.size(), '0') + n;
+    };
+    std::string how;  // the way the command that has just returned ended
+    int which = 0;
     auto emit = [&](const std::string& op, int arg) {
-        std::string told, said, alive, starts;
+        std::string told, said, alive, starts, kept;
+        std::vector<int> notes(calls.size(), 0);
+        for (const broker::OwnedWorkItem& note : ledger.list("emma")) {
+            for (std::size_t r = 1; r < calls.size(); ++r) notes[r] += note.what.find("job " + job_of(static_cast<int>(r))) != std::string::npos ? 1 : 0;
+        }
         for (std::size_t r = 1; r < calls.size(); ++r) {
             const std::string sep = r > 1 ? ", " : "";
             told += sep + std::to_string(calls[r].told);
@@ -148,11 +171,12 @@ int main(int argc, char** argv) {
             for (const std::string& k : calls[r].alive) set += (set.empty() ? "\"" : ", \"") + k + "\"";
             alive += sep + "{" + set + "}";
             starts += sep + std::to_string(calls[r].starts);
+            kept += sep + std::to_string(notes[r]);
         }
         records.push_back("[op |-> \"" + op + "\", arg |-> " + std::to_string(arg) + ", listed |-> " +
                           std::to_string(live.size()) + ", jobs |-> " +
                           std::to_string(jobs.running_job_count() + jobs.queued_job_count()) + ", told |-> <<" + told +
-                          ">>, said |-> <<" + said + ">>, alive |-> <<" + alive + ">>, starts |-> <<" + starts + ">>]");
+                          ">>, said |-> <<" + said + ">>, alive |-> <<" + alive + ">>, starts |-> <<" + starts + ">>, kept |-> <<" + kept + ">>]");
     };
     auto caller_on = [&](int c) {
         broker::CallerContext caller;
@@ -164,9 +188,10 @@ int main(int argc, char** argv) {
         caller.connection = std::to_string(tag.connection_id) + "." + std::to_string(tag.generation);
         return caller;
     };
-    auto job_of = [](int r) {
-        const std::string n = std::to_string(r);
-        return std::string(16 - n.size(), '0') + n;
+    // A call is ended: where it stood is what the walk is about.
+    auto ended = [&](Call& call) {
+        if (call.undecided && call.ssh) ++reached[call.at];
+        call.undecided = false;
     };
     auto ask = [&](int c, bool ssh, bool apart) {
         const int r = static_cast<int>(calls.size());
@@ -189,6 +214,7 @@ int main(int argc, char** argv) {
                                                                                                               : "interrupted"
                         : t.rfind("Exit 0", 0) == 0            ? "exit"
                         : t.rfind("Timed out", 0) == 0 || t.rfind("Running on", 0) == 0 ? "timeout"
+                        : has("could not be started")          ? "failed"
                         : t.find("stopped") != std::string::npos || t.find("STOPPED") != std::string::npos ? "stopped"
                                                                                                            : "other: " + t;
         };
@@ -204,15 +230,37 @@ int main(int argc, char** argv) {
             plan.spec.program = "/usr/bin/ssh";
             plan.spec.argv = {"/usr/bin/ssh", "bench", "call " + std::to_string(r)};
             caller.request = request;
-            std::string why;
+            plan.keep_job = broker::ssh_job_keeper(ledger, caller, plan);
             const auto done = [&ledger, caller, plan, answer](const broker::CommandOutput& out) {
                 answer(broker::finish_ssh(caller, plan, out, ledger));
             };
-            if (!engine::submit_broker_run(runner, tags[static_cast<std::size_t>(c)], caller, plan, {}, done, why, &live)) {
-                broker::BrokerInfraResult refused;
-                refused.text = why;
-                answer(refused);
-            }
+            const auto say = [answer](const std::string& text) {
+                broker::BrokerInfraResult res;
+                res.text = text;
+                answer(res);
+            };
+            // As McpServer: the fleet is read, and then the command is submitted.
+            const auto submit = [&runner, &live, &calls, r, tag = tags[static_cast<std::size_t>(c)], caller, plan, done,
+                                 say](const broker::FleetSnapshot& snap) {
+                if (snap.call_ended) return say(broker::kProjectShellInterrupted);
+                if (snap.why.find("STOPPED") != std::string::npos) return say(snap.why);
+                calls[static_cast<std::size_t>(r)].at = "queued";
+                std::string why;
+                if (!engine::submit_broker_run(runner, tag, caller, plan, {}, done, why, &live)) say(why);
+            };
+            engine::BrokerFleetRead with;
+            const auto registry = std::make_shared<Registry>();
+            registry->ran = [&how, &which, r] {
+                how = "read";
+                which = r;
+            };
+            with.registry_runner = registry;
+            with.key_types = std::make_shared<std::set<std::string>>(std::set<std::string>{"ssh-ed25519"});
+            with.key_types_mu = std::make_shared<std::mutex>();
+            broker::BrokerDirectory dir;
+            dir.nova_bin_dir = "/fake/nova/bin";
+            std::string why;
+            if (!engine::submit_fleet_read(jobs, tags[static_cast<std::size_t>(c)], caller, "bench", dir, {}, with, submit, why, &live)) say(why);
         } else {
             broker::JsonValue a = broker::JsonValue::make_object();
             a.set("command", broker::JsonValue::make_string("call " + std::to_string(r)));
@@ -227,19 +275,19 @@ int main(int argc, char** argv) {
         bool held = false;
         for (const Call& call : calls) held = held || (own(call) && call.told == 0 && !call.dropped);
         for (Call& call : calls) {
-            if (go && held && (own(call) || (call.conn == 2 && call.of == turn))) call.undecided = false;
+            if (go && held && (own(call) || (call.conn == 2 && call.of == turn))) ended(call);
         }
     };
 
     int depth = 0;
-    std::string how;  // the way the command that has just returned ended
-    int which = 0;
     std::function<void()> step;
     auto begin = [&]() {
         how.clear();
         if (!jobs.run_next_manual_work() || how.empty()) return;  // nothing waits, or its call ended before it began
         const std::string op = how;
-        emit(op, which);
+        const int r = which;
+        if (op == "read") calls[static_cast<std::size_t>(r)].at = "read";
+        emit(op, r);
     };
     const auto full = [&]() { return static_cast<int>(records.size()) > args.steps; };
     backend->run = [&](int r, const std::atomic<bool>& cancel, const engine::WalledBackendCallbacks& cb,
@@ -250,11 +298,34 @@ int main(int argc, char** argv) {
             ++me().starts;
             cb.on_raw_chunk(engine::WalledStreamKind::Stdout, "nexus-job-started " + job_of(r) + "\n");
         };
-        out.launched = true;
-        me().alive = {"leader"};
         ++depth;
-        emit("begin", r);
-        for (;;) {
+        // The walk's other steps, where the code can be come upon.
+        const auto meanwhile = [&] {
+            for (unsigned n = full() ? 0 : random.below(4); n > 0; --n) step();
+        };
+        if (ssh) {
+            me().at = "launching";
+            emit("launch", r);
+            meanwhile();
+            if (!cancel.load() && !full() && random.below(6) == 0) {
+                --depth;
+                me().undecided = false;
+                how = "fails";
+                which = r;
+                return;
+            }
+        }
+        out.launched = true;
+        const bool goes = cb.register_live_cancel([] {});
+        if (goes) {
+            me().at = "running";
+            me().alive = {"leader"};
+            emit("begin", r);
+        } else {
+            out.cancelled = true;
+            how = "end";
+        }
+        while (goes) {
             if (cancel.load()) {
                 me().alive.clear();
                 out.cancelled = true;
@@ -292,15 +363,25 @@ int main(int argc, char** argv) {
             }
             step();
         }
+        cb.clear_live_cancel();
+        if (ssh && how != "end") {
+            me().at = "returning";
+            me().alive.clear();
+            emit(std::string(how), r);
+            meanwhile();
+            how = cancel.load() ? "end" : "publish";
+        }
         --depth;
         if (how != "end") me().undecided = false;
         which = r;
     };
     step = [&]() {
-        const auto undecided = [&]() {
+        // What the harness can still give up: a call it has no answer to, or one of nexus_ssh whose answer is on its way.
+        const auto waited_for = [&]() {
             std::vector<int> out;
             for (std::size_t r = 1; r < calls.size(); ++r) {
-                if (calls[r].undecided) out.push_back(static_cast<int>(r));
+                const Call& call = calls[r];
+                if (!call.unread && !call.closed && (call.told == 0 || call.ssh)) out.push_back(static_cast<int>(r));
             }
             return out;
         }();
@@ -337,18 +418,21 @@ int main(int argc, char** argv) {
                     open[ci] = false;
                     for (Call& call : calls) {
                         if (call.conn != c) continue;
-                        call.undecided = false;
+                        ended(call);
+                        call.closed = true;
                         call.dropped = call.dropped || call.told == 0;
                     }
                     emit("close", c);
                 }
                 return;
             case 11: {
-                if (undecided.empty()) return;
-                const int r = undecided[random.below(static_cast<unsigned>(undecided.size()))];
-                const Call& call = calls[static_cast<std::size_t>(r)];
+                if (waited_for.empty()) return;
+                const int r = waited_for[random.below(static_cast<unsigned>(waited_for.size()))];
+                Call& call = calls[static_cast<std::size_t>(r)];
                 shell.cancel(caller_on(call.conn), (call.apart ? "s:" : "i:") + std::to_string(r));
-                calls[static_cast<std::size_t>(r)].undecided = false;
+                if (call.ssh && !call.undecided) ++reached[call.told == 0 ? "given up when ended" : "given up when answered"];
+                ended(call);
+                call.unread = true;
                 emit("giveup", r);
                 return;
             }
@@ -375,7 +459,7 @@ int main(int argc, char** argv) {
             default:
                 if (!stopped) {
                     jobs.on_ai_stopped("emma");
-                    for (Call& call : calls) call.undecided = false;
+                    for (Call& call : calls) ended(call);
                 } else {
                     jobs.on_ai_resumed("emma");
                 }
@@ -403,5 +487,26 @@ int main(int argc, char** argv) {
         emit("deliver", 0);
     }
     jobs.shutdown();
-    return walk::write(args.out, "EngineProjectShellTraceData", records, "") ? 0 : 1;
+    if (args.faulty.empty()) {
+        std::string said;
+        for (const char* place : {"read", "launching", "running", "returning", "given up when ended", "given up when answered"}) {
+            if (reached[place] == 0) return false;
+            said += std::string(said.empty() ? "" : ", ") + place + " " + std::to_string(reached[place]);
+        }
+        std::printf("calls ended: %s\n", said.c_str());
+    }
+    if (!walk::write(args.out, "EngineProjectShellTraceData", records, "")) fail("the trace could not be written");
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    walk::Args args;
+    if (!walk::parse(argc, argv, args)) return 2;
+    if (!args.faulty.empty() && args.faulty != "answer" && args.faulty != "step") fail("unknown fault " + args.faulty);
+    for (unsigned attempt = 0; attempt < 500; ++attempt) {
+        if (walk_from(args, args.seed * 1000 + attempt)) return 0;
+    }
+    fail("no walk came upon a call at every place");
 }
