@@ -144,6 +144,7 @@ AsyncConnectionTag AsyncJobCoordinator::open_connection(std::uint64_t connection
         for (auto it = completions_.begin(); it != completions_.end();) {
             if (it->rec->conn.connection_id == connection_id) {
                 it->rec->on_reply = {};
+                it->rec->drop_endings();
                 if (!it->rec->worker_active) {
                     retired_order_.push_back(it->rec->job_id);
                 }
@@ -202,6 +203,7 @@ void AsyncJobCoordinator::on_connection_closed(std::uint64_t connection_id) {
         for (auto it = completions_.begin(); it != completions_.end();) {
             if (it->rec->conn.connection_id == connection_id) {
                 it->rec->on_reply = {};
+                it->rec->drop_endings();
                 if (!it->rec->worker_active) {
                     retired_order_.push_back(it->rec->job_id);
                 }
@@ -537,7 +539,7 @@ void AsyncJobCoordinator::fail_worker(std::uint64_t job_id, const std::string& e
         } else {
             target->on_reply = {};
         }
-        target->drop_endings();
+        if (!target->more_follows) target->drop_endings();
     }
     if (cancel_fn) {
         try { cancel_fn(); } catch (...) {}
@@ -672,7 +674,7 @@ bool AsyncJobCoordinator::complete(std::uint64_t job_id, std::string reply_paylo
         rec->state = AsyncJobState::finished;
         rec->group_alive = false;
         rec->on_cancel = {};
-        rec->drop_endings();
+        if (!rec->more_follows) rec->drop_endings();
         if (!shutting_down_ && is_connection_active_locked(rec->conn) && !rec->reply_claimed && rec->on_reply) {
             rec->reply_claimed = true;
             completions_.push_back(PendingCompletion{rec, std::move(reply_payload)});
@@ -823,7 +825,7 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
                         retired_order_.push_back(rec->job_id);
                     }
                 }
-                rec->drop_endings();
+                if (!rec->more_follows) rec->drop_endings();
             }
         }
         if (expired > 0) prune_retired_jobs_locked();
@@ -886,6 +888,7 @@ std::size_t AsyncJobCoordinator::drain_completions() {
                 dropped = std::move(rec->on_reply);
             }
             rec->on_reply = {};
+            rec->drop_endings();
             if (!rec->worker_active) {
                 retired_order_.push_back(rec->job_id);
             }

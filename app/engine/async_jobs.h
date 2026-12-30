@@ -269,7 +269,8 @@ private:
         std::function<std::string()> make_cancel_reply;
         std::function<std::string()> make_stop_reply;
         std::function<std::string(const std::string&)> make_error_reply;
-        // Once a job has ended only the one that says so is wanted, and it has been taken: the record stays in the history,
+        // Once a job has ended (one with more_follows: once its reply is given) only the one that says so is wanted, and it has been
+        // taken: the record stays in the history,
         // and what these hold (a long answer whole) must not stay with it.
         void drop_endings() {
             make_timeout_reply = {};

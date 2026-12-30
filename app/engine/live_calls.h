@@ -20,6 +20,10 @@
 // (ssh_github.cpp finish_ssh), when the harness gives the call up after that, and when no answer is ever given, the call's
 // connection having closed, or the server closing (settle).
 //
+// But for the person's stop: it clears everything, the ledger too (v1 Hub::blankSlate), and what an AI had started before it
+// is forgotten, whenever and by whichever of these ways it would be put there; the job runs on, and the server's log says
+// where. Every way asks at one place, Listed::keeper: whether the AI was stopped since the call was asked.
+//
 // On the loop only, but for a Listed's end. app/engine/models/EngineProjectShell.tla; tests/engine_project_shell_walk.cpp.
 #pragma once
 
@@ -48,6 +52,7 @@ public:
         // Listed::keeps, and that no answer came of it.
         std::shared_ptr<std::atomic<bool>> may_run;
         std::function<void()> keep;
+        std::uint64_t stops = 0;  // the AI's, when it was asked
         bool dropped = false;
     };
     struct Config {
@@ -56,6 +61,7 @@ public:
         std::function<bool(const std::string& session)> message_waits;
         // DriverSessionManager::turn_waits_on; left out: every call over the harness's own connection is the AI's own.
         std::function<bool(const Call& call)> own;
+        std::function<void(const std::string& line)> log;  // left out: the server's
     };
 
 private:
@@ -72,8 +78,9 @@ public:
         void set_job(std::uint64_t job);
         [[nodiscard]] bool by_message() const;
         [[nodiscard]] bool unread() const;
-        // The call starts something elsewhere that outlives it: `keep`, on the loop, when nobody reads its answer and `may_run`.
-        void keeps(std::shared_ptr<std::atomic<bool>> may_run, std::function<void()> keep);
+        // The call starts something elsewhere that outlives it, `name`: `keep`, on the loop, when nobody reads its answer and
+        // `may_run`. The answer: `keep` for whoever finishes the call, which does nothing when the AI was stopped meanwhile.
+        std::function<void()> keeps(std::shared_ptr<std::atomic<bool>> may_run, std::function<void()> keep, std::string name);
         // Its answer is given; `over`: with nothing left running.
         void answered(bool over);
 
@@ -93,6 +100,10 @@ public:
     void look();
     // Keeps what the calls started that are gone with no answer; look() does too.
     void settle();
+    // The AI was stopped, as the person's stop does it: nothing it started before is kept from now on.
+    void forget(const std::string& ai);
+    // A connection (CallerContext::connection) closed: no cancel comes over it any more.
+    void closed(const std::string& connection);
     void give_up(const broker::CallerContext& caller, const std::string& request);
 
     [[nodiscard]] std::size_t size() const;

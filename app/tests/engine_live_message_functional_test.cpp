@@ -157,6 +157,7 @@ struct Rig {
         cfg.ssh_home_override = (base / "home").string();
         cfg.wall_exec_bin = (bin / "nexus-wall-exec").string();
         cfg.driver_process_host_override = &codex;
+        cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         cfg.fleet_registry_runner_override = std::make_shared<Registry>();
         cfg.walled_process_backend_override = backend;
         cfg.seat_wall_builder_override = &wall;
@@ -193,6 +194,17 @@ struct Rig {
     void send(const std::string& words) {
         CHECK(eng->drivers().submit_prompt(tab, words, nullptr, false, eng->engine_now_ms()).is_ok());
     }
+    // What the person types, as a window sends it.
+    nexus::app::store::Status typed(nexus::app::store::Transaction& tx, const std::string& words) {
+        nexus::app::sync::SyncCommand command;
+        command.client_id = "fixture";
+        command.client_epoch = 1;
+        command.cmd_seq = ++typed_;
+        command.name = nexus::app::sync::kCmdSessionSubmitPrompt;
+        std::string made;
+        return nexus::app::sync::enqueue_prompt_in_tx(tx, command, {tab, words}, made);
+    }
+    std::uint64_t typed_ = 0;
     void say(const std::string& line) { codex.enqueue_stdout_all(line); }
 
     // One tool call, asked at the endpoint Codex was given.
@@ -282,6 +294,73 @@ void test_nexus_ssh() {
     put(rig.machine / "go", "");
     CHECK(ended("nexus_ssh", look + "20}") == "Exit 0\nfinished\n");
     CHECK(text_of(rig.machine / "starts") == "ran\n");
+
+    // Its driver goes while it waits for another: no one is told of that job, which runs on, so it is on the ledger.
+    std::error_code ec;
+    fs::remove(rig.machine / "go", ec);
+    const auto lost = rig.ask("nexus_ssh", R"({"action":"run","host":"bench1","timeoutSeconds":3600,"command":"echo ran >> )" + m +
+                                               "/second; while [ ! -e " + m + R"(/go ]; do sleep 0.05; done"})");
+    CHECK(rig.until([&] { return !text_of(rig.machine / "second").empty(); }));
+    rig.eng->seat_endpoints()->release(rig.tab, /*is_child=*/false);
+    (void)rig.until([] { return false; }, 300);
+    CHECK(lost->empty());
+    std::string kept;
+    const std::string now = rig.eng->handle_rpc_async(
+        "bo", R"({"jsonrpc":"2.0","id":900,"method":"tools/call","params":{"name":"nexus_own","arguments":{"action":"list"}}})",
+        rig.eng->open_async_connection(901), [&kept](std::string late) { kept = std::move(late); });
+    kept = now.empty() ? kept : now;
+    CHECK(has(kept, " on bench1: echo ran") && !has(kept, job));
+}
+
+// The person's /stop, the real one: the bus has the AI stopped, its declarations go, its jobs end. A job on a machine runs on and
+// is on no ledger, whichever of the stop and the close of its connection came first, whether or not the person's next prompt
+// came before the loop took what they left, and when the harness gives up, after all that, a call that a message had ended.
+void test_a_stop_forgets() {
+    // s: /stop, c: the connection closes, p: the person's prompt, m: a message goes in and is answered, g: the harness gives up
+    for (const std::string order : {"sc", "cs", "spc", "scp", "csp", "mspg"}) {
+        Rig rig("stop_" + order);
+        if (rig.tab.empty()) return;
+        const std::string m = rig.machine.string();
+        rig.send("work");
+        CHECK(rig.until([&] { return rig.codex.turns == 1 && rig.snap().open_turn != 0; }));
+        rig.say(R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"t1"}}})");
+        rig.item("item/started");
+        const auto answer = rig.ask("nexus_ssh", R"({"action":"run","host":"bench1","timeoutSeconds":3600,"command":"echo ran >> )" + m +
+                                                     "/starts; while [ ! -e " + m + R"(/go ]; do sleep 0.05; done; echo over >> )" + m + R"(/ends"})");
+        CHECK(rig.until([&] { return !text_of(rig.machine / "starts").empty(); }));
+        (void)rig.until([] { return false; }, 300);
+        CHECK(answer->empty());
+        for (const char what : order) {
+            if (what == 's') {
+                CHECK(rig.eng->store().transact([&](nexus::app::store::Transaction& tx) { return rig.typed(tx, "/stop"); }).is_ok());
+                (void)rig.eng->tick_bus();
+                CHECK(rig.eng->bus().stopped("bo"));
+            }
+            if (what == 'c') rig.eng->seat_endpoints()->release(rig.tab, /*is_child=*/false);
+            if (what == 'p') {
+                CHECK(rig.eng->store().transact([&](nexus::app::store::Transaction& tx) { return rig.typed(tx, "go on"); }).is_ok());
+                (void)rig.eng->tick_bus();
+                CHECK(!rig.eng->bus().stopped("bo"));
+            }
+            if (what == 'm') {
+                rig.send("look here");
+                CHECK(rig.eng->drivers().take_queue(rig.tab, "\n\n", rig.eng->engine_now_ms()).is_ok());
+                CHECK(rig.until([&] { return !answer->empty(); }, 5000));
+            }
+            if (what == 'g') {
+                (void)rig.eng->seat_endpoints()->send_virtual_request(
+                    rig.tab, false, R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":)" + std::to_string(rig.id) + "}}",
+                    [](std::string) {});
+            }
+        }
+        (void)rig.until([] { return false; }, 300);
+        const bool none = rig.eng->owned_ledger().entries().empty();
+        if (!none) std::fprintf(stderr, "%s: a stopped AI's job is on its ledger\n", order.c_str());
+        CHECK(none);
+        CHECK(text_of(rig.machine / "starts") == "ran\n" && text_of(rig.machine / "ends").empty());
+        put(rig.machine / "go", "");
+        CHECK(rig.until([&] { return text_of(rig.machine / "ends") == "over\n"; }));  // it ran on
+    }
 }
 
 void test_nexus_github() {
@@ -301,5 +380,6 @@ void test_nexus_github() {
 int main() {
     test_nexus_ssh();
     test_nexus_github();
+    test_a_stop_forgets();
     return check::finish("app_engine_live_message_functional_test");
 }

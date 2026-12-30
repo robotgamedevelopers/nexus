@@ -207,12 +207,14 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
     const std::shared_ptr<LiveCalls::Listed> listed = live != nullptr ? live->put(caller) : nullptr;
     const auto may_run = std::make_shared<std::atomic<bool>>(false);
     req.may_have_run = may_run;
-    if (listed && plan.keep_job) listed->keeps(may_run, plan.keep_job);
+    std::function<void()> keep;
+    if (listed && plan.keep_job) keep = listed->keeps(may_run, plan.keep_job, "nexus_ssh job " + plan.ssh_job + " on " + plan.target);
     std::uint64_t job = 0;
     const core::platform::Status st = runner.submit(
         std::move(req),
-        [done = std::move(done), listed, ssh_job = plan.ssh_job](WalledRunResult r) {
+        [done = std::move(done), listed, ssh_job = plan.ssh_job, keep = std::move(keep)](WalledRunResult r) {
             broker::CommandOutput out = broker_output_from(r);
+            out.keep_job = keep;
             if (listed) {
                 out.by_message = out.call_ended && listed->by_message();
                 out.unread = listed->unread();
