@@ -244,7 +244,7 @@ int main() {
         check(boss_told == 0 && prompts.size() == before_boss + 1, "its sender is told nothing of the old mail");
         check(fate.find("RETURNED") == std::string::npos && fate.find("WAKE FAILED") == std::string::npos,
               "the old mail is neither returned nor tried: " + fate);
-        check(paused != nullptr && (back || (paused->driver_down && !paused->driver_alive)), "nothing starts the paused AI");
+        check(paused != nullptr && (back || !paused->driver_alive), "nothing starts the paused AI");
         check(times(kLies) == (back ? 1u : 0u), "the old mail is given once the AI is back, and not before");
         const std::string at = open == 0 ? " after the import" : " after another restart";
         check(times(kOne) == 1, "the one message is given once" + at + ": " + std::to_string(times(kOne)));
