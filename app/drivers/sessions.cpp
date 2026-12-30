@@ -4073,8 +4073,10 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
         say_start_refused(rt, why);
     } else if (auto& mine = first ? rt.snap.queue.front() : rt.snap.queue.back(); !mine.shown) {
         // In the conversation at once, as v1 has it: a stop takes it out of the queue, and the words are still there.
+        // Codex takes a goal command outside any turn.
+        const bool no_turn = mine.command && rt.snap.config.harness == Harness::Codex;
         rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
-                                                                     rt.snap.next_turn, mine.text});
+                                                                     no_turn ? 0 : rt.snap.next_turn, mine.text});
         mine.shown = true;
         if (!mine.command && mine.text != rt.snap.goal && !note_first_person_name(store_, rt.snap, mine.text).is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
