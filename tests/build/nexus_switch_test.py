@@ -149,7 +149,8 @@ def main(engine, accept, source, scratch):
             switch("go", 0, "lines equal", "each in its place", "v2 runs", *(["is kept"] if again else []))
             assert held(root / "v2/store") and not held(root / "v1/store") and not held(root / "client")
             assert picture() == was, "v1 changed"
-            assert (root / "home/Applications/nexus-v2.app/Contents/app").read_text() == "v2" and (root / "v2/ais-may-start").exists()
+            assert (root / "home/Applications/nexus-v2.app/Contents/app").read_text() == "v2"
+            wait(lambda: not (root / "v2/ais-may-start").exists(), "v2 did not take the word that its AIs may start")
             switch("go", 1, "v2 runs: quit it first") if not again else None
             wait(lambda: held(root / "v2/store"), "v2 was ended")
             os.kill(int((root / "v2.pid").read_text()), signal.SIGTERM)
