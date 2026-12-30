@@ -8,7 +8,6 @@ The engine (app/engine/window_host.cpp) calls three functions here and nothing e
                                Called for what an element says happened, and for a key press no element took and
                                window_rules.star key_chords names
                                ({"kind": "key", "chord", "repeat"}).
-  with_error(view, error, layer)   the last good view with a line naming a script that failed.
 
 `state` is one section a part of the window (app/engine/window_state.h): window, lock, link, tabs, session, prompt, menu,
 modal, find, terminal. While the window is locked only window, lock and link are there. Long data (a transcript's text,
@@ -31,7 +30,7 @@ load("scripts/views/window_empty.star", "has_no_tab", empty_types = "types", emp
 load("scripts/views/window_vault.star", vault_event = "event", vault_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
-load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
+load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view")
 load("scripts/views/window_zoom.star", "at_text_scale")
 
 load("scripts/views/window_terminal.star", "selected_terminal", close_terminal = "close", terminal_event = "event", terminal_view = "view")
@@ -100,10 +99,6 @@ def event(state, event, layer = {}):
         if actions:
             return actions
     return []
-
-def with_error(view, error, layer = {}):
-    """`view`, the last good one, with one line naming a script that failed to compile or to run."""
-    return tabs_with_error(view, error, layer)
 
 _TEST_STATE = {
     "window": {"width": 1000, "height": 780, "platform": "linux"},

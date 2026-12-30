@@ -57,6 +57,8 @@ add_library(nexus_app_drivers_base STATIC
     protocol.cpp
     tool_line.h
     tool_line.cpp
+    file_edit.h
+    file_edit.cpp
     driver_messages.h
     driver_messages.cpp
     fresh_summary.h
