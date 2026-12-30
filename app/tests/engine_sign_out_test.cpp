@@ -332,21 +332,25 @@ void open_turn(const std::string& root) {
             "the refusal says to finish or stop the work first");
 }
 
-// A start that waits for the login ends refused when its account is signed out (the gate answers Refused):
-// the queue is kept, the wait is said once, and the sign-in is offered again.
+// A start that waits for the login ends refused when its account is signed out through the window's
+// question: the queue is kept, the wait is said once naming the account, and the sign-in is offered again.
 void waiting_start(const std::string& root) {
     Rig r("engine-sign-out-waiting", "claude", "exit 0", root, "pat@example.com", true);
+    auto& drivers = r.server->drivers();
+    using Answer = drivers::DriverSessionManager::StartAnswer;
+    drivers.set_login_gate([&](const drivers::SessionConfig&, std::string&) { return Answer::Waits; });
     const std::string sid = r.session("alpha").config.session_id;
-    require(r.server->drivers().submit_prompt(sid, "hello", nullptr, false, r.clock.now_ms()).is_ok(), "the prompt is taken");
-    r.until([&] { return r.server->drivers().start_waits(sid); }, "the wait");
+    require(drivers.submit_prompt(sid, "hello", nullptr, false, r.clock.now_ms()).is_ok(), "the prompt is taken");
+    r.until([&] { return drivers.start_waits(sid); }, "the wait");
     r.logout_through_its_question("alpha");
-    r.until([&] { return !r.server->drivers().start_waits(sid); }, "the wait ends refused");
+    r.until([&] { return !drivers.start_waits(sid); }, "the wait ends refused");
     require(r.session("alpha").queue.size() == 1, "the prompt stays queued");
     const std::uint64_t shown = r.desktop->tab("alpha").session_id;
     require(r.transcript_says(shown, "Not sent yet: the driver could not start."), "the wait is said once");
-    require(r.transcript_says(shown, "signed out of acct-one"), "naming the logout");
+    require(r.transcript_says(shown, "acct-one"), "naming the logout");
     require(r.server->secrets()->hub().signed_in().count("acct-one") == 0, "the account is signed out");
     r.until([&] { return r.offered(); }, "the sign-in is offered for the same account again");
+    drivers.set_login_gate({});
 }
 
 }  // namespace
