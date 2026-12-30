@@ -3,6 +3,7 @@
 #include <signal.h>
 #endif
 #include "sessions.h"
+#include "common/structural_scan.h"
 
 #include <array>
 #include <atomic>
@@ -2039,6 +2040,94 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
 
     std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
 }
+// A held word is matched without regard to case: text cut in two inside any lead, at any place, comes out as it does whole.
+void test_a_held_word_is_matched_without_regard_to_case() {
+    namespace scan = nexus::app::structural_scan;
+    const auto cased = [](std::string s, bool upper) {
+        for (char& c : s) {
+            if (upper && c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            else if (!upper && c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return s;
+    };
+    struct Case {
+        std::string lead, rest;
+    };
+    std::vector<Case> cases;
+    const std::string upper16 = "FAKE0FAKE1FAKE2F", mixed20 = "fake0Fake1fake2Fake3";
+    for (const auto& rule : scan::kPrefixRules) cases.push_back({std::string(rule.prefix), mixed20});
+    for (const std::string_view scheme : scan::kAuthSchemes) cases.push_back({std::string(scheme), mixed20});
+    const std::vector<Case> fixed = {
+        {"-----BEGIN", " PRIVATE KEY-----\n" + upper16 + "\n-----END PRIVATE KEY-----"},
+        {"AKIA", upper16},
+        {"ASIA", upper16},
+        {"AIza", mixed20 + "fake4Fake5fake6"},
+        {"eyJ", mixed20 + ".eyJ" + mixed20 + "." + mixed20},
+    };
+    CHECK(fixed.size() == std::size(scan::kFixedShapeLeads));
+    for (std::size_t i = 0; i < fixed.size(); ++i) {
+        CHECK(cased(fixed[i].lead, false) == scan::kFixedShapeLeads[i]);
+        CHECK(scan::contains_structural_secret(fixed[i].lead + fixed[i].rest));
+        cases.push_back(fixed[i]);
+    }
+
+    TempDir tmp("held-word-case");
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "hw-guid", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s-hw";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    std::uint64_t now = 1000;
+    std::size_t bad = 0;
+    for (const Case& c : cases) {
+        for (const std::string& lead : {c.lead, cased(c.lead, false), cased(c.lead, true)}) {
+            CHECK(mgr->submit_prompt("s-hw", "go", nullptr, false).is_ok());
+            const std::uint64_t turn = mgr->session("s-hw")->open_turn;
+            CHECK(turn != 0);
+            const auto say = [&](const std::string& piece) {
+                proto::Text said;
+                said.turn = turn;
+                said.delta = piece;
+                host.enqueue_stdout_all(proto::encode_driver_message(said));
+                CHECK(mgr->poll_session("s-hw", 0, now++).is_ok());
+            };
+            std::string want;
+            for (std::size_t cut = 1; cut <= lead.size(); ++cut) {
+                const std::string head = "at " + std::to_string(cut) + " ";
+                say(head + lead.substr(0, cut));
+                say(lead.substr(cut) + c.rest + " end\n");
+                want += scan::scrub_structural(head + lead + c.rest + " end\n");
+            }
+            proto::Done done;
+            done.turn = turn;
+            host.enqueue_stdout_all(proto::encode_driver_message(done));
+            CHECK(mgr->poll_session("s-hw", 0, now++).is_ok());
+            std::string got;
+            for (const auto& entry : mgr->session("s-hw")->transcript) {
+                if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::AiText) got += entry.text;
+            }
+            while (!want.empty() && want.back() == '\n') want.pop_back();
+            while (!got.empty() && got.back() == '\n') got.pop_back();
+            if (got != want) {
+                std::printf("  not as it is whole: %s\n", lead.c_str());
+                ++bad;
+            }
+        }
+    }
+    CHECK(bad == 0);
+    std::printf("  PASS test_a_held_word_is_matched_without_regard_to_case\n");
+}
+
 void test_claude_steer_emits_stream_json() {
     // drivers.md H4: Claude encode_steer must emit Claude stream-json user message,
     // never a nexus-protocol proto::Steer ("kind":"steer") frame.
@@ -11139,6 +11228,7 @@ int main(int argc, char** argv) {
         test_real_os_subprocess_cli();
         test_h3_large_prompt_and_write_failure_rollback();
         test_no_factory_fallback_scrubs_structural_secrets();
+        test_a_held_word_is_matched_without_regard_to_case();
         test_sigpipe_on_exited_driver_does_not_kill_server_c3();
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
