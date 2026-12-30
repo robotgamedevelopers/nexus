@@ -213,18 +213,6 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
     return true;
 }
 
-// {"do": "ask_logout"}: the logout question for this conversation's account, naming it (window_cards.star
-// logout); nothing where there is no window to act on. The question's answer submits the sign-out to the server.
-bool ask_logout(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
-    const auto* account = text_field(action, "account");
-    if (account == nullptr || account->empty()) {
-        why = "it needs the account";
-        return false;
-    }
-    if (!with_engine(c, why)) return false;
-    return c.engine->request_logout(*account, why);
-}
-
 // {"do": "card_accept"}: Return on the card that is open, the secret dialog, the archive question or the logout
 // question; nothing with none.
 bool card_accept(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
@@ -279,6 +267,18 @@ bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { retu
 bool with_engine(const WindowActionContext& c, std::string& why) {
     if (c.engine == nullptr) why = "there is no window to act on";
     return c.engine != nullptr;
+}
+
+// {"do": "ask_logout"}: the logout question for this conversation's account, naming it (window_cards.star
+// logout); nothing where there is no window to act on. The question's answer submits the sign-out to the server.
+bool ask_logout(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* account = text_field(action, "account");
+    if (account == nullptr || account->empty()) {
+        why = "it needs the account";
+        return false;
+    }
+    if (!with_engine(c, why)) return false;
+    return c.engine->request_logout(*account, why);
 }
 // {"do": "prompt_key", "key"}: a press of one of the prompt's keys, by the game's name for it (window_prompt.star
 // prompt_chords); the game is asked what it does, with the draft's words, which its state does not hold.
