@@ -214,6 +214,8 @@ void claude_drops_its_own_turn(Rig& r) {
     for (std::uint64_t now = 1220; now < 1300 && !r.snap().await_person; now += 10)
         r.out(R"({"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}})", now);
     CHECK(r.snap().await_person && !r.snap().stopped_by_person && r.snap().driver_alive);
+    r.out(kBgStart, 1310);
+    r.out(kBgEnd, 1320);
     r.out(says("own", "Claude's own turn"), 1400);
     CHECK(r.snap().open_turn == 0 && r.snap().held_wake.empty());
 }
@@ -225,7 +227,6 @@ std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r, bool steer = false) 
     claude_drops_its_own_turn(r);
     std::uint64_t original_turn = 0;
     CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &original_turn, false, 1500).is_ok());
-    if (original_turn == 0 || r.count(kFirstWaitingPrompt)) std::fprintf(stderr, "DEBUG turn %llu open %llu count %zu queue %zu spawned %zu last %s\n", (unsigned long long)original_turn, (unsigned long long)r.snap().open_turn, r.count(kFirstWaitingPrompt), r.snap().queue.size(), r.host.spawned_specs().size(), r.written.back().c_str());
     CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(kFirstWaitingPrompt) == 0);
     if (steer) {
         CHECK(r.mgr->steer_bus_turn("s", "STEER-AFTER-OPENER", BusGive{17, 42}).is_ok());
