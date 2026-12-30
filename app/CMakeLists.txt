@@ -395,6 +395,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/broker_walled_run.cpp
         engine/job_sweeps.h
         engine/job_sweeps.cpp
+        engine/live_calls.h
+        engine/live_calls.cpp
         engine/project_shell.h
         engine/project_shell.cpp
         engine/git_gateway.h
@@ -405,6 +407,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/protected_paths.cpp
         engine/shell_setup.h
         engine/shell_setup.cpp
+        engine/login_item.h
+        engine/login_item.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_layout.h
@@ -613,9 +617,9 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(nexus_app_engine PUBLIC "-framework CoreServices")   # url_opener.cpp
     endif()
     if(APPLE)
-        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm engine/system_notices_mac.mm)
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm engine/system_notices_mac.mm engine/login_item_mac.mm)
         target_link_libraries(nexus_app_engine PUBLIC "-framework UserNotifications")
-        set_source_files_properties(engine/window_comfort_mac.mm engine/system_notices_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(engine/window_comfort_mac.mm engine/system_notices_mac.mm engine/login_item_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(nexus_app_engine PUBLIC "-framework AppKit" "-framework IOKit")
     else()
         target_sources(nexus_app_engine PRIVATE engine/window_comfort.cpp)
@@ -1162,6 +1166,17 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
+            # The login item by which launchd opens the app again after a crash, over a made-up launchctl.
+            add_test(NAME app_nexus_at_login_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_at_login_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(app_nexus_at_login_test PROPERTIES LABELS "unit" TIMEOUT 60)
+            # The app's part of it: opened by hand beside a launchctl of the test's, and behind another nexus's lock.
+            add_executable(app_engine_login_item_test engine/login_item_test.cpp)
+            target_link_libraries(app_engine_login_item_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_login_item_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_login_item_test COMMAND app_engine_login_item_test /tmp)
+            set_tests_properties(app_engine_login_item_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
@@ -2338,6 +2353,20 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_fleet_read_functional_test COMMAND app_engine_fleet_read_functional_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_fleet_read_functional_test)
             set_tests_properties(app_engine_fleet_read_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+            # The person's message ends a nexus_ssh and a nexus_github call (live_calls.h), with a stand-in ssh and gh.
+            add_executable(app_engine_live_message_functional_test tests/engine_live_message_functional_test.cpp)
+            target_link_libraries(app_engine_live_message_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_live_message_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_live_message_functional_test PRIVATE
+                                       NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_live_message_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_live_message_functional_test)
+            add_test(NAME app_engine_live_message_functional_test COMMAND app_engine_live_message_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_live_message_functional_test)
+            set_tests_properties(app_engine_live_message_functional_test PROPERTIES LABELS functional TIMEOUT 120)
             # Row 1.12 part 5: a broker nexus_ssh run's key, a file only its own processes read (real ssh, no network).
             add_executable(app_engine_ssh_key_functional_test tests/engine_ssh_key_functional_test.cpp)
             target_link_libraries(app_engine_ssh_key_functional_test PRIVATE nexus_app_engine)
@@ -2712,6 +2741,9 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED 1 STEPS 60 FAULTY revive)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_steps EngineAsyncJobs EngineAsyncJobsSteps.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_late_end EngineAsyncJobs witnesses/WEngineAsyncLateEnd.cfg
+                       invariant PROPERTY StepEnded NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg
                        invariant PROPERTY AtMostOneReplyPerRequest NODEADLOCK)
             engine_tlc(app_engine_tlc_async_group_alive EngineAsyncJobs witnesses/WEngineAsyncGroupLeftAlive.cfg
@@ -3113,20 +3145,27 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_script_commit_trace_deadlock ScriptCommitTrace ScriptCommitTrace.cfg
                        deadlock
                        WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY disabled-step)
-            # project_shell's calls (ProjectShell): the model with its liveness, four reversed witnesses, the walk over
+            # The calls the person's message ends (LiveCalls: project_shell's, nexus_ssh's): the model with its liveness, twelve reversed witnesses, the walk over
             # the real objects at three seeds, and its two reversed walks.
+            # Two calls of project_shell and one of any kind with the liveness, and, the nightly's, two of any kind without it.
             engine_tlc(app_engine_tlc_project_shell EngineProjectShell EngineProjectShell.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_project_shell_ssh EngineProjectShell EngineProjectShellSsh.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_project_shell_two EngineProjectShell EngineProjectShellTwo.cfg pass NODEADLOCK)
+            set_tests_properties(app_engine_tlc_project_shell_two PROPERTIES LABELS "model;nightly" TIMEOUT 1200)  # 2.2 million states
             foreach(w IN ITEMS "GroupOnly NothingLeft" "AnswerAfterClose NoAnswerAfterClose"
-                               "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed")
+                               "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed"
+                               "EndsFar FarRunsOn" "EndsApart NoneWronged" "NotSaid FarIsSaid"
+                               "ForgetsRead EndedIsEnded" "ForgetsRun IsKnown" "OneEnder IsKnown" "Unsettled IsKnown"
+                               "StopKept StopForgets")
                 string(REPLACE " " ";" w "${w}")
                 list(GET w 0 fault)
                 list(GET w 1 broken)
                 engine_tlc(app_engine_tlc_project_shell_${fault} EngineProjectShell
                            witnesses/WEngineProjectShell${fault}.cfg invariant PROPERTY ${broken} NODEADLOCK)
             endforeach()
-            foreach(seed IN ITEMS 1 2 3)
+            foreach(seed IN ITEMS 1 2 3 4)  # an odd one's calls are ended at every place, an even one's stopped there
                 engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
-                           pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 150)
+                           pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 450)
             endforeach()
             # The connections of walled AIs' git (GitGateway, GitGrant): the model with its liveness, four reversed
             # witnesses, the walk over real connections at three seeds, and its two reversed walks.

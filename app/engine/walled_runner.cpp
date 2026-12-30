@@ -2087,9 +2087,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     struct LiveCancelSlot {
         std::mutex mu;
         bool cancelled = false;
+        // WalledRunRequest::may_have_run. Set under this lock, so an end and a start are one after the other.
+        std::shared_ptr<std::atomic<bool>> may_have_run;
         AsyncJobSpec::CancelFn fn;
     };
     auto cancel_slot = std::make_shared<LiveCancelSlot>();
+    cancel_slot->may_have_run = req.may_have_run ? req.may_have_run : std::make_shared<std::atomic<bool>>(false);
 
     struct RunState {
         // What the run's start needs: the request (secret names and their fetch, never values) and the runner.
@@ -2158,6 +2161,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
     spec.own_room = req.own_command || req.own_room;
+    spec.more_follows = req.more_follows;
     if (!req.tool_name.empty()) {
         spec.tool_name = std::move(req.tool_name);
     } else if (req.mode == WalledRunMode::PinnedHelper && !req.helper_name.empty()) {
@@ -2376,8 +2380,16 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         }
         if (exec_st.ok() && state->request.broker_before) exec_st = state->request.broker_before(state->prepared.scratch_dir, cancel_requested);
         if (exec_st.ok()) {
-            exec_st = state->backend->execute(
-                state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+            {
+                std::lock_guard<std::mutex> lk(cancel_slot->mu);
+                bout.cancelled = cancel_slot->cancelled;
+                if (!bout.cancelled) cancel_slot->may_have_run->store(true);
+            }
+            if (!bout.cancelled) {
+                exec_st = state->backend->execute(
+                    state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+                if (!bout.launched) cancel_slot->may_have_run->store(false);
+            }
         }
         release_post_spawn();
         if (bout.launched && state->request.broker_stdio) {
@@ -2436,7 +2448,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.make_error_reply = [](const std::string& err) -> std::string { return "error:" + err; };
 
     AsyncJobCoordinator* coord_ptr = &coordinator_;
-    spec.on_reply = [state, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
+    spec.on_reply = [state, cancel_slot, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
         if (hub) {
             std::vector<StreamHub::ChunkItem> pending;
             {
@@ -2480,6 +2492,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             }
         }
 
+        // The reply may come before the worker's result does.
+        final_res.launched = final_res.launched || cancel_slot->may_have_run->load();
         if (tag == "timeout") {
             final_res.ok = false;
             final_res.timed_out = true;
@@ -2487,10 +2501,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         } else if (tag == "cancel") {
             final_res.ok = false;
             final_res.cancelled = true;
+            final_res.timed_out = false;  // its worker may have come to that since: this is what ended it first
             final_res.error = "Cancelled";
         } else if (tag == "stop") {
             final_res.ok = false;
             final_res.stopped = true;
+            final_res.timed_out = false;
             final_res.error = "STOPPED: AI seat was stopped";
         } else if (starts_with(tag, "error:")) {
             final_res.ok = false;

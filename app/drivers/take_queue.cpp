@@ -9,6 +9,9 @@
 //     agents. That's bad.").
 //   - While the open turn's own prompt is not yet written (Claude is still in a turn of its own), nothing is written and
 //     nothing is stopped: a stop would drop that prompt. The queue goes joined, as the turn after it.
+//   - A turn that is in a nexus tool call the message can end (engine/live_calls.h; none of Claude's) is not stopped: the call is ended
+//     and answered with v1's sentence, by which the AI ends its turn, knowing what still runs. When it does not, the next
+//     empty Enter stops the turn.
 //   - With no turn open, or nothing of the person's queued, nothing changes and nothing is kept for later.
 //
 // It stops nothing by a way of its own: the stop is stop_open_turn. The join flag is in memory only, as in v1: a crash
@@ -90,6 +93,7 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     const bool any = std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), is_persons);
     if (!any) return Status::ok();
     if (!rt.unsent_prompt.empty()) {
+        if (end_calls_) (void)end_calls_(session_id);
         rt.take.join_next = true;
         rt.take.join = std::string(join);
         return Status::ok();
@@ -128,7 +132,9 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     }
     rt.take.join_next = true;
     rt.take.join = std::string(join);
-    if (stopping || rt.snap.child_count != 0) return Status::ok();
+    if (stopping) return Status::ok();
+    if (end_calls_ && end_calls_(session_id)) return Status::ok();
+    if (rt.snap.child_count != 0) return Status::ok();
 
     // The interrupt can reach the driver before the server sees its answer.
     // Remember the person's intent before that write, without a blank slate.

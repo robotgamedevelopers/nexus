@@ -3,13 +3,13 @@
 // AppTakeQueueTraceData.tla, for TLC to check against models/AppTakeQueue.tla (models/AppTakeQueueTrace.tla).
 // No process, clock, socket or file of its own but the trace.
 //
-//   app_drivers_take_queue_walk <seed> <steps> <out.tla> [--faulty-stop | --faulty-stop-agents]
+//   app_drivers_take_queue_walk <seed> <steps> <out.tla> [--faulty-stop | --faulty-stop-agents | --faulty-leave-call]
 //
 // An even seed's driver is Claude's, which gives back a message it did not take into its turn; an odd one's is the mock
 // protocol's, to which the queue goes as the next turn.
 //
 // Faults, each of which TLC must reject: stop (the empty Enter is a plain stop: the queue goes one prompt a turn);
-// stop-agents (it also stops the turn it leaves running, whatever runs).
+// stop-agents (it also stops the turn it leaves running, whatever runs); leave-call (it leaves the AI in its tool call).
 #include "sessions.h"
 
 #include <algorithm>
@@ -92,6 +92,16 @@ public:
             return Status::ok();
         });
         mgr_->set_admin_authority([](const std::string&) { return true; });
+        mgr_->set_end_calls([this](const std::string&) {
+            if (!call_ || claude_) return false;     // Claude's goes on, as in v1
+            if (fault_ == "leave-call") {
+                fault_fired_ = true;
+                return false;
+            }
+            ended_call_ = true;
+            call_ = false;
+            return true;
+        });
         SessionConfig cfg;
         cfg.session_id = kSid;
         cfg.ai_name = "ada";
@@ -109,7 +119,7 @@ public:
 
     // What the check is about happened: the queue joined under child agents that went on and, to a driver that takes a
     // message into its turn, written into it and given back, and asked while the open turn's prompt was not yet written; to the other, still to be joined over a missing login. A faulty walk: the fault fired.
-    bool fired() const { return fault_.empty() ? joined_ && kept_agents_ && (claude_ ? into_turn_ && given_back_ && taken_unsent_ : failed_joined_)
+    bool fired() const { return fault_.empty() ? (claude_ || ended_call_) && joined_ && kept_agents_ && (claude_ ? into_turn_ && given_back_ && taken_unsent_ : failed_joined_)
                                                : fault_fired_; }
 
     void write(const std::string& path) const {
@@ -144,6 +154,7 @@ private:
         if (snap().sign_in_held) return {"signedin", "take", "signedin"};
         std::vector<const char*> ops = {"take", "take"};
         const bool open = snap().open_turn != 0;
+        if (open && !stopping_) ops.push_back(call_ ? "call-" : "call+");
         if (own_) ops.push_back("own-");
         else if (claude_ && !open && snap().stopped_by_person && !agents_.empty()) return {"own+"};
         // The queue is kept short, so that turns end often enough for what the walk is about.
@@ -250,6 +261,8 @@ private:
             agents_.pop_back();
             say_agents(id, false);
             poll();
+        } else if (op == "call+" || op == "call-") {
+            call_ = op == "call+";
         } else if (op == "done") {
             end_turn();
             poll();
@@ -315,6 +328,7 @@ private:
             fail(op + " wrote a prompt and opened no turn");
         }
         if (stop_line_ && turn != 0) stopping_ = true;
+        if (turn != before || stopping_ || op == "own-") call_ = false;
         unsent_ = own_ && turn != 0 && !stopping_;
         record(op);
     }
@@ -354,7 +368,7 @@ private:
         for (std::size_t i = 0; i < into_.size(); ++i) into += (i ? ", " : "") + seq(into_[i]);
         trace_.push_back("[op |-> \"" + op + "\", phase |-> \"" + phase + "\", turn |-> " + seq(turn_) + ", q |-> " +
                          queue + ">>, join |-> " + tla(mgr_->joins_next_take(kSid)) + ", held |-> " +
-                         tla(s.stopped_by_person) + ", agents |-> " + std::to_string(s.child_count) + ", unsent |-> " + tla(unsent_) + ", into |-> " +
+                         tla(s.stopped_by_person) + ", agents |-> " + std::to_string(s.child_count) + ", unsent |-> " + tla(unsent_) + ", call |-> " + tla(call_) + ", into |-> " +
                          into + ">>]");
     }
 
@@ -384,6 +398,8 @@ private:
     bool own_ = false;              // Claude is in a turn it began itself
     bool unsent_ = false;           // and the open turn's prompt waits for its end
     bool taken_unsent_ = false;
+    bool call_ = false;             // the AI is in a tool call the person's message ends
+    bool ended_call_ = false;
     bool refused_ = false;          // the driver's login was refused, and no turn has opened since
     bool failed_joined_ = false;
     bool fault_fired_ = false;
@@ -395,8 +411,8 @@ private:
 int main(int argc, char** argv) {
     std::string fault;
     if (argc == 5 && std::strncmp(argv[4], "--faulty-", 9) == 0) fault = argv[4] + 9;
-    if (argc < 4 || argc > 5 || (argc == 5 && fault != "stop" && fault != "stop-agents")) {
-        std::fprintf(stderr, "usage: app_drivers_take_queue_walk <seed> <steps> <out.tla> [--faulty-stop | --faulty-stop-agents]\n");
+    if (argc < 4 || argc > 5 || (argc == 5 && fault != "stop" && fault != "stop-agents" && fault != "leave-call")) {
+        std::fprintf(stderr, "usage: app_drivers_take_queue_walk <seed> <steps> <out.tla> [--faulty-stop | --faulty-stop-agents | --faulty-leave-call]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);

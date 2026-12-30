@@ -87,6 +87,12 @@ def main():
                       ["server", "supervise", "--launchd", "--dir", str(never)], ["--headless", "--state-dir"]):
             status, said = opened(*words, limit=10)
             check(status == 2 and "Nexus.app:" in said, f"{words[0]}...{words[-1]!r} is refused ({status}): {said[-200:]}")
+        # The same as launchd starts the login item: a start that is refused is not tried again and again.
+        for words in (["window", str(never)], []):
+            r = subprocess.run([PROGRAM, *words], env={**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-v2"},
+                               capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "Nexus.app:" in r.stderr, f"started by launchd, {words or 'a copy'} is refused with 0 "
+                  f"({r.returncode}): {r.stderr[-200:]}")
         check(not never.exists(), "a refused start makes no state directory")
         # A build, or a copy to try, opened as a double-click does: never on the person's own state.
         status, said = opened(limit=10)
@@ -156,6 +162,44 @@ def main():
             seen = next(iter(server.values())).split(" PATH=", 1)[-1].split(" ")[0]
             check(seen == f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{BARE}",
                   f"with a shell that hangs it has v1's three places ({time.monotonic() - began:.1f} s): {seen}")
+            # As launchd starts it beside one that was opened by hand: it holds still, ends when that one is quit, and is there when
+            # that one crashes.
+            item = {**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-v2"}
+            both = scratch / "both"
+
+            def behind():
+                started.append(nexus(both))
+                wait_for("the one opened by hand", 60, lambda: servers(both) and (both / "store").is_dir())
+                started.append(subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(both)], env=item,
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
+                time.sleep(3)
+                check(started[-1].poll() is None and len(servers(both)) == 1, "the login item beside one opened by hand holds still")
+                return started[-2:]
+            first, job = behind()
+            job.send_signal(signal.SIGTERM)
+            check(job.wait(60) == 0 and first.poll() is None, f"the login item is asked to end as it holds still: it ends with 0 ({job.returncode})")
+            started.append(subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(both)], env=item,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
+            job = started[-1]
+            time.sleep(3)
+            first.send_signal(signal.SIGTERM)
+            check(first.wait(60) == 0 and job.wait(60) == 0 and not servers(both), "that one is quit: the login item ends too, and nothing runs")
+            first, job = behind()
+            before = set(servers(both))
+            first.kill()
+            first.wait()
+            wait_for("the login item's own server", 60, lambda: set(servers(both)) - before)
+            check(job.poll() is None, "that one crashed: the login item is nexus now")
+            job.send_signal(signal.SIGTERM)
+            check(job.wait(60) == 0, "and ends with 0 when it is asked")
+            # Asked to end while it is only starting: an end like any other, for launchd opens one that a signal ended again.
+            early = scratch / "early"
+            started.append(nexus(early))
+            wait_for("its claim", 30, lambda: (early / "client.sock").exists())
+            started[-1].send_signal(signal.SIGTERM)
+            started[-1].wait(60)
+            check(started[-1].returncode == 0 and not (early / "store").exists(),
+                  f"nexus asked to end as it starts ends in order ({started[-1].returncode})")
         finally:
             # Asked to quit, not killed: a killed one's server goes on for a moment, writing in what is removed below.
             for p in started:
@@ -167,7 +211,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait()
-            wait_for("every server to end", 60, lambda: not servers(state) and not servers(scratch / "other"))
+            wait_for("every server to end", 60, lambda: not any(servers(scratch / name) for name in ("state", "other", "both", "early")))
 
     if failures:
         sys.exit(f"{len(failures)} failed")

@@ -80,6 +80,7 @@ struct FleetSnapshot {
     std::string host;
     bool here = false;
     std::set<std::string> key_types;
+    bool call_ended = false;  // the call was ended while it read (CommandOutput::call_ended): not ok, and nothing was run
 };
 
 // The work of one nexus_ssh call's fleet read, as v1's ssh_checked does it before ssh_argv: the registry
