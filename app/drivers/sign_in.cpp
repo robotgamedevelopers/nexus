@@ -141,7 +141,7 @@ void DriverSessionManager::login_lost(const std::string& account, std::uint64_t 
         if (rt.login_wait) {
             // no-credential: the gate holds a refused start for its sign-in (start_gate.cpp hold_if_no_login),
             // its queue kept and the reason said once. /logout ends its waiting starts through here (login_lost).
-            (void)refuse_start(rt, Status::refused("no-credential: the account " + account +
+            (void)refuse_start(rt, Status::refused("the account " + account +
                                                    " is signed out: sign in to it again"));
         } else {
             (void)persist_session(rt.snap);
