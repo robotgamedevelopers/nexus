@@ -78,6 +78,7 @@ int main(int argc, char** argv) {
     bool check_homes = false;
     bool check_names = false;
     bool import_look = false;
+    bool import_trial = false;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -145,6 +146,7 @@ int main(int argc, char** argv) {
         else if (arg == "--check-homes") check_homes = true;
         else if (arg == "--check-names") check_names = true;
         else if (arg == "--look") import_look = true;
+        else if (arg == "--trial") import_trial = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
@@ -381,6 +383,10 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(homes.entries), static_cast<unsigned long long>(homes.bytes));
             return 0;
         }
+        if (import_trial && release_v1) {
+            std::fprintf(stderr, "nexus-engine import: a --trial is never released\n");
+            return 2;
+        }
         // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
         if (release_v1) {
             nexus::app::migration::GateOptions gopts;
@@ -415,6 +421,7 @@ int main(int argc, char** argv) {
         iopts.workspace_org = import_workspace_org;
         iopts.profile = import_profile;
         iopts.look_only = import_look;
+        iopts.trial = import_trial;
         nexus::app::migration::ImportReport irep;
         // What took its time, of a switch in which v1 is stopped meanwhile.
         struct Times final : nexus::app::migration::ImportObserver {
@@ -455,6 +462,7 @@ int main(int argc, char** argv) {
         }
         if (import_look) {
             std::printf("nexus-engine import --look ok\n");
+            for (const auto& [name, line] : irep.notices) std::printf("notice %s: %s\n", name.c_str(), line.c_str());
             return 0;
         }
         std::printf("nexus-engine import ok: kinds=%zu reads=%zu\n", irep.kinds.size(), irep.v1_reads.size());

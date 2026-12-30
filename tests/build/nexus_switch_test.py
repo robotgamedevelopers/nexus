@@ -337,8 +337,17 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             right(switch("back"), "BACK on v1")
             back_on_v1()
             # Room for what is noted of the steps, and too little for v2's store. The programs are kept already.
-            stops(switch("go", room=4 * (root / "work/state.json").stat().st_size), "v1's server: stop", "nexus-engine import exited",
-                  "NO NEXUS RUNS NOW")
+            result = switch("go", room=4 * (root / "work/state.json").stat().st_size)
+            stops(result, "v1-counted: nexus-engine import exited")     # found by the import that is tried first, with v1 up
+            assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+            # And one that fills only then.
+            real = root / "engine"
+            (root / "bin/nexus-engine").rename(real)
+            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\ncase "$*" in "import --from"*"--to {root}/v2 "*) ulimit -f 4;; esac\nexec "{real}" "$@"\n')
+            (root / "bin/nexus-engine").chmod(0o700)
+            stops(switch("go"), "v1's server: stop", "nexus-engine import exited", "NO NEXUS RUNS NOW")
+            (root / "bin/nexus-engine").unlink()
+            real.rename(root / "bin/nexus-engine")
             right(switch("back"), "BACK on v1")
             back_on_v1()
             print("ok   back on a full disk, and back after a go that a full disk stopped with v1 ended", flush=True)
@@ -475,17 +484,18 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             stamps.write_text("{")
             way_of.mkdir()
             result = switch("back")
-            stops(result, "IsADirectoryError", "fault.txt", "what was changed in v1 since the switch is not known")
+            stops(result, "IsADirectoryError", "fault.txt", "in `back` after the step `homes`", "v1 is as it was: ")   # by its bytes, without the stamps
             assert held(root / "v2/store") and "NO NEXUS" not in result[1], result[1]
             os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
             wait(lambda: not held(root / "v2/store") and not held(root / "v2/client.sock.lock"), "v2 did not end")
             stops(switch("back"), "IsADirectoryError", "NO NEXUS RUNS NOW")
             way_of.rmdir()
-            kept = state.read_text()
+            kept, second = state.read_text(), root / "work/state.json.2"
             state.write_text("{")
+            second.write_text("")
             stops(switch("back"), "state.json", "does not read", "SWITCH-STEPS.md, G")
-            state.write_text(kept)
-            right(switch("back"), "BACK on v1")
+            second.write_text(kept)
+            right(switch("back"), "taken from the second copy of these notes", "BACK on v1")
             back_on_v1()
             print("ok   an error nobody thought of: said in words; and a list that does not read stops no way back", flush=True)
 
@@ -493,7 +503,7 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             """An engine that never answers, and Control-C."""
             real = root / "engine"
             (root / "bin/nexus-engine").rename(real)
-            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\ncase "$*" in "import --from"*) [ -e "{root}/stuck" ] && exec sleep 600;; esac\n'
+            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\ncase "$*" in "import --from"*"--to {root}/v2 "*) [ -e "{root}/stuck" ] && exec sleep 600;; esac\n'
                                                    f'exec "{real}" "$@"\n')
             (root / "bin/nexus-engine").chmod(0o700)
             (root / "stuck").touch()
@@ -740,6 +750,67 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             back_on_v1()
             print("ok   a damaged log of v1's: v1 is not ended for it, and back goes past it", flush=True)
 
+        def two_readers():
+            """The import and the counter both read v1 before it is ended, and have to agree: one that refuses, or sees something else, stops it with
+            v1 up. (What the import alone refuses: log_damaged.)"""
+            counter = root / "bin/engine_import_accept.py"
+            whole = counter.read_text()
+            for name in ("trial", "trial-vault-wrap"):     # of these names, and nobody's of this
+                (root / "work" / name).mkdir(parents=True)
+                (root / "work" / name / "kept").write_text("made by somebody else")
+            for text, says in (("raise ValueError('a session has an ending this reader does not know')", "an ending this reader does not know"),
+                               ("import subprocess, sys\nr = subprocess.run([sys.executable, '-I', %r, *sys.argv[1:]], stdout=subprocess.PIPE, text=True)\n"
+                                "print(r.stdout.replace('entries person ', 'entries person 1'), end='')\nsys.exit(r.returncode)" % str(root / "counter.py"),
+                                "do not see the same in v1: entries")):
+                (root / "counter.py").write_text(whole)
+                counter.write_text(text)
+                result = switch("go", "--accept", "v1-counted")
+                stops(result, "v1-counted: ", says)
+                assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+                assert not list((root / "work").glob("trial-*")) and (root / "work/trial/kept").read_text() == (root / "work/trial-vault-wrap/kept").read_text()
+            counter.write_text(whole)
+            # Of a trial that was cut the next run removes what the notes say, and nothing that only has its name.
+            state = json.loads((root / "work/state.json").read_text())
+            for name, own in (("trial-1-cut", True), ("trial-1-another", False)):
+                at = root / "work" / name
+                at.mkdir()
+                (at / "kept").write_text("kept")
+                st = at.stat()
+                for notes in ("state.json", "state.json.2"):
+                    (root / "work" / notes).write_text(json.dumps({**state, "trial": {"at": str(at), "is": [st.st_dev, st.st_ino if own else 1]}}))
+                (root / "guard-away").exists() or (root / "guard").rename(root / "guard-away")   # so that it stops there, with v1 up
+                result = switch("go")
+                assert result[0] == 1 and held(root / "v1/store") and at.exists() != own, result[1]
+                assert own or "is left alone" in result[1], result[1]
+            (root / "guard-away").rename(root / "guard")
+            # With v1 down a look tries it all the same, and nothing of a login, a vault or v1's lock is in it.
+            way(root, "quit", [])
+            way(root, "stop", [])
+            wait(lambda: not held(root / "v1/store") and not held(root / "client"), "v1 did not end")
+            look = lambda: subprocess.run([sys.executable, "-I", source / "tools/nexus-switch", "look", "--work", root / "work-look", *map(str, begin)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            before = picture()
+            r = look()
+            assert "the import and the counter see the same in v1" in r.stdout and "v1-counted" not in r.stdout and picture() == before, r.stdout
+            assert not (root / "work-look").exists() and "Traceback" not in r.stdout, r.stdout
+            (root / "work-look").mkdir()
+            (root / "work-look/kept").write_text("somebody's")
+            r = look()
+            assert r.returncode and "is there already, and no look that was cut left it" in r.stdout and (root / "work-look/kept").exists(), r.stdout
+            (root / "work-look/kept").unlink()
+            st = (root / "work-look").stat()
+            (root / "work-look/state.json").write_text(json.dumps({"done": {}, "look": [st.st_dev, st.st_ino]}))
+            (root / "work-look/lock").write_text("")
+            r = look()
+            assert "what a look that was cut left" in r.stdout and not (root / "work-look").exists(), r.stdout
+            way(root, "start", [])
+            way(root, "open", [str(installed)])
+            v1_up()
+            right(switch("go"), "the import and the counter see the same in v1", "SWITCHED")
+            right(switch("back"), "BACK on v1")
+            back_on_v1()
+            print("ok   the import and the counter are asked before v1 is ended", flush=True)
+
         def secret_names():
             """The secrets v1's credentials.json names: one the import would lose, or a store that does not open, stops it with v1 up; one
             v1 has not either is only said."""
@@ -954,7 +1025,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
                                                      again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut, rename_refused,
-                                                     log_damaged, memories, restore_homes, secret_names)}
+                                                     log_damaged, memories, restore_homes, secret_names, two_readers)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])

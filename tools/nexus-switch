@@ -419,10 +419,10 @@ def size_of(root, leave=nothing):
     return sum(st.st_size for _rel, st in entries(root, leave) if stat.S_ISREG(st.st_mode))
 
 
-def write_json(path, value):
+def write_json(path, value, indent=1):
     tmp = path + ".new"
     with open(tmp, "w") as f:
-        json.dump(value, f, indent=1)
+        json.dump(value, f, indent=indent)
         f.flush()
         os.fsync(f.fileno())
     os.rename(tmp, path)
@@ -683,12 +683,12 @@ class Run:
         """What v2's programs are given: no login, token or agent of the shell's."""
         return {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR", "USER", "LOGNAME")}
 
-    def count_v1(self, *how):
+    def count_v1(self, *how, of=None):
         try:
             counter = self.program("engine_import_accept.py")
         except Stop as e:
             raise NotLooked(str(e))
-        r = self.ask([sys.executable, "-I", counter, self.v1, self.home, self.client, "--quick", *how], 900,
+        r = self.ask([sys.executable, "-I", counter, *(of or (self.v1, self.home, self.client)), "--quick", *how], 900,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env())
         if how and r.stderr.startswith("usage: "):
             raise NotLooked("the counter is of an older build")
@@ -696,6 +696,8 @@ class Run:
             lines = r.stderr.strip().splitlines() or ["(it said nothing)"]
             if self.quiet:  # an error may quote the file it is about
                 lines = [l.strip() for l in lines if l.startswith("  File ")][-1:] + [lines[-1].split(":")[0]]
+            elif lines[0].startswith("Traceback"):
+                lines = lines[-1:]
             raise Stop("v1's state does not read: " + "\n".join(lines)[-600:])
         for line in r.stderr.strip().splitlines()[-3:]:
             say("  v1's " + line)
@@ -719,11 +721,80 @@ class Run:
         """{name: why} of what the import refuses in v1, asked of the import itself, which reads all of v1 as it will at the switch and
         writes nothing. v1 may run: it reads again when v1 wrote meanwhile."""
         try:
-            self.tool("nexus-engine", "import", "--look", "--from", self.v1, "--to", self.path("nothing-here"), "--home", self.home,
+            said = self.tool("nexus-engine", "import", "--look", "--from", self.v1, "--to", self.path("nothing-here"), "--home", self.home,
                       "--client", self.client, *(["--profile", self.profile] if self.profile else []))
         except Stop as e:
             return {"store-log" if "store/snapshot" in str(e) or "store/log" in str(e) else "v1-data": str(e)}
+        for l in said.splitlines():
+            if l.startswith("notice look: "):
+                say("  " + l[len("notice look: "):])
         return {}
+
+    def readers_fault(self):
+        """{name: why}: the two readers that are to agree once v1 is down are asked now. Both read the same: a copy of what v1's store, notes,
+        roster and window held at one moment, in a directory this run makes for it. The import of it is a trial, which carries no login, no
+        secret and no grant, whatever state v1 is in; the counter counts both sides, and every number has to agree."""
+        try:
+            at = self.trial_begin()
+            v1, client, home, to = (os.path.join(at, n) for n in ("v1", "client", "home", "v2"))
+            os.mkdir(home, 0o700)
+            freeze(self.v1, self.client, v1, client)
+            self.tool("nexus-engine", "import", "--trial", "--from", v1, "--to", to, "--home", home, "--client", client,
+                      *(["--profile", self.profile] if self.profile else []))
+            # The one line that is no answer here: v1's extra grants come at the switch only.
+            asked = lambda text: [l for l in text.splitlines() if not l.startswith("files tool-grants ")]
+            x, y = asked(self.count_v1(of=(v1, home, client))), asked(self.tool("app_engine_import_accept", "counts", to, "--quick"))
+            if x != y:
+                other = [l for l in x if l not in y] + [l for l in y if l not in x] or ["their order"]
+                return {"v1-counted": "the import and the counter do not see the same in v1: %s. The switch would stop at that with v1 down" % ", ".join(
+                    sorted({" ".join(l.split()[:2 if l.startswith(("session ", "files ")) else 1]) for l in other})[:8])}
+            say("  the import and the counter see the same in v1: %d lines" % len(x))
+            return {}
+        except (Stop, OSError) as e:
+            return {"v1-counted": str(e)}
+        finally:
+            self.trial_end()
+
+    def trial_begin(self):
+        """A new directory of this run's alone. Its name is noted before it is made, and what it is right after: nothing else is ever removed."""
+        self.trial_end()
+        at = self.path("trial-%d-%s" % (os.getpid(), os.urandom(6).hex()))
+        for what, p in (("v1", self.v1), ("v2", self.to), ("the window's directory", self.client), ("the backup", self.path("backup"))):
+            p = os.path.realpath(p)
+            if (at + "/").startswith(p + "/") or (p + "/").startswith(at + "/"):
+                raise Stop("%s, where v1 would be tried, and %s (%s) lie one in the other: name another --work" % (at, what, p))
+        # The copy, and what the import makes of it: the notes' files are written anew there.
+        need, free = frozen_size(self.v1, self.client) * (1 if cloner() else 2) + GIB // 4, shutil.disk_usage(self.work).free
+        if free < need:
+            raise Stop("%.1f GiB free at %s, %.1f wanted to try the import" % (free / GIB, self.work, need / GIB))
+        self.s["trial"] = {"at": at}
+        self.save()
+        os.mkdir(at, 0o700)
+        st = os.lstat(at)
+        self.s["trial"] = {"at": at, "is": [st.st_dev, st.st_ino]}
+        self.save()
+        return at
+
+    def trial_end(self):
+        """What the notes say a trial of this switch made, removed; of anything else nothing. What cannot be removed is said, and stays noted."""
+        note = self.s.get("trial")
+        if not note:
+            return
+        try:
+            st = seen(note["at"])
+            if st is None:
+                pass
+            elif not note.get("is"):  # cut between its name and what it is: then nothing was put in it
+                os.rmdir(note["at"])
+            elif [st.st_dev, st.st_ino] != note["is"] or not stat.S_ISDIR(st.st_mode):
+                say("  %s is not what this made there: it is left alone" % note["at"])
+            else:
+                shutil.rmtree(note["at"])
+        except (OSError, NotLooked) as e:
+            say("  what was made to try the import could not be removed (%s): %s. It holds texts of conversations; the next run tries again" % (e, note["at"]))
+            return
+        self.s.pop("trial")
+        self.save()
 
     def put_aside(self, path, why):
         if not there(path):
@@ -1154,6 +1225,8 @@ class Run:
             found["store-log"] += (". This is v1's own store, whether v2 comes or not: v1 has all of it in memory while it runs, and may not open "
                                    "it again, or without some of it, once it has ended. Leave it running, do not restart it, and look at this first"
                                    if looking and locked(self.v1 + "/store") else ". This is v1's own store: v1 may not open it either")
+        if looking and not found.keys() & {"store-log", "v1-data"}:
+            found.update(self.readers_fault())
         why = self.names_fault()  # whatever is wrong with the programs, and accepted: one that cannot be asked is no yes
         if why:
             found["secret-names"] = why
@@ -1218,7 +1291,7 @@ class Run:
                 if n != m and (d + "/").startswith(e + "/"):
                     found["home " + n] = "%s's home is in %s's" % (n, m)
         # What the import itself refuses is not to be found once v1 is down: no --accept lets it by.
-        accept = self.accept - {"secret-names", "store-log", "v1-data"}
+        accept = self.accept - {"secret-names", "store-log", "v1-data", "v1-counted"}
         for name, why in found.items():
             say("  %s: %s%s" % (name, why, "   [accepted]" if name in accept else ""))
         self.s["would_stop"] = {n: w for n, w in found.items() if n not in accept}
@@ -1243,7 +1316,7 @@ class Run:
             self.s["done"].pop(later, None)
         self.s.pop("backup", None)  # until this one is whole and read back, there is none
         self.save()
-        for n in self.sources():
+        for n in (*self.sources(), *LATER):
             for kind in ("stamps.", "manifest."):
                 if there(self.path(kind + n)):
                     os.remove(self.path(kind + n))
@@ -1369,7 +1442,12 @@ class Run:
         on where another has that name. None is removed."""
         place, own = self.s["memories"][ai], os.path.join(self.v1, "ais", ai, "memory")
         at_switch, n, shut = self.path("backup", "v1", "ais", ai, "memory"), 0, {}
-        for rel, st in entries(place, nothing, shut) if is_dir(place) else ():
+        if not is_dir(place):  # moved there by this, and noted: that it is gone is not that nothing was in it
+            say("  %s: what it wrote in v2 is not where it was kept: %s" % (ai, place))
+            if not look:
+                self.unbrought.append("%s: all of it, %s is not there" % (ai, place))
+            return 0
+        for rel, st in entries(place, nothing, shut):
             if not stat.S_ISREG(st.st_mode) or os.path.basename(rel) == ".DS_Store":
                 continue
             was = os.path.join(at_switch, rel)
@@ -1513,6 +1591,7 @@ class Run:
             uses = {a["name"]: {*a.get("accounts", []), *([a["default"]] if a.get("default") else [])} for a in ais}
         except (KeyError, TypeError) as e:
             raise Stop("v1's roster does not read, so whose each login is is not known: %r" % e)
+        starts = self.starts_on()
         in_v1, in_v2, marked = {}, {}, {}
         for account, provider in accounts.items():
             if provider not in LOGINS:
@@ -1541,16 +1620,23 @@ class Run:
             if account not in in_v1 or account not in uses.get(ai, ()):
                 raise Stop("v2 has a login for the account %s in a home of %s, and v1 %s" % (
                     account, ai or "nobody", "has none" if account not in in_v1 else "does not let %s use that account" % (ai or "nobody")))
-            homes = [os.path.join(self.to, "harness", provider, ai, LOGINS[provider]), os.path.join(self.to, "harness-accounts", provider, ai, account, LOGINS[provider])]
+            # The one place it is meant for: the AI's first home has the login of the account it starts on, each other account has its own.
+            at = os.path.join(*((self.to, "harness", provider, ai) if starts.get(ai) == account else (self.to, "harness-accounts", provider, ai, account)), LOGINS[provider])
             # Made-up ones may be alike, and one v1 cannot read is not compared: then it is there, and no more is known.
-            alike = self.rehearsal or in_v1[account] is None
-            found = [at for at in homes if at in in_v2 and (alike or in_v2[at][1] == in_v1[account])]
-            if not found or (len(found) > 1 and not alike):
-                raise Stop("the login of %s is not in the home of %s it was meant for: that AI would work and pay as somebody else, or as nobody" % (account, ai))
-            if found[0] in in_v2:
-                in_v2.pop(found[0])
+            if at not in in_v2 or not (self.rehearsal or in_v1[account] is None or in_v2[at][1] == in_v1[account]):
+                raise Stop("the login of %s is not in the home of %s it was meant for (%s): that AI would work and pay as somebody else, or as nobody" % (
+                    account, ai, os.path.relpath(at, self.to)))
+            in_v2.pop(at)
         if in_v2:
             raise Stop("v2 has logins no account of v1's is marked for: in %s" % ", ".join(sorted(os.path.relpath(at, self.to) for at in in_v2)))
+
+    def starts_on(self):
+        """{AI: the account it starts on}, by the counter's own reading of v1."""
+        r = self.ask([sys.executable, "-I", self.program("engine_import_accept.py"), "--starts-on", self.v1], 900, stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE, text=True, env=self.env())
+        if r.returncode:
+            raise Stop("which account each AI starts on is not known: %s" % (r.stderr.strip().splitlines() or ["(it said nothing)"])[-1])
+        return dict(l.split("\t") for l in r.stdout.splitlines())
 
     def v1_config(self, name):
         """A file of v1's roster. One that does not read is no empty one: it stops."""
@@ -2050,6 +2136,7 @@ class Run:
         for name in LATER:
             src, dst, t = os.path.join(self.v1, name), self.path("backup", "v1", name), time.time()
             if is_dir(src) and not is_link(src):
+                gone(self.path("manifest." + name))  # until this one is whole there is no word of it
                 for old in (dst + ".new", dst):
                     if there(old):
                         self.put_aside(old, "an older or a cut backup")
@@ -2058,8 +2145,10 @@ class Run:
                 if short:
                     raise Stop("the copy of %s is not whole: %s" % (src, ", ".join(short)))
                 os.rename(dst + ".new", dst)
+                then = manifest(src)  # of v1's own, as it is at the switch: what a --restore goes by
+                write_json(self.path("manifest." + name), then, None)
                 os.sync()
-                say("  %s is saved in the backup, %.1f s" % (name, time.time() - t))
+                say("  %s is saved in the backup, and written down: %d entries, %.1f s" % (name, len(then), time.time() - t))
         t = time.time()
         said = self.tool("nexus-engine", "import", "--check-homes", "--from", self.v1, "--to", self.to).strip()
         say("  %s, %.1f s" % (said, time.time() - t))
@@ -2298,13 +2387,15 @@ class Run:
                 saved, to = os.path.join(backup, name), os.path.join(new, name)
                 if not is_dir(saved) or name in note.setdefault("later", []):  # noted: copied, compared and in its place
                     continue
-                if there(to) and same_whole(saved, to, True):
+                word = self.recorded("manifest." + name)
+                not_so = lambda at: differ(timeless(word), timeless(manifest(at)))[:5] if word is not None else same_whole(saved, at, True)
+                if there(to) and not_so(to):
                     self.put_aside(to, "a copy that is not whole")
                 if not there(to):
                     if there(to + ".new"):
                         shutil.rmtree(to + ".new")
                     clone_whole(saved, to + ".new")
-                    short = same_whole(saved, to + ".new", True)
+                    short = not_so(to + ".new")
                     if short:
                         raise Stop("%s did not come back whole from the backup, %s: %s. The backup is untouched, and what was v1's directory is %s. Type "
                                    "the same again: it is copied anew" % (name, saved, ", ".join(short), old))
@@ -2327,7 +2418,11 @@ class Run:
         stays = [name for name in LATER if name not in saved and there(os.path.join(src, name))] if n == "v1" else []
         going.pop(n)  # the last that can fail is behind: what comes now is only said
         self.save()
-        say("  %s: put back from the backup%s; what was there is kept: %s" % (n, ", its %s too, byte for byte" % " and ".join(saved) if saved else "", old))
+        sure = [name for name in saved if self.recorded("manifest." + name) is not None]
+        say("  %s: put back from the backup%s; what was there is kept: %s" % (n, ", its %s too, byte for byte as at the switch" % " and ".join(sure) if sure else "", old))
+        for name in saved:
+            if name not in sure:
+                say("  its %s is as the backup has it. What was in it at the switch was not written down, so nobody can vouch for it: look at the logins" % name)
         for name in stays:
             say("  %s was not saved at the switch: it stays as it is, and was not looked at" % name)
 
@@ -2352,15 +2447,23 @@ class Run:
             elif c:
                 say("  %s: %d entries were changed since the switch, by something else than this, and stay as they are: %s" % (n, len(c), ", ".join(c[:8])))
         # Nothing of this writes in v1's directory or the login's own store: what is new there is somebody's work. It is asked
-        # only that v1 can start on what is there, and not when nothing of it was changed: v1 started on it before.
-        try:
-            if now["v1"] != []:
-                self.count_v1("--as-v1")  # whether v1 starts on it, not whether v2 may have it
-        except NotLooked as e:
-            say("  whether v1's state reads was not looked at: %s" % e)
-        except Stop as e:
-            if not restore:
-                raise Stop("%s. --restore puts v1's directory back as it was at the switch, and keeps this one" % e)
+        # that v1 can start on what is there, as v1 itself would find it, while v2 still runs.
+        if not restore:
+            why = None
+            for name in ("store", "store/snapshot", "store/log"):
+                if there(self.path("backup/v1", name)) and not there(os.path.join(self.v1, name)):
+                    why = "v1's %s is gone, and the backup has it: v1 would begin anew, with no conversation" % name
+                    break
+            try:
+                if not why:
+                    self.count_v1("--as-v1")  # whether v1 starts on it, not whether v2 may have it
+            except NotLooked as e:
+                say("  whether v1's state reads was not looked at: %s" % e)
+            except Stop as e:
+                why = str(e)
+            if why:
+                raise Stop("%s. v1 is not started on that, and %s. `back --restore` puts v1's directory back as it was at the switch, and keeps this one" % (
+                    why, "v2 stays up as it is" if self.v2_up() else "no nexus runs"))
         wrong = [n for n, c in now.items() if c is None or c]
         self.unknown = now["v1"] is None
         if "v1" not in wrong:
@@ -2386,6 +2489,15 @@ class Run:
         short = differ(timeless(then), timeless(manifest(backup, self.leaves(n))))
         if short:
             raise fault("the backup is not what was written down of it: %s. Plain `back` starts v1 on what is there" % ", ".join(short[:5]))
+        for name in LATER if n == "v1" else ():
+            then = self.recorded("manifest." + name)
+            if then is None and is_dir(os.path.join(backup, name)):
+                say("  %s: it was saved, and what was in it at the switch is not written down: nobody can vouch for that copy" % name)
+            elif then is not None:
+                short = differ(timeless(then), timeless(manifest(os.path.join(backup, name)))) if is_dir(os.path.join(backup, name)) else ["all of it"]
+                if short:
+                    raise fault("the backup of %s, with its logins, is not what was written down of it at the switch: %s. Plain `back` starts v1 on what is "
+                                "there" % (name, ", ".join(short[:5])))
         beside = os.path.dirname(src)
         os.makedirs(self.path("aside"), exist_ok=True)
         if os.stat(beside).st_dev != os.stat(self.path("aside")).st_dev:
@@ -2761,6 +2873,39 @@ def copy_without_secrets(src, dst):
     raise Stop("v1 wrote its snapshot during every copy: try again")
 
 
+# What the import and the counter read of v1 while it runs: no home of a vendor, no vault, no sign-in.
+FROZEN = (*MARKED, "config", "drivers", "house", "reserve", "current")
+
+
+def not_frozen(rel, is_dir):
+    return not_looked_at(rel, is_dir) or ("secret" if not is_dir and is_secret(rel) else None)
+
+
+def frozen_size(v1, client):
+    return sum(st.st_size for rel, st in entries(v1, lambda r, d: not_frozen(r, d) if r.split("/")[0] in FROZEN else OTHER_PART) if stat.S_ISREG(st.st_mode)) + sum(
+        os.lstat(p).st_size for p in (os.path.join(client, n) for n in WINDOW_FILES) if is_file(p))
+
+
+def freeze(v1, client, to_v1, to_client):
+    """v1 as it is at one moment. It replaces its files whole and only appends to its log, so a copy is good when its snapshot, its notes and
+    its roster are the same files after it as before: else it is made again."""
+    def window():
+        return [(n, st and (st.st_ino, st.st_mtime_ns, st.st_size)) for n, st in ((n, seen(os.path.join(client, n))) for n in WINDOW_FILES)]
+    for _ in range(5):
+        for p in (to_v1, to_client):
+            if there(p):
+                shutil.rmtree(p)
+        os.mkdir(to_client, 0o700)
+        was = marks(v1), window()
+        copy_tree(v1, to_v1, not_frozen, {}, only=lambda top: top in FROZEN, what="v1's store, notes and roster")
+        for n in WINDOW_FILES:
+            if is_file(os.path.join(client, n)) and not is_link(os.path.join(client, n)):
+                shutil.copy2(os.path.join(client, n), os.path.join(to_client, n))
+        if (marks(v1), window()) == was:
+            return
+    raise Stop("v1 wrote its snapshot, its notes or its window's files during each of 5 copies of them: type the same again")
+
+
 def make_up_secrets(work, bin_dir, left):
     """Made-up ones where v1's were, in the forms v1's own tools leave. Then every file that could be one is looked at: each has
     the bytes written here, and nothing else."""
@@ -2983,6 +3128,21 @@ def installed_app():
     return found[0] if found else os.path.expanduser("~/Applications/nexus.app")
 
 
+def left_by_look(work):
+    """Whether `work` was made by a look that was cut, by its own notes; then it is removed."""
+    try:
+        with open(os.path.join(work, "state.json")) as f:
+            of = json.load(f).get("look")
+        st = os.lstat(work)
+        if of != [st.st_dev, st.st_ino] or locked(os.path.join(work, "lock")):
+            return False
+        shutil.rmtree(work)
+    except (OSError, ValueError, AttributeError):
+        return False
+    say("  what a look that was cut left in %s is removed" % work)
+    return True
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["look", "go", "lift", "back", "memories", "status", "rehearse", "rehearse-inside"])
@@ -3003,8 +3163,8 @@ def main():
         after = Run.look_after(re.sub("-look$", "", a.work) + "/state.json", a.v1 or os.path.expanduser("~/.nexus/server"))
         if after is not None:
             return after
-        if there(a.work):
-            p.error("%s is there already: a look makes it and removes it. Remove it, if nothing looks now" % a.work)
+        if there(a.work) and not left_by_look(a.work):
+            p.error("%s is there already, and no look that was cut left it. Remove it yourself, or name another --work" % a.work)
     if a.verb in ("look", "go"):
         defaults(a)
     want = {"look": ("v1", "home", "client", "to", "bin", "work"), "go": ("v1", "home", "client", "to", "bin", "work"), "rehearse": ("bin", "work")}.get(a.verb, ("work",))
@@ -3026,10 +3186,16 @@ def main():
             run.installed = os.path.abspath(a.installed or installed_app()) if a.app else None
             run.ways = dict(w.split("=", 1) for w in a.way)
             if a.verb == "look":
+                st = os.lstat(run.work)
+                run.s["look"] = [st.st_dev, st.st_ino]  # this directory is a look's own, which made it
+                run.save()
                 try:
                     wrong = run.look()
                 finally:
-                    shutil.rmtree(run.work, ignore_errors=True)
+                    try:
+                        shutil.rmtree(run.work)
+                    except OSError as e:
+                        say("  what this look made could not be removed (%s): %s" % (e, run.work))
                 say("LOOKED: nothing is in the way of `go`" if not wrong else "IN THE WAY OF `go`: " + "; ".join(wrong))
                 return 1 if wrong else 0
             run.go(a.start_v2)

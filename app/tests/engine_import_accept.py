@@ -289,9 +289,13 @@ def store(v1):
     if snap is not None:
         if read(os.path.join(v1, "store", "log")) is None:
             raise ValueError("store/snapshot is there and store/log is not: v1 itself does not open that")
-        magic, fmt, seq, n, _crc = struct.unpack("<4sIQII", snap[:24])
-        if magic != b"NXSN" or fmt != 1 or len(snap) != 24 + n:
-            raise ValueError("store/snapshot is not v1's")
+        if len(snap) < 24:
+            raise ValueError("store/snapshot is cut in its first bytes: v1 itself does not open that")
+        magic, fmt, seq, n, crc = struct.unpack("<4sIQII", snap[:24])
+        if magic != b"NXSN" or fmt != 1 or len(snap) != 24 + n or seq == 0:
+            raise ValueError("store/snapshot is not v1's, or not whole: v1 itself does not open that")
+        if crc32c(snap[24:], crc32c(snap[:20])) != crc:
+            raise ValueError("store/snapshot is damaged, its checksum is not that of what is in it: v1 itself does not open that")
         r = Reader(memoryview(snap)[24:].tobytes())
         framed(r, "store/snapshot", 4)
         following = r.u64()
@@ -363,6 +367,27 @@ def millis(text):
         return 0
 
 
+def starts_on(v1):
+    """{AI: the account it starts on}, whose login is in its first home: that of the session it goes on in, as v1 settles it at its next start
+    (src/sync/hub.cpp 3463-3495), else the one ais.json gives it."""
+    roster, accounts = rosters(v1)
+    provider, sessions = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}, store(v1)[0]
+    out = {}
+    for ai in roster.get("ais", roster.get("friends", [])):
+        given = ai.get("default") or (ai.get("accounts") or [""])[0]
+        out[ai["name"]] = given
+        for sid in sorted(sessions):
+            s = sessions[sid]
+            if s.ai != ai["name"].encode() or s.info.closed or not on_default(ai, s):
+                continue
+            account = s.account.decode()
+            if not (account in ai.get("accounts", []) and provider.get(account) in HARNESSES) and given and provider.get(given) in HARNESSES:
+                account = given
+            out[ai["name"]] = account or given
+            break
+    return out
+
+
 def notes(v1):
     """(wakes as [id, due, every, start, session, author, to, posted, subject, body, key], notes as [id, text, taken by, files as (name,
     size), author, to, posted, taken at])"""
@@ -407,7 +432,7 @@ def note_numbers(v1):
     text = read(os.path.join(v1, "notes", "notes")) or b""
     out = {b"next": b"1", b"epoch": b""}
     for name in out:
-        m = re.search(rb"(?:^|\n|\D)%d:%s([0-9]+):" % (len(name), name), text[:200])
+        m = re.search(rb"%d:%s([0-9]+):" % (len(name), name), text[:200])
         if m:
             out[name] = text[m.end():m.end() + int(m[1])]
     return int(out[b"next"]), out[b"epoch"]
@@ -1098,6 +1123,10 @@ RELEASED = "--released" in sys.argv
 
 
 def main():
+    if sys.argv[1:2] == ["--starts-on"] and len(sys.argv) == 3:
+        for ai, account in sorted(starts_on(sys.argv[2]).items()):
+            print(ai + "\t" + account)
+        return
     if sys.argv[1:2] in (["--log"], ["--look"]) and len(sys.argv) == 3:
         try:
             (look if sys.argv[1] == "--look" else log_alone)(sys.argv[2])

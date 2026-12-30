@@ -167,7 +167,7 @@ void as_he_left_it() {
     check(said.find("no open conversation is not carried (cedar)") != std::string::npos &&
               said.find("1 unsent text typed in a window linked to another server") != std::string::npos &&
               said.find("hide-mode.txt") != std::string::npos && said.find("order of the tabs") == std::string::npos &&
-              said.find("1 /quiet or /loud choice not carried") != std::string::npos && said.find("text size is carried") != std::string::npos && said.find("primary") == std::string::npos,
+              said.find("1 /quiet or /loud choice not carried") != std::string::npos && said.find("text size") == std::string::npos && said.find("primary") == std::string::npos,
           "what is left is named: " + said);
     check(said.find("Hm.") == std::string::npos && said.find("There") == std::string::npos, "without his words");
 }

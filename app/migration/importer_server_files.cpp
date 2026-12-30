@@ -228,7 +228,7 @@ std::unique_ptr<ImportKind> make_fleet_config_kind() {
     f.only_mine = true;
     f.together = {"fleet-config/state.json", "fleet-config/history.jsonl"};
     f.what = "the fleet's configuration is";
-    f.unread = "the fleet's configuration is carried to fleet-config/, but v2's nexus_config and nexus_fleet do not read it yet";
+    f.unread = "the fleet's configuration is carried to fleet-config/, but nexus_config, which reads it, does not work in v2 yet";
     return std::make_unique<FilesKind>(std::move(f));
 }
 

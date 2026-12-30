@@ -198,6 +198,7 @@ public:
     // that is empty (importer_window.cpp says so in read()); else they are a line of the conversation: what somebody typed is not touched.
     struct GoalUnset {
         std::string goal;
+        std::string named;          // the session, as a notice names it
         std::string tab_of;         // the AI whose tab shows this session; empty: another of its sessions
         bool in_prompt = false;
     };
@@ -660,6 +661,9 @@ struct ImportOptions {
     // Everything of v1 is read as an import reads it, and compared once more; then it ends, with --to not looked into and nothing written.
     // For before v1 is ended: what refuses here would refuse once it is down.
     bool look_only = false;
+    // An import to be counted and thrown away: whatever state v1 is in, its lock is not taken, and as while it runs no sign-in, no secret,
+    // no grant and no vault comes; it is never released.
+    bool trial = false;
     std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
     std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a

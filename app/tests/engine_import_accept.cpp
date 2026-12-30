@@ -979,7 +979,7 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     notes.next_id = 12;
     mig::V1Wake timer = notes.wakes[0], wake = notes.wakes[1];
     timer.id = "nw-5eedc0ffee0a1b2c-7", timer.author = timer.to = "cedar", timer.session = 5, timer.key = "pond", timer.subject = "Look at the pond";
-    timer.body = "Is it green?", timer.posted_ms += 7, timer.start_ms += 70'000, timer.due_ms += 70'000, timer.every_ms = 2 * t::kHourMs;
+    timer.body = "Is it green?", timer.posted_ms += 7, timer.start_ms += 70'000, timer.every_ms = 2 * t::kHourMs, timer.due_ms = timer.start_ms + 2 * timer.every_ms;
     wake.id = "nw-5eedc0ffee0a1b2c-8", wake.author = "cedar", wake.to = "birch", wake.session = 6, wake.key = "slates", wake.subject = "Slates", wake.body = "Did they come?";
     wake.posted_ms += 8, wake.due_ms += 80'000;
     notes.wakes.push_back(timer);
@@ -1033,11 +1033,13 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     pair("two prompts that wait for one session", all[6].driver.waiting[0], all[6].driver.waiting[2]);
     pair("two queued prompts of one session", all[6].queue[0], all[6].queue[1]);
     pair("two held messages of one session", all[5].transcript[4], all[5].transcript[5]);
-    pair("two timers' times", notes.wakes[0].due_ms, notes.wakes[2].due_ms);
+    pair("two notes to come's times", notes.wakes[1].due_ms, notes.wakes[3].due_ms);
     pair("whom two timers are for", notes.wakes[1].to, notes.wakes[3].to);
     pair("the sessions of two timers", notes.wakes[0].session, notes.wakes[2].session);
     pair("the words of two timers", notes.wakes[0].body, notes.wakes[2].body);
-    pair("how often two timers come", notes.wakes[0].every_ms, notes.wakes[2].every_ms);
+    pairs.emplace_back("how often two timers come, and when", [&] {
+        std::swap(notes.wakes[0].every_ms, notes.wakes[2].every_ms), std::swap(notes.wakes[0].start_ms, notes.wakes[2].start_ms), std::swap(notes.wakes[0].due_ms, notes.wakes[2].due_ms);
+    });
     pair("the words of two notes", notes.board[0].text, notes.board[2].text);
     pair("who wrote two notes", notes.board[0].author, notes.board[3].author);
     pair("who took two notes", notes.board[1].taken_by, notes.board[3].taken_by);
