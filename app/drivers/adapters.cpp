@@ -2903,6 +2903,11 @@ bool HarnessAdapter::take_codex_tools_failure(const JsonValue& doc, std::uint64_
     std::string why = params->get_str("error").value_or("");
     if (why.empty()) why = params->get_str("failureReason").value_or("");
     why = without_keys(why);
+    if (why.size() > 600) {
+        std::size_t end = 600;
+        while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+        why.resize(end);
+    }
     while (!why.empty() && why.back() == ' ') why.pop_back();
     proto::Error error;
     if (active_turn != 0) error.turn = active_turn;
