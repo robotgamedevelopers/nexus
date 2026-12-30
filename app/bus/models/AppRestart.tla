@@ -297,6 +297,9 @@ SubmitPerson(C00, t) ==
         ELSE
             LET R == OpenTurn(IF first THEN Clear(C1) ELSE C1, t, {}) IN
             IF R.r \in {"open", "queued"} THEN [c |-> R.c, ok |-> TRUE, wrote |-> R.r = "open"]
+            \* None of it was written: it is taken all the same, waits at the front and goes at a later event, or with the
+            \* next driver (keep_refused_prompt).
+            ELSE IF R.r = "fail" THEN [c |-> [Clear(R.c) EXCEPT !.s[t].q = <<{}>> \o @], ok |-> TRUE, wrote |-> FALSE]
             ELSE [c |-> [R.c EXCEPT !.s[t].stopped = x.stopped, !.s[t].awaitP = x.awaitP,
                                     !.s[t].down = x.down],
                   ok |-> FALSE, wrote |-> FALSE]
