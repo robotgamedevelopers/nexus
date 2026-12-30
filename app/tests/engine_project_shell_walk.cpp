@@ -342,6 +342,10 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 how = "end";
                 break;
             }
+            if (args.seed % 2 == 0 && ssh && !full() && !stopped && random.below(6) == 0) {
+                toggle_stop();
+                continue;
+            }
             const unsigned pick = full() ? 0 : random.below(10);
             if (pick == 0) {
                 for (const char* k : {"leader", "group"}) me().alive.erase(k);
@@ -384,6 +388,16 @@ bool walk_from(const walk::Args& args, unsigned seed) {
         --depth;
         if (how != "end") me().undecided = false;
         which = r;
+    };
+    // The harness gives a call up.
+    auto give_up = [&](int r) {
+        Call& call = calls[static_cast<std::size_t>(r)];
+        shell.cancel(caller_on(call.conn), (call.apart ? "s:" : "i:") + std::to_string(r));
+        if (call.ssh && !call.undecided) ++reached[call.told == 0 ? "given up when ended" : "given up when answered"];
+        if (call.stopped && call.told == 1 && !stopped && call.starts > 0) ++reached["given up after a stop and its end"];
+        ended(call);
+        call.unread = true;
+        emit("giveup", r);
     };
     toggle_stop = [&] {
         if (!stopped) {
@@ -456,14 +470,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 return;
             case 11: {
                 if (waited_for.empty()) return;
-                const int r = waited_for[random.below(static_cast<unsigned>(waited_for.size()))];
-                Call& call = calls[static_cast<std::size_t>(r)];
-                shell.cancel(caller_on(call.conn), (call.apart ? "s:" : "i:") + std::to_string(r));
-                if (call.ssh && !call.undecided) ++reached[call.told == 0 ? "given up when ended" : "given up when answered"];
-                if (call.stopped && call.told == 1 && !stopped && call.starts > 0) ++reached["given up after a stop and its end"];
-                ended(call);
-                call.unread = true;
-                emit("giveup", r);
+                give_up(waited_for[random.below(static_cast<unsigned>(waited_for.size()))]);
                 return;
             }
             case 12:
@@ -498,6 +505,12 @@ bool walk_from(const walk::Args& args, unsigned seed) {
             default:
                 // An even seed's walk is about the stop: it comes often, and is soon over.
                 if (args.seed % 2 == 0 && random.below(stopped ? 2 : 6) == 0) return toggle_stop();
+                if (args.seed % 2 == 0 && !stopped && random.below(4) == 0) {
+                    for (const int r : waited_for) {
+                        const Call& call = calls[static_cast<std::size_t>(r)];
+                        if (call.stopped && call.told == 1 && call.starts > 0) return give_up(r);
+                    }
+                }
                 if (depth < 3) begin();
                 return;
         }
