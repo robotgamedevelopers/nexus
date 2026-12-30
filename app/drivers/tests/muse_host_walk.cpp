@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
         }
         return std::vector<std::string>{};
     });
-    host.ends_on_eof = true;
+    host.ends_on_eof = seed != 0;    // seed 0 is of one that takes its seconds
     std::unique_ptr<DriverSessionManager> mgr;
     if (!st::Store::open(mem, "muse-host-walk", st::OpenOptions{}, store).is_ok() ||
         !DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok())

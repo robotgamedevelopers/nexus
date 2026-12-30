@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
         const auto driver = r.mgr->driver_pid("s");
         switch (roll(8)) {
             case 0: {
-                if (results >= 2) break;
+                if (results >= 2 || driver < 0) break;
                 const std::string child = "child-" + std::to_string(++children);
                 good = r.say(grok_rig::spawned(child)) && r.say(grok_rig::finished(child, "done"));
                 ++results;
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
                 break;
             case 3:
             case 4:
-                if (run == Run::None && results > 0) {
+                if (run == Run::None && results > 0 && driver > 0) {
                     --results;
                     ++own;
                     run = Run::Own;

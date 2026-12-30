@@ -850,6 +850,7 @@ int main(int argc, char** argv) {
                        const std::uint32_t d = next_rand() % 5u;
                        if (d == 0 && snap->open_turn == 0 && snap->queue.empty() && !snap->stopped_by_person) {
                            if (!mgr->blank_slate("s1").is_ok()) return false;
+                           children_shadow = 0;     // they went with the driver
                            record(emit_state("person_stop"));
                            return true;
                        }

@@ -64,7 +64,6 @@ int main(int argc, char** argv) {
     constexpr std::size_t kMaxQueue = 3;
     test::ServerRig r(Harness::Mock, faults);
     if (!r.ok) return 1;
-    r.host.ends_on_eof = true;
     std::uint64_t now = 1'000'000;  // moves only with a poll, by whole units
     bool refused = false;           // the last poll's starts were refused
     bool stopping = false;          // the open turn was told to stop
@@ -73,8 +72,16 @@ int main(int argc, char** argv) {
     std::map<std::string, int> reached{{"stopped-owed", 0}, {"held", 0},       {"hung-stop", 0}, {"idle-restart", 0},
                                        {"same-driver", 0},  {"fresh-driver", 0}, {"spent", 0},      {"refused", 0},     {"refused-landed", 0},
                                        {"prompt-after-hold", 0}};
+    // The stand-in the person stopped ends with its input, whenever that comes; any other takes its seconds.
+    std::int64_t stopped_driver = 0;
+    const auto stop = [&] {
+        stopped_driver = r.mgr->driver_pid("s");
+        r.host.ends_on_eof = stopped_driver > 0 && !r.mgr->driver_not_ready("s");
+        return r.mgr->blank_slate("s");
+    };
     const auto record = [&](const std::string& op, std::uint32_t n = 0) {
         const SessionSnapshot& s = r.snap();
+        if (r.mgr->driver_pid("s") != stopped_driver) r.host.ends_on_eof = false;
         std::string q;
         for (const auto& p : s.queue) {
             q += (q.empty() ? "" : ", ") + std::string(p.is_wake ? "\"w\"" : p.is_peer ? "\"m\"" : "\"p\"");
@@ -139,7 +146,7 @@ int main(int argc, char** argv) {
                 if (!r.say(done, now)) return refused_step("end");
                 record("end");
             }
-            if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+            if (!stop().is_ok()) return refused_step("stop");
             record("stop");
             if (!tick()) return refused_step("poll");
             if (!child_only) {
@@ -149,7 +156,7 @@ int main(int argc, char** argv) {
                 done.outcome = proto::Outcome::Ok;
             } else {
                 // A second stop finds nothing to end.
-                if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+                if (!stop().is_ok()) return refused_step("stop");
                 record("stop");
             }
             if (!r.mgr->end_stop_by_person("s", now).is_ok()) return refused_step("stopover");
@@ -162,7 +169,7 @@ int main(int argc, char** argv) {
         record("person");
         if (!r.say(proto::ChildAgents{1, {"old"}, false, {}, {}}, now)) return refused_step("kids");
         record("kids");
-        if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+        if (!stop().is_ok()) return refused_step("stop");
         record("stop");
         done.turn = r.snap().open_turn;
         done.outcome = proto::Outcome::Stopped;
@@ -298,7 +305,7 @@ int main(int argc, char** argv) {
             if (!r.say(ca, now)) return refused_step("kids");
             record("kids");
         } else if (roll < 58) {
-            if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+            if (!stop().is_ok()) return refused_step("stop");
             record("stop");
             stopping = turn != 0;
         } else if (roll < 60) {

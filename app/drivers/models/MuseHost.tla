@@ -191,13 +191,13 @@ TurnEnds == turn = "runs" /\ phase = "ready" /\ UNCHANGED <<chosen, prompts, los
 \* 45 s without the answer: the host cannot take another turn. Recovery has its own delay.
 ModelLate(retain) ==
     /\ asked # 0
-    /\ lost' = (lost \/ (retain /\ queue' # queue + 1))
     /\ UNCHANGED <<chosen, prompts>>
     /\ IF EndsStopped THEN StoppedHostEnds
        ELSE /\ asked' = 0 /\ turn' = "none" /\ UNCHANGED wrong
             /\ queue' = (IF retain THEN KeepDeferred ELSE queue)
             /\ IF ~retain /\ queue > 0 THEN Begin
                ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
+    /\ lost' = (lost \/ (retain /\ queue' # queue + 1))
 
 \* A poll can release the queued head after a model change or once timeout recovery is due.
 PollRetained(recoveryDue) ==

@@ -96,10 +96,11 @@ FreshDriver ==
     /\ open' = (IF queued' < queued THEN "prompt" ELSE "none") /\ mineIn' = (queued' < queued)
     /\ UNCHANGED <<n, shown, folded>>
 Ends == Fault # "keepsdriver"
+HasDriver == ~(stopped /\ open = "none" /\ Ends)
 
 ChildEnds ==
     /\ UNCHANGED <<cancelled, ending>>
-    /\ n + results < MaxOwn /\ results' = results + 1
+    /\ HasDriver /\ n + results < MaxOwn /\ results' = results + 1
     /\ UNCHANGED <<run, mineIn, ans, n, open, unsent, queued, held, heldRuns, ends, quelled, stopped, shown, dropped,
                    prompts, folded>>
 
@@ -133,7 +134,7 @@ StoppedTurnEnds == queued' = (IF queued > 0 THEN queued - 1 ELSE 0) /\ FreshDriv
 
 OwnBegins ==
     /\ UNCHANGED <<cancelled, ending>>
-    /\ run = "none" /\ results > 0
+    /\ HasDriver /\ run = "none" /\ results > 0
     /\ run' = "own" /\ results' = results - 1 /\ n' = n + 1
     /\ UNCHANGED <<mineIn, ans, unsent, queued, ends, stopped, prompts, folded>>
     /\ IF Fault = "unread" THEN UNCHANGED <<open, held, heldRuns, quelled, shown, dropped>>

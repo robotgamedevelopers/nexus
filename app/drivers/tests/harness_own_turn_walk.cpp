@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
                 break;
             case 2:
             case 3:
-                if (run == Run::None && !mine_in && r.snap().open_turn == 0) {
+                if (run == Run::None && !mine_in && r.snap().open_turn == 0 && driver > 0) {
                     run = Run::Own;
                     runs_id = "own-" + std::to_string(++own);
                     if (faulty != "unread") good = r.say(r.started(runs_id));

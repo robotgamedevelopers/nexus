@@ -51,7 +51,7 @@ struct Rig {
                 return muse_answers::at_start(line, "root");
             } else if (method == "session/new") {
                 out.push_back(muse_answers::result(id, R"({"sessionId":"root"})"));
-            } else if (method == "thread/start") {
+            } else if (method == "thread/start" || method == "thread/resume") {
                 out.push_back(muse_answers::result(id, R"({"thread":{"id":"root"}})"));
             } else if (method == "account/read") {
                 out.push_back(muse_answers::result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})"));

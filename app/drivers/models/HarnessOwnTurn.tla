@@ -112,6 +112,7 @@ FreshDriver ==
     /\ UNCHANGED <<n, shown, gave, prompts>>
 StoppedTurnEnds == queued' = (IF queued > 0 THEN queued - 1 ELSE 0) /\ FreshDriver /\ UNCHANGED stopped
 Ends == Fault # "keepsdriver"
+HasDriver == ~(stopped /\ open = "none" /\ Ends)
 
 \* The person's /stop, not while a prompt waits. What is held goes with it. When the harness ends what runs is its own
 \* affair, and then its driver ends.
@@ -140,7 +141,7 @@ Suppress == stopped \/ (Harness = "muse" /\ results # {} /\ Eligible = {})
 
 OwnBegins ==
     /\ UNCHANGED <<cancelled, ending, interrupted>>
-    /\ run = "none" /\ ~mineIn /\ open = "none" /\ n < MaxOwn
+    /\ HasDriver /\ run = "none" /\ ~mineIn /\ open = "none" /\ n < MaxOwn
     /\ run' = "own" /\ n' = n + 1
     /\ UNCHANGED <<mineIn, unsent, endWaits, queued, stopped, hold, agents, ended, prompts>>
     /\ LET consume == Harness = "muse" /\ (~hold \/ Suppress)
