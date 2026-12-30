@@ -56,7 +56,7 @@ private:
     void put(V&& v) {
         const char how = at(N);
         if (how == 'd') return;
-        if constexpr (std::is_copy_constructible_v<T> && std::is_copy_assignable_v<T>) {
+        if constexpr (std::is_default_constructible_v<T> && std::is_copy_constructible_v<T> && std::is_copy_assignable_v<T>) {
             if (how == 's') {
                 static T last{};
                 static bool had = false;

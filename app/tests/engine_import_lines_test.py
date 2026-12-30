@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 p = argparse.ArgumentParser()
 for one in ("engine", "lines", "accept", "count", "switch", "scratch"):
@@ -124,6 +125,7 @@ def released(line):
 rows = [l.split("\t") for l in Path(o.lines).read_text().splitlines()]
 only = o.only.split(",") if o.only else None
 rows = [r for r in rows if not only or r[1] in only]
+began = time.monotonic()
 seen, reached = {}, collections.defaultdict(set)
 with tempfile.TemporaryDirectory(dir=o.scratch) as at:
     for made in o.fixtures.split(","):
@@ -152,7 +154,7 @@ with tempfile.TemporaryDirectory(dir=o.scratch) as at:
             for line, why in pool.map(work, todo):
                 if why:
                     seen[line] = made + ": " + why
-        print(f"{made}: {len(here)} lines run, {len(todo)} ways looked at, {sum(line in seen for line, _r in todo)} seen", flush=True)
+        print(f"{made}: {len(here)} lines run, {len(todo)} ways looked at, {sum(line in seen for line, _r in todo)} seen, {time.monotonic() - began:.0f} s", flush=True)
         shutil.rmtree(Path(at) / made, ignore_errors=True)
 
 table, green, unrun = [], [], []

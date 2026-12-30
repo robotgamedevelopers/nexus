@@ -10,6 +10,8 @@ src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the line
 `app_engine_import_accept counts <v2 state dir>` prints for the import, so that the two outputs are compared with diff.
 With --as-v1 what v1 itself would open and an import must not is counted as v1 opens it, and said.
 With --log and that directory alone it only looks whether store/log goes on from the snapshot, whole: what is wrong, or nothing.
+With --look and that directory alone it reads v1's store, notes and roster whole and prints how many there are, or what does not read:
+v1 may be running, nothing is compared, and it is this reader's word and not the import's.
 It only reads. It never prints a name, a text or an address: counts and checksums only. Of the secret stores it reads the
 names, which sops leaves in the clear, and never a value or a key: that each value arrived is the import's own check.
 """
@@ -245,6 +247,25 @@ def records(log, covers):
     if after and after[0][0] != covers + 1:
         raise ValueError("store/log has no record %d" % (covers + 1))
     return after
+
+
+def look(v1):
+    """v1's store, notes and roster as a whole, read by this reader and nothing made: how many there are, or a ValueError with what does
+    not read. v1 may be running. No word of what is in them is said."""
+    log_alone(v1)
+    at = "store"
+    try:
+        sessions, _next, applied = store(v1)
+        at = "notes/notes"
+        wakes, board = notes(v1)
+        at = "nexus-config"
+        ais, accounts = rosters(v1)
+        settings_of(v1, {n: s for n, s in sessions.items() if n and s.ai}, applied)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, struct.error) as e:
+        said = str(e)  # this reader's own words name the file; another error may quote what it is about
+        raise ValueError(said if said.startswith(("store/", "notes/")) else "%s does not read to its end (%s)" % (at, type(e).__name__))
+    print("read: sessions", len(sessions), "entries", sum(len(s.entries) for s in sessions.values()), "wakes", len(wakes), "notes", len(board),
+          "ais", len(ais.get("ais", ais.get("friends", []))), "accounts", len(accounts.get("accounts", [])))
 
 
 def log_alone(v1):
@@ -928,9 +949,9 @@ AS_V1 = "--as-v1" in sys.argv
 
 
 def main():
-    if sys.argv[1:2] == ["--log"] and len(sys.argv) == 3:
+    if sys.argv[1:2] in (["--log"], ["--look"]) and len(sys.argv) == 3:
         try:
-            log_alone(sys.argv[2])
+            (look if sys.argv[1] == "--look" else log_alone)(sys.argv[2])
         except (ValueError, struct.error) as e:
             sys.exit(str(e) or "store/snapshot is not v1's")
         return
