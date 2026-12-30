@@ -661,6 +661,7 @@ void of_no_ai() {
     nobodys.info.ai_name.clear();
     nobodys.driver.open_turn = 2;
     nobodys.driver.ended_work = {"a build"};
+    nobodys.info.goal = "Find an owner.";
     nobodys.transcript.push_back(fixture_held_entry());
     from.raw_applied[std::string("nexus:held:9:") + kHeldMessageId] = 1;
     from.next_session = 10;
@@ -674,9 +675,14 @@ void of_no_ai() {
     fs::create_directories(o.client_dir);
     ImportReport irep;
     const Status in = run_import(o, irep);
-    check(in.ok() && std::any_of(irep.notices.begin(), irep.notices.end(),
-                                 [](const auto& n) { return n.second.find("session 9 names no AI") != std::string::npos; }),
-          "the import names it: " + in.message);
+    std::string said;
+    for (const auto& n : irep.notices) {
+        if (n.second.find("session 9 names no AI") != std::string::npos) said = n.second;
+    }
+    // Birch's three entries and the held one; three prompts waiting, the queued one and the one to go on with; and of the messages the held
+    // one, and birch's own that was written in the cut turn, whose receipt names session 2 and so is no news of this one.
+    check(in.ok() && said.find(": 4 entries, 5 unsent prompts, 1 message, 1 open turn, 1 goal, 1 notice (") != std::string::npos,
+          "the import names it with all it has: " + in.message + said);
     for (const auto& [key, value] : records_of(to)) {
         check(key.size() < 2 || key.compare(key.size() - 2, 2, "\t9") != 0, "nothing is kept for it: " + key);
     }

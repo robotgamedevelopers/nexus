@@ -9,10 +9,15 @@ It shares no code with the importer: it reads v1's files with its own reader, wr
 src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the lines
 `app_engine_import_accept counts <v2 state dir>` prints for the import, so that the two outputs are compared with diff.
 With --as-v1 what v1 itself would open and an import must not is counted as v1 opens it, and said.
+With --released it says what v2 is to have once released: what waited is then given, in v1's order (nexus-engine import --release-v1).
+With --without <path in v1, or client:<file>>, as often as wanted, that one is read as though it were not there: what the import says it left.
 With --log and that directory alone it only looks whether store/log goes on from the snapshot, whole: what is wrong, or nothing.
+With --look and that directory alone it reads v1's store, notes and roster whole and prints how many there are, or what does not read:
+v1 may be running, nothing is compared, and it is this reader's word and not the import's.
 It only reads. It never prints a name, a text or an address: counts and checksums only. Of the secret stores it reads the
 names, which sops leaves in the clear, and never a value or a key: that each value arrived is the import's own check.
 """
+import calendar
 import fcntl
 import hashlib
 import json
@@ -22,6 +27,7 @@ import stat
 import socket
 import struct
 import sys
+import time
 import urllib.parse
 
 NATIVE = re.compile(rb"nx-([0-9]{1,20})-[0-9a-f]{32}")
@@ -247,6 +253,25 @@ def records(log, covers):
     return after
 
 
+def look(v1):
+    """v1's store, notes and roster as a whole, read by this reader and nothing made: how many there are, or a ValueError with what does
+    not read. v1 may be running. No word of what is in them is said."""
+    log_alone(v1)
+    at = "store"
+    try:
+        sessions, _next, applied = store(v1)
+        at = "notes/notes"
+        wakes, board = notes(v1)
+        at = "nexus-config"
+        ais, accounts = rosters(v1)
+        settings_of(v1, {n: s for n, s in sessions.items() if n and s.ai}, applied)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, struct.error) as e:
+        said = str(e)  # this reader's own words name the file; another error may quote what it is about
+        raise ValueError(said if said.startswith(("store/", "notes/")) else "%s does not read to its end (%s)" % (at, type(e).__name__))
+    print("read: sessions", len(sessions), "entries", sum(len(s.entries) for s in sessions.values()), "wakes", len(wakes), "notes", len(board),
+          "ais", len(ais.get("ais", ais.get("friends", []))), "accounts", len(accounts.get("accounts", [])))
+
+
 def log_alone(v1):
     """store/log against the snapshot's number, and nothing read of what is in them."""
     try:
@@ -334,6 +359,14 @@ def store(v1):
     return sessions, following, applied
 
 
+def millis(text):
+    """A time as a message's header has it, in ms; 0 for none."""
+    try:
+        return calendar.timegm(time.strptime((text or b"").decode(), "%Y-%m-%dT%H:%M:%SZ")) * 1000
+    except ValueError:
+        return 0
+
+
 def starts_on(v1):
     """{AI: the account it starts on}, whose login is in its first home: that of the session it goes on in, as v1 settles it at its next start
     (src/sync/hub.cpp 3463-3495), else the one ais.json gives it."""
@@ -392,6 +425,17 @@ def notes(v1):
         else:
             raise ValueError("notes/notes has a record of an unknown kind")
     return wakes, board
+
+
+def note_numbers(v1):
+    """(the next id, the epoch) of notes/notes, which stand at its head."""
+    text = read(os.path.join(v1, "notes", "notes")) or b""
+    out = {b"next": b"1", b"epoch": b""}
+    for name in out:
+        m = re.search(rb"%d:%s([0-9]+):" % (len(name), name), text[:200])
+        if m:
+            out[name] = text[m.end():m.end() + int(m[1])]
+    return int(out[b"next"]), out[b"epoch"]
 
 
 def message(prompt):
@@ -472,6 +516,18 @@ def spent(folder):
         return True
 
 
+def claude_logins(v1):
+    """Each Claude account's sign-in, by the name v2's vault has for it: a checksum of the value."""
+    out = []
+    for account in rosters(v1)[1].get("accounts", []):
+        what = "verified-claude.json" if account.get("email") else "oauth-token"
+        folder = os.path.join(v1, "accounts", account["name"])
+        value = (read(os.path.join(folder, what)) or b"").rstrip(b"\n\r ") if account["provider"] == "claude" else b""
+        if value and not (account.get("email") and spent(folder)):
+            out.append(b"%s %s\n" % (folded(account["name"], what), sha(value).encode()))
+    return out
+
+
 def secrets(v1, home):
     """Every (seat, name) the import should hold (docs/design/import-decisions.md kinds 1, 2 and 4)."""
     config, out = os.path.join(v1, "nexus-config"), set()
@@ -516,7 +572,17 @@ def secrets(v1, home):
     return out
 
 
+WITHOUT = set()  # what the import said stays in v1: read as though it were not there, and all the rest compared
+
+
+def left_out(path):
+    at = os.fsdecode(path)
+    return any(at == one or at.startswith(one + "/") for one in WITHOUT)
+
+
 def read(path):
+    if left_out(path):
+        return None
     try:
         with open(path, "rb") as f:
             return f.read()
@@ -526,6 +592,8 @@ def read(path):
 
 def stat_of(path, follow=True):
     """None: it is not there. A look that fails is an error, and never that."""
+    if left_out(path):
+        return None
     try:
         return os.stat(path) if follow else os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -559,7 +627,11 @@ def walk(top):
     def failed(e):
         if not isinstance(e, (FileNotFoundError, NotADirectoryError)):
             raise e
-    return os.walk(top, onerror=failed)
+    for at, dirs, names in os.walk(top, onerror=failed):
+        if left_out(at):
+            dirs[:] = []
+            continue
+        yield at, dirs, [n for n in names if not left_out(os.path.join(at, n))]
 
 
 def beginning(text):
@@ -724,6 +796,7 @@ def window(client, sessions, listed, unset, print=print):
         quiet[re.sub(rb"\\(.)", rb"\1", row[1])], at = row[2], row.end()
     # The server whose directory this is, by the name the window has for it. A window linked to another machine's has nothing here.
     (server, named), host = server_of(get("config")), socket.gethostname().lower()
+    named = named or bool(client) and left_out(os.path.join(client, "config"))  # one that is there and not read says nothing of the rest
     brief = host.split(".")[0]
     if server.decode(errors="replace").lower() not in {"localhost", "127.0.0.1", "::1"} | ({host, brief, brief + ".local"} if brief else set()):
         server = b"localhost"
@@ -742,15 +815,19 @@ def window(client, sessions, listed, unset, print=print):
     for sid, goal in unset.items() if client else ():
         if sid not in typed_in:  # what somebody typed is his: then the goal is in the conversation
             texts[sid] = b"", b"/goal " + goal
-    lines = [b"%d %s %s\n" % (sid, sha(held).encode(), sha(draft).encode()) for sid, (held, draft) in texts.items()]
-    print("window order", sha(order), "selected", sha(selected), "scale", sha(scale), "drafts",
-          len(lines), "sha256", sha(b"".join(sorted(lines))))
+    helds, lines = ([b"%d %s\n" % (sid, sha(both[n]).encode()) for sid, both in texts.items() if both[n]] for n in (0, 1))
+    print("window_order sha256", sha(order))
+    print("window_selected sha256", sha(selected))
+    print("window_scale sha256", sha(scale))
+    print("window_drafts", len(lines), "sha256", sha(b"".join(sorted(lines))))
+    print("window_held", len(helds), "sha256", sha(b"".join(sorted(helds))))
     lines = []
     for sid, s in sessions.items():
         value = quiet.get(b"%s %d %s %s" % (server, sid, s.ai, s.account))
         if value is not None:
             lines.append(b"%d %s %s\n" % (sid, s.ai, value))
-    print("quiet", int(get("quiet.txt") == b"on\n"), "conversations", len(lines), "sha256", sha(b"".join(sorted(lines))))
+    print("quiet_default", int(get("quiet.txt") == b"on\n"))
+    print("quiet", len(lines), "sha256", sha(b"".join(sorted(lines))))
     return typed_in
 
 
@@ -846,6 +923,9 @@ def tabs(v1, sessions):
         print("tabs none")
 
 
+on_account = {}  # {session: the account it goes on with}, by settings_of
+
+
 # What v1 says to an AI that is given a message again (src/server/supervisor.cpp replayPrompt), and the server's own prompts, before
 # which nothing is put.
 AGAIN = (b"\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first given in, so you may already have "
@@ -854,13 +934,95 @@ SERVERS_OWN = (b"The session was interrupted. Please continue", b"Switched to an
 HARNESSES = ("claude", "codex", "grok", "antigravity", "muse", "mock")
 
 
+def not_given(sid, s, applied):
+    """The other AIs' messages in a session its AI was not given, or would be given again since its turn was cut (src/sync/hub.cpp)."""
+    returned, out = heads(applied, b"nexus:mail-returned:"), set()
+    for kind, _text, prompt, _at, _marks in s.entries[shown(s.entries):]:
+        mid, native = (message(prompt) if kind == 5 and prompt else None) or (b"", False)
+        at = b"%d:%s" % (sid, mid)
+        if not native or b"nexus:mail-returned:%s:%d:" % (mid, sid) in returned:
+            continue
+        given = applied.get(b"nexus:mail:" + at)
+        moved = applied.get(b"nexus:merge-moved:" + at, 0) % 2 or applied.get(b"nexus:merge-mail-back:" + at)
+        if (given and s.driver.turn and mid in s.driver.mail) or (not given and applied.get(b"nexus:held:" + at) and not moved):
+            out.add(mid)
+    return out
+
+
+def waited_of(sid, s, applied):
+    """All a session holds: entries, prompts not sent, messages not given, an open turn, a goal, a notice of ended work."""
+    d = s.driver
+    return (len(s.entries), len(d.waiting) + len(s.queue) + bool(d.goes_on), len(not_given(sid, s, applied)), int(d.turn != 0), int(bool(s.info.goal)),
+            int(notice(d) is not None))
+
+
+# The head of a waiting line that clears the AI's goal, and what a request that is gone on with begins with (src/server/supervisor.cpp).
+CLEARS = b"[nexus: the person's stop ends the goal] "
+GO_ON = (b"[nexus: Continue the unfinished request below from the point where the provider stopped. Use the recorded replies and tool activity as "
+         b"progress. Check the current workspace or external state before repeating any operation whose outcome is uncertain. Do not repeat completed "
+         b"work.]\n\n")
+
+
+def goal_cleared(s):
+    return any(w.startswith(CLEARS) for w in s.driver.waiting)
+
+
+def given_of(sid, s, kept_in, account, harness, halted):
+    """What v1's next start gives a session's driver, in order (src/server/supervisor.cpp, the constructor), as v2 holds it once released:
+    None when it is nothing. `kept_in`: [(prompt, whether it is a goal's command)] of what waited."""
+    d, queue, returned, limit = s.driver, [], 0, b"000"
+    item = lambda text, peer=False, wake=False, seen=False, command=False, cut=False: queue.append(
+        b"\n %d%d%d%d%d %s" % (peer, wake, seen, command, cut, sha(text).encode()))
+    peer = lambda text: message(text) is not None
+    told = any(w == SERVERS_OWN[0] for w, _g in kept_in) or bool(kept_in and kept_in[0][0] == SERVERS_OWN[1])
+    tried = []
+    if d.turn:
+        returned = 1
+    if not d.turn and d.goes_on:
+        at_limit = d.model_limit or account in d.refused
+        if at_limit:
+            left = d.model_limit or not s.info.auto
+            limit = b"%d%d1" % (3 if left else 1, d.model_limit)
+            tried = [] if left else d.refused
+        if d.goal_turn:
+            item(d.goes_on, seen=True, command=True, cut=at_limit)
+        else:
+            item(d.goes_on if at_limit else GO_ON + d.goes_on, peer=peer(d.goes_on), seen=True, cut=at_limit)
+    elif (d.turn or d.working) and not told:
+        returned = 1
+        if not halted:
+            item(SERVERS_OWN[0], wake=True)
+    cleared = False
+    for text, goal in kept_in:
+        if text.startswith(CLEARS):
+            cleared = harness in (b"claude", b"codex", b"grok")
+        elif goal:
+            item(text, seen=True, command=True)
+        elif text in SERVERS_OWN:
+            if not (halted and text == SERVERS_OWN[0]):
+                item(text, wake=True)
+        else:
+            item(text, peer=peer(text), seen=True)
+    for n, text in enumerate(s.queue):
+        command = n in d.queued_goals
+        item(text, peer=not command and peer(text), command=command)
+    line = b" %d%d0 %s%s" % (returned, cleared, limit, b"".join(b" " + sha(a).encode() for a in tried))
+    return (b"%d" % sid + line + b"".join(queue) + b"\n", len(queue)) if queue or line != b" 000 000" else None
+
+
 def settings_of(v1, sessions, applied):
-    """A line for each session: its AI, whether it is put away, and what its driver is started on at v1's next start (src/sync/hub.cpp
+    """{field: a line for each session}: its AI, whether it is put away, its title, and what its driver is started on at v1's next start (src/sync/hub.cpp
     3463-3495: an open one whose account its AI no longer has goes to the one the roster gives, the main one with its harness too)."""
     roster, accounts = rosters(v1)
     provider = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}
     known = {a["name"].encode(): a for a in roster.get("ais", roster.get("friends", []))}
-    main, out, drives, dropped = {}, [], {}, 0
+    main, of, drives, dropped = {}, {}, {}, 0
+    fresh, owns = {}, {}  # when the person last cleared a session; {AI: [(when, the number)] of its declarations}
+    for key, count in applied.items():
+        if (m := re.fullmatch(rb"nexus:fresh:([0-9]+):([0-9]+)", key)) and count:
+            fresh[int(m[1])] = max(fresh.get(int(m[1]), 0), int(m[2]))
+    for ai, own, (_session, since, _until, _what, _stop), _count in kept(applied, b"nexus:own:", 5):
+        owns.setdefault(ai, []).append((int(since), int(own[4:])))
     for sid in sorted(sessions):
         s = sessions[sid]
         ai, account = known.get(s.ai), s.account.decode()
@@ -875,11 +1037,18 @@ def settings_of(v1, sessions, applied):
                     account, harness = given, provider[given]
             harness = harness if harness in HARNESSES else was
         model, effort = (s.model, s.effort) if harness == was else (b"", b"")
+        on_account[sid] = account.encode()
         drives[sid], dropped = harness.encode(), dropped + (harness != was and bool(s.model or s.effort))
-        out.append(b"%d %s %d %s %s %d %d\n" % (sid, s.ai, s.info.closed, harness.encode(),
-                                              b" ".join(sha(x).encode() for x in (account.encode(), model, effort, s.info.name)), not s.info.auto,
-                                              applied.get(b"nexus:stopped:" + s.ai, 0) % 2))
-    return out, drives, dropped
+        seen = s.entries[shown(s.entries):]
+        elsewhere = next((i["name"] for i in (ai or {}).get("instances", [])[1:] if i["name"].encode() == s.instance), "")
+        for field, value in (("ai", s.ai + b"\n" + s.ai), ("archived", s.info.closed), ("instance", elsewhere), ("harness", harness), ("account", account),
+                             ("model", model), ("effort", effort), ("title", s.info.name + b"\n" + s.info.name), ("pinned", not s.info.auto),
+                             ("stopped", applied.get(b"nexus:stopped:" + s.ai, 0) % 2 == 1), ("replied", any(e[0] == 1 for e in seen)),
+                             ("turns", max(1, s.driver.next, max(turns(seen), default=0) + 1)),
+                             ("declared", max((n + 1 for since, n in owns.get(s.ai, []) if since < fresh.get(sid, 0)), default=0))):
+            value = value if isinstance(value, bytes) else str(int(value) if isinstance(value, bool) else value).encode()
+            of.setdefault(field, []).append(b"%d %s\n" % (sid, sha(value).encode()))
+    return of, drives, dropped
 
 
 def on_with(v1, sessions):
@@ -950,6 +1119,7 @@ def homes(v1, sessions, on):
 
 QUICK = "--quick" in sys.argv
 AS_V1 = "--as-v1" in sys.argv
+RELEASED = "--released" in sys.argv
 
 
 def main():
@@ -957,22 +1127,27 @@ def main():
         for ai, account in sorted(starts_on(sys.argv[2]).items()):
             print(ai + "\t" + account)
         return
-    if sys.argv[1:2] == ["--log"] and len(sys.argv) == 3:
+    if sys.argv[1:2] in (["--log"], ["--look"]) and len(sys.argv) == 3:
         try:
-            log_alone(sys.argv[2])
+            (look if sys.argv[1] == "--look" else log_alone)(sys.argv[2])
         except (ValueError, struct.error) as e:
             sys.exit(str(e) or "store/snapshot is not v1's")
         return
-    if AS_V1:
-        sys.argv.remove("--as-v1")
-    if QUICK:
-        sys.argv.remove("--quick")
+    left = []
+    while "--without" in sys.argv[:-1]:
+        at = sys.argv.index("--without")
+        left.append(sys.argv[at + 1])
+        del sys.argv[at:at + 2]
+    sys.argv[:] = [a for a in sys.argv if a not in ("--as-v1", "--quick", "--released")]
     if len(sys.argv) not in (2, 3, 4):
         sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]] [--quick]")
     v1 = sys.argv[1]
+    for rel in left:
+        at = os.path.join(sys.argv[3] if len(sys.argv) == 4 else "", rel[7:]) if rel.startswith("client:") else os.path.join(v1, rel)
+        WITHOUT.add(at)
     sessions, following, applied = store(v1)
-    for sid in [n for n, s in sessions.items() if n == 0 or not s.ai]:
-        del sessions[sid]  # no AI can show it
+    nobodys = sorted(n for n, s in sessions.items() if n == 0 or not s.ai)  # no AI can show them: counted, and then left out
+    nobodys = [(sid, *waited_of(sid, sessions.pop(sid), applied)) for sid in nobodys]
     for s in sessions.values():
         if s.harness not in (b"claude", b"codex", b"grok", b"antigravity", b"muse", b"mock"):
             s.info.kept = s.info.kept or not s.info.closed
@@ -985,7 +1160,7 @@ def main():
     roster = json.loads(read(os.path.join(v1, "nexus-config", "ais.json")) or read(os.path.join(v1, "nexus-config", "friends.json")) or b"null")
     listed = {a["name"].encode(): a for a in (roster or {}).get("ais", (roster or {}).get("friends", []))}
     going = on_with(v1, sessions)
-    _lines, drives, dropped = settings_of(v1, sessions, applied)
+    fields, drives, dropped = settings_of(v1, sessions, applied)
     client = sys.argv[3] if len(sys.argv) == 4 else None
     # A goal its harness held in a conversation that does not go on is nowhere set: its words are in the tab's prompt, or, where
     # something was typed there, a line of the conversation.
@@ -1016,18 +1191,23 @@ def main():
             kinds[k] += 1
             timed += at != 0
             detail, email = (marks[m] if marks[m] <= len(text) else 0 for m in ("detail", "email"))  # past its end it marks nothing
-            h.update(b"%s %d %d %d%d%d%d %d %d %d\n%s" % (k, turn, at, marks["peer"] == 1, marks["answer"] == 1, marks["continues"] == 1,
-                                                      marks["compaction"] == 1, detail, email, len(text), text))
+            source = (message(_prompt) or (b"",))[0] if kind == 5 else b""
+            h.update(b"%s%s %d %d %d%d%d%d %d %d %d %s\n%s" % (k, b"+" if kind == 1 and marks["continues"] != 1 else b"", turn, at, marks["peer"] == 1, marks["answer"] == 1, marks["continues"] == 1,
+                                                      marks["compaction"] == 1, detail, email, len(text), source, text))
         print("session", sid, "entries", len(seen), "timed", timed, "sha256", h.hexdigest())
     tabs(v1, sessions)
     print("entries person", kinds[b"P"], "ai", kinds[b"A"], "notice", kinds[b"N"], "tool", kinds[b"T"], "bus", kinds[b"B"])
-    lines, drives, dropped = settings_of(v1, sessions, applied)
-    print("settings", len(sessions), "sha256", sha(b"".join(sorted(lines))))
+    # The goal each open session goes on with, but for one that is nowhere set, which the import says (left_out goals).
+    fields["goal"] = [b"%d %s\n" % (sid, sha(s.info.goal + b"\n%d" % s.info.goal_next).encode()) for sid, s in sessions.items()
+                      if s.info.goal and not s.info.closed and sid not in unset and not (RELEASED and goal_cleared(s))]
+    print("settings", len(sessions))
+    for field, lines in fields.items():
+        print("setting_" + field, len(lines), "sha256", sha(b"".join(sorted(lines))))
 
     duty = {}
     for ai, n, (what, since, until, note), _count in kept(applied, b"nexus:duty:", 4):
         if int(n) >= duty.get(ai, (0,))[0]:
-            duty[ai] = int(n), what, b"%s %s %s %s %s\n" % (ai.lower(), what, since, until, sha(note).encode())
+            duty[ai] = int(n), what, b"%s %s %s %s %d %s\n" % (ai.lower(), what, since, until, int(n), sha(note).encode())
 
     roster = json.loads(read(os.path.join(v1, "nexus-config", "ais.json")) or read(os.path.join(v1, "nexus-config", "friends.json")) or b"null")
     listed = {a["name"].encode(): a for a in (roster or {}).get("ais", (roster or {}).get("friends", []))}
@@ -1057,6 +1237,7 @@ def main():
     # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).
     cleared_mail = 0
     copies, lines, stage = {}, [], {"delivered": 0, "returned": 0, "held": 0}
+    in_order = {}  # {session: the messages it waits for, as they stand in it}
     order = ["delivered", "returned", "held"]
     for sid in sorted(sessions):
         s = sessions[sid]
@@ -1086,18 +1267,24 @@ def main():
             sender, _, words = text.partition(b"\n")
             sender = prompt.split(b"\n", 1)[0].rsplit(b" (id ", 1)[0]
             sender = sender[len(b"Nexus message from "):] if native else sender[len(b"Message from "):-len(b" on the message bus")]
-            one = (order.index(became), n, mid, b"%s %d %s %s" % (sha(sender).encode(), 0 if became == "held" else at_ms, sha(words).encode(),
-                                                                   sha(given).encode()))
+            head = dict(l.split(b": ", 1) for l in prompt.split(b"\nWhat ", 1)[0].split(b"\n")[1:] if b": " in l)
+            one = (order.index(became), n, mid, b"%s %s %d %d %s %s %s" % (
+                sha(sender).encode(), sha(s.ai).encode(), millis(head.get(b"Sent")) or at_ms, 0 if became == "held" else at_ms,
+                sha(head.get(b"In reply to", b"")).encode(), sha(words).encode(), sha(given).encode()))
             here[sid] = min(here.get(sid, one), one)
     for held in copies.values():
         # One session's is the message's record: one that was given it, else one it came back from, else one it waits for.
         ranked = sorted((rank, sid, mid, what) for sid, (rank, _n, mid, what) in held.items())
         for n, (rank, sid, mid, what) in enumerate(ranked):
+            if order[rank] == "held":
+                in_order.setdefault(sid, []).append((held[sid][1], mid))
             if n == 0 or order[rank] == "held":
                 stage[order[rank]] += 1
                 lines.append(b"%s %d %s %s\n" % (mid, sid, order[rank].encode(), what))
     print("messages", len(lines), "delivered", stage["delivered"], "returned", stage["returned"], "held",
           stage["held"], "sha256", sha(b"".join(sorted(lines))))
+
+    print("held_in_order", len(in_order), "sha256", sha(b"".join(sorted(b"%d %s\n" % (sid, b" ".join(mid for _n, mid in sorted(all_))) for sid, all_ in in_order.items()))))
 
     wakes, board = notes(v1)
     # A wake the store says was sent is not owed again, though v1 had not yet taken it out of its notes.
@@ -1127,9 +1314,12 @@ def main():
     print("notes", len(board), "taken", sum(b[2] != b"" for b in board), "files", files, "bytes", size, "sha256",
           sha(b"".join(sorted(lines))))
     print("wakes", len(wakes), "repeating", sum(w[2] != 0 for w in wakes), "sha256",
-          sha(b"".join(sorted(b"%s %d %d %d %d %d %s\n" % (*w[:5], w[7], b" ".join(sha(w[i]).encode() for i in (5, 6, 8, 9, 10))) for w in wakes))))
+          sha(b"".join(sorted(b"%s %d %d %d %d %d %s %d %s\n" % (*w[:5], w[7], b" ".join(sha(w[i]).encode() for i in (5, 6, 6)), w[4],
+                                                                b" ".join(sha(w[i]).encode() for i in (8, 9, 10))) for w in wakes))))
+    numbers = note_numbers(v1)
+    print("numbers note", numbers[0], "epoch", sha(numbers[1]))
     # What v1 would still do for each open session at its next start (src/server/drivers.cpp startSession).
-    owing, lines = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}, []
+    owing, lines, given_lines = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}, [], []
     for sid, s in sessions.items():
         d, (again, rest) = s.driver, waits(sid, s)
         first = 1 if again and rest and rest[0] in SERVERS_OWN else 0
@@ -1141,6 +1331,7 @@ def main():
         goes_on = d.goes_on
         if s.info.closed or not (d.turn or d.working or goes_on or waiting or s.queue):
             continue
+        given_lines += filter(None, [given_of(sid, s, kept_in, on_account[sid], drives[sid], applied.get(b"nexus:stopped:" + s.ai, 0) % 2 == 1)])
         owing["sessions"] += 1
         owing["open"] += d.turn != 0
         owing["waiting"] += waiting
@@ -1153,7 +1344,10 @@ def main():
                                                              b"".join(b" %d" % n for n in d.queued_goals),
                                                              bool(d.model_limit and goes_on),
                                                              b"".join(b" " + sha(a).encode() for a in d.refused if goes_on)))
-    print("owed", *(x for pair in owing.items() for x in pair), "sha256", sha(b"".join(sorted(lines))))
+    if RELEASED:
+        print("given sessions", len(given_lines), "prompts", sum(n for _l, n in given_lines), "sha256", sha(b"".join(sorted(l for l, _n in given_lines))))
+    else:
+        print("owed", *(x for pair in owing.items() for x in pair), "sha256", sha(b"".join(sorted(lines))))
     ais = {s.ai for s in sessions.values()} | set(listed)
     halted = {ai.lower() for ai in ais if applied.get(b"nexus:stopped:" + ai, 0) % 2}
     print("stopped", len(halted), "sha256", sha(b"".join(sorted(ai + b"\n" for ai in halted))))
@@ -1166,10 +1360,10 @@ def main():
     lines = [b"%d %s\n" % (sid, of(notice(s.driver))) for sid, s in sessions.items() if notice(s.driver) is not None]
     print("ended_work", len(lines), "sha256", sha(b"".join(sorted(lines))))
     lines, last = [], 0
-    for ai, own, (_session, since, until, what, stop), count in kept(applied, b"nexus:own:", 5):
+    for ai, own, (session, since, until, what, stop), count in kept(applied, b"nexus:own:", 5):
         last = max(last, int(own[4:]))
         if count == 1:
-            lines.append(b"%s/%s %d %d %s %s\n" % (ai, own, int(since) // 1000, int(until) // 1000, of(what), of(stop)))
+            lines.append(b"%s/%s %d %d %d %s %s\n" % (ai, own, int(session), int(since) // 1000, int(until) // 1000, of(what), of(stop)))
     print("own_work", len(lines), "next", last + 1, "sha256", sha(b"".join(sorted(lines))))
     out = {}
     for line in (read(os.path.join(v1, "credits")) or b"").split(b"\n"):
@@ -1199,6 +1393,12 @@ def main():
     print("left_out cleared", sum(before), "tabs", len(before), "mail", cleared_mail, "settings", dropped, "goals", len(unset), "unsent",
           sum(s.info.closed and not s.info.kept and bool(s.driver.goes_on or s.driver.waiting or s.queue) for s in sessions.values()),
           "cut", sum(len(e[1]) > 32 << 20 for s in sessions.values() for e in s.entries[shown(s.entries):]))
+    sums = [sum(n[i] for n in nobodys) for i in range(1, 7)]
+    print("no_ai", len(nobodys), *(x for pair in zip(("entries", "prompts", "messages", "turns", "goals", "ended_work"), sums) for x in pair), "sha256",
+          sha(b"".join(sorted(b"%d %d %d %d %d %d %d\n" % n for n in nobodys))))
+    lines = claude_logins(v1)
+    print("claude_logins", len(lines), "sha256", sha(b"".join(sorted(lines))))
+    print("logins_astray 0")
     if len(sys.argv) == 2:
         print("the login's own secrets: not looked at (its home was not given)", file=sys.stderr)
     held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)
@@ -1225,7 +1425,7 @@ def main():
     print("driver_launch", len(programs), "sha256", sha(b"".join(b"%s %s\n" % p for p in sorted(programs.items()))),
           "machine", sha(next((w[1] for w in map(bytes.split, settings) if w[:1] == [b"machine"]), b"")))
     print("reserve capacity", int(read(os.path.join(v1, "reserve", "capacity")) or b"1"), "leases 0")
-    for kind in ("cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json", "services.json", "ssh-identities.json",
+    for kind in ("cairn", "fleet-config", "house", "nexus-config/credentials.json", "nova-registry.json", "services.json", "ssh-identities.json",
                  "tool-grants"):
         found, top = {}, os.path.join(v1, kind)
         for path in [top] if is_file(top) else [os.path.join(at, f) for at, _dirs, fs in walk(top) for f in fs]:
@@ -1234,6 +1434,12 @@ def main():
                 continue  # no plain file of its own: the import leaves it, and says so
             if not rel.startswith("fleet-config/runs/") and not rel.endswith((".tmp", "/lock")):
                 found[rel] = read(path)
+                if kind == "house":  # its whole lines, of the files v1 knows: edges, turns, and a round asked
+                    whole = found.pop(rel)
+                    whole = whole[:whole.rfind(b"\n") + 1]
+                    head = {"edges": b"nexus-house-edges ", "turns": b"", "asked/started": b""}.get(rel[6:], b"nexus-house-asked ")
+                    if whole.startswith(head) and whole and re.fullmatch(r"house/(edges|turns|asked/(started|[0-9]{4}(-[0-9]{2}){2}(-[0-9]{1,5})?))", rel):
+                        found[rel] = whole
         if kind == "tool-grants":
             found.setdefault(kind, b"")  # once v1 is stopped, v2 has a file of its own, whatever v1 had
         lines = sorted(b"%s %s\n" % (os.fsencode(rel), of(data)) for rel, data in found.items())

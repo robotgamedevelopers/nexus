@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <random>
+#include <set>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -31,6 +32,29 @@ std::vector<std::uint8_t> bytes_of(const std::string& s) {
 
 Status refused(std::string_view kind, const std::string& what, const Status& st) {
     return Status::Refused("import: " + std::string(kind) + ": " + what + ": " + st.message, st.fix);
+}
+
+V1OfNoAi all_of(const V1StoreState& store, std::uint64_t id, const V1Session& s) {
+    V1OfNoAi all;
+    all.entries = s.transcript.size();
+    all.prompts = s.driver.waiting.size() + s.queue.size() + (s.driver.continuation_prompt.empty() ? 0 : 1);
+    std::set<std::string> waits;
+    for (const auto& [mail, prompt] : v1_cut_mail(store, id, s)) waits.insert(mail);
+    for (std::size_t i = v1_context_start(s.transcript); i < s.transcript.size(); ++i) {
+        const std::string mail = s.transcript[i].kind == 5u ? v1_native_id(s.transcript[i].bus_prompt) : std::string();
+        const std::string at = std::to_string(id) + ":" + mail, returned = "nexus:mail-returned:" + mail + ":" + std::to_string(id) + ":";
+        const auto back = store.raw_applied.lower_bound(returned);
+        if (!mail.empty() && v1_applied(store, "nexus:held:" + at) != 0 && v1_applied(store, "nexus:mail:" + at) == 0 &&
+            v1_applied(store, "nexus:merge-moved:" + at) % 2 == 0 && v1_applied(store, "nexus:merge-mail-back:" + at) == 0 &&
+            (back == store.raw_applied.end() || back->first.compare(0, returned.size(), returned) != 0)) {
+            waits.insert(mail);
+        }
+    }
+    all.messages = waits.size();
+    all.open_turn = s.driver.open_turn != 0;
+    all.goal = !s.info.goal.empty();
+    all.ended_work = !v1_ended_work(s.driver).empty();
+    return all;
 }
 
 }  // namespace
@@ -64,7 +88,7 @@ Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& 
             ++it;
             continue;
         }
-        out.of_no_ai[it->first] = it->second.transcript.size();
+        out.of_no_ai[it->first] = all_of(out, it->first, it->second);
         it = out.sessions.erase(it);
     }
     v1.keep_session_store(std::make_shared<const V1StoreState>(out));
