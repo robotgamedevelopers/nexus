@@ -48,6 +48,25 @@ std::string read(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
+
+std::string fetch(const std::string& url) {
+    const std::size_t slash = url.find('/', 7);
+    const std::string host = url.substr(7, slash - 7);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in at{};
+    at.sin_family = AF_INET;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    at.sin_port = htons(static_cast<std::uint16_t>(std::stoi(host.substr(host.find(':') + 1))));
+    std::string out;
+    if (::connect(fd, reinterpret_cast<const struct sockaddr*>(&at), sizeof at) == 0) {
+        const std::string request = "GET " + url.substr(slash) + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n";
+        (void)!::write(fd, request.data(), request.size());
+        char buf[4096];
+        for (ssize_t n = 0; (n = ::read(fd, buf, sizeof buf)) > 0;) out.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return out;
+}
 struct Rig {
     fs::path base;
     fs::path state;
@@ -203,6 +222,8 @@ void codex(const std::string& root) {
     r.refuse();
     r.press();
     r.until([&] { return r.pages.size() == 1; }, "the page");
+    require(r.pages[0].rfind("http://127.0.0.1:", 0) == 0, "the private page, on this machine");
+    require(fetch(r.pages[0]).find("Sign in to Codex") != std::string::npos, "its words are the game's");
     r.released();
     const fs::path login = r.state / "harness/codex/alpha/.codex/auth.json";
     require(read(login) == kCodex, "the login is in the home of the AI that was refused");
@@ -225,6 +246,7 @@ void claude(const std::string& root) {
     r.refuse();
     r.press();
     r.released();
+    require(r.pages.empty(), "no page for a pasted token");
     require(r.vault("server", "acct-one", "oauth-token") == kToken, "the login is in the server's seat");
     require(!r.offered(), "and nothing more is asked");
     r.run_held();
@@ -246,6 +268,8 @@ void open_turn(const std::string& root) {
           "sleep 0.3; printf '%s' '" + kCodex + "' > \"$CODEX_HOME/auth.json\"", root);
     r.refuse();
     r.press();
+    r.until([&] { return r.pages.size() == 1; }, "the page");
+    require(fetch(r.pages[0]).find("Sign in to Codex") != std::string::npos, "its words are the game's");
     r.released();
     const fs::path login = r.state / "harness/codex/alpha/.codex/auth.json";
     require(read(login) == kCodex, "the login is in the home of the AI that was refused");
