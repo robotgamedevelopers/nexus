@@ -27,7 +27,7 @@ struct Registry final : broker::ProcessRunner {
 };
 
 struct Machine final : engine::WalledProcessBackend {
-    bool finished = false;
+    bool finished = false, forgotten = false;
     unsigned reads = 0, unexpected = 0;
     cp::Status execute(const engine::WalledPreparedSpawn &spec,
                        const std::vector<std::pair<S, vault::SecretBytes>> &, std::uint64_t,
@@ -40,7 +40,7 @@ struct Machine final : engine::WalledProcessBackend {
         S answer;
         if (line.find("nexus-job wait " + job + " ") != S::npos) {
             ++reads;
-            answer = finished ? "nexus-job-exit " + job + " 7 6\nPROOF\n" : "nexus-job-running " + job + " 0\n";
+            answer = forgotten ? "nexus-job-unknown " + job + "\n" : finished ? "nexus-job-exit " + job + " 7 6\nPROOF\n" : "nexus-job-running " + job + " 0\n";
         } else if (line.find("nexus-job wait " + other + " ") != S::npos) {
             answer = "nexus-job-running " + other + " 0\n";
         } else {
@@ -140,6 +140,16 @@ void exercise(const S &repo, const S &scene) {
             if (record.id == id) return true;
         return false;
     };
+    // The pip the window draws and what a friend reads of the AI are one (v1.0.80 Drivers::waitingInSession,
+    // src/server/drivers.cpp:2202): blue while its declaration is held.
+    auto at_work = [&](bool want, const S &when) {
+        pump();
+        const auto look = win->shell().cursor_for_session(day_id(*win, "codex")).state().look;
+        require(look == (want ? sync::CursorLook::Pulse : sync::CursorLook::Grey), "the pip " + when + ": " + sync::cursor_look_name(look));
+        const S who = server.who("ai-claude", "ai-codex");
+        require((who.find("ai-codex\tworking") != S::npos) == want && (who.find("ai-codex\tidle") != S::npos) != want, "who " + when + ": " + who);
+    };
+    at_work(true, "while the job runs");
     std::uint64_t next_connection = 509;
     auto wait = [&] {
         const auto before = machine->reads;
@@ -159,6 +169,7 @@ void exercise(const S &repo, const S &scene) {
         const auto result = wait();
         require(result.find("Exit 7") != S::npos && result.find("PROOF") != S::npos, "wait gives output and status");
         require(!held("ai-codex", own.id), "wait releases the declaration");
+        at_work(false, "once its wait saw the end");
     } else if (scene == "stop") {
         // v1.0.80 src/sync/hub.cpp:6030-6057 drops declarations and never cancels the remote job.
         day_submit(*win, "codex", "/stop");
@@ -168,9 +179,29 @@ void exercise(const S &repo, const S &scene) {
         clock.advance(bus::kReturnGapMs + 1);
         pump();
         require(!held("ai-codex", own.id), "stop dropped the job declaration");
+        at_work(false, "stopped");
         require(drivers.mocks.at("codex").turns == 1 && server.bus().stopped("ai-codex"), "no restart on job completion");
         prompt("codex", "NEW_WORK");
         require(drivers.wire["codex"].find(job) == S::npos, "stopped job stayed dropped");
+    } else if (scene == "ends" || scene == "lost") {
+        // The AI does nothing more: the job is looked at on nexus's own time, over a restart too.
+        prompt("codex", "GOES_ON");
+        at_work(true, "after a turn");
+        const auto turns = drivers.mocks.at("codex").turns;
+        win.reset();
+        server.stop();
+        require(server.open().ok(), "reopen server with the job running");
+        win = std::make_unique<Desktop>(server, cfg);
+        at_work(true, "after a restart");
+        (scene == "ends" ? machine->finished : machine->forgotten) = true;
+        at_work(true, "until the job is looked at again");
+        for (int looks = 0; looks < 4 && held("ai-codex", own.id); ++looks) {
+            clock.advance(4 * 3600 * 1000);
+            pump();
+        }
+        require(!held("ai-codex", own.id), "the declaration is released");
+        at_work(false, "once the job is over");
+        require(drivers.mocks.at("codex").turns == turns, "and no turn was started for it");
     } else {
         if (scene == "restart" || scene == "reopen") win.reset();
         if (scene == "restart") server.stop();
@@ -196,6 +227,7 @@ void exercise(const S &repo, const S &scene) {
                 wire.find("nexus_ssh action wait, host bench1, job " + job) != S::npos &&
                 wire.find("do not start it again") != S::npos, "return prompt reports the exit and how to retrieve output");
         require(!held("ai-codex", own.id), "return releases the job");
+        at_work(false, "after the return");
         drivers.wire.clear();
         prompt("codex", "AFTER_RETURN");
         require(drivers.wire["codex"].find(job) == S::npos, "no repeated exit notice");
