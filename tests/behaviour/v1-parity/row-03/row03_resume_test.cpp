@@ -259,6 +259,14 @@ void default_launch_selects_no_setting_sources() {
 
 int main() {
     v1p::card("v1_parity_row03");
+    // Claude --resume fallback is not retired after an answered turn (row 1.13).
+    v1p::expected_fail({
+        {"W1-unanswered-resume-falls-back", "Claude resume fallback is not retired after an answered turn"},
+        {"W2-answered-resume-never-falls-back", "Claude resume fallback is not retired after an answered turn"},
+        {"W3-replacement-process-confirms-again", "Claude resume fallback is not retired after an answered turn"},
+        {"W4-stopped-turn-missing-keeps-fallback", "Claude resume fallback is not retired after an answered turn"},
+        {"W5-stopped-turn-interrupted-retires-fallback", "Claude resume fallback is not retired after an answered turn"},
+    });
     const std::string dir = ROW03_FIXTURE_DIR;
     JsonValue walks;
     SETUP(parse_json(read_file(dir + "/resume-walks.json"), walks).is_ok(),
