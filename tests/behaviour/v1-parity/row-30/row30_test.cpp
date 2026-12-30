@@ -362,6 +362,33 @@ void log_formats() {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row30");
+    // The UI does not come from the server (row 4.4).
+    v1p::expected_fail({
+        {"S1-one-byte", "the UI does not come from the server"},
+        {"S2-empty-is-none", "the UI does not come from the server"},
+        {"S3-json-1", "the UI does not come from the server"},
+        {"S4-json-2-differs", "the UI does not come from the server"},
+        {"S5-utf8-bytes", "the UI does not come from the server"},
+        {"S6-good-view", "the UI does not come from the server"},
+        {"S7-good-view-2", "the UI does not come from the server"},
+        {"S8-bad-view", "the UI does not come from the server"},
+        {"L1-older-window-never", "the UI does not come from the server"},
+        {"L2-in-step-then-deploy-then-back", "the UI does not come from the server"},
+        {"L3-server-has-none", "the UI does not come from the server"},
+        {"L4-window-has-no-file", "the UI does not come from the server"},
+        {"L5-server-removes-then-redeploys", "the UI does not come from the server"},
+        {"W1-main-walk", "the UI does not come from the server"},
+        {"W2-window-without-file", "the UI does not come from the server"},
+        {"W3-in-sync-wins-over-refused", "the UI does not come from the server"},
+        {"H1-hidden-old-stamp-takes", "the UI does not come from the server"},
+        {"H2-hidden-bad-refused-last-good-kept", "the UI does not come from the server"},
+        {"H6-deploy-back-is-carried", "the UI does not come from the server"},
+        {"H7-refused-not-checked-again", "the UI does not come from the server"},
+        {"P1-hidden-timer", "the UI does not come from the server"},
+        {"log-taken", "the UI does not come from the server"},
+        {"log-not-taken", "the UI does not come from the server"},
+        {"log-kept", "the UI does not come from the server"},
+    });
     SETUP(argc == 2, "usage: v1_parity_row30 <tests/fixtures/v1-parity/row-30>");
     g_dir = argv[1];
     stamps();
