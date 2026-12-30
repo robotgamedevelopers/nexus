@@ -546,6 +546,7 @@ app_drivers_tlc(app_drivers_tlc_take_queue_lose_opener AppTakeQueue witnesses/WA
                 invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_unsent AppTakeQueue witnesses/WAppTakeQueueUnsent.cfg invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_keeps_driver AppTakeQueue witnesses/WAppTakeQueueKeepsDriver.cfg invariant PROPERTY StopEndsDriver)
+app_drivers_tlc(app_drivers_tlc_take_queue_leave_call AppTakeQueue witnesses/WAppTakeQueueLeaveCall.cfg invariant PROPERTY EndsCall)
 app_drivers_tlc(app_drivers_tlc_take_queue_keep_join AppTakeQueue witnesses/WAppTakeQueueKeepJoin.cfg invariant PROPERTY JoinOnlyIfAsked)
 foreach(seed 1 2 3 4)
     app_drivers_tlc(app_drivers_tlc_take_queue_trace_${seed} AppTakeQueueTrace AppTakeQueueTrace.cfg pass
@@ -559,6 +560,9 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueueTrace AppTakeQueueTrace.cfg invariant
                 PROPERTY TraceKeepsAgents
                 WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
+# And one that leaves the AI in its tool call.
+app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_leave_call AppTakeQueueTrace AppTakeQueueTrace.cfg deadlock
+                WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY leave-call)
 
 # A session put on another account (app/drivers/session_account.cpp).
 app_drivers_tlc(app_drivers_tlc_session_account AppSessionAccount AppSessionAccount.cfg pass)

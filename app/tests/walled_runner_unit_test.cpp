@@ -1100,6 +1100,24 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         (void)coord.run_next_manual_work();
     }
 
+    // The first of a call's two runs (nexus_cairn opens its session before most verbs) is over, and its answer waits: a stop then
+    // is what it answers, though the AI is started again before the loop comes round. A run with nothing behind it keeps its own.
+    for (const bool first : {true, false}) {
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = coord.open_connection(14);
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "nova-helper";
+        req.more_follows = first;
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK_TRUE(coord.run_next_manual_work());
+        coord.on_ai_stopped("emma");
+        coord.on_ai_resumed("emma");
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->stopped == first);
+    }
+
     // 5. No count refuses a run (row 3.9): with 1,024 runs on the 1,024 workers the 1,025th is accepted and
     //    queued; after its connection closes, nothing runs or waits, and the queued run's work never ran.
     {

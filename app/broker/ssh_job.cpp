@@ -426,6 +426,26 @@ std::string utf8_replace(std::string_view bytes) {
     return out;
 }
 
+namespace {
+
+std::string wait_words(const std::string& h, const std::string& j) {
+    return "Wait for it with nexus_ssh action wait, host " + h + ", job " + j +
+           " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
+}
+
+std::string may_have_started_words(const std::string& h, const std::string& j) {
+    return "The command may or may not have started there: look with nexus_ssh action wait, host " + h + ", job " + j +
+           ", timeoutSeconds 0.";
+}
+
+}  // namespace
+
+std::string left_running_words(std::string_view host, std::string_view job, bool runs) {
+    const std::string h(host), j(job);
+    if (!runs) return may_have_started_words(h, j);
+    return "(remote nexus_ssh job " + j + " on " + h + " continues running in the background)\n" + wait_words(h, j);
+}
+
 JobReply job_reply(std::string_view host, std::string_view job, std::int64_t seconds, std::optional<int> code,
                    std::string_view output, bool truncated) {
     const std::string h(host), j(job);
@@ -442,8 +462,7 @@ JobReply job_reply(std::string_view host, std::string_view job, std::int64_t sec
             head = i;
         }
     }
-    const std::string wait_again = "Wait for it with nexus_ssh action wait, host " + h + ", job " + j +
-                                   " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
+    const std::string wait_again = wait_words(h, j);
     if (!head.has_value()) {
         // The machine said it started, and nothing since: the call's deadline cut it, or its connection ended (ssh's 255).
         if (started) {
@@ -453,8 +472,7 @@ JobReply job_reply(std::string_view host, std::string_view job, std::int64_t sec
         }
         if (!code.has_value()) {
             return {"Timed out after " + std::to_string(seconds + kSlackSeconds) + " s (the limit): ssh to " + h +
-                        " did not answer in time. The command may or may not have started there: look with nexus_ssh "
-                        "action wait, host " + h + ", job " + j + ", timeoutSeconds 0.",
+                        " did not answer in time. " + may_have_started_words(h, j),
                     true, "timeout"};
         }
         // ssh's own failure (connection, login), before the script ran: its words, as a plain command's were.
