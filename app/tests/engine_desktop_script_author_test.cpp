@@ -82,7 +82,7 @@ struct Room {
         const std::string n = std::to_string(++said);
         host.enqueue_stdout(ai, R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m)" + n +
                                     R"(","content":[{"type":"tool_use","id":"t)" + n + R"(","name":")" + tool + R"(","input":{"file_path":")" +
-                                    script(name).generic_string() + "\"," + input + "}}]}})");
+                                    script(name).generic_string() + "\"," + input + "}}]}}");
         require(desktop->pump_until([&] { return snap(ai).transcript.size() > before; }), "the tool is seen");
         return n;
     }
