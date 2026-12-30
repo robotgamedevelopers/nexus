@@ -2892,6 +2892,28 @@ bool HarnessAdapter::acp_prompt_usage(const JsonValue& usage, proto::Usage& out)
     return true;
 }
 
+bool HarnessAdapter::take_codex_tools_failure(const JsonValue& doc, std::uint64_t active_turn,
+                                              std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex || doc.get("id") || doc.get_str("method") != "mcpServer/startupStatus/updated") return false;
+    const JsonValue* params = doc.get("params");
+    if (!params || params->get_str("name") != "nexus" || params->get_str("status") != "failed" ||
+        (!vendor_sid_.empty() && params->get_str("threadId") != vendor_sid_)) {
+        return false;
+    }
+    std::string why = params->get_str("error").value_or("");
+    if (why.empty()) why = params->get_str("failureReason").value_or("");
+    why = without_keys(why);
+    while (!why.empty() && why.back() == ' ') why.pop_back();
+    proto::Error error;
+    if (active_turn != 0) error.turn = active_turn;
+    error.code = proto::ErrorCode::Harness;
+    error.cause = "Codex could not load the nexus toolbox" + (why.empty() ? std::string(".") : ": " + why);
+    error.fix = "Check the nexus tool server and restart the session.";
+    events_out.push_back(std::move(error));
+    tools_failed_ = true;
+    return true;
+}
+
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms, bool predates_prompt, bool stopped_children) {
@@ -4102,6 +4124,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
+    if (take_codex_tools_failure(doc, active_turn, events_out)) return Status::ok();
     if (params && take_own_turn_line(method, *params, line, active_turn, events_out)) return Status::ok();
     if (harness_ == Harness::Codex && params && !vendor_sid_.empty() && params->get_str("threadId") == vendor_sid_ &&
         (method == "item/started" || method == "item/completed")) {

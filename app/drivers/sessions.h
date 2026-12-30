@@ -1409,6 +1409,8 @@ private:
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
+    // What the turn that just ended was asked, first in the queue again, to go on with where it was cut.
+    void put_back_request(Runtime& rt, std::uint64_t turn) const;
     static bool release_limit(SessionSnapshot& snap);
     static void model_chosen(SessionSnapshot& snap);
     void pin(SessionSnapshot& snap, bool pinned) const;

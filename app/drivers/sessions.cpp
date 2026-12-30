@@ -3208,11 +3208,11 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         return Status::ok();
     }
     JsonValue doc;
-    if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok() ||
-        doc.get("method") ||
-        doc.get_u64("id") != rt.codex_boot_req_id) {
-        return Status::ok();
-    }
+    if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok()) return Status::ok();
+    // It can say so before it answers the thread's open.
+    std::vector<proto::DriverMessage> failed;
+    if (rt.adapter->take_codex_tools_failure(doc, 0, failed)) return apply_driver_message(rt, failed.front(), now_ms);
+    if (doc.get("method") || doc.get_u64("id") != rt.codex_boot_req_id) return Status::ok();
     const auto* result = doc.get("result");
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
     if (rt.codex_boot == Runtime::CodexBoot::ReadAccount) {
@@ -5935,7 +5935,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
         const proto::Error said = refusal_as_read(rt, *er);
         er = &said;
-        if (!er->turn && rt.snap.open_turn != 0 && !rt.adapter->account_check_failed()) {
+        // Codex without nexus's tools: the turn fails, what it was asked goes to a fresh driver, and this one is ended.
+        const bool no_tools = rt.adapter->tools_failed();
+        if (!er->turn && rt.snap.open_turn != 0 && !rt.adapter->account_check_failed() && !no_tools) {
             // Row 2.10, as v1 (src/server/supervisor.cpp:1371-1373): an error that names no turn is the driver's
             // notice, never the open turn's end; only an error naming the open turn fails it. A missing login is still
             // the account's: held for sign-in. A failed account check is not a notice: while the prompt waits for
@@ -5987,7 +5989,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // commit below has succeeded the held originals are cleared, or reset_dead_driver would queue the same
         // mail again beside the copy (give_back_unsent_peer).
         std::optional<SessionSnapshot::QueuedPrompt> unbegun_retry;
-        if (failed_turn != 0 && retry_prompt == nullptr && !stopped_turn && rt.adapter->account_check_failed() &&
+        if (failed_turn != 0 && retry_prompt == nullptr && !stopped_turn && (rt.adapter->account_check_failed() || no_tools) &&
             !rt.unsent_prompt.empty()) {
             if (!rt.unsent_peer_text.empty()) {
                 unbegun_retry = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true};
@@ -6001,8 +6003,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         const SessionSnapshot::QueuedPrompt* const retry_or_unbegun =
             retry_prompt != nullptr ? retry_prompt : (unbegun_retry ? &*unbegun_retry : nullptr);
-        // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165).
-        if (failed_turn != 0) {
+        // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165). One that came
+        // up without its tools never started right, and is not started for ever.
+        if (failed_turn != 0 && !no_tools) {
             rt.finished_since_start = true;
             rt.snap.failed_starts = 0;
         }
@@ -6081,6 +6084,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         } else if (failed_turn != 0) {
             rt.snap.limit = {};
         }
+        if (no_tools && failed_turn != 0 && !stopped_turn && !retry_or_unbegun) put_back_request(rt, failed_turn);
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
         settle_ended_turn(rt);
@@ -6120,7 +6124,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // own path, no rate limit, which the harness has retried already, no missing login, and no account Google
         // wants verified (v1 supervisor.cpp:1387-1388: shown once, never retried). A turn the person
         // stopped is not told to go on.
-        const bool recovers = !retry_or_unbegun && failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
+        const bool recovers = !retry_or_unbegun && !no_tools && failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
                               er->code != proto::ErrorCode::ModelLimit && er->code != proto::ErrorCode::RateLimit &&
                               er->code != proto::ErrorCode::AccountVerification &&
                               er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::Unreachable &&
@@ -6142,6 +6146,11 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             rt.unsent_peer_replay_order = 0;
         }
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
+        if (rt.adapter->take_tools_failed()) {
+            // A failed start, however far it came: tried again after the recovery's wait, kMaxFailedStarts times in a row.
+            const Status ended = fail_codex_boot(rt, er->cause);
+            return store_.failed() ? ended : Status::ok();
+        }
         if (retry_or_unbegun) return Status::ok();  // the refused model must not cause immediate resubmission
         if (rt.adapter->take_host_spent() && rt.proc && !rt.closing_since_ms) {
             // The harness still runs something for the failed turn: it is ended, as v1 ends its host after a failed

@@ -2,6 +2,7 @@
 // older build loses nothing, and what is broken is set aside and never guessed at. A store in memory, no real time.
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -485,9 +486,9 @@ void test_each_entry_keeps_its_time() {
     CHECK(times() == said);
     CHECK(b.mgr->append_mid_turn_notice("7", "before the clock").is_ok() && b.items().back().at_ms == 0);
     CHECK(b.mgr->submit_prompt("7", "again", nullptr, false, 1800000009000u).is_ok());
-    auto later = said;
-    later.insert(later.end(), {1800000009000u, 1800000009000u});
-    CHECK(times() == later);
+    const auto later = times();     // what was cut goes on first: the prompt may wait
+    CHECK(later.size() >= 7 && later[6] == 1800000009000u && std::equal(said.begin(), said.end(), later.begin()));
+    CHECK(std::count(later.begin(), later.end(), std::uint64_t{0}) == 1);
     // The whole in one record, as a build before the log had it, and read from there.
     const auto whole = whole_session_record(*b.store, "7");
     SessionSnapshot read;

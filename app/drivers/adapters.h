@@ -187,6 +187,13 @@ public:
     bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
     // Whether a check has failed, unconsumed: a turn-less error with a turn open is that turn's failure.
     bool account_check_failed() const { return account_check_failed_; }
+    // Codex says it could not load nexus's own tools (v1 drivers/rpc/nexus_rpc/driver.py Rpc.read): the Error for it, of the
+    // turn if one is open. False: the line says nothing of the kind. Another server's failure, and once the AI's thread is
+    // known a sub-agent's, are none.
+    bool take_codex_tools_failure(const JsonValue& doc, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    // Whether they failed: this driver has no nexus tools and is ended.
+    bool tools_failed() const { return tools_failed_; }
+    bool take_tools_failed() { return std::exchange(tools_failed_, false); }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -538,6 +545,7 @@ private:
     mutable std::map<std::uint64_t, std::string> account_checks_;
     std::uint64_t next_account_check_id_ = kAccountCheckFirstId;
     bool account_check_failed_ = false;
+    bool tools_failed_ = false;
     void send_account_check(std::string_view method);
     bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
                                 std::vector<proto::DriverMessage>& events_out);
