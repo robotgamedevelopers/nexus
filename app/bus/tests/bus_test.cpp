@@ -1612,6 +1612,59 @@ void test_archive_during_delivery() {
           "original sender sees delivery");
 }
 
+// A tab closed while it takes a peer's message, whose driver cannot say whether it had it: the session that goes on is
+// told so once, and the message is never given to it as new.
+void test_archive_tells_of_unknown_mail() {
+    struct Sink final : WakeSink {
+        bool tells = false;
+        std::vector<std::pair<std::uint64_t, std::string>> told;
+        std::vector<WakeDeliveryRequest> given;
+        WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+            given.push_back(req);
+            return {WakeDeliveryOutcome::Kind::DispatchedPendingConfirm, {}, {}};
+        }
+        ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+            return ReconcileProbe::MayHaveAccepted;
+        }
+        bool tell(std::uint64_t session, const std::string&, const std::string& notice) override {
+            if (tells) told.emplace_back(session, notice);
+            return tells;
+        }
+    };
+    for (const bool live : {true, false}) {     // the session that goes on has a driver to tell, or its next mail starts one
+        Sink sink;
+        MemoryStoreBackend store;
+        ManualClock clock(1000);
+        BuiltinSecretScanner scanner;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("emma").ok && bus.add_ai("rowan").ok,
+              "archive unknown: init");
+        std::uint64_t from = 0, first = 0, second = 0;
+        check(bus.open_session("emma", from).ok && bus.open_session("rowan", first, "one", "local", true).ok &&
+              bus.open_session("rowan", second, "two", "local", true).ok, "archive unknown: sessions");
+        const auto sent = bus.send(SendRequest{from, {}, "rowan." + std::to_string(first), "plan", "the plan's words", {}, {}});
+        check(sent.status.ok && bus.dispatch_session(first).attempted_messages == 1, "archive unknown: taken");
+        check(bus.archive_session(first).ok, "archive unknown: closed mid-turn");
+        const auto moved = bus.messages_for_session(second);
+        check(moved.size() == 1 && moved[0].id == sent.message_id && moved[0].stage == MessageStage::Unknown,
+              "archive unknown: the session that goes on has it, still unknown");
+        check(bus.delivery_status("emma", sent.message_id).rfind("UNKNOWN:", 0) == 0, "archive unknown: its sender reads so");
+        sink.tells = live;
+        check(bus.dispatch_all() == 0 && sink.given.size() == 1, "archive unknown: it is no new mail");
+        if (live) {
+            check(sink.told.size() == 1 && sink.told[0].first == second &&
+                  sink.told[0].second.find(sent.message_id) != std::string::npos, "archive unknown: told where the AI goes on");
+        }
+        const auto next = bus.send(SendRequest{from, {}, "rowan", "next", "after it", {}, {}});
+        check(next.status.ok && bus.dispatch_all() == 1 && sink.given.size() == 2 && sink.given[1].session_id == second,
+              "archive unknown: the next mail goes on");
+        const bool beside = sink.given.back().prompt.find("may have been accepted before driver exit") != std::string::npos;
+        check(beside == !live, "archive unknown: said beside the next mail, once in all");
+        (void)bus.dispatch_all();
+        check(sink.told.size() == (live ? 1u : 0u), "archive unknown: not told twice");
+    }
+}
+
 void test_copied_bus_restart() {
     MemoryStoreBackend source;
     ManualClock clock(10000);
@@ -3188,6 +3241,7 @@ int main() {
     test_a_message_to_a_tab_has_a_reply_address();
     test_ack_identity_after_commit_retry();
     test_archive_during_delivery();
+    test_archive_tells_of_unknown_mail();
     test_copied_bus_restart();
     test_concurrent_queued_fifo();
     test_fifo_dispatch_behind_fault();

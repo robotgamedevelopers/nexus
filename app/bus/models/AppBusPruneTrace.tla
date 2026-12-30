@@ -8,9 +8,9 @@ allVars == <<cursor, vars>>
 
 Step(r) ==
     CASE r.op = "send"     -> Send(r.from, r.to)
-      [] r.op = "take"     -> Take(r.msgs, r.wakes, r.timers)
+      [] r.op = "take"     -> Take(r.msgs, r.wakes, r.timers, r.tells)
       [] r.op = "deliver"  -> Deliver(r.msgs, r.wakes, r.timers)
-      [] r.op = "archive"  -> Archive(r.sess, r.cont)
+      [] r.op = "archive"  -> Archive(r.sess, r.cont, r.unsure)
       [] r.op = "restore"  -> Restore(r.sess)
       [] r.op = "schedule" -> Schedule(r.wnum)
       [] r.op = "aside"    -> SetAsideWake(r.wnum)
@@ -33,6 +33,7 @@ Matches == LET r == Trace[cursor] IN
     /\ r.msg_to = msgTo
     /\ r.msg_from = msgFrom
     /\ r.stage = stage
+    /\ r.told = told
     /\ r.wake = wake
     /\ r.mark = mark
     /\ r.aside = aside

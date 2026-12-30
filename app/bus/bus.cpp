@@ -1181,7 +1181,12 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
 
         for (auto& m : st.messages) {
             if (m.to_session != session_id) continue;
-            if (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed) {
+            // Mail this tab may or may not have had: the session that goes on is told of it, for nothing tells a closed
+            // tab. It stays Unknown, so it is never given again as new. With no other session open it stays, and is told
+            // when the person loads the tab again.
+            const bool untold = m.stage == MessageStage::Unknown && !m.unknown_told_to_ai && new_cont != 0 &&
+                                fault_ != BusFault::StrandUnknown;
+            if (untold || m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed) {
                 m.to_session = new_cont;
                 m.moved_to = new_cont;
                 m.moved_at_ms = now_ms;
