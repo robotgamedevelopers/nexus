@@ -5077,7 +5077,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         }
     }
     if (out) *out = rep;
-    if (!restarting && ps.is_ok() && rt.proc) {
+    if (!restarting && ps.is_ok() && rt.proc && stop_ends_driver(rt.snap.config.harness)) {
         rt.end_after_stop = true;
         ps = end_stopped_driver(rt, last_now_ms_);  // now, or once the stopped turn has ended
     }
