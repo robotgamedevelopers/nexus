@@ -36,7 +36,6 @@ namespace {
 namespace fs = std::filesystem;
 using namespace nexus::app;
 using test::Desktop;
-using test::enqueue_completion;
 using test::require;
 
 const std::string kSecret = "fakeRt8vQmTrXw4kGdHbN2pL7cJ9sZ1";
@@ -193,7 +192,12 @@ struct Rig {
         for (;;) {
             if (session("alpha").queue.empty() && session("alpha").open_turn == 0) break;
             if (std::chrono::steady_clock::now() > end) throw std::runtime_error("the held prompts never ran out");
-            if (session("alpha").open_turn != 0) enqueue_completion(host, "alpha", "", "done");
+            if (session("alpha").open_turn != 0) {
+                drivers::proto::Done done;
+                done.turn = session("alpha").open_turn;
+                done.outcome = drivers::proto::Outcome::Ok;
+                host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(done));
+            }
             desktop->pump(1);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -242,7 +246,7 @@ void codex(const std::string& root) {
 // A claude login lives in the server's vault seat: /logout takes it out of there too.
 void claude(const std::string& root) {
     Rig r("engine-sign-out-claude", "claude",
-          "[ \"$1\" = setup-token ] || no arguments\nopen '" + kCallback + "' || no opener\nprintf '%s\\r\\n' '" + kToken + "'", root);
+          "[ \"$1\" = setup-token ] || no arguments\nopen '" + kCallback + "' || no opener\nprintf '%s\r\n' '" + kToken + "'", root);
     r.refuse();
     r.press();
     r.released();
