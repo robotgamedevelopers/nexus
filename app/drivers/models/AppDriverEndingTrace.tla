@@ -3,7 +3,7 @@
 EXTENDS AppDriverEnding, AppDriverEndingTraceData, Sequences
 VARIABLE cursor
 allVars == <<cursor, vars>>
-Do(r) == CASE r.op = "exits" -> Exits [] r.op = "term" -> Term [] r.op = "kill" -> Kill [] r.op = "done" -> Done
+Do(r) == CASE r.op = "exits" -> Exits [] r.op = "term" -> Term [] r.op = "kill" -> Kills(r.driver) [] r.op = "done" -> Done
            [] r.op = "second" -> Second
            [] r.op = "again" -> /\ done /\ phase' = "closed" /\ waited' = 0 /\ driver' = "runs" /\ deaf' = r.deaf /\ done' = FALSE /\ hurried' = FALSE /\ server' = r.server
            [] OTHER -> FALSE
