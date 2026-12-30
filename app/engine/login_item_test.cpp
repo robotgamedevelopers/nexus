@@ -29,6 +29,8 @@ namespace {
 using namespace nexus::app::engine;
 namespace fs = std::filesystem;
 
+volatile std::sig_atomic_t asked = 0;
+
 // A launchctl that does `then`, where $n is how often it was asked.
 struct Launchctl {
     fs::path at, asked;
@@ -104,7 +106,7 @@ void behind(const fs::path& dir) {
         CHECK(::read(up[0], &c, 1) == 1);
         ::close(up[0]);
         ::close(up[1]);
-        const auto end = holder_ended(socket);
+        const auto end = holder_ended(socket, asked);
         bool held = true;
         std::int64_t pid = 0;
         CHECK(cp::read_lock_holder_pid(lock, held, pid).ok() && !held);     // it held still until then
@@ -112,8 +114,50 @@ void behind(const fs::path& dir) {
         int status = 0;
         CHECK(::waitpid(holder, &status, 0) == holder);
     }
-    CHECK(holder_ended((dir / "none").string()) == Ended::unknown);
+    CHECK(holder_ended((dir / "none").string(), asked) == Ended::unknown);
     std::printf("ok   behind another nexus: it holds still, knows a crash from a quit, and does not take a doubt for a crash\n");
+}
+
+// SIGTERM to the one that holds still: it ends with 0, whenever it comes: before the wait, as it begins, and during it. launchd would
+// open one that a signal ended again, and that one would open nexus once the other was quit.
+void asked_while_it_waits(const fs::path& dir) {
+    namespace cp = nexus::core::platform;
+    const std::string socket = (dir / "asked.sock").string();
+    cp::Listener here;      // never let go: a waiter that missed the signal would be there for good
+    CHECK(cp::Listener::listen(socket, here).ok());
+    for (int n = 0; n < 300; ++n) {
+        int up[2];
+        CHECK(::pipe(up) == 0);
+        const pid_t waiter = ::fork();
+        CHECK(waiter >= 0);
+        if (waiter == 0) {
+            (void)std::signal(SIGTERM, [](int) { asked = 1; });
+            (void)::alarm(20);      // missed: this ends it, by a signal
+            if (n == 0) (void)::raise(SIGTERM);
+            if (::write(up[1], "u", 1) != 1) ::_exit(9);
+            const auto end = holder_ended(socket, asked);
+            ::_exit(asked != 0 && end == Ended::unknown ? 0 : 8);     // as the app: it was asked to end
+        }
+        char c = 0;
+        CHECK(::read(up[0], &c, 1) == 1);
+        ::close(up[0]);
+        ::close(up[1]);
+        if (n > 0) {
+            if (n > 1) (void)::usleep(n == 2 ? 200000 : static_cast<useconds_t>(n % 60));   // 2: well into the wait
+            CHECK(::kill(waiter, SIGTERM) == 0);
+        }
+        int status = 0;
+        CHECK(::waitpid(waiter, &status, 0) == waiter);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    // The caller's own handler is there again afterwards.
+    asked = 0;
+    CHECK(std::signal(SIGTERM, [](int) { asked = 1; }) != SIG_ERR);
+    here.close();
+    CHECK(holder_ended(socket, asked) == Ended::in_order);
+    CHECK(::raise(SIGTERM) == 0 && asked == 1);
+    asked = 0;
+    std::printf("ok   behind another nexus and asked to end, before the wait or in it: it ends with 0\n");
 }
 
 #if defined(__APPLE__)
@@ -149,6 +193,7 @@ int main(int argc, char** argv) {
     const fs::path dir = fs::canonical(at);
     by_hand(dir);
     behind(dir);
+    asked_while_it_waits(dir);
 #if defined(__APPLE__)
     which(dir);
 #endif

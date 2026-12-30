@@ -553,8 +553,9 @@ def by_others():
             run.running = lambda: "v1 is running" if up[0] else None
 
             def end_v1():
-                up[0], run.s["v1_ended"] = False, True
-                run.save()
+                run.s["v1_ended"] = True
+                run.save()      # noted first, as the real one
+                up[0] = False
 
             def start_v1():
                 assert launchd.app is None and "KeepAlive" not in (launchd.job or {}), "v1 beside v2's job"
