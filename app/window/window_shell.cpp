@@ -79,6 +79,9 @@ bool read_term_rows(store::Reader& r,
 }
 }  // namespace
 
+// The closed tabs a handover takes: past that the next window refuses all of it.
+constexpr std::size_t kHandoverClosedTabs = 1024;
+
 store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
     // Version 8 has the text scale and the tabs' places, 7 the held text, 6 the quoted: each with all before it, and only
@@ -285,7 +288,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
     }
 
     const std::uint32_t closed_cnt = r.u32();
-    if (!r.ok() || closed_cnt > 1024) return Status::refused("window handover invalid closed count");
+    if (!r.ok() || closed_cnt > kHandoverClosedTabs) return Status::refused("window handover invalid closed count");
     st.closed_tabs.reserve(closed_cnt);
     for (std::uint32_t i = 0; i < closed_cnt; ++i) {
         TabState t;
@@ -293,8 +296,9 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         st.closed_tabs.push_back(std::move(t));
     }
 
+    // Each is 32 bytes at the least. No fewer are taken for being many: they are the person's words.
     const std::uint32_t draft_cnt = r.u32();
-    if (!r.ok() || draft_cnt > 4096) return Status::refused("window handover invalid draft count");
+    if (!r.ok() || draft_cnt > r.remaining() / 32u) return Status::refused("window handover invalid draft count");
     for (std::uint32_t i = 0; i < draft_cnt; ++i) {
         const std::uint64_t sid = r.u64();
         DraftState d;
@@ -558,7 +562,7 @@ Status WindowShell::open_picker(std::string kind, std::string rows) {
         return Status::refused("no picker opens here");
     }
     cancel_prompt_selection();
-    picker_ = WindowPicker{std::move(kind), {}, std::move(rows), tab->tab_id};
+    picker_ = WindowPicker{std::move(kind), {}, std::move(rows), tab->tab_id, tab->session_id};
     renderer_.set_active_menu_open(true);
     return Status::ok();
 }
@@ -578,11 +582,16 @@ void WindowShell::close_picker() noexcept {
 }
 
 void WindowShell::settle_picker() noexcept {
-    if (!picker_.kind.empty() && (picker_.tab_id != tabs_.active_tab_id() || secret_dialog_covers() || disconnected_holds())) close_picker();
+    if (!picker_.kind.empty() && (!picker_is_here() || secret_dialog_covers() || disconnected_holds())) close_picker();
+}
+
+bool WindowShell::picker_is_here() const noexcept {
+    const auto* tab = tabs_.active_tab();
+    return tab != nullptr && picker_.tab_id == tab->tab_id && picker_.session_id == tab->session_id;
 }
 
 const WindowPicker* WindowShell::picker() const noexcept {
-    const bool shows = !picker_.kind.empty() && picker_.tab_id == tabs_.active_tab_id() && painter_cards_ &&
+    const bool shows = !picker_.kind.empty() && picker_is_here() && painter_cards_ &&
                        lock_.draws_content();
     return shows ? &picker_ : nullptr;
 }
@@ -916,6 +925,7 @@ Status WindowShell::set_tab_sessions(std::uint64_t tab_id, std::vector<std::uint
         tab->unread_count = 0;
     }
     tab_sessions_[tab_id] = std::move(session_ids);
+    prompt_recall_.observe(prompt_place());     // with another session in front, what was recalled is that prompt's draft
     return Status::ok();
 }
 
@@ -938,6 +948,7 @@ Status WindowShell::select_session(std::uint64_t tab_id, std::uint64_t session_i
         tab->session_id = session_id;
         tab->working_agents = 0;
         tab->unread_count = 0;
+        prompt_recall_.observe(prompt_place());
     }
     return Status::ok();
 }
@@ -2202,7 +2213,9 @@ store::Bytes WindowShell::save_handover() const {
     st.locked = !lock_.draws_content();
     st.active_tab_id = tabs_.active_tab_id();
     st.tabs = tabs_.tabs();
-    st.closed_tabs = tabs_.undo_tabs();
+    st.closed_tabs = tabs_.undo_tabs();     // the newest last
+    if (st.closed_tabs.size() > kHandoverClosedTabs)
+        st.closed_tabs.erase(st.closed_tabs.begin(), st.closed_tabs.end() - static_cast<std::ptrdiff_t>(kHandoverClosedTabs));
     // The window that comes next has the files too, as v1's drawing code had when it was replaced in a window that went on
     // (src/client_reload.h); where they are more than a handover takes, the words alone go: an update waits for that not to be
     // (UnifiedWindowEngine::holds_an_update), and the person's own /restart does not.
@@ -2214,7 +2227,11 @@ store::Bytes WindowShell::save_handover() const {
         for (const auto& image : draft.quoted_images) image_bytes += quoted_bytes(image).size();
     }
     fits = fits && image_bytes <= kHandoverImageBytes;
-    for (auto& [session, draft] : st.session_drafts) leave_out_files(draft, fits);
+    for (auto at = st.session_drafts.begin(); at != st.session_drafts.end();) {
+        leave_out_files(at->second, fits);
+        // A prompt with nothing in it is left out: every session that showed has one.
+        at = composer::unsent(at->second) ? std::next(at) : st.session_drafts.erase(at);
+    }
     st.session_selections = selections_;
     st.find_query = find_query_;
     st.phone_in_tab = phone_in_tab_;
@@ -2359,8 +2376,11 @@ SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord
         out.detail += part;
     };
 
-    if (status.uncertain_dispatch) {
-        out.severity = status.driver_down ? SessionStatusSeverity::Error : SessionStatusSeverity::Warning;
+    // An ended login and a stopped driver are the person's to act on, and are said before a delivery in doubt, which is then
+    // in the detail.
+    const bool doubt_first = status.uncertain_dispatch && !status.sign_in_held && !status.driver_down;
+    if (doubt_first) {
+        out.severity = SessionStatusSeverity::Warning;
         out.code = status.error_code.empty() ? "dispatch_uncertain" : status.error_code;
         out.summary = "Prompt delivery unconfirmed — check transcript before retrying";
         append_detail(status.error_message);
@@ -2372,32 +2392,43 @@ SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord
         }
         return out;
     }
+    // The record's own code and message are then the delivery's.
+    const std::string error_code = status.uncertain_dispatch ? std::string() : status.error_code;
+    const std::string error_message = status.uncertain_dispatch ? std::string() : status.error_message;
+    const auto append_doubt = [&] {
+        if (!status.uncertain_dispatch) return;
+        append_detail(status.error_message);
+        if (!status.uncertain_request_id.empty()) append_detail("request=" + status.uncertain_request_id);
+    };
 
     if (status.sign_in_held) {
         out.severity = SessionStatusSeverity::Warning;
-        out.code = status.error_code.empty() ? "sign_in_held" : status.error_code;
+        out.code = error_code.empty() ? "sign_in_held" : error_code;
         out.summary = "Sign-in required";
-        append_detail(status.error_message.empty() ? "Driver is held waiting for account sign-in." : status.error_message);
+        append_detail(error_message.empty() ? "Driver is held waiting for account sign-in." : error_message);
+        append_doubt();
         return out;
     }
 
     if (status.credits_out) {
         out.severity = SessionStatusSeverity::Warning;
-        out.code = status.error_code.empty() ? "credits_out" : status.error_code;
+        out.code = error_code.empty() ? "credits_out" : error_code;
         out.summary = "Account out of credits";
-        append_detail(status.error_message.empty() ? "Waiting for account credits reset." : status.error_message);
+        append_detail(error_message.empty() ? "Waiting for account credits reset." : error_message);
+        append_doubt();
         return out;
     }
 
     out.severity = SessionStatusSeverity::Error;
-    out.code = status.error_code.empty() ? (status.driver_down ? "driver_down" : "turn_error") : status.error_code;
+    out.code = error_code.empty() ? (status.driver_down ? "driver_down" : "turn_error") : error_code;
     out.summary = status.driver_down ? "Driver stopped" : "Turn failed";
     if (status.last_exit_status.has_value()) {
         out.summary += " (exit " + std::to_string(*status.last_exit_status) + ")";
     }
-    append_detail(status.error_message.empty()
+    append_detail(error_message.empty()
                       ? (status.driver_down ? "Driver process is not running." : "The last turn ended with an error.")
-                      : status.error_message);
+                      : error_message);
+    append_doubt();
     return out;
 }
 

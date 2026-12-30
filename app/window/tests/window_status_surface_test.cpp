@@ -104,6 +104,18 @@ void test_format_session_status_banner_all_states() {
     CHECK(b_unc.code == "dispatch_uncertain");
     CHECK(b_unc.summary.find("unconfirmed") != std::string::npos);
     CHECK(b_unc.detail.find("request=4:win1:0000000000000001:0000000000000009") != std::string::npos);
+
+    // 7. An ended login and a stopped driver are said before it, with it in the detail.
+    unc.sign_in_held = true;
+    const auto b_login = window::format_session_status_banner(unc);
+    CHECK(b_login.summary == "Sign-in required" && b_login.code == "sign_in_held");
+    CHECK(b_login.detail.find("could not be confirmed") != std::string::npos);
+    unc.sign_in_held = false;
+    unc.driver_alive = false;
+    unc.driver_down = true;
+    const auto b_stopped = window::format_session_status_banner(unc);
+    CHECK(b_stopped.summary == "Driver stopped" && b_stopped.code == "driver_down");
+    CHECK(b_stopped.detail.find("could not be confirmed") != std::string::npos);
 }
 
 void test_window_shell_sync_banner_render_and_recovery() {

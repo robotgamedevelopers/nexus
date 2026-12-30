@@ -27,6 +27,7 @@ PageRoute route_page_event(const PrAppEvent& event, bool inPage, bool pressInPag
             return PageRoute::Page;
         case PrAppEventKind_Text:
             return (event.modifiers & kPageCommand) != 0 ? PageRoute::Window : PageRoute::Page;
+        case PrAppEventKind_Paste:
         case PrAppEventKind_CompositionUpdate:
         case PrAppEventKind_CompositionEnd:
             return PageRoute::Page;
