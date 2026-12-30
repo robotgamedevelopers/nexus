@@ -68,8 +68,11 @@ Init ==
 \* session while the pass runs waits for the opening instead.
 \* One prompt waiting per session at most (dropped and owed are taken down 0/1): more would ride the same
 \* record steps, and the give-back counts stay exact.
+\* The merged session takes no prompt while the merge is still taking it in: a prompt typed in the merge's
+\* own tick waits for the pass, once the pass runs. (The record's queue snapshot is already taken.)
 Type(i) ==
     /\ i \in open /\ Cardinality(open) < MaxId /\ queued[i] = 0
+    /\ (i # new \/ phase # "merging")
     /\ IF phase = "summarizing" /\ i = new THEN held < MaxHeld ELSE TRUE
     /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1 /\ UNCHANGED <<queued, gave, after>>
        ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1]
@@ -102,12 +105,13 @@ MkNew ==
     /\ UNCHANGED <<phase, arch, src, pass, turn, stopped, dropped, owed, queued, held, opened, answered, back, gave, after,
                    lives, passruns, crashes>>
 
-\* A source is stopped first, then archived at once. The stop drops nothing the record has not already written down.
+\* A source is stopped first, then archived at once. The stop drops the queue (the record already wrote
+\* down what it holds); a prompt typed after the snapshot never comes back.
 StopArchive(i) ==
     /\ phase = "merging" /\ i \in src /\ i \in open
     /\ IF Fault = "nostop" THEN UNCHANGED stopped
        ELSE stopped' = stopped \cup {i}
-    /\ turn' = turn \ {i} /\ open' = open \ {i} /\ arch' = arch \cup {i}
+    /\ turn' = turn \ {i} /\ open' = open \ {i} /\ arch' = arch \cup {i} /\ queued' = [queued EXCEPT ![i] = 0]
     /\ UNCHANGED <<phase, src, new, pass, dropped, owed, queued, held, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
