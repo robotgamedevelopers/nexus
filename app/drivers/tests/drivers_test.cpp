@@ -3,6 +3,7 @@
 #include <signal.h>
 #endif
 #include "sessions.h"
+#include "common/structural_scan.h"
 
 #include <array>
 #include <atomic>
@@ -1774,6 +1775,23 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(res.prompt_text.find("DIRTY_UNCOMMITTED_RULE_OVERRIDE") == std::string::npos);
     CHECK(res.prompt_text.find("nova-config friend:") != std::string::npos);
 
+    // A name in any script is one, as in v1 (policy/ai_identity.py:395, on characters): no dash, space or hidden mark is,
+    // nor bytes that are no UTF-8.
+    const std::string japanese = "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E.md";
+    write_text_file(repo / fs::u8path(japanese), "NIHONGO_RULE\n");
+    run_git_cmd({"add", "-A"});
+    run_git_cmd({"commit", "-m", "a name in another script"});
+    CommittedInstructionsRequest wide = req;
+    wide.files = {"README.md", japanese};
+    CommittedInstructionsResult wide_res;
+    CHECK(read_committed_instructions(wide, wide_res).is_ok());
+    CHECK(wide_res.prompt_text.find("# " + japanese + "\n\nNIHONGO_RULE") != std::string::npos);
+    for (const char* bad : {"a\xE2\x80\x94" "b.md", "a\xE2\x80\xAE" "b.md", "a\xC2\xA0" "b.md", "a\xFF.md", "\xC0\xAE\xC0\xAE/x", "\xE6\x97"}) {
+        wide.files = {bad};
+        const Status refused = read_committed_instructions(wide, wide_res);
+        CHECK(!refused.is_ok() && refused.message().find("invalid relative startup file path") != std::string::npos);
+    }
+
     // Test MEMORY.md safe read + path validation refusals.
     write_text_file(mem_dir / "MEMORY.md", "Remember A2 store uses TXB2.");
     std::string mem_txt;
@@ -2022,6 +2040,94 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
 
     std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
 }
+// A held word is matched without regard to case: text cut in two inside any lead, at any place, comes out as it does whole.
+void test_a_held_word_is_matched_without_regard_to_case() {
+    namespace scan = nexus::app::structural_scan;
+    const auto cased = [](std::string s, bool upper) {
+        for (char& c : s) {
+            if (upper && c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            else if (!upper && c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return s;
+    };
+    struct Case {
+        std::string lead, rest;
+    };
+    std::vector<Case> cases;
+    const std::string upper16 = "FAKE0FAKE1FAKE2F", mixed20 = "fake0Fake1fake2Fake3";
+    for (const auto& rule : scan::kPrefixRules) cases.push_back({std::string(rule.prefix), mixed20});
+    for (const std::string_view scheme : scan::kAuthSchemes) cases.push_back({std::string(scheme), mixed20});
+    const std::vector<Case> fixed = {
+        {"-----BEGIN", " PRIVATE KEY-----\n" + upper16 + "\n-----END PRIVATE KEY-----"},
+        {"AKIA", upper16},
+        {"ASIA", upper16},
+        {"AIza", mixed20 + "fake4Fake5fake6"},
+        {"eyJ", mixed20 + ".eyJ" + mixed20 + "." + mixed20},
+    };
+    CHECK(fixed.size() == std::size(scan::kFixedShapeLeads));
+    for (std::size_t i = 0; i < fixed.size(); ++i) {
+        CHECK(cased(fixed[i].lead, false) == scan::kFixedShapeLeads[i]);
+        CHECK(scan::contains_structural_secret(fixed[i].lead + fixed[i].rest));
+        cases.push_back(fixed[i]);
+    }
+
+    TempDir tmp("held-word-case");
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "hw-guid", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s-hw";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    std::uint64_t now = 1000;
+    std::size_t bad = 0;
+    for (const Case& c : cases) {
+        for (const std::string& lead : {c.lead, cased(c.lead, false), cased(c.lead, true)}) {
+            CHECK(mgr->submit_prompt("s-hw", "go", nullptr, false).is_ok());
+            const std::uint64_t turn = mgr->session("s-hw")->open_turn;
+            CHECK(turn != 0);
+            const auto say = [&](const std::string& piece) {
+                proto::Text said;
+                said.turn = turn;
+                said.delta = piece;
+                host.enqueue_stdout_all(proto::encode_driver_message(said));
+                CHECK(mgr->poll_session("s-hw", 0, now++).is_ok());
+            };
+            std::string want;
+            for (std::size_t cut = 1; cut <= lead.size(); ++cut) {
+                const std::string head = "at " + std::to_string(cut) + " ";
+                say(head + lead.substr(0, cut));
+                say(lead.substr(cut) + c.rest + " end\n");
+                want += scan::scrub_structural(head + lead + c.rest + " end\n");
+            }
+            proto::Done done;
+            done.turn = turn;
+            host.enqueue_stdout_all(proto::encode_driver_message(done));
+            CHECK(mgr->poll_session("s-hw", 0, now++).is_ok());
+            std::string got;
+            for (const auto& entry : mgr->session("s-hw")->transcript) {
+                if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::AiText) got += entry.text;
+            }
+            while (!want.empty() && want.back() == '\n') want.pop_back();
+            while (!got.empty() && got.back() == '\n') got.pop_back();
+            if (got != want) {
+                std::printf("  not as it is whole: %s\n", lead.c_str());
+                ++bad;
+            }
+        }
+    }
+    CHECK(bad == 0);
+    std::printf("  PASS test_a_held_word_is_matched_without_regard_to_case\n");
+}
+
 void test_claude_steer_emits_stream_json() {
     // drivers.md H4: Claude encode_steer must emit Claude stream-json user message,
     // never a nexus-protocol proto::Steer ("kind":"steer") frame.
@@ -6243,17 +6349,20 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->start_driver("h3-wf").is_ok());
 
         std::uint64_t turn = 99;
-        const Status bad = mgr->submit_prompt("h3-wf", "prompt into dead pipe", &turn);
-        CHECK(!bad.is_ok());
+        const Status kept = mgr->submit_prompt("h3-wf", "prompt into dead pipe", &turn);
+        CHECK(kept.is_ok() && turn == 0);   // none of it was written: it waits, and goes first
         const auto snap = mgr->session("h3-wf");
         CHECK(snap != nullptr && snap->open_turn == 0);
-        CHECK(snap->transcript.empty());
+        CHECK(snap->transcript.size() == 1 && snap->transcript.back().text == "prompt into dead pipe");
+        CHECK(snap->queue.size() == 1 && snap->queue.front().text == "prompt into dead pipe");
 
         host.last->fail_write = false;
-        std::uint64_t ok_turn = 0;
+        std::uint64_t ok_turn = 99;
         CHECK(mgr->submit_prompt("h3-wf", "recovered prompt", &ok_turn).is_ok());
-        CHECK(ok_turn == 1);
+        CHECK(ok_turn == 0);
         CHECK(mgr->session("h3-wf")->open_turn == 1);
+        CHECK(mgr->session("h3-wf")->transcript.back().text == "prompt into dead pipe");
+        CHECK(mgr->session("h3-wf")->queue.size() == 1 && mgr->session("h3-wf")->queue.front().text == "recovered prompt");
     }
 
     // 3. [RED-FIRST Item 1] Per-harness cap: Mock (nexus protocol) MUST refuse >1 MiB (docs/driver-protocol.md)!
@@ -6417,12 +6526,12 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->poll_session("h3-agy", 0, 1).is_ok());
         CHECK(mgr->session("h3-agy")->vendor_session_id == "h3-agy-root");
 
-        const Status bad = mgr->submit_prompt("h3-agy", "will fail write");
-        CHECK(!bad.is_ok());
-        // In-memory snapshot rolled back:
+        CHECK(mgr->submit_prompt("h3-agy", "will fail write").is_ok());
+        // In-memory snapshot rolled back, and the prompt waits:
+        CHECK(mgr->session("h3-agy")->queue.size() == 1);
         CHECK(mgr->session("h3-agy")->open_turn == 0);
         CHECK(mgr->session("h3-agy")->next_turn == 1);
-        CHECK(mgr->session("h3-agy")->transcript.empty());
+        CHECK(mgr->session("h3-agy")->transcript.size() == 1);
         // Adapter turn context rolled back (Item 2):
         const HarnessAdapter* ad = mgr->adapter("h3-agy");
         CHECK(ad != nullptr);
@@ -6605,18 +6714,26 @@ public:
         ++*attempts_;
         if (*fail_) return {Status::failed("simulated EPIPE"), *definitely_unwritten_};
         written.emplace_back(line);
+        if (all != nullptr) all->emplace_back(line);
         return {Status::ok()};
     }
     Status close_stdin() override { return Status::ok(); }
     Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
         lines_out.clear();
-        eof_out = false;
+        eof_out = ended;
         return Status::ok();
     }
-    ProcessExit poll_exit() override { return {}; }
+    ProcessExit poll_exit() override {
+        ProcessExit ex;
+        ex.exited = ended;
+        if (ended) ex.status = 1;
+        return ex;
+    }
     Status terminate(bool) override { return Status::ok(); }
     std::int64_t pid() const override { return 4747; }
     std::vector<std::string> written;
+    std::vector<std::string>* all = nullptr;    // the host's, over every driver it started
+    bool ended = false;     // the process has gone; the server learns it at its next poll
 
 private:
     const bool* fail_;
@@ -6630,8 +6747,10 @@ public:
     bool writes_definitely_unwritten = true;
     int write_attempts = 0;  // every write_line, failed or not: one try per event, never a hot loop
     ScriptedHandle* last = nullptr;
+    std::vector<std::string> written;
     Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
         auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts, &writes_definitely_unwritten);
+        h->all = &written;
         last = h.get();
         out = std::move(h);
         return Status::ok();
@@ -6783,7 +6902,7 @@ void test_terminal_projection_persists_until_next_turn() {
     };
     shown();
     host.fail_writes = true;
-    CHECK(!mgr->submit_prompt("terminal", "fails before delivery").is_ok());
+    CHECK(mgr->submit_prompt("terminal", "fails before delivery").is_ok());   // kept for the next event
     shown();
     host.fail_writes = false;
     CHECK(mgr->submit_prompt("terminal", "next turn").is_ok());
@@ -6999,8 +7118,8 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(r.snap().delivered_steers.size() == 1);
         const std::uint64_t delivered = r.snap().delivered_steers.front();
         r.host.fail_writes = true;
-        CHECK(!r.mgr->submit_prompt("s", "second").is_ok());
-        CHECK(r.snap().open_turn == 0);
+        CHECK(r.mgr->submit_prompt("s", "second").is_ok());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
         CHECK(r.snap().delivered_steers.size() == 1 && r.snap().delivered_steers.front() == delivered);
         CHECK(r.mgr->adapter("s")->delivered_steers().size() == 1);
     }
@@ -7112,6 +7231,45 @@ void test_direct_queued_write_requires_evidence_to_retry() {
             CHECK(r.host.last->written.back().find(later) != std::string::npos);
         }
         CHECK(r.snap().queue.empty());
+    }
+}
+
+// The person writes to an idle AI whose driver has just died, before the server has looked. When none of it was written, the
+// next driver takes it, once; when some of it may have been, it stands in the transcript with that said, and never goes again.
+void test_a_prompt_to_a_driver_just_dead_is_kept() {
+    constexpr const char* words = "written to a driver that is gone";
+    for (const bool definitely_unwritten : {true, false}) {
+        pr1280::Rig r("/just-dead", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "open a turn").is_ok());
+        CHECK(r.feed(pr1280::mock_done(1), 1000).is_ok());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+        const auto shown = [&] {
+            return std::count_if(r.snap().transcript.begin(), r.snap().transcript.end(),
+                                 [&](const auto& entry) { return entry.text == words; });
+        };
+        const int attempts = r.host.write_attempts;
+        r.host.last->ended = true;
+        r.host.fail_writes = true;
+        r.host.writes_definitely_unwritten = definitely_unwritten;
+        std::uint64_t turn = 77;
+        bool uncertain = false;
+        const Status said = r.mgr->submit_prompt("s", words, &turn, false, 2000, std::nullopt, &uncertain);
+        CHECK(r.host.write_attempts == attempts + 1 && r.snap().open_turn == 0);
+        CHECK(said.is_ok() && uncertain == !definitely_unwritten);
+        const std::deque<std::string> waits = definitely_unwritten ? std::deque<std::string>{words} : std::deque<std::string>{};
+        CHECK(r.stored_queue() == waits);
+        CHECK(pr1280::has_notice(r.snap(), "simulated EPIPE") == !definitely_unwritten);
+        CHECK(shown() == 1);
+
+        r.host.fail_writes = false;
+        std::size_t given = 0;
+        for (std::uint64_t now = 3000; now < 60000; now += 1000) {
+            CHECK(r.mgr->poll_session("s", 0, now).is_ok());
+            if (r.snap().open_turn != 0) CHECK(r.feed(pr1280::mock_done(r.snap().open_turn), now).is_ok());
+        }
+        for (const auto& line : r.host.written) given += line.find(words) != std::string::npos ? 1u : 0u;
+        CHECK(given == (definitely_unwritten ? 1u : 0u));
+        CHECK(shown() == 1 && r.snap().queue.empty());
     }
 }
 
@@ -11061,6 +11219,7 @@ int main(int argc, char** argv) {
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
         test_direct_queued_write_requires_evidence_to_retry();
+        test_a_prompt_to_a_driver_just_dead_is_kept();
         test_muse_waiting_steer_requires_a_recoverable_prompt_frame();
         test_pr1280_record_cap_steer_escape_and_wake();
         test_terminal_projection_persists_until_next_turn();
@@ -11122,6 +11281,7 @@ int main(int argc, char** argv) {
         test_real_os_subprocess_cli();
         test_h3_large_prompt_and_write_failure_rollback();
         test_no_factory_fallback_scrubs_structural_secrets();
+        test_a_held_word_is_matched_without_regard_to_case();
         test_sigpipe_on_exited_driver_does_not_kill_server_c3();
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();

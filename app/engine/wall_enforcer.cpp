@@ -875,7 +875,7 @@ void PlatformWallEnforcer::set_written_dirs_provider(SiblingHomesProvider fn) {
     written_dirs_provider_ = std::move(fn);
 }
 
-std::vector<std::string> PlatformWallEnforcer::written_dirs(std::string_view seat_name) const {
+std::vector<std::string> PlatformWallEnforcer::written_dirs_of(std::string_view seat_name) const {
     SiblingHomesProvider fn;
     {
         std::lock_guard<std::mutex> lk(config_mu_);
@@ -1192,6 +1192,15 @@ static bool is_own_mcp_endpoint_dir(const std::string& c_state, bool fold, const
     if (slash == std::string::npos || slash != f_own.size() || f_dir.compare(0, slash, f_own) != 0) return false;
     const std::string leaf = f_dir.substr(slash + 1);
     return is_valid_single_segment(leaf) && leaf.size() > 3u && leaf.compare(0, 3, "ep-") == 0;
+}
+
+// Whether `dir` is exactly the notes the server keeps for one session, <state_dir>/cairn/<number>, links resolved.
+static bool is_session_notes_dir(const std::string& c_state, bool fold, const std::string& dir) {
+    if (c_state.empty() || dir.empty()) return false;
+    const std::string f_dir = fold_wall_path(canonical_clean(dir), fold);
+    const std::string f_all = fold_wall_path(c_state, fold) + "/cairn/";
+    return f_dir.size() > f_all.size() && f_dir.compare(0, f_all.size(), f_all) == 0 &&
+           f_dir.find_first_not_of("0123456789", f_all.size()) == std::string::npos;
 }
 
 bool has_nested_account_secrets(const std::string& dir) {
@@ -1512,6 +1521,11 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
                           "state_dir/mcp/<seat>/ep-*: " + pspec.mcp_config_dir};
         }
     }
+    if (!pspec.session_notes_dir.empty() &&
+        !is_session_notes_dir(c_state, state_case_fold_ || detect_path_case_fold(c_state), pspec.session_notes_dir)) {
+        return Status{Code::invalid, 0,
+                      "wall refused: not a session's notes under state_dir/cairn/<session>: " + pspec.session_notes_dir};
+    }
     for (const std::string& ef : pspec.extra_exec_files) {
         if (Status s = check_path(ef, false, true); !s.ok()) return s;
     }
@@ -1602,6 +1616,10 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         // The driver's own MCP endpoint directory, held to its exact place in validate_policy_paths.
         if (!pspec.mcp_config_dir.empty() && canonical_clean(rd) == canonical_clean(pspec.mcp_config_dir) &&
             is_own_mcp_endpoint_dir(c_state_post, fold_post, pspec.seat_name, rd)) {
+            continue;
+        }
+        if (!pspec.session_notes_dir.empty() && canonical_clean(rd) == canonical_clean(pspec.session_notes_dir) &&
+            is_session_notes_dir(c_state_post, fold_post, rd)) {
             continue;
         }
         if (Status sas = check_policy_state_dir_allowlist(pspec, rd, rd, own_account, false); !sas.ok()) return sas;
@@ -2333,6 +2351,7 @@ std::vector<std::string> harness_shell_temp_dirs(drivers::Harness harness, const
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
                                                  const std::vector<std::string>& listed_siblings,
+                                                 const std::vector<std::string>& written,
                                                  wall::WallPolicySpec& pspec) const {
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
@@ -2352,7 +2371,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     if (!wopts.write_dirs.empty()) {
         pspec.ai_home = wopts.write_dirs.front();
         for (std::size_t i = 1; i < wopts.write_dirs.size(); ++i) {
-            if (Status ws = add_own_write_dir(pspec, wopts.write_dirs[i], written_dirs(pspec.seat_name)); !ws.ok()) return ws;
+            if (Status ws = add_own_write_dir(pspec, wopts.write_dirs[i], written); !ws.ok()) return ws;
         }
     } else {
         if (!scfg.project_dir.empty()) {
@@ -2393,7 +2412,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
 #endif
         }
         const std::string& mem = !wopts.memory_dir.empty() ? wopts.memory_dir : scfg.memory_dir;
-        if (Status ms = add_own_write_dir(pspec, mem, written_dirs(pspec.seat_name)); !ms.ok()) return ms;
+        if (Status ms = add_own_write_dir(pspec, mem, written); !ms.ok()) return ms;
     }
 
     if (Status ts = ensure_seat_tmp_dir(pspec.seat_name, pspec.tmp_dir); !ts.ok()) {
@@ -2489,7 +2508,7 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
         pspec.own_harness_home = canonical_clean(req.account_home);
         wopts.read_dirs.insert(wopts.read_dirs.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
     }
-    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
+    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, req.written_dirs, pspec); !bs.ok()) {
         return bs;
     }
 #if defined(__APPLE__)
@@ -2498,6 +2517,7 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     pspec.preflight_command = !req.own_command;
     pspec.scan_argv_for_secrets = !req.own_command;
     pspec.ssh_stand_in_dir = req.stand_in_dir;
+    pspec.session_notes_dir = req.session_notes_dir;
     if (req.own_command) {
         // As v1's project shell (project_tools.py shell_command, which names no --net-deny): any machine, any port, this
         // machine's own too, and on Linux a server of its own. Not port 22: no wall of v2's has it (no_ssh). No Unix
@@ -2935,7 +2955,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);
     if (!room_only) {
         pspec.extra_read_dirs = scfg.read_dirs;
-        if (Status ms = add_own_write_dir(pspec, scfg.memory_dir, written_dirs(pspec.seat_name)); !ms.ok()) {
+        if (Status ms = add_own_write_dir(pspec, scfg.memory_dir, written_dirs_of(pspec.seat_name)); !ms.ok()) {
             return drivers::Status::refused(ms.what);
         }
     }

@@ -170,6 +170,9 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
         const ClaudeAccountRoster roster = claude_account_roster(run.account);
         const auto use = std::find_if(accounts.begin(), accounts.end(),
                                       [&](const auto& u) { return u.account == run.account; });
+        // One no session runs on yet, chosen while a turn is still on the account before it: the server's own claude.
+        std::string cli = use != accounts.end() ? use->binary : std::string();
+        if (const auto own = driver_binaries_.find("claude"); cli.empty() && own != driver_binaries_.end()) cli = own->second;
         VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_,
                                             run.account, claude_sign_in_seats(roster.holders)};
         RenewalAsk ask{run.busy, run.forced, static_cast<double>(now_ms), roster.email};
@@ -185,7 +188,7 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
         // No descriptor slot is waited for: an account has one run at a time, and its sessions wait while it is out.
         spec.work = [where = std::move(where), ask = std::move(ask), endpoint = desk.endpoint, result, out,
                      keep = claude_desk_,  // kept to its end, for `stopping`: the coordinator's own flag cuts nothing here
-                     cli = use != accounts.end() ? use->binary : std::string()](const std::atomic<bool>&) {
+                     cli = std::move(cli)](const std::atomic<bool>&) {
             struct Over {
                 std::shared_ptr<RenewalOut> out;
                 ~Over() { out->over.store(true); }

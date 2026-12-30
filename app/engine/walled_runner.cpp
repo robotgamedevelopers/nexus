@@ -178,9 +178,15 @@ std::vector<std::string> detect_login_homes(const std::string& account_home) {
     std::string win_home;
     if (core::platform::environment_value("USERPROFILE", win_home) && !win_home.empty()) add_home(win_home);
 #else
-    if (const struct passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr) {
-        add_home(pw->pw_dir);
+    // Many runs start at once, each on a worker: getpwuid answers all of them in one buffer.
+    struct passwd entry{};
+    struct passwd* pw = nullptr;
+    std::vector<char> names(16384);
+    int err = 0;
+    while ((err = ::getpwuid_r(::geteuid(), &entry, names.data(), names.size(), &pw)) == ERANGE && names.size() < (1u << 20)) {
+        names.resize(names.size() * 2);
     }
+    if (err == 0 && pw != nullptr && pw->pw_dir != nullptr) add_home(pw->pw_dir);
 #endif
     return homes;
 }
@@ -1159,6 +1165,13 @@ OutputCapSpec OutputCapSpec::for_tool(std::string_view tool_name) noexcept {
     OutputCapSpec s;
     s.head_bytes = 131072;
     s.tail_bytes = 0;
+    // v1's drivers read their own helpers' output whole (tool-helper.ts): an inventory cut short is no JSON, and the AI has
+    // the whole of it in a file (broker/long_answer.h). 1 MiB, as an exec's, where v1 had 64: the answer is redacted on the
+    // server's loop, about a fifth of a second for each.
+    for (const std::string_view helper : {"nexus_registry", "nexus_config", "nexus_sprint", "nexus_cairn", "nexus_roadmap",
+                                          "nexus_reserve", "nexus_secrets", "nexus_tools"}) {
+        if (tool_name == helper) s.head_bytes = 1024u * 1024u;
+    }
     return s;
 }
 
@@ -1450,7 +1463,10 @@ Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeat
         return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
     }
     out = std::move(*seat);
-    if (cfg_.wall_builder != nullptr) out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+    if (cfg_.wall_builder != nullptr) {
+        out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+        out.written_dirs = cfg_.wall_builder->written_dirs_of(out.seat_name);
+    }
     return Status{};
 }
 
@@ -1686,9 +1702,11 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
         wreq.sibling_homes = seat.sibling_homes;
+        wreq.written_dirs = seat.written_dirs;
         wreq.own_command = req.own_command;
         wreq.stand_in_dir = req.stand_in_dir;
         wreq.own_harness_reads = req.own_harness_reads;
+        if (req.mode == WalledRunMode::PinnedHelper) wreq.session_notes_dir = req.session_notes_dir;
         wreq.wall_line = &out_prepared.wall_line;
         if (req.mode == WalledRunMode::PinnedHelper) {
             wreq.net_tcp = helper_net_tcp;
@@ -2069,9 +2087,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     struct LiveCancelSlot {
         std::mutex mu;
         bool cancelled = false;
+        // WalledRunRequest::may_have_run. Set under this lock, so an end and a start are one after the other.
+        std::shared_ptr<std::atomic<bool>> may_have_run;
         AsyncJobSpec::CancelFn fn;
     };
     auto cancel_slot = std::make_shared<LiveCancelSlot>();
+    cancel_slot->may_have_run = req.may_have_run ? req.may_have_run : std::make_shared<std::atomic<bool>>(false);
 
     struct RunState {
         // What the run's start needs: the request (secret names and their fetch, never values) and the runner.
@@ -2140,6 +2161,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
     spec.own_room = req.own_command || req.own_room;
+    spec.more_follows = req.more_follows;
     if (!req.tool_name.empty()) {
         spec.tool_name = std::move(req.tool_name);
     } else if (req.mode == WalledRunMode::PinnedHelper && !req.helper_name.empty()) {
@@ -2358,8 +2380,16 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         }
         if (exec_st.ok() && state->request.broker_before) exec_st = state->request.broker_before(state->prepared.scratch_dir, cancel_requested);
         if (exec_st.ok()) {
-            exec_st = state->backend->execute(
-                state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+            {
+                std::lock_guard<std::mutex> lk(cancel_slot->mu);
+                bout.cancelled = cancel_slot->cancelled;
+                if (!bout.cancelled) cancel_slot->may_have_run->store(true);
+            }
+            if (!bout.cancelled) {
+                exec_st = state->backend->execute(
+                    state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+                if (!bout.launched) cancel_slot->may_have_run->store(false);
+            }
         }
         release_post_spawn();
         if (bout.launched && state->request.broker_stdio) {
@@ -2418,7 +2448,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.make_error_reply = [](const std::string& err) -> std::string { return "error:" + err; };
 
     AsyncJobCoordinator* coord_ptr = &coordinator_;
-    spec.on_reply = [state, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
+    spec.on_reply = [state, cancel_slot, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
         if (hub) {
             std::vector<StreamHub::ChunkItem> pending;
             {
@@ -2462,6 +2492,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             }
         }
 
+        // The reply may come before the worker's result does.
+        final_res.launched = final_res.launched || cancel_slot->may_have_run->load();
         if (tag == "timeout") {
             final_res.ok = false;
             final_res.timed_out = true;
@@ -2469,10 +2501,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         } else if (tag == "cancel") {
             final_res.ok = false;
             final_res.cancelled = true;
+            final_res.timed_out = false;  // its worker may have come to that since: this is what ended it first
             final_res.error = "Cancelled";
         } else if (tag == "stop") {
             final_res.ok = false;
             final_res.stopped = true;
+            final_res.timed_out = false;
             final_res.error = "STOPPED: AI seat was stopped";
         } else if (starts_with(tag, "error:")) {
             final_res.ok = false;

@@ -97,6 +97,8 @@ add_library(nexus_app_broker STATIC
     broker/house.cpp
     broker/house_tools.h
     broker/house_tools.cpp
+    broker/long_answer.h
+    broker/long_answer.cpp
     broker/line_regex.h
     broker/line_regex.cpp
     broker/source_tool.cpp
@@ -393,6 +395,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/broker_walled_run.cpp
         engine/job_sweeps.h
         engine/job_sweeps.cpp
+        engine/live_calls.h
+        engine/live_calls.cpp
         engine/project_shell.h
         engine/project_shell.cpp
         engine/git_gateway.h
@@ -447,6 +451,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/limit_moves.cpp
         engine/admin_mend.cpp
         engine/session_goal_person.cpp
+        engine/script_fault.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
         engine/sign_in_runner.cpp
@@ -534,6 +539,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/reply_image.h
         engine/reply_image.cpp
         engine/reply_image_engine.cpp
+        engine/long_answers_engine.cpp
         engine/attachment_receive.h
         engine/attachment_receive.cpp
         engine/attachment_engine.cpp
@@ -1483,7 +1489,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look sounds overlay import_held_prompt)
+                pressed_look sounds overlay import_held_prompt script_author)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
@@ -1492,6 +1498,10 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        # Its other half: what is entered on the page of a session on its way.
+        add_test(NAME app_engine_desktop_session_life_page_test
+            COMMAND app_engine_desktop_session_life_test "${CMAKE_CURRENT_SOURCE_DIR}/.." page)
+        set_tests_properties(app_engine_desktop_session_life_page_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         if(NOT WIN32)
             # The window's link comes back after its server restarted, with answers lost: real link sessions in memory.
             # Not on Windows, whose server reads no reply image from its disk yet.
@@ -1527,6 +1537,13 @@ if(NEXUS_UNIFIED_ENGINE)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
                 target_compile_options(${target} PRIVATE ${app_warnings})
+                if(scenario STREQUAL "key_order")
+                    foreach(share page prompt find two)
+                        add_test(NAME ${target}_${share} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/.." ${share})
+                        set_tests_properties(${target}_${share} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+                    endforeach()
+                    continue()
+                endif()
                 add_test(NAME ${target} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/..")
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
@@ -2100,7 +2117,7 @@ if(NEXUS_UNIFIED_ENGINE)
                     offered=each_harness_is_offered_v1s_tools
                     called=every_field_v1_had_reaches_its_handler,tools_from_a_session,an_ai_is_told_the_names_of_its_own_secrets,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
                     steers=a_message_the_harness_has_not_taken,antigravity_steer_taken_when_p0_ends,rpc_steers_delivered_at_ack_on_codex_muse_and_grok,muse_stuck_line_and_held_end_ack,given_back_mail_in_ledger_and_admin_restart
-                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
+                    kept=a_long_answer_is_kept_in_the_ais_project,a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
                 add_test(NAME app_${name}_test COMMAND app_${name}_test
@@ -2265,7 +2282,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
         add_test(NAME app_engine_project_shell_functional_test COMMAND app_engine_project_shell_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
-        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 300)
+        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 900)
 
         # git from inside Claude's and Codex's walls: a stand-in harness, a real sshd, the engine's gateway.
         add_executable(app_engine_git_grant_functional_test tests/engine_git_grant_functional_test.cpp)
@@ -2336,6 +2353,20 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_fleet_read_functional_test COMMAND app_engine_fleet_read_functional_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_fleet_read_functional_test)
             set_tests_properties(app_engine_fleet_read_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+            # The person's message ends a nexus_ssh and a nexus_github call (live_calls.h), with a stand-in ssh and gh.
+            add_executable(app_engine_live_message_functional_test tests/engine_live_message_functional_test.cpp)
+            target_link_libraries(app_engine_live_message_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_live_message_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_live_message_functional_test PRIVATE
+                                       NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_live_message_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_live_message_functional_test)
+            add_test(NAME app_engine_live_message_functional_test COMMAND app_engine_live_message_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_live_message_functional_test)
+            set_tests_properties(app_engine_live_message_functional_test PROPERTIES LABELS functional TIMEOUT 120)
             # Row 1.12 part 5: a broker nexus_ssh run's key, a file only its own processes read (real ssh, no network).
             add_executable(app_engine_ssh_key_functional_test tests/engine_ssh_key_functional_test.cpp)
             target_link_libraries(app_engine_ssh_key_functional_test PRIVATE nexus_app_engine)
@@ -2710,6 +2741,9 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED 1 STEPS 60 FAULTY revive)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_steps EngineAsyncJobs EngineAsyncJobsSteps.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_late_end EngineAsyncJobs witnesses/WEngineAsyncLateEnd.cfg
+                       invariant PROPERTY StepEnded NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg
                        invariant PROPERTY AtMostOneReplyPerRequest NODEADLOCK)
             engine_tlc(app_engine_tlc_async_group_alive EngineAsyncJobs witnesses/WEngineAsyncGroupLeftAlive.cfg
@@ -3111,20 +3145,27 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_script_commit_trace_deadlock ScriptCommitTrace ScriptCommitTrace.cfg
                        deadlock
                        WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY disabled-step)
-            # project_shell's calls (ProjectShell): the model with its liveness, four reversed witnesses, the walk over
+            # The calls the person's message ends (LiveCalls: project_shell's, nexus_ssh's): the model with its liveness, twelve reversed witnesses, the walk over
             # the real objects at three seeds, and its two reversed walks.
+            # Two calls of project_shell and one of any kind with the liveness, and, the nightly's, two of any kind without it.
             engine_tlc(app_engine_tlc_project_shell EngineProjectShell EngineProjectShell.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_project_shell_ssh EngineProjectShell EngineProjectShellSsh.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_project_shell_two EngineProjectShell EngineProjectShellTwo.cfg pass NODEADLOCK)
+            set_tests_properties(app_engine_tlc_project_shell_two PROPERTIES LABELS "model;nightly" TIMEOUT 1200)  # 2.2 million states
             foreach(w IN ITEMS "GroupOnly NothingLeft" "AnswerAfterClose NoAnswerAfterClose"
-                               "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed")
+                               "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed"
+                               "EndsFar FarRunsOn" "EndsApart NoneWronged" "NotSaid FarIsSaid"
+                               "ForgetsRead EndedIsEnded" "ForgetsRun IsKnown" "OneEnder IsKnown" "Unsettled IsKnown"
+                               "StopKept StopForgets")
                 string(REPLACE " " ";" w "${w}")
                 list(GET w 0 fault)
                 list(GET w 1 broken)
                 engine_tlc(app_engine_tlc_project_shell_${fault} EngineProjectShell
                            witnesses/WEngineProjectShell${fault}.cfg invariant PROPERTY ${broken} NODEADLOCK)
             endforeach()
-            foreach(seed IN ITEMS 1 2 3)
+            foreach(seed IN ITEMS 1 2 3 4)  # an odd one's calls are ended at every place, an even one's stopped there
                 engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
-                           pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 150)
+                           pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 450)
             endforeach()
             # The connections of walled AIs' git (GitGateway, GitGrant): the model with its liveness, four reversed
             # witnesses, the walk over real connections at three seeds, and its two reversed walks.
@@ -3716,7 +3757,7 @@ if(NEXUS_UNIFIED_ENGINE)
             admin=an_admin_restarts_a_friend,a_message_given_again_by_a_restart_survives_a_cut,an_admins_restart_keeps_the_persons_stop,an_admin_starts_a_friend
             cut=resolved_notice_cut_survives_cold_reopen,a_cut_turns_mail_is_given_again,cut_mail_precedes_the_person_prompt_queued_behind_it,cut_mail_waits_in_the_queue_during_a_credit_hold_kept,cut_mail_waits_in_the_queue_during_a_credit_hold_then_cleared,cut_mail_distinguishes_a_held_steer,unknown_notice_survives_a_cut_before_its_first_write,mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts,a_cut_turns_wake_is_not_given_again_alone,a_cut_turns_wake_is_not_given_again_behind_a_person_prompt,a_stopped_ais_cut_mail_waits,what_was_caught_and_the_cut_mail,resume_prompt_precedes_cut_mail_while_antigravity_loads
             muse=muse_model_failure_keeps_accepted_mail,muse_deferred_peer_write_recovers_only_when_unwritten,idle_muse_exit_before_model_answer_keeps_the_peer_opener,muse_timer_waiting_for_model_person_stop,muse_timer_waiting_for_model_driver_exit,muse_timer_waiting_for_model_server_power_cuts,unwritten_external_wake_survives_stop_while_waiting,unwritten_external_wake_survives_exit_before_stop,unwritten_external_wake_survives_server_power_cut,unwritten_external_wake_survives_mixed_immediate,unwritten_external_wake_survives_mixed_parked
-            stopped=compaction_checkpoint_refusal_then_cold_reopen,sealed_projection_survives_cold_reopen,own_wake_during_a_boot_goes_with_the_stop,partial_start_keeps_the_bus_stopped,restart_delivers_held_mail_once,stop_all_stops_every_tab,reopening_after_stop_does_not_resume_the_cancelled_turn,codex_boot_queue_is_accepted_once)
+            stopped=compaction_checkpoint_refusal_then_cold_reopen,sealed_projection_survives_cold_reopen,own_wake_during_a_boot_goes_with_the_stop,partial_start_keeps_the_bus_stopped,restart_delivers_held_mail_once,stop_all_stops_every_tab,reopening_after_stop_does_not_resume_the_cancelled_turn,codex_boot_queue_is_accepted_once,mail_put_back_after_the_tools_failed_survives_a_cut)
 
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET nexus_app_window_prax)
             include(tests/days/tests.cmake)

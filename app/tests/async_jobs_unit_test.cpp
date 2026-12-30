@@ -6,8 +6,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace engine = nexus::app::engine;
@@ -653,6 +655,67 @@ void test_a_title_read_does_not_hold_the_drain() {
     CHECK(coord.format_drain_refusal(9000) == "async completions pending flush: 1");
 }
 
+// A job that has ended stays in the history, by itself: whatever its callbacks held is let go, however it ended, and before
+// thousands more have.
+void test_an_ended_job_holds_nothing_of_its_callbacks() {
+    enum End { done, failed, late, cancelled, stopped, closed, reopened, aborted, shut };
+    for (const End how : {done, failed, late, cancelled, stopped, closed, reopened, aborted, shut}) {
+        for (const bool queued : {false, true}) {  // ended while it ran, or before it had a worker
+            if (queued && (how == done || how == failed || how == late || how == aborted)) continue;
+            engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+            const auto conn = coord.open_connection(1), other = coord.open_connection(2);
+            if (queued) {
+                coord.set_max_workers_for_test(1);
+                engine::AsyncJobSpec first;
+                first.ai_name = "rowan";
+                first.conn = other;
+                first.tool_name = "busy";
+                first.work = [](const std::atomic<bool>&) { return std::string(); };
+                CHECK(coord.submit(std::move(first)).ok());
+            }
+            auto answer = std::make_shared<const std::string>("a long answer");
+            const std::weak_ptr<const std::string> held = answer;
+            std::vector<std::string> said;
+            std::uint64_t id = 0;
+            {
+                engine::AsyncJobSpec spec;
+                spec.ai_name = "emma";
+                spec.conn = conn;
+                spec.tool_name = "nexus_registry";
+                spec.started_at_ms = 1000;
+                spec.deadline_ms = 2000;
+                if (how != aborted) {
+                    spec.work = [answer, how](const std::atomic<bool>&) {
+                        if (how == failed) throw std::runtime_error("no");
+                        return *answer;
+                    };
+                }
+                spec.on_cancel = [answer] {};
+                spec.on_reply = [answer, &said](std::string text) { said.push_back(std::move(text)); };
+                spec.make_timeout_reply = spec.make_cancel_reply = spec.make_stop_reply = [answer] { return "ended: " + *answer; };
+                spec.make_error_reply = [answer](const std::string&) { return "ended: " + *answer; };
+                CHECK(coord.submit(std::move(spec), &id).ok());
+            }
+            answer.reset();
+            CHECK(!held.expired());
+            if (how == late) CHECK(coord.check_deadlines(2000) == 1);
+            if (how == cancelled) CHECK(coord.cancel_job(id));
+            if (how == stopped) coord.on_ai_stopped("emma");
+            if (how == closed) coord.on_connection_closed(1);
+            if (how == reopened) (void)coord.open_connection(1);
+            if (how == aborted) CHECK(coord.abort_without_reply(id));
+            if (how == shut) coord.shutdown(/*join=*/false);
+            while (coord.run_next_manual_work()) {}
+            (void)coord.drain_completions();
+            CHECK(held.expired());
+            CHECK(coord.snapshot_job(id).has_value());  // still in the history
+            const bool told = how == done || how == failed || how == late || how == cancelled || how == stopped;
+            CHECK(said.size() == (told ? 1u : 0u));
+            if (told) CHECK(said[0] == (how == done ? "a long answer" : "ended: a long answer"));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -665,5 +728,6 @@ int main() {
     test_1025_and_2048_jobs_all_complete();
     test_queued_cancel_stop_close_and_deadline_from_start();
     test_queued_jobs_start_in_submission_order();
+    test_an_ended_job_holds_nothing_of_its_callbacks();
     return check::finish("app_async_jobs_unit_test");
 }

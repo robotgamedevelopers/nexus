@@ -450,6 +450,20 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
         is_err);
     CHECK(!is_err && w_ok == "Exit 0\ndone\n");
     CHECK(srv.ledger().list("emma").empty());
+    {   // One whose connection ended (ssh's 255) after the machine said it started is declared as well.
+        runner.next_output.exit_code = 255;
+        runner.next_output.stdout_text = "nexus-job-started 00000000000000aa\n";
+        const std::string cut = extract_text(
+            call_tool_json(srv, emma_mixed, 21, "nexus_ssh", R"({"action":"run","host":"vision","command":"make all"})"), is_err);
+        CHECK(!is_err && cut.find("Running on vision as job 00000000000000aa") != std::string::npos);
+        CHECK(srv.ledger().list("emma").size() == 1);
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "nexus-job-exit 00000000000000aa 0 5\ndone\n";
+        (void)extract_text(
+            call_tool_json(srv, emma_mixed, 22, "nexus_ssh", R"({"action":"wait","host":"vision","job":"00000000000000aa"})"),
+            is_err);
+        CHECK(!is_err && srv.ledger().list("emma").empty());
+    }
 
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.
     CallerContext patrick_ai{"muse", "patrick", "mas-bandwidth", false, "s-pat", false, {}, {}, ""};
@@ -2364,7 +2378,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     // The root itself is not a file.
     CHECK(!validate_ssh_copy_local_path(work + "/emma", true, roots, t, why));
 
-    // Finding 3: every component below the root is checked, not only the first "/vault" match; without case.
+    // Finding 3: every component below the root is checked, not only the first; without case.
     fs::create_directories(work + "/emma/vaultx/vault");
     fs::create_directories(work + "/emma/x/.NEXUS");
     fs::create_directories(work + "/emma/.config/nova-secrets");
@@ -2372,9 +2386,13 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     write_file(work + "/emma/vaultx/ok.txt", "ok\n");
     write_file(work + "/emma/vaultx/vault/f", "v\n");
     CHECK(validate_ssh_copy_local_path(work + "/emma/vaultx/ok.txt", true, roots, t, why));
-    CHECK(!validate_ssh_copy_local_path(work + "/emma/vaultx/vault/f", true, roots, t, why));
+    // A project's own directory may have that name, as in v1; the server's is under a directory of its own.
+    CHECK(validate_ssh_copy_local_path(work + "/emma/vaultx/vault/f", true, roots, t, why));
+    CHECK(validate_ssh_copy_local_path(work + "/emma/vaultx/vault/g", false, roots, t, why));
+    fs::create_directories(work + "/emma/x/.nexus/server/vault");
+    write_file(work + "/emma/x/.nexus/server/vault/f", "v\n");
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/x/.nexus/server/vault/f", true, roots, t, why));
     CHECK(why.find("floor") != std::string::npos);
-    CHECK(!validate_ssh_copy_local_path(work + "/emma/vaultx/vault/g", false, roots, t, why));
     CHECK(!validate_ssh_copy_local_path(work + "/emma/x/.NEXUS/g", false, roots, t, why));
     for (const char* own : {".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"}) {
         CHECK(!validate_ssh_copy_local_path(work + "/emma/x/" + own + "/g", false, roots, t, why));

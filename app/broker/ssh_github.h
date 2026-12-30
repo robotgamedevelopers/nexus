@@ -165,6 +165,9 @@ struct BrokerRunPlan {
     // on the runner's worker (a name lookup, known_hosts, the file for standard input). False: nothing is run, and
     // `refused_before` holds the words for the AI.
     std::function<bool(const std::string& scratch_dir, const std::atomic<bool>& cancel)> before_run;
+    // nexus_ssh run, the server's: puts its job on the caller's ledger, once (ssh_job_keeper). Called on the loop by whoever
+    // finds that nobody will read the answer that names it.
+    std::function<void()> keep_job;
     std::shared_ptr<std::string> refused_before;
 };
 
@@ -236,6 +239,7 @@ using BrokerRunDone = std::function<void(const CommandOutput&)>;
 BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                        const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
                        const std::set<std::string>& supported_key_types, bool copy_in_scratch = false);
+std::function<void()> ssh_job_keeper(OwnedWorkLedger& ledger, const CallerContext& caller, const BrokerRunPlan& plan);
 BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
                              OwnedWorkLedger& ledger);
 BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
@@ -294,6 +298,9 @@ struct NovaBridgePreparedCall {
     // The same helper run once before it, in the same place, its answer dropped: a cairn store is opened before a note
     // is kept in it, as v1 opened it. Holds no secret.
     std::vector<std::string> first_argv;
+    // A directory of the server's this run reads and never writes: the notes nexus kept for this session before its AI had
+    // a store of its own. Empty: none.
+    std::string session_notes_dir;
     std::vector<std::string> clean_env;
     std::vector<std::pair<std::string, std::string>> secret_env;
     std::vector<std::string> net_tcp_ports;

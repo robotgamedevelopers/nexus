@@ -132,6 +132,7 @@ public:
             if (route_page_event(e, false, false) == PageRoute::Window) (void)page_->event(e);
             return false;
         case PrAppEventKind_Text:
+        case PrAppEventKind_Paste:
         case PrAppEventKind_CompositionUpdate:
         case PrAppEventKind_CompositionEnd: return false;
         case PrAppEventKind_KeyUp:
@@ -164,7 +165,7 @@ public:
             }
             keyed_ = false;
             end_composition(e.input.text);
-        } else if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) {
+        } else if (e.kind == PrAppEventKind_Paste || (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing)) {
             end_composition({});
         }
         // A page reads a printable key's value from its text, which core sends apart, after the press.

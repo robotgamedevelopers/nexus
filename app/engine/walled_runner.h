@@ -19,7 +19,7 @@
 //     secrets + shared vault redactor).
 //  4. Bounded Head+Tail Capture: Stdout and stderr are truncated incrementally in O(head + tail) RAM
 //     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
-//     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
+//     `nexus_go_cache_clean` 0+131072, the tools v1 ran through its own helpers 1 MiB+0, the others 131072+0).
 //     A helper runs only while its file has the SHA-256 it had when the server started (engine/helper_pins.h).
 //  5. Worker Thread Bound: `WalledProcessRunner` starts one short-lived thread, which takes the
 //     helpers' pins at start, and no other. Every job executes
@@ -116,10 +116,13 @@ struct SeatWallRequest {
     std::vector<std::string> net_tcp;
     // Other AIs' directories, as WalledSeatConfig::sibling_homes: the builder keeps them out, and asks no one else.
     std::vector<std::string> sibling_homes;
+    // As WalledSeatConfig::written_dirs: where a link may be the AI's own. The builder asks no one else.
+    std::vector<std::string> written_dirs;
     // An AI's own shell command (WalledRunRequest::own_command).
     bool own_command = false;
     std::string stand_in_dir;
     std::vector<std::string> own_harness_reads;
+    std::string session_notes_dir;     // WalledRunRequest::session_notes_dir
     std::string* wall_line = nullptr;  // filled with the wall's own line of what it grants
 };
 
@@ -145,6 +148,8 @@ public:
     // The other AIs' directories the seat is kept out of, read from the engine's live state: engine loop only.
     // `wrap_seat_argv` may run on a worker and reads none of that state; it is given this list in the request.
     [[nodiscard]] virtual std::vector<std::string> sibling_homes_of(std::string_view /*seat_name*/) const { return {}; }
+    // Every directory the seat's own sessions write, from the same live state: engine loop only, as above.
+    [[nodiscard]] virtual std::vector<std::string> written_dirs_of(std::string_view /*seat_name*/) const { return {}; }
 
     // The broker's own wall (WalledRunMode::BrokerOwned). A builder that has none refuses, so the run fails closed.
     [[nodiscard]] virtual core::platform::Status wrap_broker_argv(const BrokerWallRequest& req,
@@ -165,6 +170,7 @@ struct WalledSeatConfig {
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp{"443"};
     std::vector<std::string> sibling_homes;  // filled by the runner at submit (SeatWallBuilder::sibling_homes_of)
+    std::vector<std::string> written_dirs;   // likewise (SeatWallBuilder::written_dirs_of)
     // Every directory any session of this AI writes, this one's and its other tabs', account homes with them: where a
     // link may be the AI's own (WalledRunRequest::server_ro_roots). Grants nothing.
     std::vector<std::string> ai_writes;
@@ -271,6 +277,9 @@ struct WalledRunRequest {
     // passes the same checks as the seat's own read roots; one reached through a link the AI could have made (in a
     // directory any of its sessions writes) that leads out of its directories is refused.
     std::vector<std::string> server_ro_roots;
+    // PinnedHelper only: the notes the server keeps for the session that asks (<state_dir>/cairn/<session>), read only, for
+    // that one run. The server names it, never a caller; the wall builder holds it to that exact place.
+    std::string session_notes_dir;
     // The server's own run, behind the seat's wall but not among the AI's jobs (server_job_owner): a stop of the AI
     // neither ends nor refuses it. Never set from a caller's request.
     bool server_job = false;
@@ -280,6 +289,14 @@ struct WalledRunRequest {
     // Server-derived TCP egress ports (`"5432"`, `"6379"`, `"443"`) for non-admin walled PinnedHelper runs ONLY;
     // refused if non-empty on SeatWorkspace or AdminUnwalled.
     std::vector<std::string> pinned_helper_net_tcp;
+
+    // AsyncJobSpec::more_follows: what it answers begins the call's next run.
+    bool more_follows = false;
+
+    // Whether the program may be running, or have run: set before its start can happen, taken back when it could not be
+    // started, and true from then on. A run ended before that is not started. For whoever has to know of it when no result
+    // comes. Any thread.
+    std::shared_ptr<std::atomic<bool>> may_have_run;
 
     // Asked on the worker just before the program starts; a non-empty answer is why it does not.
     std::function<std::string()> check_before_start;

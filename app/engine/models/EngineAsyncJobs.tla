@@ -17,7 +17,11 @@
 \* timeout starts at spawn: DeadlineExpire is enabled only for a running job.
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS Ais, ConnSlots, MaxGen, MaxJobs, Workers, Fault
+\*
+\* A job may be the first of two of one call (AsyncJobSpec::more_follows; WithSteps):
+\* its reply begins the next. Until that is given, a cancel or a stop of its AI that
+\* comes when the work is done takes the reply's place, so nothing more begins.
+CONSTANTS Ais, ConnSlots, MaxGen, MaxJobs, Workers, WithSteps, Fault
 
 \* Fault (each a reversed witness; "none" is the code):
 \*   double_reply, leave_group_alive, ignore_conn_gen  (the first model's three)
@@ -26,6 +30,7 @@ CONSTANTS Ais, ConnSlots, MaxGen, MaxJobs, Workers, Fault
 \*   start_cancelled_queued  a queued job that ends stays in `waiting`, and a
 \*                           freed worker still starts it
 \*   no_start_on_free        a freed worker never takes a queued job
+\*   late_end                a done job's reply goes out whatever ended its call since
 
 JobStates == {"unused", "running", "queued", "refused", "finished", "failed",
               "timed_out", "cancelled", "conn_closed", "ai_stopped", "engine_closed"}
@@ -35,9 +40,9 @@ ReplyKinds == {"finish", "error", "timeout", "cancel", "stop"}
 VARIABLES engineOpen, connOpen, connGen, nextGen, aiStopped,
           nextJob, jobState, jobAi, jobConn, jobGen, groupAlive,
           workerActive, replyClaimed, queued, deliveredLog, drainAllowed,
-          waiting, everStarted
+          waiting, everStarted, follows
 
-vars == <<engineOpen, connOpen, connGen, nextGen, aiStopped,
+vars == <<follows, engineOpen, connOpen, connGen, nextGen, aiStopped,
           nextJob, jobState, jobAi, jobConn, jobGen, groupAlive,
           workerActive, replyClaimed, queued, deliveredLog, drainAllowed,
           waiting, everStarted>>
@@ -46,6 +51,7 @@ DefaultAi == CHOOSE a \in Ais : TRUE
 DefaultConn == CHOOSE c \in ConnSlots : TRUE
 
 Init ==
+    /\ follows = [j \in 1..MaxJobs |-> FALSE]
     /\ engineOpen = TRUE
     /\ connOpen = [c \in ConnSlots |-> FALSE]
     /\ connGen = [c \in ConnSlots |-> 0]
@@ -142,6 +148,30 @@ Submit(ai, c) ==
        /\ drainAllowed' = FALSE
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
                    queued, deliveredLog>>
+
+SubmitStep(ai, c) ==
+    /\ Submit(ai, c)
+    /\ follows' = [follows EXCEPT ![nextJob + 1] = TRUE]
+
+\* A call's first job is done, and its next has not begun.
+StepWaits(j) ==
+    /\ follows[j]
+    /\ jobState[j] \in {"finished", "failed", "timed_out"}
+    /\ \E q \in queued : q[1] = j
+
+\* `queued` when those of `steps` were ended, with `kind` for a reply.
+Replaced(steps, kind) ==
+    IF Fault = "late_end" THEN queued
+    ELSE {IF q[1] \in steps THEN <<q[1], q[2], q[3], kind>> ELSE q : q \in queued}
+
+CancelStep(j) ==
+    /\ engineOpen
+    /\ StepWaits(j)
+    /\ jobState' = [jobState EXCEPT ![j] = "cancelled"]
+    /\ queued' = Replaced({j}, "cancel")
+    /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen, aiStopped,
+                   nextJob, jobAi, jobConn, jobGen, groupAlive, workerActive, replyClaimed,
+                   deliveredLog, drainAllowed, waiting, everStarted, follows>>
 
 \* Worker finishes normal execution (if running) or finishes unwinding after
 \* timeout / cancel / stop / connection close (clearing workerActive[j]); the worker
@@ -268,14 +298,15 @@ StopAi(ai) ==
     /\ LET ending == {j \in 1..MaxJobs : jobState[j] \in LiveStates /\ jobAi[j] = ai}
            newStops == {<<j, jobConn[j], jobGen[j], "stop">> :
                         j \in {k \in ending : ConnActive(jobConn[k], jobGen[k]) /\ ~replyClaimed[k]}}
+           steps == {j \in 1..MaxJobs : StepWaits(j) /\ jobAi[j] = ai}
        IN
        /\ aiStopped' = [aiStopped EXCEPT ![ai] = TRUE]
-       /\ jobState' = [j \in 1..MaxJobs |-> IF j \in ending THEN "ai_stopped" ELSE jobState[j]]
+       /\ jobState' = [j \in 1..MaxJobs |-> IF j \in ending \cup steps THEN "ai_stopped" ELSE jobState[j]]
        /\ groupAlive' = [j \in 1..MaxJobs |-> IF j \in ending THEN FALSE ELSE groupAlive[j]]
        /\ replyClaimed' = [j \in 1..MaxJobs |->
                            IF j \in ending /\ ConnActive(jobConn[j], jobGen[j])
                            THEN TRUE ELSE replyClaimed[j]]
-       /\ queued' = queued \cup newStops
+       /\ queued' = Replaced(steps, "stop") \cup newStops
        /\ waiting' = Unqueue(ending)
     /\ UNCHANGED <<engineOpen, connOpen, connGen, nextGen,
                    nextJob, jobAi, jobConn, jobGen, workerActive, deliveredLog, drainAllowed,
@@ -328,7 +359,7 @@ EngineClose ==
     /\ UNCHANGED <<connGen, nextGen, aiStopped, nextJob, jobAi, jobConn, jobGen,
                    replyClaimed, deliveredLog, drainAllowed, everStarted>>
 
-Next ==
+Plain ==
     \/ \E c \in ConnSlots : OpenConnection(c) \/ CloseConnection(c)
     \/ \E ai \in Ais, c \in ConnSlots : Submit(ai, c) \/ SubmitWait(ai, c)
     \/ \E j \in 1..MaxJobs :
@@ -342,13 +373,19 @@ Next ==
     \/ RequestDrain
     \/ EngineClose
 
+Next ==
+    \/ Plain /\ UNCHANGED follows
+    \/ WithSteps /\ \E ai \in Ais, c \in ConnSlots : SubmitStep(ai, c)
+    \/ \E j \in 1..MaxJobs : CancelStep(j)
+
 Spec == Init /\ [][Next]_vars
 
 \* Every worker eventually returns (its work ends, or is cancelled, timed out or stopped).
-LiveSpec == Spec /\ \A j \in 1..MaxJobs : WF_vars(WorkerFinish(j))
+LiveSpec == Spec /\ \A j \in 1..MaxJobs : WF_vars(WorkerFinish(j) /\ UNCHANGED follows)
 
 TypeOK ==
     /\ engineOpen \in BOOLEAN
+    /\ follows \in [1..MaxJobs -> BOOLEAN]
     /\ connOpen \in [ConnSlots -> BOOLEAN]
     /\ connGen \in [ConnSlots -> 0..MaxGen]
     /\ nextGen \in 0..MaxGen
@@ -386,6 +423,12 @@ DrainNeverCutsRunningWork ==
 CloseTerminatesCleanly ==
     ~engineOpen => ((\A j \in 1..MaxJobs : jobState[j] \notin LiveStates /\ ~groupAlive[j] /\ ~workerActive[j])
                     /\ queued = {} /\ waiting = <<>>)
+
+\* What ended a call between its two jobs is what its reply says: the next does not begin.
+StepEnded ==
+    \A q \in queued :
+        /\ (follows[q[1]] /\ jobState[q[1]] = "cancelled") => q[4] = "cancel"
+        /\ (follows[q[1]] /\ jobState[q[1]] = "ai_stopped") => q[4] = "stop"
 
 \* No job is refused because workers are busy: it waits instead.
 NoCapacityRefusal ==

@@ -179,6 +179,8 @@ public:
     void close_picker() noexcept;
     void settle_picker() noexcept;
     const WindowPicker* picker() const noexcept;
+    // A new session's page is that session now: a picker open on the page is its picker.
+    void picker_follows(std::uint64_t page, std::uint64_t session) noexcept { if (picker_.session_id == page) picker_.session_id = session; }
     // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
@@ -531,6 +533,7 @@ private:
     bool help_ = false;
     bool vault_card_ = false;
     WindowPicker picker_;
+    bool picker_is_here() const noexcept;
     DisconnectNotice disconnect_;
     std::string link_refusal_;
 

@@ -113,6 +113,8 @@ public:
                                                         std::vector<int>& preserve_fds) const override;
     // The provider's list as it is now (engine loop only); wrap_seat_argv takes it back in its request.
     [[nodiscard]] std::vector<std::string> sibling_homes_of(std::string_view seat_name) const override;
+    // Likewise: every directory the seat's own sessions write.
+    [[nodiscard]] std::vector<std::string> written_dirs_of(std::string_view seat_name) const override;
 
     // The broker's own wall (WalledRunMode::BrokerOwned): the run's scratch directory read-write, the request's
     // read dirs read-only, its TCP ports out, ssh allowed; no seat's home, work, memory or tmp, and never unwalled.
@@ -180,6 +182,7 @@ private:
     [[nodiscard]] core::platform::Status build_driver_policy(const drivers::SessionConfig& scfg,
                                                              const drivers::WallOptions& wopts,
                                                              const std::vector<std::string>& listed_siblings,
+                                                             const std::vector<std::string>& written,
                                                              wall::WallPolicySpec& out_pspec) const;
     // Grants the harness's own binary, read only, when it lies outside the system's directories.
     void add_binary_grant(wall::WallPolicySpec& pspec, const std::string& account,
@@ -198,7 +201,6 @@ private:
                                                         const std::string& own_account = {},
                                                         const BrokerWallRequest* broker = nullptr,
                                                         std::string* wall_line = nullptr) const;
-    [[nodiscard]] std::vector<std::string> written_dirs(std::string_view seat_name) const;
     void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
     static void keep_out_listed_siblings(const std::vector<std::string>& raw_listed, std::vector<std::string>& out);
     [[nodiscard]] bool is_allowed_external_account_home(const std::string& c_raw,

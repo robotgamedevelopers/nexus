@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -367,13 +368,13 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     const auto from = page != nullptr ? page->asked_from : tab->session_id;
     if (from != 0) asked.like = std::to_string(from);
     asked.name = name;
-    asked.opening = opening_prompt();
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(sync::kCmdSessionNew, sync::encode_new_session_payload(asked), &seq);
     if (!sent.is_ok()) return sent;
     if (page != nullptr) leave_new_page(*page, "left");
     NewSession made;
     made.command_seq = seq;
+    made.opening = opening_prompt();
     show_new_page(std::move(made));
     return sent;
 }
@@ -396,10 +397,12 @@ void UnifiedWindowEngine::show_new_page(NewSession made) {
     new_sessions_.push_back(std::move(made));
 }
 
-sync::Status UnifiedWindowEngine::close_shown_session() {
+sync::Status UnifiedWindowEngine::close_shown_session(bool confirmed) {
     const auto sid = shown_session();
     if (sid == 0) return sync::Status::make(sync::Code::Refused, "the tab shows no session");
-    const auto cue = [&] { (void)shell_.sounds().raise(window::sound_event::kSessionClosed, shell_.client_lock().draws_content()); };
+    const auto cue = [&] {
+        if (!confirmed) (void)shell_.sounds().raise(window::sound_event::kSessionClosed, shell_.client_lock().draws_content());
+    };
     if (auto* page = new_page(sid)) {
         page->closed = true;
         leave_new_page(*page, "closed");
@@ -407,7 +410,7 @@ sync::Status UnifiedWindowEngine::close_shown_session() {
         return sync::Status::ok();
     }
     const auto* open = shell_.tab_sessions(shell_.tab_strip().active_tab_id());
-    if (open == nullptr || open->size() < 2) {
+    if (!confirmed && (open == nullptr || open->size() < 2)) {
         enter_command("/clear", 0.0);
         return sync::Status::ok();
     }
@@ -423,6 +426,14 @@ UnifiedWindowEngine::NewSession* UnifiedWindowEngine::new_page(std::uint64_t ses
 }
 
 namespace {
+
+// A typed stop, whatever stands after it (scripts/views/workspace.star).
+bool is_stop(const std::string& text) {
+    std::istringstream words(text);
+    std::string command;
+    words >> command;
+    return command == "/stop";
+}
 
 // What stood in one prompt, after what stands in the other.
 void join_draft(window::DraftState& to, window::DraftState from, std::uint64_t order) {
@@ -440,27 +451,81 @@ void join_draft(window::DraftState& to, window::DraftState from, std::uint64_t o
 
 }  // namespace
 
-// Nothing entered on the page is lost: each entry is held, in order, and what was typed there comes after the draft.
+// Nothing entered on the page is lost: each entry is held, in order, after what an earlier stop gave back there and before
+// what was held or typed since; and all of that comes after the draft.
 void UnifiedWindowEngine::give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const {
     for (const auto& one : made.entered) {
         if (one.files) {
             auto message = *one.files;
             (void)composer::hold(message);
-            join_draft(to, std::move(message), pressed_now());
-        } else if (one.act.empty()) {
-            composer::hold_again(to, pressed_now(), one.text);
+            composer::hold_again(page, pressed_now(), std::move(message.held_text), std::move(message.quoted_images));
+        } else if (one.act.empty() && !(one.slash_position && is_stop(one.text))) {     // a stop is nobody's words
+            composer::hold_again(page, pressed_now(), one.text);
         }
     }
     join_draft(to, std::move(page), pressed_now());
+}
+
+void UnifiedWindowEngine::take_back_entered(NewSession& made) {
+    NewSession words;
+    std::vector<NewSession::Entered> stay;      // a setting, and a command that is no goal: nothing the AI works at
+    for (auto& one : std::exchange(made.entered, {})) {
+        const bool command = one.act.empty() ? one.slash_position && goal_set_text(one.text).empty() : one.act != sync::kCmdSessionTakeQueue;
+        if (one.act == sync::kCmdSessionTakeQueue) continue;    // of what is taken back
+        (command ? stay : words.entered).push_back(std::move(one));
+    }
+    made.entered = std::move(stay);
+    auto& draft = shell_.draft_for_session(made.page);
+    auto typed = std::exchange(draft, {});
+    give_back_page(words, draft, std::move(typed));
+    checkpoint_composers();
+}
+
+void UnifiedWindowEngine::came_back(std::uint64_t session_id) {
+    std::uint64_t in = 0;
+    for (const auto& tab : shell_.tab_strip().tabs()) {
+        const auto* sessions = shell_.tab_sessions(tab.tab_id);
+        if (sessions != nullptr && std::find(sessions->begin(), sessions->end(), session_id) != sessions->end()) in = tab.tab_id;
+    }
+    came_back_[session_id] = in;
+}
+
+void UnifiedWindowEngine::show_what_came_back() {
+    if (came_back_.empty() || !win_sync_) return;
+    for (auto it = came_back_.begin(); it != came_back_.end();) {
+        const auto sid = it->first;
+        auto& draft = shell_.draft_for_session(sid);
+        if (!composer::unsent(draft)) {
+            it = came_back_.erase(it);
+            continue;
+        }
+        const auto* tab = shell_.tab_strip().find_tab(it->second);
+        if (it->second == 0) {
+            const auto& tabs = shell_.tab_strip().tabs();
+            const auto its = std::find_if(tabs.begin(), tabs.end(), [&](const auto& t) {
+                if (t.group != window::TabGroup::Ai) return false;
+                const auto closed = sync::read_replicated_archived_sessions(*win_sync_, t.title);
+                return std::any_of(closed.begin(), closed.end(), [&](const auto& s) { return s.session_id == sid; });
+            });
+            if (its != tabs.end()) tab = &*its;
+        }
+        if (shell_.in_a_tab(sid) || tab == nullptr || tab->session_id == 0) {
+            ++it;
+            continue;
+        }
+        const auto to = tab->session_id;
+        const auto why = shell_.problem_lines().of(sid);
+        join_draft(shell_.draft_for_session(to), std::exchange(draft, {}), pressed_now());
+        if (!why.empty()) shell_.problem_lines().say_too(to, why);
+        it = came_back_.erase(it);
+        checkpoint_composers();
+    }
 }
 
 // `end`: "left", "closed" or "refused". The tab shows the session it came from, or the one picked meanwhile, and that one
 // has what was entered, held (v1 src/sync/mirror.cpp leaveNewPage, src/frame_host.cpp sendAfterCreate).
 void UnifiedWindowEngine::leave_new_page(NewSession& made, const char* end) {
     made.on_page = false;
-    if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
-        for (auto& next : waiting.mapped()) take_back_waiting(shell_.draft_for_session(made.page), std::move(next));
-    }
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
     std::vector<std::uint64_t> sessions;
     if (const auto* open = shell_.tab_sessions(made.tab_id)) {
@@ -490,38 +555,54 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     made.on_page = false;
     const auto sid = made.made;
     if (auto* tab = shell_.tab_strip().find_tab_mut(made.tab_id); tab != nullptr) tab->session_id = sid;
+    shell_.picker_follows(made.page, sid);
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
     // What stood unsent in a loaded session's prompt goes with nothing that was entered on the page.
     auto own = std::exchange(shell_.draft_for_session(sid), {});
+    if (!made.opening.empty()) {
+        if (const auto sent = send_session_action(sync::kCmdSessionOpening, sid, made.opening); !sent.is_ok())
+            std::fprintf(stderr, "nexus window: %s: %s\n", sync::kCmdSessionOpening, sent.message.c_str());
+    }
     for (auto& one : std::exchange(made.entered, {})) {
-        // While a message's files are on their way, what came after it waits.
+        // One message's files go at a time, whichever conversation it is in: while some are on their way, or wait for that,
+        // what came after waits behind them (send_after_uploads).
         const auto going = draft_uploads_.find(sid);
-        if (one.act == sync::kCmdSessionTakeQueue && going != draft_uploads_.end()) {
+        const auto behind = after_uploads_.find(sid);
+        const bool waits = !draft_uploads_.empty() || behind != after_uploads_.end();
+        const auto put_behind = [&](AfterUpload next) {
+            next.pressed = ++after_upload_presses_;
+            after_uploads_[sid].push_back(std::move(next));
+        };
+        if (one.act == sync::kCmdSessionTakeQueue && behind != after_uploads_.end() && behind->second.back().upload) {
+            behind->second.back().upload->take_after = true;
+        } else if (one.act == sync::kCmdSessionTakeQueue && going != draft_uploads_.end()) {
             going->second.take_after = true;
         } else if (!one.act.empty()) {
             if (const auto sent = send_session_action(one.act.c_str(), sid, one.text); !sent.is_ok())
                 std::fprintf(stderr, "nexus window: %s: %s\n", one.act.c_str(), sent.message.c_str());
         } else if (one.files) {
-            // One message's files go at a time: a message that cannot go now stays in the prompt, held.
+            // A message that cannot go stays in the prompt, held.
             join_draft(shell_.draft_for_session(sid), std::move(*one.files), pressed_now());
-            if (!begin_draft_send_with_images(sid, one.interrupt)) (void)composer::hold(shell_.draft_for_session(sid));
-        } else if (going != draft_uploads_.end()) {
+            AfterUpload next;
+            if (waits && (next.upload = take_draft_with_images(sid))) {
+                next.upload->take_after = one.interrupt;
+                next.text = next.upload->typed;     // the person's again if it does not go (take_back_waiting)
+                put_behind(std::move(next));
+            } else if (waits || !begin_draft_send_with_images(sid, one.interrupt)) {
+                (void)composer::hold(shell_.draft_for_session(sid));
+            }
+        } else if (waits && !(one.slash_position && is_stop(one.text))) {     // a stop waits for nobody's files
             AfterUpload next;
             next.text = std::move(one.text);
             next.position = one.slash_position;
             next.entered_for_him = one.for_him;
-            next.pressed = ++after_upload_presses_;
-            after_uploads_[sid].push_back(std::move(next));
+            put_behind(std::move(next));
         } else {
             entering_for_him_ = one.for_him;
             if (!send_prompt(sid, one.text, one.slash_position) && one.slash_position)
                 composer::type_again(shell_.draft_for_session(sid), std::move(one.text));
             entering_for_him_ = false;
         }
-    }
-    if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
-        auto& behind = after_uploads_[sid];
-        std::move(waiting.mapped().begin(), waiting.mapped().end(), std::back_inserter(behind));
     }
     // Then the session's own words are in its prompt again, in sight, with what was typed on the page after them.
     auto& draft = shell_.draft_for_session(sid);

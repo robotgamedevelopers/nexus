@@ -2,6 +2,7 @@
 // shows, what a stop leaves owed, and the text of a kept goal sent again. The codex answers are 0.167.2's shapes
 // (drivers/rpc/fixtures). Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+#include "muse_answers.h"
 #include "sync/session_called.h"
 
 #include "bus_given.h"
@@ -42,21 +43,55 @@ std::string called_name(const st::Store& store) {
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
 constexpr std::uint64_t kEvery = 300'000;
 
+// The mock host with a pipe that says, as the real one does, that a process that is gone was written nothing.
+class SaysUnwritten final : public ProcessHost {
+public:
+    explicit SaysUnwritten(MockProcessHost& inner) : inner_(inner) {}
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds, std::unique_ptr<ProcessHandle>& out) override {
+        std::unique_ptr<ProcessHandle> h;
+        const Status s = inner_.spawn(spec, fds, h);
+        if (s.is_ok()) out = std::make_unique<Handle>(std::move(h));
+        return s;
+    }
+
+private:
+    class Handle final : public ProcessHandle {
+    public:
+        explicit Handle(std::unique_ptr<ProcessHandle> h) : h_(std::move(h)) {}
+        Status write_line(std::string_view line) override { return h_->write_line(line); }
+        ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+            const bool gone = h_->poll_exit().exited;
+            return {h_->write_line(line), gone};
+        }
+        Status close_stdin() override { return h_->close_stdin(); }
+        Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
+        ProcessExit poll_exit() override { return h_->poll_exit(); }
+        Status terminate(bool force) override { return h_->terminate(force); }
+        std::int64_t pid() const override { return h_->pid(); }
+
+    private:
+        std::unique_ptr<ProcessHandle> h_;
+    };
+    MockProcessHost& inner_;
+};
+
 struct Rig {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     std::vector<std::string> lines;     // what the driver was written, but for its start's
     MockProcessHost host;
+    SaysUnwritten pipe{host};
     std::unique_ptr<DriverSessionManager> mgr;
     std::uint64_t now = 1000;
     std::function<void(std::string_view)> on_line;      // as the driver is given it
 
-    explicit Rig(Harness harness, const char* home = nullptr) {
+    explicit Rig(Harness harness, const char* home = nullptr, bool says_unwritten = false) {
         host.set_reply_handler([this, harness](std::string_view line) -> std::vector<std::string> {
             lines.emplace_back(line);
             if (on_line) on_line(line);
             // Grok opens its session.
-            if (harness == Harness::Grok && line.find("\"session/new\"") != std::string_view::npos)
+            if (harness == Harness::Grok && (line.find("\"session/new\"") != std::string_view::npos ||
+                                             line.find("\"session/load\"") != std::string_view::npos))
                 return {R"({"jsonrpc":"2.0","id":)" + id_of(line) + R"(,"result":{"sessionId":"s1"}})"};
             if (harness != Harness::Codex) return {};
             // Codex opens its thread.
@@ -64,12 +99,12 @@ struct Rig {
                 return {R"({"id":)" + id_of(line) + R"(,"result":{"userAgent":"codex"}})"};
             if (line.find("\"account/read\"") != std::string_view::npos)
                 return {R"({"id":)" + id_of(std::string(line)) + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})"};
-            if (line.find("\"thread/start\"") != std::string_view::npos)
+            if (line.find("\"thread/start\"") != std::string_view::npos || line.find("\"thread/resume\"") != std::string_view::npos)
                 return {R"({"id":)" + id_of(line) + R"(,"result":{"thread":{"id":"th"}}})"};
             return {};
         });
         CHECK(st::Store::open(mem, "goal", st::OpenOptions{}, store).is_ok());
-        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        CHECK(DriverSessionManager::open(*store, says_unwritten ? static_cast<ProcessHost&>(pipe) : host, "srv1", "/srv", mgr).is_ok());
         mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                                  std::vector<int>&) {
             argv.insert(argv.begin(), {"/test/wall-exec", "--"});
@@ -914,7 +949,108 @@ void test_a_claude_title_stays_due() {
     std::filesystem::remove_all(std::filesystem::current_path() / "claude-name-home");
 }
 
+// Replaced while its reminder waits behind a turn, the old goal is not given any more; a replacement that is refused leaves
+// all as it was.
+void test_a_replaced_goal_is_not_sent_again() {
+    for (const bool refused : {false, true}) {
+        Rig r(Harness::Mock);
+        const auto done = [&] {
+            proto::Done d;
+            d.turn = r.snap().open_turn;
+            d.outcome = proto::Outcome::Ok;
+            r.say(proto::encode_driver_message(d));
+        };
+        r.goal("win");
+        r.now += 2 * kEvery;
+        CHECK(r.mgr->remind_goal("1", kEvery, r.now).is_ok());
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().is_wake);
+        if (refused) {
+            CHECK(!r.mgr->set_goal("1", std::string(proto::kMaxLineBytes, 'x'), kEvery, ++r.now).is_ok());
+            CHECK(r.snap().goal == "win" && r.snap().queue.size() == 1);
+            done();
+            CHECK(r.count("win") == 2);
+            continue;
+        }
+        r.goal("draw");
+        CHECK(r.snap().goal == "draw" && r.snap().queue.size() == 1 && r.snap().queue.front().text == "draw");
+        done();
+        CHECK(r.count("win") == 1 && r.count("draw") == 1);
+        done();
+        CHECK(r.snap().open_turn == 0 && r.count("win") == 1);
+    }
+}
+
+// /goal typed at a driver that has just died, before the server has looked: it is kept as a prompt is, goes first and once
+// with the next driver, and a stop drops it. Codex is written it outside any turn, or in one; Claude and Grok as a prompt of
+// its own; the others the goal's text. A clear is kept too, and shows nothing.
+void test_a_goal_to_a_driver_just_dead_is_kept() {
+    for (const Harness h : {Harness::Codex, Harness::Claude, Harness::Grok, Harness::Antigravity, Harness::Muse, Harness::Mock}) {
+        const bool holds = harness_holds_goals(h);
+        for (const bool in_turn : {false, true}) {
+            if (in_turn && h != Harness::Codex) continue;
+            for (const bool stop : {false, true}) {
+                for (const bool clear : {false, true}) {
+                    if (clear && !holds) continue;      // nexus's own to forget: nothing is written
+                    const std::string name(harness_name(h));
+                    std::fprintf(stderr, "  %s%s%s%s\n", name.c_str(), in_turn ? " in a turn" : "", clear ? " clear" : "", stop ? ", stopped" : "");
+                    Rig r(h, ("goal-dead-home-" + name).c_str(), true);
+                    CHECK(r.mgr->start_driver("1").is_ok());
+                    for (int i = 0; i < 12; ++i) {
+                        if (h == Harness::Antigravity && r.lines.back().find("\"session/new\"") != std::string::npos)
+                            r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + Rig::id_of(r.lines.back()) + R"(,"result":{"sessionId":"s1"}})");
+                        if (h == Harness::Muse && !r.lines.empty())
+                            for (const auto& said : muse_answers::at_start(r.lines.back(), "s1")) r.host.enqueue_stdout_all(said);
+                        r.poll();
+                    }
+                    if (in_turn) r.send("work");
+                    CHECK((r.snap().open_turn != 0) == in_turn && r.snap().queue.empty());
+                    const std::string words = clear ? "/goal clear" : holds ? "/goal win" : "win";
+                    const std::string wire = h != Harness::Codex ? words : clear ? "thread/goal/clear" : R"("objective":"win")";
+                    const std::string entry = words + "|";
+                    const auto entries = [&] {
+                        std::size_t n = 0;
+                        const std::string all = r.shown();
+                        for (auto at = all.find(entry); at != std::string::npos; at = all.find(entry, at + 1)) ++n;
+                        return n;
+                    };
+                    const auto written = r.lines.size();
+                    const std::size_t before = r.count(wire);
+                    const std::size_t want = clear ? 0 : 1;
+
+                    r.host.exit_all(1);
+                    r.goal(clear ? "" : "win");
+                    CHECK(r.lines.size() == written && r.snap().queue.size() == 1 && r.snap().queue.front().command == holds);
+                    CHECK(r.snap().queue.front().text == words && entries() == (in_turn ? 0 : want));
+                    if (stop) {
+                        CHECK(r.mgr->blank_slate("1").is_ok());
+                        CHECK(r.snap().queue.empty() && r.snap().goal.empty() && !r.snap().goal_clear_owed);
+                    }
+                    for (int i = 0; i < 40; ++i) {
+                        if (h == Harness::Antigravity && r.lines.size() > written && r.lines.back().find("\"session/") != std::string::npos &&
+                            r.lines.back().find("\"session/prompt\"") == std::string::npos)
+                            r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + Rig::id_of(r.lines.back()) + R"(,"result":{"sessionId":"s1"}})");
+                        if (h == Harness::Muse && r.lines.size() > written)
+                            for (const auto& said : muse_answers::at_start(r.lines.back(), "s1")) r.host.enqueue_stdout_all(said);
+                        // Ahead of the word to go on with the turn that was cut.
+                        if (in_turn && !stop && r.count("turn/start") == 2) CHECK(r.count(wire) == before + 1);
+                        r.poll();
+                        r.now += 1000;
+                    }
+                    if (stop) {
+                        CHECK(r.host.spawned_specs().size() == 1 && r.count(wire) == before && r.snap().stopped_by_person);
+                        continue;
+                    }
+                    CHECK(r.count(wire) == before + 1 && entries() == want && r.snap().queue.empty());
+                    CHECK(in_turn ? r.count("turn/start") == 2 : r.host.spawned_specs().size() == 2);
+                }
+            }
+        }
+    }
+}
+
 int main() {
+    test_a_goal_to_a_driver_just_dead_is_kept();
+    test_a_replaced_goal_is_not_sent_again();
     test_a_goal_does_not_name_the_session();
     test_a_changed_goal_does_not_name_the_session();
     test_a_title_is_kept_when_the_read_is_done();

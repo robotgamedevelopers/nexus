@@ -468,6 +468,15 @@ void test_send_implicit() {
     CHECK(r.backend.last_dial.port == 465 && !r.backend.last_dial.before_tls);
     CHECK(r.backend.plain_sent.empty());
 
+    // The server has the message, and the call's time runs out as it says goodbye: sent, and not to be sent again.
+    Rig late;
+    late.backend.script.response = r.backend.script.response;
+    late.backend.script.on_op = [&](const char* op) {
+        if (std::string(op) == "write" && has(late.backend.sent.str(), "\r\n.\r\n")) late.now += ob::kMailTimeoutMs;
+    };
+    const ob::MailAnswer l = late.run(send_req());
+    CHECK_MSG(l.outcome == ob::Outcome::ok && l.text == a.text, l.error);
+
     // AUTH refused: v1's words, the SASL line never in them.
     Rig no;
     no.backend.script.response = std::string("220 hi\r\n250-x\r\n250 AUTH PLAIN\r\n535 5.7.8 bad ") + kSasl + "\r\n";

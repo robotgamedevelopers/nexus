@@ -13,7 +13,9 @@
 // same way and says nothing of the link, where v1 takes any for it. Only the answer to the latest request counts: a forfeit
 // since has overtaken an older one.
 // The model is models/MuseToolLink.tla, bound to this code by tests/tool_link_walk.cpp.
-// Not here: a connection that ends with no notice, on Muse or another harness (tool_link.py closed, dropped).
+// A connection that ends with no notice is told by the server's end of it (ended), for Codex, Grok and Antigravity: they say
+// nothing when it goes, and have no request that brings it back in the same process, so the link is down at once.
+// Not here: one that ends so on Muse or Claude (tool_link.py closed, dropped; drivers/claude/src/tool-link.ts).
 
 #include "json.h"
 
@@ -49,6 +51,10 @@ public:
     bool on_line(const JsonValue& doc, std::string_view root, std::uint64_t now_ms, std::vector<std::string>& replies,
                  std::vector<std::string>& log);
 
+    // The last connection of the harness's to its tools ended while it runs on (v1 ToolLink.closed, dropped).
+    // by_nexus: nexus's own side ended it.
+    void ended(std::string_view harness, std::string_view cause, bool by_nexus, std::vector<std::string>& log);
+
     State state() const { return state_; }
     bool down() const { return state_ == State::Down; }
     // Down, or asked back and not answered in time.
@@ -73,7 +79,7 @@ private:
 
     void ask(std::uint64_t now_ms, std::vector<std::string>& replies);
     void ask_other(Other other, std::vector<std::string>& replies, std::vector<std::string>& log);
-    void give_up(const std::string& why, std::vector<std::string>& log);
+    void give_up(const std::string& why, std::vector<std::string>& log, std::string_view harness = "muse");
 
     State state_ = State::Up;
     int tries_ = 0;            // refused reconnects since the link was last up

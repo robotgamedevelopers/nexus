@@ -130,7 +130,7 @@ int main() {
             out.assign_utf8(kToken);
             return true;
         };
-        return engine::submit_broker_run(*runner, conn, caller, plan, lookup, std::move(done), why);
+        return engine::submit_broker_run(*runner, conn, caller, plan, lookup, std::move(done), why, nullptr);
     };
     McpServer srv(std::move(cfg));
     CallerContext ada;

@@ -3,6 +3,9 @@
 // A file stays a loading chip until finish_prompt_files(at), and that time is the test's argument.
 #include "app/engine/prompt_file.h"
 #include "app/engine/engine.h"
+#include "app/engine/window_actions.h"
+#include "app/engine/window_clip.h"
+#include "app/engine/window_facts_reader.h"
 #include "core/window/window.h"
 
 #include <chrono>
@@ -786,6 +789,17 @@ void drop_on_another_tab_attaches_nothing(const char* repo_root, ae::AnimationCl
     CHECK(shell.draft_for_session(202).text.empty());
     CHECK(file_bytes(notes) == "pebble");
     CHECK(shell.problem_lines().of(101).empty() && shell.problem_lines().of(202).empty());
+
+    // Words too, and those dropped on the window itself are the shown prompt's.
+    auto words = drop;
+    words.files.clear();
+    words.text = "Blue moon";
+    engine.route_input(words);
+    CHECK(shell.draft_for_session(101).text.empty() && shell.draft_for_session(202).text.empty());
+    words.x = 320.0f;
+    words.y = 200.0f;
+    engine.route_input(words);
+    CHECK(shell.draft_for_session(101).text.find("Blue moon") != std::string::npos && shell.draft_for_session(202).text.empty());
 }
 
 
@@ -1209,6 +1223,44 @@ void long_pastes_count_too(const char* repo_root, ae::AnimationClock::Clock::tim
     CHECK(draft.text == "typed" && draft.quoted_images.size() == 1);
 }
 
+// So are pictures quoted from replies.
+void quoted_pictures_count_too(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-quotes");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    config.composer_checkpoint_path = (tmp.path / "composers.bin").string();
+    {
+        ae::UnifiedWindowEngine engine(config);
+        if (!open_prompt(engine)) return;
+        auto& shell = engine.shell();
+        shell.transcript_control().follow(2, 101);
+        ae::WindowEditsWriter edits;
+        edits.set_target(shell);
+        ae::WindowClip clip;
+        clip.image = std::make_shared<const std::string>(std::size_t(30) << 20, 'p');
+        clip.image_path = "/out/kite.png";
+        clip.image_alt = "a kite";
+        edits.hand_over("c", std::move(clip));
+        ae::WindowActionContext context{shell, 0.0, nullptr, nullptr, &edits};
+        context.engine = &engine;
+        for (int i = 0; i < 5; ++i) CHECK(ae::run_window_actions(context, R"([{"do":"quote","clip":"c"}])").done == 1);
+        auto& draft = shell.draft_for_session(101);
+        CHECK(draft.quoted_images.size() == 5);
+        for (std::size_t i = 0; i < draft.quoted_images.size(); ++i) {
+            const auto& chip = draft.quoted_images[i];
+            CHECK(chip.path == "/out/kite.png" && chip.alt == "a kite" && nexus::app::window::ready_image(chip) == (i < 4));
+        }
+        draft.text = "typed";
+        CHECK(engine.flush_composer_checkpoint_for_test().ok());
+    }
+    ae::UnifiedWindowEngine next(config);
+    CHECK(next.open().ok());
+    const auto& draft = next.shell().draft_for_session(101);
+    CHECK(draft.text == "typed" && draft.quoted_images.size() == 1);
+}
+
 #if !defined(_WIN32)
 // v1.0.80 src/frame_host.cpp beginAttachment: the name is the file's own, and one with a backslash is refused.
 void a_name_with_a_backslash_is_refused(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
@@ -1523,6 +1575,7 @@ int main(int argc, char** argv) {
     a_loading_file_follows_its_prompt(argv[1], t0 + std::chrono::seconds(175));
     an_update_waits_for_what_it_would_lose(argv[1], t0 + std::chrono::seconds(178));
     long_pastes_count_too(argv[1], t0 + std::chrono::seconds(178));
+    quoted_pictures_count_too(argv[1], t0 + std::chrono::seconds(178));
 #if !defined(_WIN32)
     a_name_with_a_backslash_is_refused(argv[1], t0 + std::chrono::seconds(179));
 #endif

@@ -63,7 +63,6 @@ public:
 
 constexpr const char* kGame =
     "def frame(state, layer = {}):\n    return {\"theme\": {}, \"view\": {\"key\": \"x\"}}\n"
-    "def with_error(view, error, layer = {}):\n    return view\n"
     "def event(state, event, layer = {}):\n    return []\n";
 
 }  // namespace

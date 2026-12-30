@@ -277,8 +277,9 @@ struct SessionSnapshot {
         std::uint64_t turn = 0;
         std::string text;
         bool peer = false;
-        // When it was stored, in ms of the server's wall clock; 0: not known. Set by the importer (row 5.3) from v1's
-        // entry time (v1.0.80 src/store/store.h Entry::at_ms) and kept by every later write of the record.
+        // When it was first stored, in ms of the server's wall clock; 0: not known. Set by the commit that stores it first
+        // (SessionRecords::commit), as v1's Hub::storeCommit does, or by the importer (row 5.3) from v1's entry time
+        // (v1.0.80 src/store/store.h Entry::at_ms), and kept by every later write of the record. No window is told it.
         std::uint64_t at_ms = 0;
         bool continues = false;     // AiText that goes on the block of the AiText before it, cut there by a message
         // Of a Notice, as v1's: it answers the person's own command or act; it says the context was compacted; where
@@ -291,6 +292,9 @@ struct SessionSnapshot {
         // lookup is.
         std::uint64_t usage_card = 0;
         Harness usage_harness = Harness::Mock;  // of a usage card: whose it is, for its lines (format_usage_report)
+        // Of a UserPrompt: a goal command shown in the turn it was given into. It is no prompt that the turn was asked.
+        bool goal_command = false;
+        bool time_unknown = false;  // read from a record that has no time for it: none is made up. In memory only
     };
     TranscriptList<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
@@ -635,6 +639,9 @@ public:
     // Asked each time a prompt opens a turn: the person's, another AI's, or a wake (v1 gives them on wakes too,
     // src/server/supervisor.cpp:2414). Never on a slash command, on a turn nothing is written for, or on a line that waits.
     void set_turn_rider(TurnRiderFn fn) { turn_rider_ = std::move(fn); }
+    // Called with an AI's name and each edit of a script that its harness's own tool has done (file_edit.h).
+    using ScriptEditedFn = std::function<void(const std::string& ai, const FileEdit&)>;
+    void set_script_edited(ScriptEditedFn fn) { script_edited_ = std::move(fn); }
 
     using ReplaysOpeningGive = std::function<bool(std::uint64_t attempt, bool unwritten)>;
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -776,6 +783,15 @@ public:
     // (Antigravity): a tool the turn waits on is then ended, so that the message runs (v1 driver.py
     // has_pending_person_steer).
     [[nodiscard]] bool person_waits_behind_turn(const std::string& session_id) const;
+    // Whether a tool call asked while `turn` was open is the AI's own, so that a message of the person's waits behind it, and no
+    // sub-agent's. On Codex and Muse a sub-agent's come over the same connection: their own are those of the open turn, one
+    // left from an earlier turn being a sub-agent's (v1 driver.py renew), and Codex says besides whether it is in one. Never on
+    // Claude, as in v1 (drivers/claude/src/driver.ts steer): the message is in the turn, and Claude reads it when the call has
+    // ended by itself.
+    [[nodiscard]] bool turn_waits_on(const std::string& session_id, std::uint64_t turn) const;
+    // The person has a message go in now (an empty Enter, a /goal): `end` ends the tool calls the session's AI is in, which
+    // hold it up, and says whether it ended one (engine/live_calls.h).
+    void set_end_calls(std::function<bool(const std::string& session_id)> end) { end_calls_ = std::move(end); }
 
     bool has_queued_bus_attempt(std::uint64_t attempt) const;
     std::vector<std::uint64_t> cut_gives(const std::string& session_id) const;
@@ -879,6 +895,9 @@ public:
     bool driver_not_ready(const std::string& session_id) const;
     // What the AI is owed about its connection to the nexus tools (tool_link.h), for its next tool result; null for nothing.
     std::shared_ptr<ToolNote> tool_note(const std::string& session_id) const;
+    // The last of the session's connections to its nexus tools ended (seat_endpoints.cpp): logged, and the next turn has a
+    // new host (replace_host_without_tools). No turn at work is cut.
+    void tools_connection_ended(const std::string& session_id, std::string_view cause, bool by_nexus);
     // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
     // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
     // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
@@ -934,9 +953,10 @@ public:
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
     // The account's book is released and each held session's release committed before any is woken; a failed commit
-    // (store_failed) ends it there, with no wake, and is reported in status_out.
+    // (store_failed) ends it there, with no wake, and is reported in status_out. answered: the session whose turn
+    // answered, if one did; a wait the provider stated to any other stays (v1 Supervisor::creditsAvailable).
     std::vector<std::string> clear_account_credits(std::string_view account, std::uint64_t now_ms = 0,
-                                                   Status* status_out = nullptr);
+                                                   Status* status_out = nullptr, std::string_view answered = {});
     // Clears sign_in_held after the person signs in (and resumes queued prompts / pending wakes if not credit-held).
     Status resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms = 0);
     // The account's login landed (sign_in.cpp; v1 Drivers::signedIn, drivers.cpp:1678-1688): it is signed in again,
@@ -1095,6 +1115,9 @@ private:
         // The last start made for a turn was refused, or failed (start_gate.cpp says which); never both.
         bool start_refused = false;
         bool start_failed = false;
+        // The last prompt submitted opened no turn: its write, or a setting's before it, failed, and none of it reached the
+        // driver.
+        bool prompt_unwritten = false;
         bool codex_boot_reaping = false;
         // Muse (muse_host.cpp): the check of the account that is asked (account/read, then usage/refresh), what is left to
         // ask once the session is open, the model the host runs, and the session/setModel a prompt (unsent_prompt) waits for.
@@ -1174,6 +1197,7 @@ private:
                 bool model = false;     // else the effort
                 std::string before;
                 std::string chosen;
+                std::string of = {};    // an effort's: the model it was asked of
             };
             std::string model;
             std::string effort;
@@ -1186,10 +1210,25 @@ private:
             std::uint64_t goal_turn = 0;        // the turn whose goal command the harness has not answered
             std::uint32_t goal_waits = 0;       // how many it has and has not answered
             bool goal_clears = false;           // a clear is among them
-            bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
+            bool codex_asked = false;           // Codex was asked to set one and has not answered
+            // The last goal command Codex was written, until it has refused or cleared the goal or begun to work at it: it opens
+            // no turn that would keep it, and a driver ended before that gives it back (put_back_goal). And the turn it was
+            // written into; 0: outside any.
+            std::string codex_command = {};
+            std::uint64_t codex_command_turn = 0;
+            bool codex_command_answered = false;    // the thread holds the goal
+            std::string codex_request = {};         // its id: only its own answer says anything of it
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
-            bool held_back = false;             // Grok, Antigravity: a turn of the harness's own kept the opener's from being told
+            // Grok, Antigravity: the choice as the turn opened, which is what the session is told for it; a later one is the
+            // next turn's (v1 writes both with the send, supervisor.cpp:2344-2353). held_back: a turn of the harness's own
+            // kept it from being told, and it goes ahead of the turn's prompt.
+            struct Choice {
+                std::string model;
+                std::string effort;
+            };
+            Choice opened_on = {};
+            bool held_back = false;
         };
         Settings settings;
         // The question for the harness's models that is not answered yet (model_catalog.cpp), and the pages so far.
@@ -1397,7 +1436,13 @@ private:
     Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool* adoption_refused = nullptr);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
-    void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const;
+    void hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn, std::uint64_t opening_give) const;
+    // What the turn that just ended was asked, first in the queue again, to go on with where it was cut. The mail that
+    // opened it keeps its attempt (opening_give), so that a server's end in the next turn has the bus give it again.
+    void put_back_request(Runtime& rt, std::uint64_t turn, std::uint64_t opening_give) const;
+    // Codex's goal command that came to nothing, in the queue again as it was sent: first, or behind what the turn it was
+    // written into was asked (failed_turn).
+    void put_back_goal(Runtime& rt, std::uint64_t failed_turn) const;
     static bool release_limit(SessionSnapshot& snap);
     static void model_chosen(SessionSnapshot& snap);
     void pin(SessionSnapshot& snap, bool pinned) const;
@@ -1460,9 +1505,12 @@ private:
     Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
+    static Status write_setting(Runtime& rt, const std::string& line);
     Status apply_next_account(Runtime& rt, std::uint64_t now_ms);   // session_account.cpp
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
+    // The same for Grok and Antigravity while a turn of the harness's own runs, or what it said is not shown: no prompt opens.
+    bool own_turn_before_new_driver(const Runtime& rt) const;
     // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
     void replace_host_without_tools(Runtime& rt);
     // The session goes to another account. Its idle driver is asked to end, as v1 asks (its input closed, then TERM, then
@@ -1483,6 +1531,7 @@ private:
     // The effort, judged by the session's reported options, after the model is told (or alone when it is not).
     Status tell_acp_effort(Runtime& rt);
     // A refused ACP set goes back with v1's words, as Claude's refusal does.
+    static void take_back_choice(Runtime& rt, const Runtime::Settings::Asked& was, std::string& chosen);
     void refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was, const std::string& message);
     // Every asked-but-unanswered ACP setting goes back with refuse_acp_setting's words: at the turn's end,
     // not only at the setting's own 45 s limit (sessions.cpp: the failed-turn path).
@@ -1492,7 +1541,7 @@ private:
     // The setting's answer never came: what was told goes back, and the unbegun turn ends, as at Muse's 45 s limit.
     Status check_settings_deadline(Runtime& rt, std::uint64_t now_ms);
     // take_queue.cpp
-    void show_in_turn(Runtime& rt, const std::string& text, bool was_peer);     // the person's words, after the reply so far
+    void show_in_turn(Runtime& rt, const std::string& text, bool was_peer, bool goal_command = false);     // the person's words, after the reply so far
     bool turn_stopping(const Runtime& rt) const;
     ProcessWriteResult stop_open_turn(Runtime& rt);
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that
@@ -1768,6 +1817,7 @@ private:
     WallEnvWrapper wall_env_wrapper_;
     GitSettingsSource git_settings_source_;
     ClaudeTokenSource claude_token_source_;
+    std::function<bool(const std::string&)> end_calls_;
     LoginRefused login_refused_;
     LoginChanging login_changing_;
     LoginReach login_reach_;
@@ -1802,6 +1852,7 @@ private:
     std::uint64_t image_jobs_ = 0;
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // what a picture job's answer checks first
     TurnRiderFn turn_rider_;
+    ScriptEditedFn script_edited_;
     DriverLog driver_log_;
     FailureWords failure_words_;
     HarnessUpdaterEngine updater_;

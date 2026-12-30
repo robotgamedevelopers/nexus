@@ -6,6 +6,7 @@
 #pragma once
 
 #include "app/broker/board_bus_host.h"
+#include "app/broker/long_answer.h"
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
@@ -30,6 +31,7 @@
 #include "app/engine/job_sweeps.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/git_grant.h"
+#include "app/engine/live_calls.h"
 #include "app/engine/project_shell.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_comfort.h"
@@ -458,6 +460,8 @@ public:
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    // Tests of what a connection carries: a harness is given a long answer whole (hold_long_answer).
+    void give_long_answers_whole_for_test() noexcept { long_answers_whole_ = true; }
     jobs::JobManager& job_manager() noexcept { return *job_mgr_; }
     jobs::EndedWorkTracker& ended_work() noexcept { return *ended_work_; }
     jobs::TimerWheel& timer_wheel() noexcept { return *timer_wheel_; }
@@ -625,6 +629,8 @@ public:
     const SeatEndpointManager* seat_endpoints() const noexcept { return seat_endpoints_.get(); }
     std::size_t pump_seat_endpoints();
     [[nodiscard]] bool has_open_seat_endpoints() const noexcept;
+    // What ends the loop's wait from another thread (AsyncJobCoordinator::wake), a job running or not.
+    [[nodiscard]] core::platform::native_handle async_wakeup_handle();
     // The loop's idle wait: with seat endpoints open, one poll over them, `loop_connection` and the async wakeup
     // handle (SeatEndpointManager::wait_for_io); else the async wakeup alone. True when there is work to do.
     bool wait_for_seat_or_async_wakeup(int timeout_ms,
@@ -728,6 +734,7 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    void send_opening(const std::string& sid, const std::string& opening, std::uint64_t now_ms);
     bool person_starts_ai(const std::string& sid, std::uint64_t now_ms);
     // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
     void note_roster_aside(const std::vector<std::string>& notices);
@@ -744,6 +751,10 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
                                  const std::vector<sync::PromptOutboxRecord>* waiting = nullptr);
     bool recover_prompts_ = true;
+    // A delivery in doubt is said until a prompt the person sent after it was said is taken: by session, the outbox's last
+    // place when it was; for one said by a server before this one, the last place at this one's first look.
+    std::map<std::string, std::uint64_t> doubt_said_at_;
+    std::optional<std::uint64_t> place_before_;
     bool prompts_from_before_ = true;  // until the first recovery: what is being handed over is another server's
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
@@ -783,6 +794,12 @@ private:
                                                std::string_view bound_session_id = "0",
                                                bool bound_is_child = false,
                                                bool mcp_only = false);
+    // Whether `said`, the broker's answer to a harness's nexus_* call, is too long to be given at once: then it is taken, and
+    // `reply` is called, on the loop, with what the AI is given of it (broker/long_answer.h; long_answers_engine.cpp).
+    [[nodiscard]] bool hold_long_answer(AsyncConnectionTag conn, const broker::CallerContext& caller, const std::string& tool,
+                                        std::string& said, const broker::McpServer::Reply& reply);
+    std::map<std::string, std::shared_ptr<broker::LongAnswerFiles>> long_answers_;  // by session
+    bool long_answers_whole_ = false;
     [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
     // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
     [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
@@ -808,6 +825,15 @@ private:
     std::size_t starlark_modules_ = 0;
     std::size_t starlark_tests_ = 0;
     std::string starlark_last_error_;
+    // Whose edit the refused scripts are, where that is sure, and what that AI has been told of it (script_fault.cpp).
+    void script_edited(const std::string& ai, const drivers::FileEdit& edit);
+    void tell_script_author(std::string& reply, const std::string& ai);
+    struct ScriptEdit {
+        std::string ai;     // empty: of more than one, or not known
+        std::string text;   // what its edits make of the script
+    };
+    std::map<std::string, ScriptEdit> scripts_edited_;      // by script, since they were last good
+    std::optional<std::pair<std::string, std::map<std::string, std::string>>> script_fault_told_;   // who, and of which version
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;
@@ -935,6 +961,7 @@ private:
                          std::string& why);
     void open_git_grant(const PlatformWallEnforcer* wall, const broker::BrokerDirectory& dir, const std::string& login_home);
     std::unique_ptr<GitGrant> git_grant_;  // its runs are walled_runner_'s too
+    std::unique_ptr<LiveCalls> live_calls_;        // what the person's message ends (live_calls.h)
     std::unique_ptr<ProjectShell> project_shell_;  // its runs are walled_runner_'s, so it goes first
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
@@ -1030,6 +1057,8 @@ class WindowSounds;
 
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
+// Whether what was typed after /goal sets a goal, by the game (scripts/policy/goal.star; session_goal_person.cpp).
+[[nodiscard]] bool sets_goal(starlark::StarlarkHost* host, const std::string& text);
 // Whether `text` is the command that signs the conversation's account in (scripts/views/workspace.star's /signin).
 [[nodiscard]] bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text);
 // Whether a login file of `harness` lies in `home` (sign_in_engine.cpp).
@@ -1113,6 +1142,11 @@ public:
     std::uint64_t script_changes() const noexcept { return script_changes_; }
     bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
+    // Words the server refused, or whose files did not land, in a session that is closed with them: they go to the prompt of
+    // the session its tab shows instead, with why (v1.0.80 src/sync/mirror.cpp apply keeps them in the tab's prompt).
+    void came_back(std::uint64_t session_id);
+    void show_what_came_back();
+    std::map<std::uint64_t, std::uint64_t> came_back_;      // by session: its tab, 0 when none had it any more
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
     // that cannot go comes back to the prompt, held.
@@ -1123,8 +1157,9 @@ public:
     // A new session of the AI in front, like the one in view, shown once it is there and opened with the game's prompt
     // (Command-N; /new with `name`) (session_life.cpp).
     [[nodiscard]] sync::Status new_session(const std::string& name = {});
-    // The session in view closed at once, nothing asked; its AI's last one is cleared (/close).
-    [[nodiscard]] sync::Status close_shown_session();
+    // The session in view closed at once, nothing asked; its AI's last one is cleared (/close), or, `confirmed`, closed too
+    // for a fresh one, with no cue (/close confirm, v1.0.80 src/frame_host.cpp closeSession).
+    [[nodiscard]] sync::Status close_shown_session(bool confirmed = false);
     // An archived session of an AI's, open again and shown in the tab in front (session_life.cpp).
     [[nodiscard]] sync::Status load_session(std::uint64_t session_id);
     // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
@@ -1161,6 +1196,8 @@ public:
     // A paste of files or a picture reaches the prompt only while the prompt has the keyboard.
     // A drop reaches it while that prompt is showing and no card covers it.
     bool prompt_accepts_attachments(const core::interface::Input& input) const;
+    bool dropped_on_another_tab(const core::interface::Input& input) const;
+    void attach_bytes(std::uint64_t session, window::QuotedImageRef file, const std::string& text);
     // Runs reads a test queued. `now` is the test's clock. The frame path only applies an inbox.
     void finish_prompt_files(AnimationClock::Clock::time_point now);
     // A stat the test invents. `size` is the admission, not the file on disk.
@@ -1170,6 +1207,8 @@ public:
     std::shared_ptr<PromptFilePool> prompt_file_readers();
     // A long paste, as pasted.txt above the prompt; past the 128 MiB, as a file that failed for it.
     void attach_pasted_text(std::uint64_t session, const std::string& text);
+    // A picture quoted from a reply, the same way.
+    void attach_quoted_image(std::uint64_t session, std::string path, std::string alt, const std::string& bytes);
     // Whether what is attached is more than the next window would be given, or still loads: an update waits for it.
     bool holds_an_update() const;
     // What core is told of that, once for each change (core/interface/interface.h kWindowHoldsChannel).
@@ -1239,6 +1278,7 @@ private:
         // An archived session on its way back, `made` from the start (v1 Mirror::awaitLoadShown); `place`: its load's in the
         // server's outbox.
         bool loads = false;
+        std::string opening;        // what a new one's AI is sent first
         std::uint64_t place = 0;
         std::string request;        // the server's name for it, once it has answered
         // Its page is in view from the press, as a session with a number of the window's own, and what the person enters
@@ -1263,6 +1303,7 @@ private:
     const NewSession* new_page(std::uint64_t session_id) const { return const_cast<UnifiedWindowEngine*>(this)->new_page(session_id); }
     void give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const;
     void leave_new_page(NewSession& made, const char* end);      // what was entered there is the person's again, where they came from
+    void take_back_entered(NewSession& made);   // the person's words on its page, before a stop
     void show_new_page(NewSession made);
     void fill_new_session(NewSession& made);    // it is made and listed: all of it goes there
     void wire_session_archive();
@@ -1429,6 +1470,7 @@ private:
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     mutable std::mutex starlark_state_mu_;
     std::string starlark_last_error_;
+    std::string panel_refusal_said_;    // what the log has of a page drawn from the last good scripts
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;

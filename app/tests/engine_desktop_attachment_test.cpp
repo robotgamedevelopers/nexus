@@ -518,6 +518,29 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(given("never sent") < 0 && snap()->config.model == "opus" && draft().held_text.empty(), "nothing goes later");
     }
 
+    // A goal whose file did not land is held, and sent again as it is it is a goal still (v1.0.80 src/frame_host.cpp deliver).
+    {
+        fs::remove_all(alpha_work / "incoming");
+        fs::create_directory_symlink(state_path / "elsewhere", alpha_work / "incoming");
+        with_image("/goal win it back");
+        const auto is_goal = [&] {
+            const auto bubble = desktop.window().sending_bubbles(alpha).back();
+            return bubble.rfind("/goal [shot.png ", 0) == 0 && bubble.find("]\nwin it back") != std::string::npos;
+        };
+        require(is_goal(), "a goal with its file");
+        run_placement(desktop, server);
+        require(desktop.pump_reading([&] { return !desktop.window().draft_upload_pending(alpha); }), "whose upload ended");
+        require(draft().text + draft().held_text == "/goal win it back" && draft().quoted_images.size() == 1, "is the person's again");
+        fs::remove(alpha_work / "incoming");
+        press_enter(desktop);
+        require(desktop.window().draft_upload_pending(alpha) && is_goal(), "and goes as a goal again");
+        type("/stop");
+        press_enter(desktop);
+        run_placement(desktop, server);
+        desktop.pump();
+        require(draft().held_text.empty() && desktop.window().sending_bubbles(alpha).empty(), "the stop ends it");
+    }
+
     // An upload that fails with a setting waiting behind it: the setting goes, by itself, and the line that says what failed
     // stands until the person's next key.
     {

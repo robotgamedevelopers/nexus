@@ -95,6 +95,15 @@ target_compile_options(app_house_tools_test PRIVATE ${test_warnings})
 add_test(NAME app_house_tools_test COMMAND app_house_tools_test)
 set_tests_properties(app_house_tools_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# A tool's answer too large for one turn (app/broker/long_answer.h). Files under its own working directory.
+add_executable(app_long_answer_test long_answer_test.cpp)
+target_compile_definitions(app_long_answer_test PRIVATE ${test_definitions})
+target_link_libraries(app_long_answer_test PRIVATE nexus_app_broker)
+target_include_directories(app_long_answer_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_long_answer_test PRIVATE ${test_warnings})
+add_test(NAME app_long_answer_test COMMAND app_long_answer_test)
+set_tests_properties(app_long_answer_test PROPERTIES LABELS unit TIMEOUT 60)
+
 # nexus_ssh action login (app/broker/ssh_login.h): v1.0.80's test_ssh_login.py, ported. Files under its own working
 # directory, ssh a recording runner: no clock, socket or network.
 add_executable(app_broker_ssh_login_test broker_ssh_login_test.cpp)
@@ -185,10 +194,13 @@ if(TARGET nexus_app_starlark)
     target_compile_options(app_window_settings_test PRIVATE ${test_warnings})
     foreach(part RANGE 0 3)
         add_test(NAME app_window_settings_test_${part} COMMAND app_window_settings_test ${PROJECT_SOURCE_DIR}/.. ${part} 4)
+        set_tests_properties(app_window_settings_test_${part} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+    # And some six hundred settings, each asked of all the engine asks for: a third of a second of work a setting, so in twelve.
+    foreach(part RANGE 0 11)
         add_test(NAME app_window_settings_apply_test_${part}
-            COMMAND app_window_settings_test ${PROJECT_SOURCE_DIR}/.. ${part} 4 applies)
-        set_tests_properties(app_window_settings_test_${part} app_window_settings_apply_test_${part}
-            PROPERTIES LABELS unit TIMEOUT 60)
+            COMMAND app_window_settings_test ${PROJECT_SOURCE_DIR}/.. ${part} 12 applies)
+        set_tests_properties(app_window_settings_apply_test_${part} PROPERTIES LABELS unit TIMEOUT 60)
     endforeach()
 endif()
 
@@ -295,7 +307,7 @@ add_test(NAME app_walled_runner_broker_test COMMAND app_walled_runner_broker_tes
 set_tests_properties(app_walled_runner_broker_test PROPERTIES LABELS unit TIMEOUT 60)
 
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_tools_real_test app_house_tools_test app_ui_tool_test app_registry_tool_test
+    DEPENDS app_runtime_test app_broker_test app_tools_real_test app_house_tools_test app_long_answer_test app_ui_tool_test app_registry_tool_test
             app_broker_fleet_secrets_test
             app_async_jobs_unit_test app_async_jobs_functional_test
             app_walled_runner_unit_test app_helper_bridge_unit_test app_walled_runner_broker_test
@@ -481,6 +493,25 @@ target_link_libraries(app_helper_fields_test PRIVATE nexus_app_broker)
 target_include_directories(app_helper_fields_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_helper_fields_test PRIVATE ${test_warnings})
 add_dependencies(app_test_suite app_helper_fields_test)
+
+# nexus_cairn over the packaged helper, built here from tools/cairn, with the notes nexus kept for a session beside its
+# AI's own store: v1's answers (tests/fixtures/v1-parity/cairn, the scenarios of mode "own"). Without Go there is no helper.
+find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" /opt/homebrew/bin)
+find_package(Python3 COMPONENTS Interpreter)
+if(NEXUS_GO AND Python3_FOUND AND NOT WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/../tools/cairn/go.mod")
+    set(cairn_helper_src "${PROJECT_SOURCE_DIR}/../tools/cairn")
+    set(cairn_helper_dir "${CMAKE_CURRENT_BINARY_DIR}/cairn-helper")
+    file(GLOB cairn_helper_inputs CONFIGURE_DEPENDS "${cairn_helper_src}/*.go" "${cairn_helper_src}/go.mod")
+    add_custom_command(OUTPUT "${cairn_helper_dir}/nexus-cairn"
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+            "${NEXUS_GO}" build -mod=readonly -trimpath -buildvcs=false -o "${cairn_helper_dir}/nexus-cairn" .
+        WORKING_DIRECTORY "${cairn_helper_src}" DEPENDS ${cairn_helper_inputs} VERBATIM)
+    add_custom_target(app_broker_cairn_helper ALL DEPENDS "${cairn_helper_dir}/nexus-cairn")
+    add_test(NAME app_broker_cairn_kept_notes_test
+        COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/../tests/behaviour/v1-parity/cairn/test_cairn_v1_parity.py"
+            --broker $<TARGET_FILE:nexus_broker_host> --nova-bin-dir "${cairn_helper_dir}" --own-only --require-own)
+    set_tests_properties(app_broker_cairn_kept_notes_test PROPERTIES LABELS functional TIMEOUT 120)
+endif()
 
 function(check_helper_field tool field type)
     set(case_name app_helper_fields_${tool}_${field})
