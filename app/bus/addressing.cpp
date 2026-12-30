@@ -84,20 +84,20 @@ std::vector<std::string> refused_stored_ai_names(const BusState& state) {
     return lines;
 }
 
+// Of two entries with one name, the one that is not removed.
 const AiEndpoint* find_ai(const BusState& state, std::string_view name) {
     const std::string target = ascii_lower(name);
+    const AiEndpoint* removed = nullptr;
     for (const auto& ai : state.ais) {
-        if (ascii_lower(ai.name) == target) return &ai;
+        if (ascii_lower(ai.name) != target) continue;
+        if (!ai.removed) return &ai;
+        if (removed == nullptr) removed = &ai;
     }
-    return nullptr;
+    return removed;
 }
 
 AiEndpoint* find_ai_mut(BusState& state, std::string_view name) {
-    const std::string target = ascii_lower(name);
-    for (auto& ai : state.ais) {
-        if (ascii_lower(ai.name) == target) return &ai;
-    }
-    return nullptr;
+    return const_cast<AiEndpoint*>(find_ai(state, name));
 }
 
 const SessionEndpoint* find_session(const BusState& state, std::uint64_t id) {

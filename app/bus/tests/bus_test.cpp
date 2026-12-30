@@ -1665,6 +1665,47 @@ void test_archive_tells_of_unknown_mail() {
     }
 }
 
+// An AI that was removed (or that an import found v1's sessions of, and not in the roster) and is put back is the same AI:
+// its session is open again under its own number, its mail waits in it, and it can be written to and set timers.
+void test_ai_put_back() {
+    TestWakeSink sink;
+    MemoryStoreBackend store;
+    ManualClock clock(1000);
+    BuiltinSecretScanner scanner;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("emma").ok && bus.add_ai("rowan").ok,
+          "put back: init");
+    std::uint64_t from = 0, own = 0;
+    check(bus.open_session("emma", from).ok && bus.open_session("rowan", own, "main", "local", true).ok, "put back: sessions");
+    const auto uid = find_ai(bus.snapshot(), "rowan")->ai_uid;
+    check(bus.remove_ai("rowan").ok, "put back: removed");
+    check(!bus.send(SendRequest{from, {}, "rowan", "s", "b", {}, {}}).status.ok, "put back: no mail while it is gone");
+    for (int start = 0; start < 2; ++start) {   // the server adds every AI of the roster at each start
+        check(bus.add_ai("rowan").ok, "put back: added");
+        const BusState st = bus.snapshot();
+        const auto* ai = find_ai(st, "rowan");
+        check(ai != nullptr && !ai->removed && ai->ai_uid == uid, "put back: the same AI, no longer removed");
+        check(std::count_if(st.ais.begin(), st.ais.end(), [](const AiEndpoint& a) { return a.name == "rowan"; }) == 1,
+              "put back: one entry");
+    }
+    const auto sent = bus.send(SendRequest{from, {}, "rowan", "s", "b", {}, {}});
+    check(sent.status.ok && sent.target_session == own, "put back: written to in the session it had");
+    check(bus.schedule(ScheduleRequest{own, {}, "rowan", "own", "wake", "", "5m", "", ""}).status.ok, "put back: sets a timer");
+    std::uint64_t second = 0;
+    check(bus.open_session("rowan", second).ok && second != own, "put back: opens another session");
+
+    // A store that already holds both entries: the live one is the AI, whichever comes first.
+    BusState both;
+    for (const bool removed : {true, false}) {
+        AiEndpoint ai;
+        ai.ai_uid = removed ? 1 : 2;
+        ai.name = "rowan";
+        ai.removed = removed;
+        both.ais.push_back(ai);
+    }
+    check(find_ai(both, "ROWAN")->ai_uid == 2 && find_ai_mut(both, "rowan")->ai_uid == 2, "put back: the live entry is found");
+}
+
 void test_copied_bus_restart() {
     MemoryStoreBackend source;
     ManualClock clock(10000);
@@ -3242,6 +3283,7 @@ int main() {
     test_ack_identity_after_commit_retry();
     test_archive_during_delivery();
     test_archive_tells_of_unknown_mail();
+    test_ai_put_back();
     test_copied_bus_restart();
     test_concurrent_queued_fifo();
     test_fifo_dispatch_behind_fault();

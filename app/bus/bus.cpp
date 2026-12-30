@@ -947,11 +947,25 @@ Status BusEngine::add_ai(std::string name, std::string default_instance,
                                    "use valid endpoint name");
         }
     }
+    const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     friends_dirty_ = true;
     return mutate_writable([&](BusState& st) {
-        if (const auto* existing = find_ai(st, name)) {
+        if (auto* existing = find_ai_mut(st, name)) {
             if (!existing->removed) return Status::Ok();
+            // Put back: the same AI, with its sessions and what waits for them.
+            existing->removed = false;
+            existing->name = name;
+            existing->default_instance = default_instance;
+            existing->outside_endpoints = outside_endpoints;
+            const std::uint64_t uid = existing->ai_uid;
+            notify_sent_and_bridge_withdraw(st, ascii_lower(name));
+            for (const auto& o : outside_endpoints) notify_sent_and_bridge_withdraw(st, ascii_lower(o));
+            if (const std::uint64_t cont = ensure_continuing_session(st, uid); cont != 0) {
+                claim_homeless_held(st, name, cont, now_ms);
+            }
+            release_held_if_ready_locked(st, now_ms);
+            return Status::Ok();
         }
         AiEndpoint ep;
         ep.ai_uid = st.next_ai_uid++;
