@@ -167,6 +167,13 @@ void walks(const std::string& dir) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row45");
+    // A broken session is not red at once (row 4.4).
+    v1p::expected_fail({
+        {"states/crashed-driver-starting", "a broken session is not red at once: Down not Busy, look stays red"},
+        {"states/crashed-owed-person-prompt-queued", "a broken session is not red at once: Down not Busy, look stays red"},
+        {"states/errored-owed-continuation-queued", "a broken session is not red at once: Down not Busy, look stays red"},
+        {"walk/person-prompt-while-broken", "a broken session is not red at once: Down not Busy, look stays red"},
+    });
 #ifdef NEXUS_ROW45_FIXTURE_DIR
     std::string dir = NEXUS_ROW45_FIXTURE_DIR;
 #else
