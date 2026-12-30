@@ -198,19 +198,26 @@ void run_suite(const char* repo_root) {
     require(after.find(machine->ran[1]) != std::string::npos, "the one that runs stays");
     require(own_list(server, "ada").find(machine->ran[2]) != std::string::npos, "ada's stays");
 
-    // A turn's end asks again; an upgrade in the middle of that does not wait for it.
+    // A turn's end asks again; an upgrade waits for the idle driver to end without cutting the sweep, and once ready to
+    // hand over cuts the sweep under way rather than waiting for it.
     enqueue_completion(host, "bo", "", "Looking");
     require(desktop.pump_until([&] { return !server.async_drain_refusal().empty(); }), "the turn's end asks again");
-    // The ask under way is cut (its ssh is stopping), and the drain that comes next finds nothing in flight.
     std::vector<std::uint8_t> payload;
+    const cp::Status ending = server.drain_for_upgrade(payload);
+    require(!ending.ok() && ending.what.find("draining: the drivers are ending") != std::string::npos,
+            "the drain ends the idle driver before touching the sweep");
+    host.inject_exit("bo", 0);
+    require(desktop.pump_until([&] { return server.drivers().driver_pid(std::to_string(bo.session_id)) <= 0; }),
+            "the idle driver ends");
+    // Now nothing else says busy: the ask under way is cut (its ssh is stopping), and the next try hands over.
     const cp::Status cut = server.drain_for_upgrade(payload);
-    require(cut.ok() || cut.what.find("(stopping)") != std::string::npos, "an upgrade cuts a sweep's ask");
+    require(cut.ok() || cut.what.find("(stopping)") != std::string::npos, "an upgrade cuts a sweep's ask at handover");
     const std::size_t looked = machine->looked.size();
     (void)server.async_jobs().run_next_manual_work();
     (void)server.drain_async_completions();
     const cp::Status drained = server.drain_for_upgrade(payload);
     if (!drained.ok()) std::cerr << "drain: " << drained.what << '\n';
-    require(drained.what.find("async jobs in flight") == std::string::npos && machine->looked.size() == looked,
+    require(drained.ok() && !payload.empty() && machine->looked.size() == looked,
             "an upgrade does not wait for a sweep");
     require(own_list(server, "bo").find(machine->ran[1]) != std::string::npos, "and the job stays on the ledger");
     require(told.find("exited with status") == std::string::npos, "nobody was told yet");
@@ -283,17 +290,19 @@ void refused_drain_keeps_sweep_answers(const char* repo_root) {
         require(server.open().ok(), "open initial server");
         const auto conn = server.open_async_connection(601);
         std::vector<std::string> replies;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 4; ++i) {
             require(call(server, "bo", "nexus_ssh", run, conn, replies).empty(), "bo run deferred");
             require(server.async_jobs().run_next_manual_work(), "fleet read runs");
             (void)server.drain_async_completions();
             require(server.async_jobs().run_next_manual_work(), "ssh runs");
             (void)server.drain_async_completions();
         }
-        require(machine->ran.size() == 2, "bo started two jobs");
+        require(machine->ran.size() == 4, "bo started four jobs");
     }
     const std::string bo_job1 = machine->ran[0];
     const std::string bo_job2 = machine->ran[1];
+    const std::string bo_job3 = machine->ran[2];
+    const std::string bo_job4 = machine->ran[3];
     machine->ended[bo_job1] = true;
 
     engine::UnifiedServerEngine server(config);
@@ -317,7 +326,7 @@ void refused_drain_keeps_sweep_answers(const char* repo_root) {
     require(desktop.pump_until([&] {
         (void)server.async_jobs().run_next_manual_work();
         (void)server.drain_async_completions();
-        return machine->looked.size() >= 2 && ada_replies.size() == 1;
+        return machine->looked.size() >= 5 && ada_replies.size() == 1;
     }), "bo's sweep ask survived drain refusal from non-sweep async job");
     (void)server.drain_async_completions();
     require(own_list(server, "bo").find(bo_job1) == std::string::npos,
@@ -342,20 +351,76 @@ void refused_drain_keeps_sweep_answers(const char* repo_root) {
     require(desktop.pump_until([&] {
         (void)server.async_jobs().run_next_manual_work();
         (void)server.drain_async_completions();
-        return machine->looked.size() >= 3;
+        return machine->looked.size() >= 8;
     }), "bo's sweep ask survived drain refusal from open turn");
     (void)server.drain_async_completions();
     require(own_list(server, "bo").find(bo_job2) == std::string::npos,
             "bo_job2 came off ledger after refused drain (open turn)");
+    require(own_list(server, "bo").find(bo_job3) != std::string::npos &&
+                own_list(server, "bo").find(bo_job4) != std::string::npos,
+            "bo_job3 and bo_job4 still running on ledger");
+
+    // 3. Quiet server whose driver is only idle, and a second try while that driver is ending:
+    //    both drains answer busy ("draining: the drivers are ending") and neither may pause sweeps or drop an answer.
+    machine->ended[bo_job3] = true;
+    machine->ended[bo_job4] = true;
+    clock.advance(5000);
+    enqueue_completion(host, "bo", "", "Working");
+    const std::string bo_sid = std::to_string(bo.session_id);
+    require(desktop.pump_until([&] {
+        const auto* d = server.drivers().session(bo_sid);
+        return d != nullptr && d->open_turn == 0 && d->child_count == 0 &&
+               server.drivers().driver_pid(bo_sid) > 0 && !server.async_drain_refusal().empty();
+    }), "bo's turn ended leaving an idle live driver and a turn-end sweep ask in flight");
+
+    const std::size_t looked_before_idle = machine->looked.size();
+    const cp::Status refused_idle = server.drain_for_upgrade(payload);
+    require(!refused_idle.ok() && refused_idle.what.find("draining: the drivers are ending") != std::string::npos,
+            "first quiet drain asks idle driver to end and refuses busy");
+    // A sweep ask runs fleet read first, then ssh wait: advance both steps so bo_job3's ssh answer sits in completions_.
+    require(server.async_jobs().run_next_manual_work(), "bo_job3 sweep fleet read survived quiet drain refusal");
+    (void)server.drain_async_completions();
+    require(server.async_jobs().run_next_manual_work(), "bo_job3 sweep ssh wait runs while driver ends");
+    require(machine->looked.size() == looked_before_idle + 1 && server.has_pending_async_completions(),
+            "bo_job3 sweep answer queued in completions while idle driver is still ending");
+
+    // Second try while bo's idle driver is still ending and bo_job3's answer sits undrained in completions_.
+    require(server.drivers().upgrade_work(bo_sid) == drivers::DriverSessionManager::kUpgradeWorkEnding,
+            "bo idle driver is still ending");
+    const cp::Status refused_ending = server.drain_for_upgrade(payload);
+    require(!refused_ending.ok() && refused_ending.what.find("draining: the drivers are ending") != std::string::npos,
+            "second drain while idle driver ends refuses busy");
+    (void)server.drain_async_completions();
+    require(own_list(server, "bo").find(bo_job3) == std::string::npos,
+            "bo_job3 answer in completions survived second refused drain while driver ended");
+
+    // And the sweep continues undisturbed to bo_job4 while bo's driver is still ending.
+    require(desktop.pump_until([&] {
+        (void)server.async_jobs().run_next_manual_work();
+        (void)server.drain_async_completions();
+        return machine->looked.size() >= looked_before_idle + 2;
+    }), "bo_job4 sweep ask runs undisturbed while driver ends");
+    (void)server.drain_async_completions();
+    require(own_list(server, "bo").find(bo_job4) == std::string::npos,
+            "bo_job4 came off ledger while idle driver ended");
 
     const auto lines = server.job_sweeps()->lines("bo");
-    bool saw_job1 = false;
-    bool saw_job2 = false;
+    bool saw_job1 = false, saw_job2 = false, saw_job3 = false, saw_job4 = false;
     for (const std::string& l : lines) {
-        if (l.find(bo_job1) != std::string::npos && l.find("exited with status 3; nexus released ") != std::string::npos) saw_job1 = true;
-        if (l.find(bo_job2) != std::string::npos && l.find("exited with status 3; nexus released ") != std::string::npos) saw_job2 = true;
+        if (l.find("exited with status 3; nexus released ") == std::string::npos) continue;
+        if (l.find(bo_job1) != std::string::npos) saw_job1 = true;
+        if (l.find(bo_job2) != std::string::npos) saw_job2 = true;
+        if (l.find(bo_job3) != std::string::npos) saw_job3 = true;
+        if (l.find(bo_job4) != std::string::npos) saw_job4 = true;
     }
-    require(saw_job1 && saw_job2, "both ended job answers were preserved across refused drains");
+    require(saw_job1 && saw_job2 && saw_job3 && saw_job4,
+            "all four ended job answers were preserved across refused drains");
+
+    host.inject_exit("bo", 0);
+    require(desktop.pump_until([&] { return server.drivers().driver_pid(bo_sid) <= 0; }),
+            "ending idle driver reaped");
+    const cp::Status handed = server.drain_for_upgrade(payload);
+    require(handed.ok() && !payload.empty(), "handover succeeds once idle driver has exited");
 }
 
 }  // namespace

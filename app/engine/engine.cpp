@@ -7825,15 +7825,13 @@ Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
             return Status{Code::busy, 0, busy};
         }
     }
-    for (const auto& id : drivers_->session_ids()) {
-        const std::string work = drivers_->upgrade_work(id);
-        if (!work.empty() && work != drivers::DriverSessionManager::kUpgradeWorkEnding) {
-            return save_handover(out);
-        }
-    }
+    if (Status st = save_handover(out); !st.ok()) return st;
     pause_job_sweeps();
-    if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
-    return save_handover(out);
+    if (const std::string busy = async_drain_refusal(); !busy.empty()) {
+        out.clear();
+        return Status{Code::busy, 0, busy};
+    }
+    return Status{};
 }
 
 Status UnifiedServerEngine::restore_handover(const std::vector<std::uint8_t>& data) {
