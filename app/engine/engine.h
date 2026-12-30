@@ -815,6 +815,11 @@ private:
     std::size_t starlark_modules_ = 0;
     std::size_t starlark_tests_ = 0;
     std::string starlark_last_error_;
+    // Whose edit the refused scripts are, and who has been told (script_fault.cpp).
+    std::vector<std::string> scripts_written_by(const drivers::SessionSnapshot& snap) const;
+    void tell_script_author(std::string& reply, const std::string& ai, const std::string& sid);
+    std::map<std::string, std::string> script_fault_told_;      // by AI: the reason it has
+    std::map<std::string, std::size_t> scripts_good_at_;        // by session: its transcript's length when they were last good
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;
@@ -1449,6 +1454,7 @@ private:
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     mutable std::mutex starlark_state_mu_;
     std::string starlark_last_error_;
+    std::string panel_refusal_said_;    // what the log has of a page drawn from the last good scripts
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
     std::string unnamed_session_;
     std::optional<std::uint64_t> ui_layer_version_;

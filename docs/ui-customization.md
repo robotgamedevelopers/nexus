@@ -120,7 +120,6 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | What stands under the entries (a prompt not sent, a paste cut, "Out of credits") | `scripts/views/window_transcript.star` (`foot`) | the next frame |
 | Where the state's lights stand in the conversation: under the last text, or beside what the person said | `scripts/views/window_transcript.star` (`bar`) | the next frame |
 | The active goal over the conversation: its text's colour, its room, its outline and its light | the layer's `transcript_style.goal_*`, `prompt_style.caret_ink` and `transcript_style.scanner_*` (its pulse), or `scripts/views/window_transcript.star` (`goal`) | the next frame |
-| The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
 the transcript, prompt and message-card inks. Then the person's own `ui_palette` overrides any slot, last. To change
@@ -153,11 +152,12 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 #2224 moves that compile off the engine's loop; it is not merged yet.
 
 - If the game compiles, the next frame is drawn from it.
-- If it does not compile, the last good game stays in force. The next frame is drawn from the last good view, with
-  one line naming the error (`script error: <first line> - showing the last good version`). Fix the file and the
-  line goes away on the next frame.
+- If it does not compile, the last good game stays in force and the window stays as it was. Nothing in the window says so:
+  the log does, once. An AI whose own edit tool wrote the script (Claude's `Edit`, `MultiEdit` or `Write`) is told why in
+  the answer of its next nexus tool call, and no other AI is; an edit made another way (by hand, by git, by a shell) is in
+  the log alone.
 - If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
-  good view is drawn with that line too.
+  good view is drawn, and the log says why.
 
 A change to the settings layer is drawn on the next frame, and its keys and sounds act at the next press. One check
 decides, `check_layer` in `scripts/views/window_settings.star`: `nexus_ui` asks it before it keeps a change, and the window

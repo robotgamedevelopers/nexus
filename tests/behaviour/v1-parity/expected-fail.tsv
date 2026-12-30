@@ -61,6 +61,5 @@ v1_parity_tab_address_test	0	49	Rig: all 49 checks fail REFUSED missing or inval
 v1_parity_ws_tools_test	333	368	nexus_sprint, nexus_tools and go-cache-clean are not v1's helpers and real answers.	1.5 (sp-helper-tools) and 1.7 (sp-tools-real)
 v1parity_bus_lease_test	24	33	Delivery across the lease is not exactly once.	2.10 (sp-exactly-once)
 v1parity_row32_views_test	4	6	A refused live UI edit is not said back as v1 says it.	4.16 (sp-ui-keys)
-v1parity_row32_window_test	1	3	Rig: the window draw fails on unknown host capability sprint_store_prefix, so that behaviour is never reached. One server-applier check passes. Unblock is that capability.	4.16 (sp-ui-keys); rig sprint_store_prefix
 v1parity_row41_mouse_reports	0	1	v2 has no server terminal tab behind make_row41_terminal, so the mouse-report steps never run.	4.19 (sp-terminals)
 v1parity_row46	1	9	Output window state does not go with the session.	4.4 (sp-window-data)

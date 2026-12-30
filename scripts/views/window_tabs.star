@@ -87,10 +87,6 @@ KIT_PALETTE_SLOTS = [
 DEFAULT_TAB_LABELS = {"sprint": "Dashboard"}
 _LABEL_KIND = {"dashboard": "sprint"}
 
-# The line under a script that failed to compile, or whose view failed to run, over the last good view.
-SCRIPT_ERROR_PREFIX = "script error: "
-SCRIPT_ERROR_SUFFIX = " - showing the last good version"
-
 def _theme(layer):
     """The resolved theme of the settings layer. A layer that does not resolve fails the call, and the window keeps
     the last good layer it drew with."""
@@ -467,26 +463,6 @@ def event(state, event, layer = {}):
     if kind == "strip_end":
         return _strip_end(state, event["key"], layer)
     return []
-
-def with_error(view, error, layer = {}):
-    """`view`, the last good one, with one line under its header naming a script that failed to compile or to run."""
-    palette = drawn_theme(layer if type(layer) == "dict" else {})
-    if not palette["ok"]:
-        palette = drawn_theme({})
-    first = error.split("\n")[0]
-    out = dict(view)
-    children = list(view.get("children", []))
-    out["children"] = children[:1] + [{
-        "kind": "label",
-        "key": "script_error",
-        "text": SCRIPT_ERROR_PREFIX + first + SCRIPT_ERROR_SUFFIX,
-        "role": "body",
-        "tone": "primary",
-        "wrap": "auto",
-        "preserve": True,
-        "ink": palette["theme"]["palette"]["danger"],
-    }] + children[1:]
-    return out
 
 def test_tab_view_selects_and_orders():
     view = tab_view({"tabs": {"tabs": [{"id": "2", "kind": "ai", "ai": "ada"}, {"id": "3", "kind": "ai", "ai": "bo"},
