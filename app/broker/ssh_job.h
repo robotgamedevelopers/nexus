@@ -91,6 +91,10 @@ struct JobReply {
 JobReply job_reply(std::string_view host, std::string_view job, std::int64_t seconds, std::optional<int> code,
                    std::string_view output, bool truncated = false);
 
+// What a run or a wait says of its job when the call was ended with the job left alone (v1's line, broker_tools.py:1957), and
+// how to look at it. `runs`: the job is known to have started (a wait's, or the machine had said so).
+std::string left_running_words(std::string_view host, std::string_view job, bool runs);
+
 // The line that tells the AI a call ran out of the time it had, and how to ask for more (v1 timed_out_words).
 std::string timed_out_words(std::string_view what, std::int64_t seconds);
 

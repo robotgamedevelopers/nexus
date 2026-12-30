@@ -144,6 +144,7 @@ AsyncConnectionTag AsyncJobCoordinator::open_connection(std::uint64_t connection
         for (auto it = completions_.begin(); it != completions_.end();) {
             if (it->rec->conn.connection_id == connection_id) {
                 it->rec->on_reply = {};
+                it->rec->drop_endings();
                 if (!it->rec->worker_active) {
                     retired_order_.push_back(it->rec->job_id);
                 }
@@ -202,6 +203,7 @@ void AsyncJobCoordinator::on_connection_closed(std::uint64_t connection_id) {
         for (auto it = completions_.begin(); it != completions_.end();) {
             if (it->rec->conn.connection_id == connection_id) {
                 it->rec->on_reply = {};
+                it->rec->drop_endings();
                 if (!it->rec->worker_active) {
                     retired_order_.push_back(it->rec->job_id);
                 }
@@ -231,6 +233,11 @@ void AsyncJobCoordinator::on_ai_stopped(std::string_view ai_name) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         stopped_ais_.insert(key);
+        for (PendingCompletion& c : completions_) {
+            if (c.rec->ai_key != key || waiting_step_locked(c.rec) == nullptr) continue;
+            c.rec->state = AsyncJobState::ai_stopped;
+            c.payload = c.rec->make_stop_reply ? c.rec->make_stop_reply() : "STOPPED: AI seat was stopped";
+        }
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
             if (is_live(rec->state) && rec->ai_key == key) {
@@ -446,6 +453,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
             spec.deadline_ms > spec.started_at_ms ? spec.deadline_ms - spec.started_at_ms : 0;
         rec->deadline_ms = 0;
     }
+    rec->more_follows = spec.more_follows;
     rec->on_cancel = std::move(spec.on_cancel);
     rec->on_reply = std::move(spec.on_reply);
     rec->make_timeout_reply = std::move(spec.make_timeout_reply);
@@ -531,7 +539,7 @@ void AsyncJobCoordinator::fail_worker(std::uint64_t job_id, const std::string& e
         } else {
             target->on_reply = {};
         }
-        target->drop_endings();
+        if (!target->more_follows) target->drop_endings();
     }
     if (cancel_fn) {
         try { cancel_fn(); } catch (...) {}
@@ -666,7 +674,7 @@ bool AsyncJobCoordinator::complete(std::uint64_t job_id, std::string reply_paylo
         rec->state = AsyncJobState::finished;
         rec->group_alive = false;
         rec->on_cancel = {};
-        rec->drop_endings();
+        if (!rec->more_follows) rec->drop_endings();
         if (!shutting_down_ && is_connection_active_locked(rec->conn) && !rec->reply_claimed && rec->on_reply) {
             rec->reply_claimed = true;
             completions_.push_back(PendingCompletion{rec, std::move(reply_payload)});
@@ -683,6 +691,15 @@ bool AsyncJobCoordinator::complete(std::uint64_t job_id, std::string reply_paylo
     return true;
 }
 
+AsyncJobCoordinator::PendingCompletion* AsyncJobCoordinator::waiting_step_locked(const std::shared_ptr<JobRecord>& rec) {
+    const bool done = rec->state == AsyncJobState::finished || rec->state == AsyncJobState::failed || rec->state == AsyncJobState::timed_out;
+    if (!rec->more_follows || !done) return nullptr;
+    for (PendingCompletion& c : completions_) {
+        if (c.rec == rec) return &c;
+    }
+    return nullptr;
+}
+
 bool AsyncJobCoordinator::cancel_job(std::uint64_t job_id) {
     AsyncJobSpec::CancelFn cancel_fn;
     std::function<std::string()> make_cancel_fn;
@@ -692,7 +709,14 @@ bool AsyncJobCoordinator::cancel_job(std::uint64_t job_id) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto it = jobs_.find(job_id);
-        if (it == jobs_.end() || !is_live(it->second->state)) return false;
+        if (it == jobs_.end()) return false;
+        if (!is_live(it->second->state)) {
+            PendingCompletion* step = waiting_step_locked(it->second);
+            if (step == nullptr) return false;
+            it->second->state = AsyncJobState::cancelled;
+            step->payload = it->second->make_cancel_reply ? it->second->make_cancel_reply() : "CANCELLED: async job cancelled";
+            return true;
+        }
         target = it->second;
         const bool was_queued = target->state == AsyncJobState::queued;
         target->state = AsyncJobState::cancelled;
@@ -801,7 +825,7 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
                         retired_order_.push_back(rec->job_id);
                     }
                 }
-                rec->drop_endings();
+                if (!rec->more_follows) rec->drop_endings();
             }
         }
         if (expired > 0) prune_retired_jobs_locked();
@@ -839,39 +863,45 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
 std::size_t AsyncJobCoordinator::drain_completions() {
     drain_wake_pipe_nonblocking();
 
-    struct Ready {
-        AsyncJobSpec::ReplyFn fn;
-        std::string payload;
-    };
-    std::vector<Ready> ready;
+    // One at a time, those that are there now: what a reply ends (a connection, a call with a step to come) is ended for the
+    // ones behind it.
+    std::size_t left = 0, given = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
         wake_armed_.store(false, std::memory_order_release);
-        while (!completions_.empty()) {
+        left = completions_.size();
+    }
+    for (; left > 0; --left) {
+        AsyncJobSpec::ReplyFn fn, dropped;
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (completions_.empty()) break;
             PendingCompletion item = std::move(completions_.front());
             completions_.pop_front();
             auto& rec = item.rec;
-            if (!shutting_down_ && is_connection_active_locked(rec->conn) &&
-                rec->replies_delivered == 0 && rec->on_reply) {
+            if (!shutting_down_ && is_connection_active_locked(rec->conn) && rec->replies_delivered == 0 && rec->on_reply) {
                 rec->replies_delivered = 1;
-                ready.push_back(Ready{std::move(rec->on_reply), std::move(item.payload)});
-                rec->on_reply = {};
+                fn = std::move(rec->on_reply);
+                payload = std::move(item.payload);
             } else {
-                rec->on_reply = {};
+                dropped = std::move(rec->on_reply);
             }
+            rec->on_reply = {};
+            rec->drop_endings();
             if (!rec->worker_active) {
                 retired_order_.push_back(rec->job_id);
             }
+            prune_retired_jobs_locked();
         }
-        prune_retired_jobs_locked();
-    }
-    for (auto& item : ready) {
+        if (!fn) continue;
+        ++given;
         try {
-            item.fn(std::move(item.payload));
+            fn(std::move(payload));
         } catch (...) {
         }
     }
-    return ready.size();
+    return given;
 }
 
 std::size_t AsyncJobCoordinator::running_job_count() const {

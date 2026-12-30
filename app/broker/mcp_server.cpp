@@ -533,6 +533,7 @@ std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, con
             ? plan_secrets_exec(caller, tool_args, policy, config_.directory)
             : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
     if (!plan->ready) return make_tool_response(&request_id, tool_name, plan->refusal, caller, start_ms);
+    if (tool_name == "nexus_ssh" && plan->action == "run") plan->keep_job = ssh_job_keeper(ledger_, caller, *plan);
     BrokerRunDone done = [this, caller, tool_name, request_id, start_ms, shared_reply, plan](const CommandOutput& out) {
         const BrokerInfraResult result =
             tool_name == "nexus_ssh"       ? finish_ssh(caller, *plan, out, ledger_)
@@ -858,6 +859,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     if ((tool_name == "nexus_ssh" || tool_name == "nexus_github" || secrets_action == "exec") && config_.broker_run && reply) {
         // Row 1.12: planned here, run by the host's walled runner off the loop as the broker's own run, finished
         // here when it ends. A copy is staged in the run's scratch directory by the runner's worker.
+        CallerContext asking = caller;
+        asking.request = id_key;
         auto shared_reply = std::make_shared<Reply>(std::move(reply));
         std::string ssh_action;
         tool_args.get_string("action", ssh_action);
@@ -867,13 +870,16 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             // call plans against it, on the loop, when the read ends.
             std::string host;
             tool_args.get_string("host", host);
-            BrokerConfig::FleetReadDone on_fleet = [this, caller, tool_name, tool_args, request_id = *id, start_ms,
+            BrokerConfig::FleetReadDone on_fleet = [this, caller, asking, tool_name, tool_args, request_id = *id, start_ms,
                                                     shared_reply](FleetSnapshot snap) {
                 std::string now;
                 std::string why;
                 const std::string asked = snap.host;
-                if (take_fleet(std::move(snap), why)) {
-                    now = plan_and_run_broker_call(caller, tool_name, tool_args, request_id, start_ms, shared_reply);
+                if (snap.call_ended) {
+                    const BrokerInfraResult ended{true, false, kProjectShellInterrupted, "ssh", asked, "", caller.access_domain(), {}};
+                    now = make_tool_response(&request_id, tool_name, ended, caller, start_ms);
+                } else if (take_fleet(std::move(snap), why)) {
+                    now = plan_and_run_broker_call(asking, tool_name, tool_args, request_id, start_ms, shared_reply);
                 } else {
                     const BrokerInfraResult refused{false, true, why, "ssh", asked, "", caller.access_domain(), {}};
                     now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
@@ -885,11 +891,11 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                 }
             };
             std::string why;
-            if (config_.ssh_fleet_read(caller, host, std::move(on_fleet), why)) return {};
+            if (config_.ssh_fleet_read(asking, host, std::move(on_fleet), why)) return {};
             const BrokerInfraResult refused{false, true, "REFUSED: " + why, "ssh", host, "", caller.access_domain(), {}};
             return make_tool_response(id, tool_name, refused, caller, start_ms);
         }
-        return plan_and_run_broker_call(caller, tool_name, tool_args, *id, start_ms, shared_reply);
+        return plan_and_run_broker_call(asking, tool_name, tool_args, *id, start_ms, shared_reply);
     }
 
     BrokerInfraResult result;

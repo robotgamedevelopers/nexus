@@ -4,8 +4,8 @@
 // person's login shell for its PATH happens in the run itself, on its worker, never on the engine's loop.
 //
 // A run ends by itself, at its deadline, or when its call ends: the harness cancels it, the harness's connection
-// closes (its driver ended or was restarted), the person stops the AI, or a message of the person's waits behind the
-// turn of a harness that takes none meanwhile. The first ends the command's process group, as v1. The others take every
+// closes (its driver ended or was restarted), the person stops the AI, or a message of the person's is to run now
+// (live_calls.h). The first ends the command's process group, as v1. The others take every
 // process the command's living shell is an ancestor of: on Linux, in the wall, all it started (--subreaper); on macOS,
 // and for the admin AI, which has no wall, not one that left the group and lost its parent, nor any that left the
 // group once the shell itself has ended.
@@ -30,6 +30,7 @@
 
 #include "app/broker/project_shell.h"
 #include "app/drivers/wall_spec.h"
+#include "app/engine/live_calls.h"
 #include "app/engine/shell_setup.h"
 #include "app/engine/walled_runner.h"
 
@@ -44,7 +45,6 @@ public:
         std::string id;
         std::string conversation;     // the harness's own id for it, once it has one
         std::string antigravity_home;  // an Antigravity session's account home, for what agy wrote there; else empty
-        bool message_waits = false;   // DriverSessionManager::person_waits_behind_turn
     };
     struct Config {
         std::string state_dir;
@@ -56,7 +56,7 @@ public:
         std::function<core::platform::Status(const std::string& ai, bool admin, drivers::GitSettings& out)> git;
     };
 
-    ProjectShell(WalledProcessRunner& runner, AsyncJobCoordinator& jobs, Config config);
+    ProjectShell(WalledProcessRunner& runner, LiveCalls& calls, Config config);
     ~ProjectShell() override;
 
     [[nodiscard]] bool serves(const broker::CallerContext& caller) const override;
@@ -64,29 +64,7 @@ public:
               Answer answer) override;
     void cancel(const broker::CallerContext& caller, const std::string& request) override;
 
-    // On the loop, each time round: ends the commands a waiting message of the person's is behind.
-    void look_for_waiting_messages();
-
-    [[nodiscard]] std::size_t running() const { return calls_->copy().size(); }
-
 private:
-    struct Call {
-        std::string connection, request, ai, session;
-        bool child = false;  // over a sub-agent's connection
-        std::uint64_t job = 0;
-    };
-    // The loop's list. A job dropped with its connection may let go of its call on its worker, so it has a lock.
-    class Calls {
-    public:
-        void put(std::uint64_t id, Call call);
-        void set_job(std::uint64_t id, std::uint64_t job);
-        void erase(std::uint64_t id);
-        std::vector<Call> copy() const;
-
-    private:
-        mutable std::mutex mu_;
-        std::map<std::uint64_t, Call> calls_;
-    };
     // Which wall lines a conversation has been shown (v1 WallBanner). Workers of one conversation share it.
     struct Banner {
         std::mutex mu;
@@ -110,10 +88,8 @@ private:
     static void finish(Run& run, WalledRunResult& result, const std::atomic<bool>& cancel);
 
     WalledProcessRunner& runner_;
-    AsyncJobCoordinator& jobs_;
+    LiveCalls& calls_;
     std::shared_ptr<Shared> shared_;
-    std::shared_ptr<Calls> calls_;  // the running ones; a run's answer, or its end without one, takes it out
-    std::uint64_t next_ = 0;
     std::map<std::string, std::shared_ptr<Banner>> banners_;
 };
 

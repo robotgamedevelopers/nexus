@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <set>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -118,34 +117,8 @@ struct ProjectShell::Run {
     std::optional<std::pair<bool, std::string>> answer;
 };
 
-void ProjectShell::Calls::put(std::uint64_t id, Call call) {
-    std::lock_guard<std::mutex> lock(mu_);
-    calls_[id] = std::move(call);
-}
-
-void ProjectShell::Calls::set_job(std::uint64_t id, std::uint64_t job) {
-    std::lock_guard<std::mutex> lock(mu_);
-    if (const auto it = calls_.find(id); it != calls_.end()) it->second.job = job;
-}
-
-void ProjectShell::Calls::erase(std::uint64_t id) {
-    std::lock_guard<std::mutex> lock(mu_);
-    calls_.erase(id);
-}
-
-std::vector<ProjectShell::Call> ProjectShell::Calls::copy() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    std::vector<Call> out;
-    for (const auto& [id, c] : calls_) {
-        (void)id;
-        out.push_back(c);
-    }
-    return out;
-}
-
-ProjectShell::ProjectShell(WalledProcessRunner& runner, AsyncJobCoordinator& jobs, Config config)
-    : runner_(runner), jobs_(jobs), shared_(std::make_shared<Shared>(std::move(config))),
-      calls_(std::make_shared<Calls>()) {}
+ProjectShell::ProjectShell(WalledProcessRunner& runner, LiveCalls& calls, Config config)
+    : runner_(runner), calls_(calls), shared_(std::make_shared<Shared>(std::move(config))) {}
 
 ProjectShell::~ProjectShell() = default;
 
@@ -170,7 +143,7 @@ void ProjectShell::call(const broker::CallerContext& caller, const std::string& 
     if (!broker::read_project_shell_ask(args, run->ask, why)) return answer(say(false, true, why));
     std::optional<Session> session = shared_->config.session(caller.ai_name, caller.session_id);
     if (!session.has_value()) return answer(say(false, true, "This conversation is not served project_shell."));
-    if (session->message_waits && !caller.is_child) return answer(say(true, false, broker::kProjectShellInterrupted));
+    if (calls_.message_waits(caller)) return answer(say(true, false, broker::kProjectShellInterrupted));
     run->session = std::move(*session);
     if (shared_->config.git) {
         if (const Status gs = shared_->config.git(caller.ai_name, caller.is_admin && !caller.is_child, run->git); !gs.ok()) {
@@ -201,14 +174,9 @@ void ProjectShell::call(const broker::CallerContext& caller, const std::string& 
 
     // The call stands in the list until its answer is given, or until the job is dropped without one (its connection
     // closed): both let go of this.
-    const std::uint64_t id = ++next_;
-    struct Listed {
-        std::shared_ptr<Calls> calls;
-        std::uint64_t id;
-        ~Listed() { calls->erase(id); }
-    };
-    auto listed = std::make_shared<Listed>(Listed{calls_, id});
-    calls_->put(id, Call{caller.connection, request, caller.ai_name, run->session.id, caller.is_child, 0});
+    broker::CallerContext asking = caller;
+    asking.request = request;
+    const std::shared_ptr<LiveCalls::Listed> listed = calls_.put(asking);
     std::uint64_t job = 0;
     const Status st = runner_.submit(
         std::move(req),
@@ -229,33 +197,10 @@ void ProjectShell::call(const broker::CallerContext& caller, const std::string& 
         },
         &job);
     if (!st.ok()) return answer(say(false, true, st.what));
-    calls_->set_job(id, job);
+    listed->set_job(job);
 }
 
-void ProjectShell::cancel(const broker::CallerContext& caller, const std::string& request) {
-    for (const Call& c : calls_->copy()) {
-        if (c.connection == caller.connection && c.request == request && c.ai == caller.ai_name) {
-            (void)jobs_.cancel_job(c.job);
-            return;
-        }
-    }
-}
-
-void ProjectShell::look_for_waiting_messages() {
-    const std::vector<Call> calls = calls_->copy();
-    if (calls.empty()) return;
-    // A message waits on the parent's own call. A sub-agent's alone holds nothing up; once the parent's is ended, the
-    // sub-agents' are too, as in v1 (_only_subagent_mcp_active).
-    std::set<std::string> waiting, seen;
-    for (const Call& c : calls) {
-        if (c.child || !seen.insert(c.session).second) continue;
-        const auto session = shared_->config.session(c.ai, c.session);
-        if (session.has_value() && session->message_waits) waiting.insert(c.session);
-    }
-    for (const Call& c : calls) {
-        if (waiting.count(c.session) != 0) (void)jobs_.cancel_job(c.job);
-    }
-}
+void ProjectShell::cancel(const broker::CallerContext& caller, const std::string& request) { calls_.give_up(caller, request); }
 
 Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, WalledSeatConfig& seat,
                            const std::atomic<bool>& cancel) {
