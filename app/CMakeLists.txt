@@ -1158,6 +1158,11 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
+            # The login item by which launchd opens v2's app again after a crash, over a made-up launchd.
+            add_test(NAME app_nexus_login_item_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_login_item_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(app_nexus_login_item_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
