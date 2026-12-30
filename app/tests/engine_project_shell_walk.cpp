@@ -93,7 +93,7 @@ struct Registry final : broker::ProcessRunner {
 // Whether the walk from `seed` did what it is about, and was written.
 bool walk_from(const walk::Args& args, unsigned seed) {
     walk::Random random(seed);
-    constexpr int kMaxCalls = 24;
+    constexpr int kMaxCalls = 48;
 
     const fs::path base = fs::temp_directory_path() / ("nx_ps_walk_" + std::to_string(cp::current_process_id()));
     std::error_code ec;
