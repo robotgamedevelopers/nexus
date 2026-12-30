@@ -92,6 +92,7 @@ std::string v1_tab(std::uint64_t id, const V1SessionInfo& info);
 inline constexpr const char* kLeftCleared = " from before the last /clear of ";
 inline constexpr const char* kLeftClearedMail = " a /clear put behind it before it was given";
 inline constexpr const char* kLeftSettings = ": its model and effort are not set";
+inline constexpr const char* kGoalNotCarried = "This session's goal was not carried on: its conversation did not go on. Type /goal with it to set it again:\n\xe2\x80\xa2 ";
 inline constexpr const char* kLeftGoal = ": its goal was held by a conversation that does not go on";
 inline constexpr const char* kLeftUnsent = ": it was closed for good with unsent prompts";
 inline constexpr const char* kLeftCut = ": an entry comes with its beginning only";

@@ -415,7 +415,7 @@ private:
                 if (long_one || (secret.rfind(prefix, 0) == 0 && at != from.end())) names_.push_back({who, std::string("its ") + service + " entry", secret, who, true});
                 if (long_one) continue;
                 if (secret.rfind(prefix, 0) != 0 || at == from.end()) {
-                    notices_.push_back(who + "'s " + service + " entry names no secret of that kind (" + prefix +
+                    name_notices_.push_back(who + "'s " + service + " entry names no secret of that kind (" + prefix +
                                        "...) in the seat v1's server reads of the login's store: not carried");
                     continue;
                 }

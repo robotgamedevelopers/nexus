@@ -13,6 +13,8 @@
 //   typed_since     text typed in v1's window after the import is a notice of the release
 //   damaged         files v1 would not read are left, each with a notice, and the import goes on
 //   not_given       with no --client: nothing written, one notice a kind
+#include "app/drivers/session_record.h"
+#include "app/migration/importer_v1_state.h"
 #include "app/bus/types.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/composer_checkpoint.h"
@@ -281,23 +283,39 @@ void said_twice() {
     check(d.text == "One\n\nTwo", "else the saved one first: " + d.text);
 }
 
-// A goal whose conversation does not go on: its words are in that tab's prompt, below what was typed there, and not sent.
+// A goal whose conversation does not go on: its words are in that tab's prompt, not sent, when nothing was typed there. A draft is not
+// touched, whatever it is: then the goal is the last line of the conversation. The notice says which.
 void goal_in_the_prompt() {
-    for (const bool typed_there : {false, true}) {
+    const std::string picture = "Look at this\n/made/up/client/pictures/gate.png";
+    for (const std::string& typed_there : {std::string(), std::string("Wait for the logs"), std::string("/goal Paint it"), std::string("/model"), picture}) {
         TempDir t;
         auto st = mig::testing::fixture_store_whole();
         st.sessions[2].info.goal = "Mend the fence.";
         fs::remove_all(t.path + "/v1");
         mig::testing::make_v1_whole(t.path + "/v1", st);
         fs::remove(t.path + "/client/composers.txt");
-        mig::testing::fixture_put(t.path + "/client/kept-drafts.txt", typed_there ? "nexus kept drafts 2\ndraft localhost birch 8\nAnd this\n" : "nexus kept drafts 2\n");
+        mig::testing::fixture_put(t.path + "/client/kept-drafts.txt", "nexus kept drafts 2\n" + (typed_there.empty() ? std::string()
+                                      : "draft localhost birch " + std::to_string(typed_there.size()) + "\n" + typed_there + "\n"));
         const auto rep = t.import();
         ae::ComposerCheckpoint::Snapshot typed;
         check(ae::ComposerCheckpoint(t.path + "/v2/l6-composers.bin").load(typed).ok() && typed.drafts.size() == 1, "what was typed loads");
-        check(typed.drafts[2].held_text.empty() && typed.drafts[2].text == (typed_there ? "And this\n\n/goal Mend the fence." : "/goal Mend the fence."),
-              "the goal's words are in birch's prompt: " + typed.drafts[2].text);
+        check(typed.drafts[2].held_text.empty() && typed.drafts[2].text == (typed_there.empty() ? "/goal Mend the fence." : typed_there),
+              "birch's prompt, where stood \"" + typed_there + "\": " + typed.drafts[2].text);
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> v2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        opts.read_only = true;
+        nexus::app::drivers::SessionSnapshot birch;
+        const auto rec = store::Store::open(*os, t.path + "/v2/store", opts, v2).is_ok() ? nexus::app::drivers::whole_session_record(*v2, "2") : std::nullopt;
+        check(rec && nexus::app::drivers::decode_session_record(store::ByteSpan(rec->value), birch).is_ok() && !birch.transcript.empty(), "birch's session reads");
+        const bool line = !birch.transcript.empty() && birch.transcript.back().text == std::string(mig::kGoalNotCarried) + "Mend the fence." &&
+                          birch.transcript.back().kind == nexus::app::drivers::SessionSnapshot::TranscriptItem::Kind::Notice;
+        check(line != typed_there.empty() && birch.queue.empty() && birch.goal.empty(), "the goal is a line of the conversation only then, and nothing is sent");
         const std::string said = notices_of(rep, "sessions");
-        check(said.find("session 2 of birch: its goal was held") != std::string::npos && said.find("fence") == std::string::npos, "which names the tab: " + said);
+        check(said.find("session 2 of birch: its goal was held") != std::string::npos && said.find("fence") == std::string::npos &&
+                  (said.find("Enter sets it again") != std::string::npos) == typed_there.empty() &&
+                  (said.find("type /goal with them") != std::string::npos) != typed_there.empty(), "the notice says which: " + said);
     }
 }
 

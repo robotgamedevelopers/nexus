@@ -714,14 +714,24 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             bad = first[:-1] + bytes([first[-1] ^ 0x5A]) + record(snapshot + 2, b"never read")
             log.write_bytes(bad)
             result = switch("go")
-            stops(result, "store-log: v1's store/log is damaged at byte 0, and 1 whole records are behind it", "leave it running")
+            stops(result, "store-log: ", "store/log is damaged at byte 0, its first record, with whole records behind the damage", "do not restart it", "Leave it running")
             assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
             text = lambda s: struct.pack("<I", len(s)) + s
             log.write_bytes(good + record(last + 1, struct.pack("<BBQI", 3, 3, 1, 1) + bytes([9]) + text(b"never read") + text(b"") + struct.pack("<Q", 0)))
             result = switch("go", "--accept", "store-log")
-            stops(result, "store-log: v1's store/log record", "is of kind 9, which nobody here knows", "leave it running")
+            stops(result, "store-log: ", "store/log record", "is of kind 9, which this import does not know", "Leave it running")
             assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
             log.write_bytes(good)
+            # A snapshot that is not whole, which v1 itself would not open again; and something else the import refuses.
+            for name, change, says in (("store/snapshot", lambda b: b[:20] + bytes(4) + b[24:], ("store-log: ", "CRC", "do not restart it")),
+                                       ("nexus-config/accounts.json", lambda b: b[:-3], ("v1-data: ", "accounts.json"))):
+                at = root / "v1" / name
+                whole = at.read_bytes()
+                at.write_bytes(change(whole))
+                result = switch("go", "--accept", "v1-data")
+                assert result[0] == 1 and held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+                assert name != "store/snapshot" or all(s in result[1] for s in says), result[1]
+                at.write_bytes(whole)
             right(switch("go"), "SWITCHED")
             log.write_bytes(bad)
             stops(switch("lift"), "its store or its logins are not as they were (store/log)")
@@ -846,7 +856,8 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             os.mkfifo(own / "pipe.md.from-v2")
             (own / "pipe.md").write_text("by v1")
             (away / "pipe.md").write_text("by v2")
-            right(switch("memories", ways=()), f"{ai}: sub/linked.md is not brought, for a link is on its way", f"{ai}: 1 files brought into v1")
+            stops(switch("memories", ways=()), f"{ai}: sub/linked.md is not brought, for a link is on its way", f"{ai}: 1 files brought into v1",
+                  "INCOMPLETE: 1 files", f"{ai}: sub/linked.md")
             assert (own / "pipe.md.from-v2.2").read_text() == "by v2" and [p.name for p in (root / "elsewhere").iterdir()] == ["linked.md"]
             for p in (own / "sub", own / "pipe.md", own / "pipe.md.from-v2", own / "pipe.md.from-v2.2"):
                 p.unlink()

@@ -261,12 +261,11 @@ public:
         }
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
         build();
+        v1.goals_unset().clear();
         for (const auto& [id, goal] : goals_unset_) {
-            read_notices_.push_back(kCameWithout + v1_tab(id, store_.sessions.at(id).info) + kLeftGoal +
-                                    (v1.client() != nullptr ? ": its words stand in the tab's prompt, not sent; Enter sets it again"
-                                                            : ": set it again with /goal; its words stay in v1's store"));
+            const bool shown = std::any_of(bs_.continuing_sessions.begin(), bs_.continuing_sessions.end(), [&, id = id](const auto& c) { return c.second == id; });
+            v1.goals_unset()[id] = {goal, shown ? store_.sessions.at(id).info.ai_name : std::string(), false};
         }
-        v1.keep_goals_unset(goals_unset_);
         for (const auto& snap : snaps_) {
             const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
             const std::string most = " bytes, over the " + std::to_string(store::kMaxValueBytes) + " v2's store holds in one record";
@@ -310,13 +309,26 @@ public:
         return Status::Ok();
     }
 
-    Status write(V1Source&, ImportSink& v2) override {
+    Status write(V1Source& v1, ImportSink& v2) override {
         // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record written, in the order written
         // (the driver session records by id, the person's session_name, what v1 still owes by id, then bus.meta),
         // as they are without v2's server id (importer.h KindTally). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
         notices_ = read_notices_;
+        for (const auto& [id, unset] : v1.goals_unset()) {
+            if (!unset.in_prompt) {
+                const auto snap = std::find_if(snaps_.begin(), snaps_.end(), [&, id = id](const auto& s) { return s.config.session_id == std::to_string(id); });
+                Item said;
+                said.kind = Item::Kind::Notice;
+                said.at_ms = snap->transcript.empty() ? 0 : snap->transcript.back().at_ms;
+                said.text = std::string(kGoalNotCarried) + unset.goal;
+                snap->transcript.push_back(std::move(said));
+            }
+            notices_.push_back(kCameWithout + v1_tab(id, store_.sessions.at(id).info) + kLeftGoal +
+                               (unset.in_prompt ? ": its words stand in the tab's prompt, not sent; Enter sets it again"
+                                                : ": its words are the last line of the conversation; to set it again, type /goal with them"));
+        }
         if (sessions_ == 0) {
             tally_.sha256 = sha256_hex_str(summed);
             return Status::Ok();

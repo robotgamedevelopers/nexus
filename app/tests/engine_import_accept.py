@@ -247,16 +247,6 @@ def records(log, covers):
     return after
 
 
-def look(v1):
-    """v1's store as a whole, before v1 is ended: what stops the reading of it then stops it now. No word of it is in what is said."""
-    log_alone(v1)
-    try:
-        store(v1)
-    except (ValueError, KeyError, IndexError, TypeError, struct.error) as e:
-        said = str(e)  # this reader's own words name the file; another error may quote what it is about
-        raise ValueError(said if said.startswith("store/") else "store does not read to its end (%s)" % type(e).__name__)
-
-
 def log_alone(v1):
     """store/log against the snapshot's number, and nothing read of what is in them."""
     try:
@@ -653,7 +643,12 @@ def is_text(data):
         return False
 
 
-def window(client, sessions, listed, unset):
+def typed_to(client, sessions, listed):
+    """The sessions whose tab has something typed and not sent."""
+    return window(client, sessions, listed, {}, print=lambda *_a: None)
+
+
+def window(client, sessions, listed, unset, print=print):
     """What of v1's window directory v2's window starts with (src/tab_order.h, policy/native/src/ui_layer.rs): each file as v1's
     own window reads it, and as though it were not there where v1 does not take it."""
     get = (lambda name: read(os.path.join(client, name))) if client else (lambda name: None)
@@ -718,9 +713,10 @@ def window(client, sessions, listed, unset):
             draft = late if draft in late else draft + b"\n\n" + late
         if held or draft:
             texts[sid] = held, draft
-    for sid, goal in unset.items() if client else ():  # below what stands there
-        held, draft = texts.get(sid, (b"", b""))
-        texts[sid] = held, draft + (b"\n\n" if draft else b"") + b"/goal " + goal
+    typed_in = set(texts)
+    for sid, goal in unset.items() if client else ():
+        if sid not in typed_in:  # what somebody typed is his: then the goal is in the conversation
+            texts[sid] = b"", b"/goal " + goal
     lines = [b"%d %s %s\n" % (sid, sha(held).encode(), sha(draft).encode()) for sid, (held, draft) in texts.items()]
     print("window order", sha(order), "selected", sha(selected), "scale", sha(scale), "drafts",
           len(lines), "sha256", sha(b"".join(sorted(lines))))
@@ -730,6 +726,7 @@ def window(client, sessions, listed, unset):
         if value is not None:
             lines.append(b"%d %s %s\n" % (sid, s.ai, value))
     print("quiet", int(get("quiet.txt") == b"on\n"), "conversations", len(lines), "sha256", sha(b"".join(sorted(lines))))
+    return typed_in
 
 
 # Where each vendor keeps its conversations in an account's home of v1's.
@@ -931,9 +928,9 @@ AS_V1 = "--as-v1" in sys.argv
 
 
 def main():
-    if sys.argv[1:2] in (["--log"], ["--look"]) and len(sys.argv) == 3:
+    if sys.argv[1:2] == ["--log"] and len(sys.argv) == 3:
         try:
-            (look if sys.argv[1] == "--look" else log_alone)(sys.argv[2])
+            log_alone(sys.argv[2])
         except (ValueError, struct.error) as e:
             sys.exit(str(e) or "store/snapshot is not v1's")
         return
@@ -956,6 +953,16 @@ def main():
         if s.info.closed and not (s.info.name or s.info.harness_name or s.info.prompt_name) and first < shown(s.entries):
             line = s.entries[first][1].strip(b" \t\n\r\f\v").partition(b"\n")[0].strip(b" \t\n\r\f\v").decode(errors="surrogateescape")
             s.info.prompt_name = (line[:48] + ("\u2026" if len(line) > 48 else "")).encode(errors="surrogateescape")
+    roster = json.loads(read(os.path.join(v1, "nexus-config", "ais.json")) or read(os.path.join(v1, "nexus-config", "friends.json")) or b"null")
+    listed = {a["name"].encode(): a for a in (roster or {}).get("ais", (roster or {}).get("friends", []))}
+    going = on_with(v1, sessions)
+    _lines, drives, dropped = settings_of(v1, sessions, applied)
+    client = sys.argv[3] if len(sys.argv) == 4 else None
+    # A goal its harness held in a conversation that does not go on is nowhere set: its words are in the tab's prompt, or, where
+    # something was typed there, a line of the conversation.
+    unset = {sid: s.info.goal for sid, s in sessions.items() if s.info.goal and not s.info.closed and sid not in going and not s.info.goal_next
+             and drives[sid] in (b"claude", b"codex", b"grok")}
+    drafted = typed_to(client, sessions, listed) if client else set(unset)
     # What v2 is to have of each entry: what it is, its marks, its time and its words. A kind v1 does not know it shows as a notice.
     letter, kinds = {0: b"P", 1: b"A", 3: b"T", 5: b"B"}, dict.fromkeys((b"P", b"A", b"N", b"T", b"B"), 0)
     print("sessions", len(sessions), "next", following)
@@ -969,6 +976,10 @@ def main():
             # What v1 writes into an archived session when it is opened again (src/sync/hub.cpp loadSession).
             seen = seen + [(4, "Not sent: these prompts were waiting when this session was archived; send again any you still want:".encode()
                             + b"".join(b"\n\xe2\x80\xa2 " + p for p in unsent), b"", s.info.archived, UNMARKED)]
+            filed.append(0)
+        if sid in unset and sid in drafted:
+            seen = seen + [(2, "This session's goal was not carried on: its conversation did not go on. Type /goal with it to set it again:\n\u2022 ".encode()
+                            + unset[sid], b"", seen[-1][3] if seen else 0, UNMARKED)]
             filed.append(0)
         for turn, (kind, text, _prompt, at, marks) in zip(filed, seen):
             text = beginning(text)
@@ -1153,10 +1164,6 @@ def main():
           sha(b"".join(sorted(lines))))
     if len(sys.argv) < 4:
         print("v1's window: not looked at (its directory was not given)", file=sys.stderr)
-    going = on_with(v1, sessions)
-    # A goal its harness held in a conversation that does not go on is nowhere set: its words are in the tab's prompt.
-    unset = {sid: s.info.goal for sid, s in sessions.items() if s.info.goal and not s.info.closed and sid not in going and not s.info.goal_next
-             and drives[sid] in (b"claude", b"codex", b"grok")}
     window(sys.argv[3] if len(sys.argv) == 4 else None, sessions, listed, unset)
     # What the import leaves out on purpose, by this reader's own rules: its notices say as many.
     before = [n for n in (sum(e[0] != 4 for e in s.entries[:shown(s.entries)]) for s in sessions.values()) if n]
