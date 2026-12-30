@@ -112,7 +112,7 @@ StopArchive(i) ==
     /\ IF Fault = "nostop" THEN UNCHANGED stopped
        ELSE stopped' = stopped \cup {i}
     /\ turn' = turn \ {i} /\ open' = open \ {i} /\ arch' = arch \cup {i} /\ queued' = [queued EXCEPT ![i] = 0]
-    /\ UNCHANGED <<phase, src, new, pass, dropped, owed, queued, held, opened, answered, back, gave, after,
+    /\ UNCHANGED <<phase, src, new, pass, dropped, owed, held, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* The summary pass starts once every source is archived: one pass, on the AI's own sessions.
