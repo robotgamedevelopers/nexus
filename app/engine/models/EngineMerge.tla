@@ -66,7 +66,8 @@ Init ==
 \* session while the pass runs waits for the opening instead.
 Type(i) ==
     /\ i \in open /\ Cardinality(open) < MaxId
-    /\ IF phase = "summarizing" /\ i = new THEN held' = held + 1 ELSE queued' = [queued EXCEPT ![i] = @ + 1]
+    /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1 /\ UNCHANGED queued
+       ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1] /\ UNCHANGED held
     /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, opened, answered, back,
                    fresh, lives, passruns, crashes>>
 
@@ -152,9 +153,16 @@ LoadBack(i) ==
                    fresh, lives, passruns, crashes>>
 
 \* The person archives the merged session mid-pass: the merge fails instead of waiting for a load-back.
+\* The failure's own give-back, with the merged session staying archived:Fail's open and archived sets both
+\* keep the sources, and lose the merged session.
 LoseNew ==
     /\ phase = "summarizing" /\ new \in open
-    /\ open' = open \ {new} /\ arch' = arch \cup {new} /\ Fail
+    /\ open' = (open \cup (src \cap arch)) \ {new} /\ arch' = (arch \cup {new}) \ src
+    /\ queued' = [i \in Ids |-> IF i \in src THEN (IF Fault = "double" THEN queued[i] + dropped[i]
+                                                                 ELSE dropped[i]) ELSE queued[i]]
+    /\ phase' = "failed"
+    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back,
+                   fresh, lives, passruns, crashes>>
 
 \* /clear in the merged session ends the merge with no summary.
 Clear ==
