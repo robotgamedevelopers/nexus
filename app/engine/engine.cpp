@@ -5109,7 +5109,11 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                                  row.session_id.c_str(), cleared.message().c_str());
                 }
             }
-            const auto submitted = is_prompt
+            const auto submitted = is_held_prompt
+                ? hold_merge_prompt(hold_key, hold_record, row.prompt)
+                : is_pass_prompt
+                ? refuse_pass_prompt(row.session_id)
+                : is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : route && route->op == "sign_in" && secrets_
                 ? (secrets_->sign_in_asked(row.session_id), drivers::Status::ok())
@@ -5123,10 +5127,6 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? merge_sessions(row.session_id, now_ms)
                 : is_close_all
                 ? close_all_sessions(row.session_id, now_ms)
-                : is_held_prompt
-                ? hold_merge_prompt(hold_key, hold_record, row.prompt)
-                : is_pass_prompt
-                ? refuse_pass_prompt(row.session_id)
                 : refusal
                 ? drivers_->append_answer(row.session_id, *refusal)
                 : route && route->op == "usage" && route->args.empty()
