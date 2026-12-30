@@ -15,6 +15,9 @@
 (*       after the person's own next prompt. After /restart the fresh driver    *)
 (*       waits; the person goes first; held mail then runs once.                *)
 (*   R4  Stopped stays stopped: nothing but the person starts a stopped AI.     *)
+(*       What its harness would do by itself, a timer or a loop it keeps, ends  *)
+(*       with its driver: /stop ends each driver at its first idle point, and   *)
+(*       the person's next prompt goes on in the conversation on a fresh one.   *)
 (*                                                                              *)
 (* Two AIs, three tabs (sessions): AI a has a1 and a2, AI b has b1. CodexAIs    *)
 (* names the AIs whose harness boots (Codex: initialize, then thread open); a   *)
@@ -94,7 +97,9 @@
 (* leaves the other tab waiting. "PromptDropped": a refused start drops the     *)
 (* person's prompt it was for. "NoLogin": launched on the definition alone.     *)
 (* "RefusalRetries": a queue poll asks for a definition after a refusal.        *)
-(* Not here: the old driver of a restart that is still ending while the start    *)
+(* "StopKeepsDriver": a /stop leaves an idle driver running, as v2 did: what     *)
+(* its harness has set for later goes off in a stopped AI.                       *)
+(* Not here: the old driver of a restart or a stop that is still ending while the start    *)
 (* is owed (Runtime::start_owed; a step here ends it at once), and a start        *)
 (* refused at once, with no wait. Both are app/drivers/tests/restart_test.cpp's.  *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
@@ -149,6 +154,8 @@ vars == <<tab, busStop, busAwait, curStop, out, last, ghost>>
 (*   down     SessionSnapshot::driver_down.                                    *)
 (*   wr       "ok", "closed", "full": whether a line can be written to the     *)
 (*            driver (the outside world's: its stdin closed, its queue full).  *)
+(*   ends     the person stopped the AI: the driver ends once it is idle        *)
+(*            (Runtime::end_after_stop).                                         *)
 (*   closing  the driver has exited and the session is not yet reset           *)
 (*            (Runtime::closing_since_ms).                                      *)
 (*   stale    drivers of the tab still running that were started before its    *)
@@ -168,7 +175,7 @@ TabState == [proc : {"live", "none"}, need : {"none", "def", "login"}, boot : {"
              turn : {"none", "person", "peer"}, intr : {"no", "sent", "unsent"},
              q : Seq(SUBSET Ids), stopped : BOOLEAN, awaitP : BOOLEAN,
              pending : BOOLEAN, seen : BOOLEAN, wait : BOOLEAN, down : BOOLEAN,
-             wr : {"ok", "closed", "full"}, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
+             wr : {"ok", "closed", "full"}, ends : BOOLEAN, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
              bh : SUBSET Ids, bq : SUBSET Ids, w : SUBSET Ids,
              fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids, refused : BOOLEAN, retryHeld : BOOLEAN,
              error : BOOLEAN, holdFed : BOOLEAN,
@@ -236,8 +243,14 @@ Start(C, t) == IF ~Waits(t) THEN Spawn(C, t) ELSE IF C.s[t].need # "none" THEN C
 \* The process ends and the session is reset (the handle's end, then reset_dead_driver).
 Kill(C, t) ==
     [C EXCEPT !.s[t].proc = "none", !.s[t].boot = "ready", !.s[t].turn = "none", !.s[t].intr = "no",
-              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].closing = FALSE,
+              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].ends = FALSE, !.s[t].closing = FALSE,
               !.s[t].stale = IF Fault = "OldLive" THEN @ ELSE 0]
+
+\* end_stopped_driver: the driver of an AI the person stopped ends at its first idle point.
+EndStopped(C, t) ==
+    LET x == C.s[t] IN
+    IF x.ends /\ x.proc = "live" /\ x.turn = "none" /\ x.boot = "ready" /\ ~x.closing
+      THEN [Kill(C, t) EXCEPT !.s[t].down = FALSE] ELSE C
 
 \* open_turn_internal with a prompt of the person's (S = {}) or one carrying the messages S. "open": written to
 \* the driver. "queued": a Codex driver still boots, or the start waits, so the prompt waits in the queue. "fail": the write failed and
@@ -254,8 +267,9 @@ OpenTurn(C, t, S) ==
 
 \* drain_queue_internal: the queue's oldest prompt opens a turn, unless the session is stopped, down, in a turn,
 \* waits on a restart (v2's restart_pending), or waits for the person with another AI's prompt at the front.
-Drain(C, t) ==
-    LET x == C.s[t]
+Drain(C0, t) ==
+    LET C == EndStopped(C0, t)
+        x == C.s[t]
         down == x.down /\ ~(Fault = "RefusalRetries" /\ x.refused)
     IN
     IF x.closing \/ x.wait \/ x.q = <<>> \/ x.turn # "none" \/ down \/ x.sh \/ x.stopped THEN [c |-> C, ok |-> TRUE]
@@ -276,7 +290,7 @@ Retry(C, t) == [C EXCEPT !.s[t].refused = FALSE, !.s[t].sh = FALSE,
 \* submit_prompt, the person's: it ends the stop and goes first, ahead of everything that waited. wrote: the
 \* prompt was written to the driver (else it waits in the queue, or was not accepted).
 SubmitPerson(C00, t) ==
-    LET C == Retry(C00, t)
+    LET C == Retry(EndStopped(C00, t), t)
         x == C.s[t]
         first == x.stopped \/ x.awaitP
         Clear(D) == [D EXCEPT !.s[t].stopped = FALSE, !.s[t].awaitP = FALSE]
@@ -566,10 +580,13 @@ DoEnter(C, t) ==
 
 \* /stop in the tab: the blank slate of its AI. By the rule an open turn whose stop line cannot be written is ended
 \* with its driver (KillWithheld: the code leaves it running), and a restart still starting is taken back.
+\* Its driver ends now, or once the stopped turn or the boot is over.
 DoStop(C, t) ==
     LET a == AiOf[t]
+        Ends(D, u) == IF Fault = "StopKeepsDriver" THEN D
+                      ELSE EndStopped([D EXCEPT !.s[u].ends = D.s[u].proc = "live"], u)
         One(D, u) == IF StopWriteFails(D, u) /\ ~Is("KillWithheld") THEN Kill(BlankSlate(D, u), u)
-                     ELSE BlankSlate(D, u)
+                     ELSE Ends(BlankSlate(D, u), u)
         C1 == OverTabs(One, BusStopAi(C, a), a)
     IN IF Is("LatchOverrides") THEN C1 ELSE ClearPending(C1, a)
 
@@ -867,7 +884,7 @@ GhostNext(g, op, t, C, N) ==
 Tab0(t) == [proc |-> IF Waits(t) THEN "none" ELSE "live", need |-> IF Waits(t) THEN "def" ELSE "none",
             boot |-> IF Codex(t) /\ ~Waits(t) THEN "init" ELSE "ready", turn |-> "none",
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
-            seen |-> FALSE, wait |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0,
+            seen |-> FALSE, wait |-> FALSE, down |-> FALSE, wr |-> "ok", ends |-> FALSE, closing |-> FALSE, stale |-> 0,
             said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {},
             refused |-> FALSE, retryHeld |-> FALSE, error |-> FALSE, holdFed |-> FALSE,
             rec |-> [kind |-> "none", left |-> 0, runs |-> 0, window |-> 0]]
@@ -980,6 +997,12 @@ StopStaysOf(C, g, l) ==
     \A a \in AIs : g.stopOwed[a] => C.busStop[a] /\ \A u \in TabsOf(a) : C.s[u].stopped /\ ~C.s[u].awaitP
 NothingStartsStoppedOf(C, g, l) == ~g.woke
 
+\* R4. After /stop no driver of the AI is left but one whose stopped turn or whose boot is not over: nothing its harness
+\* has set for later is there to go off.
+StopEndsDriverOf(C, g, l) ==
+    \A a \in AIs : (g.stopOwed[a] /\ g.rs[a] = "none") =>
+        \A u \in TabsOf(a) : C.s[u].proc = "live" => C.s[u].turn # "none" \/ C.s[u].boot # "ready"
+
 \* A start that waits: there is no driver beside it, and a stopped AI has one only while its restart is starting.
 WaitIsRealOf(C, g, l) ==
     \A t \in Tabs : C.s[t].need # "none" => /\ C.s[t].proc = "none" /\ ~C.s[t].closing /\ ~C.s[t].down
@@ -1002,6 +1025,7 @@ HeldMailOnce == HeldMailOnceOf(Cur, ghost, last)
 MailNeverLost == MailNeverLostOf(Cur, ghost, last)
 StopStays == StopStaysOf(Cur, ghost, last)
 NothingStartsStopped == NothingStartsStoppedOf(Cur, ghost, last)
+StopEndsDriver == StopEndsDriverOf(Cur, ghost, last)
 WaitIsReal == WaitIsRealOf(Cur, ghost, last)
 OnlyThroughGate == OnlyThroughGateOf(Cur, ghost, last)
 PromptKept == PromptKeptOf(Cur, ghost, last)

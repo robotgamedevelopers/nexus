@@ -47,7 +47,10 @@ public:
     drivers::ProcessWriteResult write_line_with_evidence(std::string_view line) override {
         return {write_line(line), gone() || log_.refuse_writes};    // refused, it never had it
     }
-    drivers::Status close_stdin() override { return drivers::Status::ok(); }
+    drivers::Status close_stdin() override {
+        ended_ = true;  // a harness ends with its input
+        return drivers::Status::ok();
+    }
     drivers::Status read_lines(int, std::vector<std::string>& out, bool& eof) override {
         out.assign(log_.pending.begin(), log_.pending.end());
         log_.pending.clear();

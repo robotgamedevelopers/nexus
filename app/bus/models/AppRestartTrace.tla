@@ -153,6 +153,7 @@ ObsHeldMailOnce == HeldMailOnce
 ObsMailNeverLost == MailNeverLost
 ObsStopStays == StopStays
 ObsNothingStartsStopped == NothingStartsStopped
+ObsStopEndsDriver == StopEndsDriver
 ObsWaitIsReal == WaitIsReal
 ObsOnlyThroughGate == OnlyThroughGate
 ObsPromptKept == PromptKept
@@ -169,6 +170,7 @@ ObsBroken ==
                   <<"HeldMailAfterPerson", ObsHeldMailAfterPerson>>, <<"HoldOnlyWhileOwed", ObsHoldOnlyWhileOwed>>,
                   <<"HeldMailOnce", ObsHeldMailOnce>>, <<"MailNeverLost", ObsMailNeverLost>>,
                   <<"StopStays", ObsStopStays>>, <<"NothingStartsStopped", ObsNothingStartsStopped>>,
+                  <<"StopEndsDriver", ObsStopEndsDriver>>,
                   <<"WaitIsReal", ObsWaitIsReal>>, <<"OnlyThroughGate", ObsOnlyThroughGate>>,
                   <<"PromptKept", ObsPromptKept>> >>
     IN FalseNames(all)

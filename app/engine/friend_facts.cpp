@@ -86,7 +86,8 @@ void FriendFacts::look(Seen& s, const drivers::SessionSnapshot& snap, bool made,
     const bool gone = s.alive && (!snap.driver_alive || snap.last_driver_pid != s.pid);
     if (!made && (told || gone)) {
         s.last_end = told ? snap.last_end : "ended by nexus";
-        s.recovery_owed = s.recovery_owed || (told && s.working);
+        // One the person's stop ended had its work stopped first: the next one recovers nothing.
+        s.recovery_owed = s.recovery_owed || (told && s.working && snap.last_end != drivers::kEndedAfterStop);
     } else if (made) {
         s.last_end = snap.last_end;
     }

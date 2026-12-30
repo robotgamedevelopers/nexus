@@ -107,6 +107,8 @@ struct SessionConfig {
 // A harness with goals of its own, set and cleared by its own command (docs/goals.md, "Per harness").
 [[nodiscard]] bool harness_holds_goals(Harness h) noexcept;
 inline constexpr std::string_view kGoalClear = "/goal clear";
+// How the driver of an AI the person stopped ended (v1 Supervisor::retire), told in last_end.
+inline constexpr std::string_view kEndedAfterStop = "ended after the person's stop, to clear its harness's own tasks and timers";
 
 struct SessionSnapshot {
     std::string global_id; // `<server_guid>.<session_id>`

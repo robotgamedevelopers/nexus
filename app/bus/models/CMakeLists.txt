@@ -184,6 +184,8 @@ app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestar
 # A start that waits for its definition and login (Needs).
 app_bus_tlc(app_bus_tlc_restart_stopkeepswait AppRestart witnesses/WAppRestartStopKeepsWait.cfg invariant
             PROPERTY NothingStartsStopped)
+app_bus_tlc(app_bus_tlc_restart_stopkeepsdriver AppRestart witnesses/WAppRestartStopKeepsDriver.cfg invariant
+            PROPERTY StopEndsDriver)
 app_bus_tlc(app_bus_tlc_restart_siblingwaits AppRestart witnesses/WAppRestartSiblingWaits.cfg invariant
             PROPERTY NothingStartsStopped)
 app_bus_tlc(app_bus_tlc_restart_promptdropped AppRestart witnesses/WAppRestartPromptDropped.cfg invariant

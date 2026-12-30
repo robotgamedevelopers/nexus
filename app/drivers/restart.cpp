@@ -163,7 +163,7 @@ Status DriverSessionManager::end_stopped_driver(Runtime& rt, std::uint64_t now_m
     if (!rt.end_after_stop || !rt.proc || rt.closing_since_ms || rt.snap.open_turn != 0 ||
         rt.codex_boot != Runtime::CodexBoot::Ready)
         return Status::ok();
-    note_driver_end(rt, "ended after the person's stop, to clear its harness's own tasks and timers");
+    note_driver_end(rt, std::string(kEndedAfterStop));
     park_stopped_driver(rt, now_ms, /*graceful=*/true);
     rt.started_key.clear();
     reset_dead_driver(rt);

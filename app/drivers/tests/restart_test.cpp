@@ -82,7 +82,7 @@ public:
     bool delay_force_exit = false;
     bool refuse_force = false;
     // A driver that ends by itself once its input is closed, as a harness does; and how it was signalled.
-    bool ends_on_close = false;
+    bool ends_on_close = true;
     int terms = 0, kills = 0;
     // Spawns made while an earlier driver this host started still ran.
     int beside = 0;
@@ -139,6 +139,7 @@ struct Rig {
     std::unique_ptr<DriverSessionManager> mgr;
 
     explicit Rig(bool with_wall = true) {
+        host.ends_on_eof = false;   // `ends` says when a driver goes
         host.set_reply_handler([this](std::string_view line) {
             written.push_back(Written{host.spawned_specs().size(), std::string(line)});
             return std::vector<std::string>{};
@@ -1341,15 +1342,17 @@ void test_grok_wakes_only_for_the_fresh_child_after_stop() {
     out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_started","subagentSessionId":"old"}})", 1100);
     done(1200);
     CHECK(snap().open_turn == 0 && snap().child_count == 1);
+    const auto first = r.mgr->driver_pid("g");
     CHECK(r.mgr->blank_slate("g").is_ok());
+    CHECK(r.ends.ended.count(first) == 1 && snap().child_count == 0);     // the child went with its driver
     CHECK(r.mgr->end_stop_by_person("g", 1250).is_ok());
-    CHECK(!snap().stopped_by_person && snap().stopped_children);
-    const auto first = open_id(r, "session/prompt");
-    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_finished","subagentSessionId":"old","summary":"old result"}})", 1300);
-    CHECK(snap().child_count == 0 && snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
-    CHECK(open_id(r, "session/prompt") == first);
+    for (std::uint64_t now = 1300; now < 1390; now += 10) CHECK(r.mgr->poll_session("g", 0, now).is_ok());
+    CHECK(r.host.spawned_specs().size() == 1 && snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
 
     CHECK(r.mgr->submit_prompt("g", "second task", nullptr, false, 1400).is_ok());
+    CHECK(r.written.back().line.find(R"("sessionId":"root")") != std::string::npos);    // the same conversation
+    out(R"({"jsonrpc":"2.0","id":)" + open_id(r, "session/load") + R"(,"result":{}})", 1450);
+    CHECK(snap().open_turn != 0 && r.host.spawned_specs().size() == 2);
     out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_started","subagentSessionId":"fresh"}})", 1500);
     done(1600);
     CHECK(snap().open_turn == 0 && snap().child_count == 1 && !snap().stopped_children);
@@ -1359,9 +1362,10 @@ void test_grok_wakes_only_for_the_fresh_child_after_stop() {
     done(1800);
 }
 
-// Claude reports the last child and starts a turn to hand over its result in separate reads.
-// A sibling lifting the stop does not authorize that turn. The next independent turn still starts.
-void test_a_cancelled_child_cannot_start_claudes_own_turn(bool refuse_interrupt) {
+// An idle Claude with a background agent, stopped: the driver ends at once and the agent with it, whether or not it would
+// take the interrupt (v1 blankSlate: the stop line, then retire). A sibling lifting the stop starts nothing. The next
+// prompt says what ended, on a fresh driver, whose own later turns still open.
+void test_a_stop_ends_an_idle_claude_with_its_agent(bool refuse_interrupt) {
     Rig r;
     r.add("cl", "cl", Harness::Claude);
     const auto out = [&](std::string_view line, std::uint64_t now) {
@@ -1379,36 +1383,24 @@ void test_a_cancelled_child_cannot_start_claudes_own_turn(bool refuse_interrupt)
     out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})", 1100);
     out(result, 1200);
     CHECK(snap().open_turn == 0 && snap().child_count == 1);
-    CHECK(r.mgr->blank_slate("cl").is_ok());
-    CHECK(r.mgr->end_stop_by_person("cl", 1250).is_ok());
-    CHECK(!snap().stopped_by_person && snap().stopped_children);
-    const auto before = interrupts();
-    out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})", 1300);
-    CHECK(snap().child_count == 0 && snap().open_turn == 0);
     const auto first = r.mgr->driver_pid("cl");
     if (refuse_interrupt) r.ends.refuse_substring = R"("interrupt")";
-    out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"cancelled result"}]}})", 1400);
-    CHECK(snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
-    if (refuse_interrupt) {
-        // The cancelled own turn never sends a result. The next prompt needs a fresh driver.
-        r.ends.refuse_substring.clear();
-        CHECK(r.ends.ended.count(first) == 1);
-        CHECK(r.mgr->submit_prompt("cl", "fresh after refusal", nullptr, false, 1500).is_ok());
-        CHECK(r.mgr->driver_pid("cl") != first && r.ends.beside == 0);
-        CHECK(snap().open_turn != 0 && !snap().open_turn_is_wake);
-        CHECK(std::count_if(r.written.begin(), r.written.end(), [](const Written& frame) {
-            return frame.spawned_then == 2 && frame.line.find("fresh after refusal") != std::string::npos;
-        }) == 1);
-        out(result, 1600);
-        CHECK(snap().open_turn == 0);
-        return;
-    }
-    CHECK(interrupts() == before + 1);
-    out(result, 1500);
-    out(R"({"type":"assistant","message":{"id":"independent","content":[{"type":"text","text":"next result"}]}})", 1600);
-    CHECK(snap().open_turn != 0 && snap().open_turn_is_wake);
-    CHECK(interrupts() == before + 1);
-    out(result, 1700);
+    CHECK(r.mgr->blank_slate("cl").is_ok());
+    CHECK(interrupts() == (refuse_interrupt ? 0 : 1) && r.ends.ended.count(first) == 1);
+    CHECK(snap().child_count == 0 && !snap().driver_alive && !snap().driver_down && snap().return_owed == 0);
+    r.ends.refuse_substring.clear();
+    CHECK(r.mgr->end_stop_by_person("cl", 1250).is_ok());
+    for (std::uint64_t now = 1300; now < 60'000; now += 1000) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+    CHECK(r.host.spawned_specs().size() == 1 && snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
+
+    CHECK(r.mgr->submit_prompt("cl", "the next prompt", nullptr, false, 60'000).is_ok());
+    CHECK(r.host.spawned_specs().size() == 2 && r.ends.beside == 0 && snap().open_turn != 0 && !snap().open_turn_is_wake);
+    CHECK(r.written.back().line.find("the next prompt") != std::string::npos);
+    CHECK(r.written.back().line.find("audit") != std::string::npos);    // told that its agent was ended
+    CHECK(r.written.back().line.find("RETURNED") == std::string::npos);
+    out(result, 60'100);
+    out(R"({"type":"assistant","message":{"id":"independent","content":[{"type":"text","text":"next result"}]}})", 60'200);
+    CHECK(snap().open_turn != 0 && snap().open_turn_is_wake && r.ends.ended.size() == 1);
 }
 
 // /stop ends the driver at its first idle point, now or once the stopped turn has ended, and with it a timer or a loop its
@@ -1457,8 +1449,125 @@ void test_a_stop_ends_the_driver_once_idle() {
     }
 }
 
-// A single Claude roster update replaces the cancelled task with another
-// task of the same name. Neither the count nor the label can tell them apart.
+// An AI that is off, stopped twice: nothing starts, another AI's prompt waits, and the person's next one starts one driver
+// and goes first.
+void test_a_stop_with_no_driver_starts_nothing() {
+    Rig r;
+    r.add("ada", "ada");
+    for (int stops = 0; stops < 2; ++stops) {
+        DriverBlankSlate slate;
+        CHECK(r.mgr->blank_slate("ada", &slate).is_ok() && !slate.turn_stopped);
+    }
+    CHECK(r.mgr->submit_prompt("ada", "another AI's words", nullptr, true, 1000).is_ok());
+    for (std::uint64_t now = 1000; now < 200'000; now += 5000) CHECK(r.mgr->poll_session("ada", 0, now).is_ok());
+    const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("ada"); };
+    CHECK(r.host.spawned_specs().empty() && snap().stopped_by_person && !snap().driver_down && snap().queue.size() == 1);
+    CHECK(r.mgr->submit_prompt("ada", "go on", nullptr, false, 200'000).is_ok());
+    CHECK(r.host.spawned_specs().size() == 1 && snap().open_turn != 0 && !snap().open_turn_is_peer);
+    CHECK(r.written.back().line.find("go on") != std::string::npos && snap().queue.size() == 1);
+}
+
+// Stopped while its driver still opens the conversation: that driver ends once it has, and no turn opens on it. What the
+// person types meanwhile goes once, on the fresh one, in the same conversation; with nothing typed nothing starts.
+void test_a_stop_while_the_driver_starts() {
+    for (const bool typed_meanwhile : {false, true}) {
+        Rig r;
+        r.add("g", "g", Harness::Grok);
+        const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("g"); };
+        const auto opened = [&](const char* method, const char* result, std::uint64_t now) {
+            r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id(r, method) + R"(,"result":)" + result + "}");
+            CHECK(r.mgr->poll_session("g", 0, now).is_ok());
+        };
+        CHECK(r.mgr->submit_prompt("g", "dropped by the stop", nullptr, false, 1000).is_ok());
+        const auto first = r.mgr->driver_pid("g");
+        CHECK(first > 0 && snap().open_turn == 0 && snap().queue.size() == 1);
+        CHECK(r.mgr->blank_slate("g").is_ok() && r.mgr->blank_slate("g").is_ok());
+        CHECK(snap().queue.empty() && r.ends.ended.empty());
+        if (typed_meanwhile) CHECK(r.mgr->submit_prompt("g", "the next prompt", nullptr, false, 1100).is_ok());
+        opened("session/new", R"({"sessionId":"root"})", 1200);
+        for (std::uint64_t now = 1300; now < 2000; now += 100) CHECK(r.mgr->poll_session("g", 0, now).is_ok());
+        CHECK(r.ends.ended.count(first) == 1 && r.ends.beside == 0);
+        CHECK(r.host.spawned_specs().size() == (typed_meanwhile ? 2u : 1u));
+        if (!typed_meanwhile) {
+            CHECK(snap().stopped_by_person && !snap().driver_alive && !snap().driver_down && !snap().last_turn_errored);
+            CHECK(r.mgr->submit_prompt("g", "the next prompt", nullptr, false, 2000).is_ok());
+        }
+        opened("session/load", "{}", 2100);
+        CHECK(r.host.spawned_specs().size() == 2 && snap().open_turn != 0 && snap().queue.empty());
+        const auto written = [&](std::string_view text) {
+            return std::count_if(r.written.begin(), r.written.end(),
+                                 [&](const Written& w) { return w.line.find(text) != std::string::npos; });
+        };
+        CHECK(written("the next prompt") == 1 && written("dropped by the stop") == 0);
+    }
+}
+
+// Two stops at work are one: the harness is told, the driver ends with the turn, once.
+void test_two_stops_end_one_driver() {
+    Rig r;
+    r.add("ada", "ada");
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("ada", "work", &turn, false, 1000).is_ok());
+    const auto first = r.mgr->driver_pid("ada");
+    CHECK(r.mgr->blank_slate("ada").is_ok() && r.mgr->blank_slate("ada").is_ok());
+    CHECK(r.mgr->driver_pid("ada") == first && r.ends.ended.empty());
+    proto::Done done;
+    done.turn = turn;
+    done.outcome = proto::Outcome::Stopped;
+    r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(r.mgr->poll_session("ada", 0, 1100).is_ok());
+    CHECK(r.ends.ended.size() == 1 && r.ends.ended.count(first) == 1 && r.mgr->session("ada")->driver_ends == 1);
+    CHECK(r.mgr->blank_slate("ada").is_ok());
+    for (std::uint64_t now = 1200; now < 100'000; now += 1000) CHECK(r.mgr->poll_session("ada", 0, now).is_ok());
+    const auto* snap = r.mgr->session("ada");
+    CHECK(r.host.spawned_specs().size() == 1 && snap->driver_ends == 1 && snap->last_end == kEndedAfterStop);
+    CHECK(snap->stopped_by_person && !snap->driver_alive && !snap->driver_down && !snap->last_turn_errored);
+}
+
+// A prompt that comes while the stopped driver still ends waits for its end, and shortens none of its time: it may be
+// writing the conversation the prompt goes on in (v1 Supervisor::endQuietly, 2 s, then SIGTERM, 2 s, then SIGKILL). It then
+// goes once, on one fresh driver, started with the model and effort the session has.
+void test_a_prompt_waits_for_the_stopped_driver_to_end() {
+    for (const bool deaf : {false, true}) {
+        Rig r;
+        r.add("cl", "cl", Harness::Claude);
+        SessionConfig chosen = r.mgr->session("cl")->config;
+        chosen.model = "model-b";
+        chosen.effort = "high";
+        CHECK(r.mgr->create_or_update_session(chosen).is_ok());
+        r.ends.ends_on_close = false;
+        r.ends.ignore_term = deaf;
+        const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("cl"); };
+        CHECK(r.mgr->submit_prompt("cl", "work", nullptr, false, 1000).is_ok());
+        r.host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"vend-1"})");
+        r.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false})");
+        CHECK(r.mgr->poll_session("cl", 0, 2000).is_ok());
+        CHECK(r.mgr->blank_slate("cl").is_ok());
+        CHECK(r.mgr->submit_prompt("cl", "another AI's words", nullptr, true, 2001).is_ok());
+        CHECK(r.mgr->submit_prompt("cl", "the next prompt", nullptr, false, 2002).is_ok());
+        CHECK(!snap().stopped_by_person && snap().open_turn == 0 && snap().queue.size() == 2 && r.mgr->driver_not_ready("cl"));
+        const std::uint64_t gone = deaf ? 6000 : 4000;
+        for (std::uint64_t now = 2100; now < gone; now += 100) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+        CHECK(r.ends.kills == 0 && r.ends.terms == (deaf ? 1 : 0) && r.host.spawned_specs().size() == 1);
+        for (std::uint64_t now = gone; now < gone + 500; now += 100) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+        CHECK(r.ends.kills == (deaf ? 1 : 0) && r.ends.terms == 1 && r.ends.beside == 0);
+        CHECK(r.host.spawned_specs().size() == 2 && snap().open_turn != 0 && !snap().open_turn_is_peer);
+        CHECK(snap().queue.size() == 1 && snap().queue.front().is_peer);
+        CHECK(std::count_if(r.written.begin(), r.written.end(), [](const Written& w) {
+                  return w.line.find("the next prompt") != std::string::npos;
+              }) == 1);
+        const auto& before = r.host.spawned_specs().front().argv;
+        const auto& argv = r.host.spawned_specs().back().argv;
+        const auto after = [](const std::vector<std::string>& args, std::string_view flag) {
+            const auto at = std::find(args.begin(), args.end(), flag);
+            return at == args.end() || at + 1 == args.end() ? std::string() : *(at + 1);
+        };
+        CHECK(after(argv, "--resume") == "vend-1" && after(before, "--resume").empty());
+        CHECK(after(argv, "--model") == "model-b" && std::count(argv.begin(), argv.end(), "--effort=high") == 1);
+    }
+}
+
+// The task a fresh driver runs is its own, though it has the name of the one the stop ended.
 void test_claude_replaces_a_cancelled_task(bool restart) {
     Rig r;
     r.add("cl", "cl", Harness::Claude);
@@ -1474,8 +1583,7 @@ void test_claude_replaces_a_cancelled_task(bool restart) {
     CHECK(r.mgr->blank_slate("cl").is_ok());
     CHECK(r.mgr->end_stop_by_person("cl", 1250).is_ok());
     CHECK(r.mgr->submit_prompt("cl", "second task", nullptr, false, 1300).is_ok());
-    out(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bg1","run_id":"r1","task_type":"local_agent","description":"audit"}]})", 1350);
-    CHECK(snap().child_count == 1 && snap().stopped_children);
+    CHECK(snap().child_count == 0 && r.host.spawned_specs().size() == 2);
     out(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bg2","run_id":"r2","task_type":"local_agent","description":"audit"}]})", 1400);
     CHECK(snap().child_count == 1 && !snap().stopped_children);
     out(result, 1500);
@@ -1514,10 +1622,14 @@ void test_a_persons_stop_survives_ordered_server_stop() {
             1100);
         out(result, 1200);
         CHECK(snap().open_turn == 0 && snap().child_count == 1);
-        CHECK(r.mgr->blank_slate("cl").is_ok());
+        // Throttled, so that the turn Claude then begins by itself is held.
+        CHECK(r.mgr->submit_prompt("cl", "throttled", nullptr, false, 1210).is_ok());
+        out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":2}})", 1220);
+        out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})", 1230);
         out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})",
             1300);
         out(R"({"type":"assistant","message":{"id":"own","content":[{"type":"text","text":"agent result"}]}})", 1400);
+        CHECK(snap().open_turn == 0 && !snap().held_wake.empty());
 
         // The prompt and both steers wait behind Claude's own turn.
         CHECK(r.mgr->submit_prompt("cl", "prompt crossing the own turn", nullptr, false, 1500).is_ok());
@@ -1566,11 +1678,15 @@ int main() {
     test_server_stop_records_accepted_force_stop();
     test_refused_force_preserves_live_driver_on_both_shutdown_paths();
     test_grok_wakes_only_for_the_fresh_child_after_stop();
-    test_a_cancelled_child_cannot_start_claudes_own_turn(false);
-    test_a_cancelled_child_cannot_start_claudes_own_turn(true);
+    test_a_stop_ends_an_idle_claude_with_its_agent(false);
+    test_a_stop_ends_an_idle_claude_with_its_agent(true);
     test_claude_replaces_a_cancelled_task(false);
     test_claude_replaces_a_cancelled_task(true);
     test_a_stop_ends_the_driver_once_idle();
+    test_a_stop_with_no_driver_starts_nothing();
+    test_a_stop_while_the_driver_starts();
+    test_two_stops_end_one_driver();
+    test_a_prompt_waits_for_the_stopped_driver_to_end();
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_clear_during_restart_cannot_report_both_tabs_ready();

@@ -2014,11 +2014,24 @@ void test_stop_all_stops_every_tab() {
     CHECK(box.eng->bus().stopped("wren") && !box.eng->bus().stopped("ivy"));
     for (const auto& sid : {a, b}) {
         const auto* s = box.eng->drivers().session(sid);
-        CHECK(s && s->stopped_by_person && s->queue.empty());
+        CHECK(s && s->stopped_by_person && s->queue.empty() && s->open_turn != 0);
     }
     const auto* other = box.eng->drivers().session(c);
     CHECK(other && !other->stopped_by_person && other->queue.size() == 1);
     CHECK(box.count_from(0, "QUEUED-PROMPT") == 0);
+    // Each tab's driver ends once its stopped turn has, and none starts again by itself; the other AI goes on.
+    box.done(box.eng->drivers().session(a)->open_turn);
+    box.settle();
+    for (int i = 0; i < 20; ++i) {
+        box.clock.advance(10'000);
+        box.settle();
+    }
+    for (const auto& sid : {a, b}) {
+        const auto* s = box.eng->drivers().session(sid);
+        CHECK(s && s->stopped_by_person && !s->driver_alive && !s->driver_down && s->open_turn == 0);
+    }
+    CHECK(box.host.inner().spawned_specs().size() == 3);
+    CHECK(box.eng->drivers().session(c)->driver_alive && box.count_from(0, "QUEUED-PROMPT") == 1);
 }
 
 std::string mid_of(const std::string& sent) {

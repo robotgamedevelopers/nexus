@@ -171,40 +171,46 @@ void claude_at_rest_with_a_result(Rig& r) {
     CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
 }
 
-// v1 drivers/claude/src/driver.ts:1693-1720 and 2462-2475: a send that crossed Claude's own turn gives that turn first,
-// inside it; its result ends only itself, and the prompt's own result ends the turn.
-void a_prompt_that_crosses_claudes_own_turn_keeps_its_turn() {
+// A Claude whose own turn has begun while a credits hold keeps its wake, until `resets` (seconds).
+void claude_with_a_held_own_turn(Rig& r, const std::string& resets = "4000") {
+    claude_at_rest_with_a_result(r);
+    // The account is throttled until a time ahead, so the own turn's wake is held.
+    CHECK(r.mgr->submit_prompt("s", "throttled", nullptr, false, 1210).is_ok());
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":)" + resets + "}}",
+          1220);
+    r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})", 1230);
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().credits.holds(1300));
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "HELD-OWN"), 1400);
+    CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+}
+
+// v1 blankSlate and retire: a stop at rest ends Claude's driver, and with it the turn it would begin by itself for its
+// agent's result. The person's prompt goes at once, on a fresh driver, and crosses nothing.
+void a_stop_at_rest_leaves_no_own_turn_to_cross() {
     Rig r(Harness::Claude);
     claude_at_rest_with_a_result(r);
     CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(!r.snap().driver_alive && r.snap().child_count == 0);
     r.out(kBgEnd, 1300);
-    r.out(says("own", "OWN-TURN"), 1400);  // the AI is stopped: dropped, and interrupted
-    CHECK(r.snap().open_turn == 0);
+    r.out(says("own", "OWN-TURN"), 1400);  // nobody reads the driver that ended
+    CHECK(r.snap().open_turn == 0 && r.host.spawned_specs().size() == 1);
     std::uint64_t turn = 0;
     CHECK(r.mgr->submit_prompt("s", "the person's prompt", &turn, false, 1500).is_ok());
-    CHECK(turn != 0 && r.snap().open_turn == turn);
-    r.out(says("own", "MORE-OWN"), 1600);
-    CHECK(r.count("the person's prompt") == 0);  // Claude would fold it into its own turn
-    r.out(kResult, 1700);  // the own turn's result
-    CHECK(r.snap().open_turn == turn && r.count("the person's prompt") == 1);
-    CHECK(r.ai_text().find("OWN") == std::string::npos);
+    CHECK(turn != 0 && r.snap().open_turn == turn && r.count("the person's prompt") == 1 && r.host.spawned_specs().size() == 2);
     r.out(says("mine", "THE-ANSWER"), 1800);
     r.out(kResult, 1900);
-    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().open_turn == 0 && r.ai_text().find("OWN") == std::string::npos);
     CHECK(r.ai_text().find("THE-ANSWER") != std::string::npos);
-    std::printf("  PASS a_prompt_that_crosses_claudes_own_turn_keeps_its_turn\n");
+    std::printf("  PASS a_stop_at_rest_leaves_no_own_turn_to_cross\n");
 }
 
 constexpr auto kFirstWaitingPrompt = "first prompt waiting for Claude";
 constexpr auto kLaterQueuedPrompt = "later prompt in the queue";
 
 std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r, bool steer = false) {
-    claude_at_rest_with_a_result(r);
-    CHECK(r.mgr->blank_slate("s").is_ok());
-    r.out(kBgEnd, 1300);
-    r.out(says("own", "Claude's own turn"), 1400);
-    CHECK(r.snap().open_turn == 0);
-
+    claude_with_a_held_own_turn(r, "2");
     std::uint64_t original_turn = 0;
     CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &original_turn, false, 1500).is_ok());
     CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(kFirstWaitingPrompt) == 0);
@@ -454,21 +460,6 @@ void an_unwritten_person_prompt_survives_driver_exit() {
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
     check_first_prompt_appears_once(r, original_turn);
     std::printf("  PASS an_unwritten_person_prompt_survives_driver_exit\n");
-}
-
-// A Claude whose own turn has begun while a credits hold keeps its wake.
-void claude_with_a_held_own_turn(Rig& r) {
-    claude_at_rest_with_a_result(r);
-    // The account is throttled until a time ahead, so the own turn's wake is held.
-    CHECK(r.mgr->submit_prompt("s", "throttled", nullptr, false, 1210).is_ok());
-    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":4000}})",
-          1220);
-    r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})", 1230);
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.snap().credits.holds(1300));
-    r.out(kBgEnd, 1300);
-    r.out(says("own", "HELD-OWN"), 1400);
-    CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
 }
 
 // What rides on a turn's prompt goes with a line the driver is given now. One that waits for Claude's own turn may come back
@@ -788,16 +779,9 @@ void what_a_rate_limit_left_goes_after_its_wait() {
 // v1 driver.ts:2462 (t.stopping): a stop before the prompt was written: it is never sent, and the own turn's result
 // ends the open turn.
 void a_stop_before_the_prompt_is_written_ends_the_turn() {
-    for (const bool dropped : {false, true}) {
+    {
         Rig r(Harness::Claude);
-        if (dropped) {
-            claude_at_rest_with_a_result(r);
-            CHECK(r.mgr->blank_slate("s").is_ok());
-            r.out(kBgEnd, 1300);
-            r.out(says("own", "OWN"), 1400);
-        } else {
-            claude_with_a_held_own_turn(r);
-        }
+        claude_with_a_held_own_turn(r);
         CHECK(r.mgr->submit_prompt("s", "never sent", nullptr, false, 1500).is_ok());
         CHECK(r.snap().open_turn != 0);
         const std::size_t stops = r.count("interrupt");
@@ -1404,7 +1388,7 @@ int main() {
     a_pending_bus_steer_keeps_its_display(false);
     a_pending_bus_steer_keeps_its_display(true);
     a_refused_write_checkpoint_sends_nothing();
-    a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
+    a_stop_at_rest_leaves_no_own_turn_to_cross();
     an_unwritten_person_prompt_survives_ordered_shutdown();
     an_unwritten_person_steer_survives_shutdown(false);
     an_unwritten_person_steer_survives_shutdown(true);
