@@ -482,6 +482,25 @@ target_include_directories(app_helper_fields_test PRIVATE ${PROJECT_SOURCE_DIR}/
 target_compile_options(app_helper_fields_test PRIVATE ${test_warnings})
 add_dependencies(app_test_suite app_helper_fields_test)
 
+# nexus_cairn over the packaged helper, built here from tools/cairn, with the notes nexus kept for a session beside its
+# AI's own store: v1's answers (tests/fixtures/v1-parity/cairn, the scenarios of mode "own"). Without Go there is no helper.
+find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" /opt/homebrew/bin)
+find_package(Python3 COMPONENTS Interpreter)
+if(NEXUS_GO AND Python3_FOUND AND NOT WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/../tools/cairn/go.mod")
+    set(cairn_helper_src "${PROJECT_SOURCE_DIR}/../tools/cairn")
+    set(cairn_helper_dir "${CMAKE_CURRENT_BINARY_DIR}/cairn-helper")
+    file(GLOB cairn_helper_inputs CONFIGURE_DEPENDS "${cairn_helper_src}/*.go" "${cairn_helper_src}/go.mod")
+    add_custom_command(OUTPUT "${cairn_helper_dir}/nexus-cairn"
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+            "${NEXUS_GO}" build -mod=readonly -trimpath -buildvcs=false -o "${cairn_helper_dir}/nexus-cairn" .
+        WORKING_DIRECTORY "${cairn_helper_src}" DEPENDS ${cairn_helper_inputs} VERBATIM)
+    add_custom_target(app_broker_cairn_helper ALL DEPENDS "${cairn_helper_dir}/nexus-cairn")
+    add_test(NAME app_broker_cairn_kept_notes_test
+        COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/../tests/behaviour/v1-parity/cairn/test_cairn_v1_parity.py"
+            --broker $<TARGET_FILE:nexus_broker_host> --nova-bin-dir "${cairn_helper_dir}" --own-only --require-own)
+    set_tests_properties(app_broker_cairn_kept_notes_test PROPERTIES LABELS functional TIMEOUT 120)
+endif()
+
 function(check_helper_field tool field type)
     set(case_name app_helper_fields_${tool}_${field})
     add_test(NAME ${case_name} COMMAND app_helper_fields_test nexus_${tool} ${field} ${type})

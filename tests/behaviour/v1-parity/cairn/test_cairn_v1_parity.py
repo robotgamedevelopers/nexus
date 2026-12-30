@@ -15,7 +15,7 @@ What is compared, per call (cases.json "layer"):
 Scenarios of mode "own" (ais.json "cairns": the AI's own store, nexus's old store as <previous>) are given to the broker
 host as --cairns and --server-dir, whose cairn/<session> is <previous>. They need the packaged helper, nexus-cairn, in
 --nova-bin-dir; without it they are listed as NOT DRIVEN, and --require-own makes that a failure. --own-only drives these
-alone (the test v1_parity_cairn_own, whose helper is built from tools/cairn). Each scenario gets a fresh HOME and TMPDIR and its own session ID, so it starts from empty stores.
+alone (the test app_broker_cairn_kept_notes_test of app/tests, whose helper is built from tools/cairn). Each scenario gets a fresh HOME and TMPDIR and its own session ID, so it starts from empty stores.
 
 Exit: 0 every driven call matched; 1 a call did not match (each named, with v1's and v2's answers); 2 could not run
 (no broker binary, the broker refused to start or to initialise).
@@ -176,7 +176,7 @@ def main():
         if sc["mode"] == "own":
             if not a.nova_bin_dir or not os.access(os.path.join(a.nova_bin_dir, "nexus-cairn"), os.X_OK):
                 undriven += len(sc["calls"])
-                print(f"NOT DRIVEN {sc['name']}: {len(sc['calls'])} calls need the packaged nexus-cairn (v1_parity_cairn_own)")
+                print(f"NOT DRIVEN {sc['name']}: {len(sc['calls'])} calls need the packaged nexus-cairn (app_broker_cairn_kept_notes_test)")
                 continue
             try:
                 passed = drive_own(sc, a, want, cases.get("normalise", []), passed, failed)
@@ -223,7 +223,7 @@ def main():
     for f in failed:
         print("FAIL " + f)
     print(f"nexus_cairn v1 parity: {passed} passed, {len(failed)} failed, {undriven} not driven")
-    parity_line("v1_parity_cairn_own" if a.own_only else "v1_parity_cairn", passed, len(failed))
+    parity_line("app_broker_cairn_kept_notes" if a.own_only else "v1_parity_cairn", passed, len(failed))
     if failed or (a.require_own and undriven):
         return 1
     return 0
