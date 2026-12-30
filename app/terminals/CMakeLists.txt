@@ -63,7 +63,7 @@ if(NEXUS_APP_TESTS)
         target_compile_definitions(app_terminals_functional_test PRIVATE NEXUS_TERMINAL_VTERM=1)
     endif()
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run)
-    foreach(group create modes resize exit close env relink flood stop asks late ssh held none)
+    foreach(group create modes resize exit close env relink flood paste stop asks late ssh held none)
         if(group MATCHES "^(modes|asks|ssh)$" AND NOT TARGET nexus_app_terminal_screens)
             continue()      # it asks the emulator, which this build does not have
         endif()

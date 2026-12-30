@@ -273,6 +273,23 @@ void typed_into() {
         text("x", false);
         check(composed.turns(0x0000ff), "an accent composed, and what is typed after it, are both in the field");
     }
+    // A paste goes into the page's field, once, after what was typed there.
+    {
+        Rig pasted;
+        pasted.world.pages[kUrl] = page("#101010", "<input id=f><script>document.getElementById('f').focus();"
+            "setInterval(function(){var v=document.getElementById('f').value;if(v.length>2)"
+            "document.documentElement.style.background=document.body.style.background=v==='xred kite'?'#0000ff':'#ff0000';},50)</script>");
+        pasted.show();
+        check(pasted.turns(0x101010), "a page with a field");
+        check(pasted.input(ci::InputKind::key_down, 0, 0, 'x'), "a key");
+        for (const auto& [kind, what] : {std::pair{ci::InputKind::text, "x"}, {ci::InputKind::paste, "red kite"}}) {
+            ci::Input e;
+            e.kind = kind;
+            e.text = what;
+            check(pasted.window->offer(e) || pasted.window->typed(e), "is taken");
+        }
+        check(pasted.turns(0x0000ff), "both are in the field");
+    }
     // A long text an input method came to, which core gives in pieces of at most 64 bytes with no key between: all of it.
     {
         Rig piece;
