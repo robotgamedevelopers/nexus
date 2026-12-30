@@ -136,6 +136,7 @@ signin::Kept VaultSecretKeeper::keepVault(const std::string& ai, const std::stri
 
 bool VaultSecretKeeper::forget(const std::string& account, const std::vector<std::string>& seats,
                                const std::vector<std::string>& names, std::string* why) {
+    (void)account;  // names are vault-global; the seats already scope them to this account's login
     const auto fail = [&](const std::string& what) {
         if (why != nullptr) *why = what;
         return false;
@@ -481,7 +482,7 @@ std::string SecretService::forget_claude_login(const VaultSecretKeeper::Account&
     const vault::Status ls = vault::fs::SlotLock::acquire(dir + "/" + name + ".lock", lock);
     if (!ls.ok()) {
         if (ls.code == vault::ErrorCode::lock_busy) return "the login lock is unavailable. Retry /logout.";
-        return std::string("the login lock was not taken: ") + ls.message();
+        return std::string("the login lock was not taken: ") + ls.message;
     }
     std::set<std::string> seats{"server"};
     for (const auto& [ai, accts] : linked_) {
