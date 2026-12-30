@@ -78,8 +78,8 @@ def sweep(what, make, act, right):
             try:
                 if why is None and n:
                     right(at, run)
-                again = switch(at)
-                again.rehearsal = False
+                again = run     # as another run of the script finds it: by its notes
+                again.s = json.loads(Path(run.at).read_text())
                 with contextlib.redirect_stdout(text):
                     act(again)
                 right(at, again)
@@ -206,9 +206,8 @@ def half_a_copy():
                         tool["subprocess"].run, tool["cloner"] = real, clone
                     if left_there:      # in its place, and no note that it was compared
                         os.rename(at / "v1/harness.new", at / "v1/harness")
-                    again = switch(at)
-                    again.rehearsal = False
-                    again.restore("v1")
+                    run.s = json.loads(Path(run.at).read_text())
+                    run.restore("v1")
                 assert tree(at / "v1") == files, (tree(at / "v1"), text.getvalue())
                 assert "its harness and bus-filtered too, byte for byte" in text.getvalue(), text.getvalue()
     print("ok   half a copy of the vendors' homes is never taken for done", flush=True)
