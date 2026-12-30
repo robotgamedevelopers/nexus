@@ -134,20 +134,39 @@ struct Rig {
     auto listed() const { return sync::read_replicated_archived_sessions(*desktop->window_sync(), "alpha"); }
 };
 
-// Misuse is said, and nothing merges: the window's words, the server's usage.
+// Misuse is the window's: the line saying so stands under the conversation (the window's own words, as the
+// server's backstop in workspace.star says the same), the draft stays, and nothing is sent or merged.
 void misuse_says_how(const char* root) {
     Rig r(root);
     const auto only = r.shown();
-    const auto entries = r.snap(only).transcript.size();
-    r.type("/merge extra");
-    require(r.desktop->pump_until([&] { return r.snap(only).transcript.size() == entries + 1; }), "misuse is answered");
-    require(r.last_entry(only) == "Use /merge on its own: it merges every session of this AI into one.",
+    namespace ci = nexus::core::interface;
+    const auto press_enter = [&] {
+        ci::Input enter;
+        enter.kind = ci::InputKind::key_down;
+        enter.key_sym = 13;
+        r.desktop->window().route_input(enter);
+        r.desktop->pump();
+    };
+    const auto type = [&](const std::string& text) {
+        r.desktop->select(r.desktop->tab("alpha"));
+        ci::Input typed;
+        typed.kind = ci::InputKind::text;
+        typed.text = text;
+        r.desktop->window().route_input(typed);
+    };
+    const auto clear_draft = [&] { r.desktop->shell().draft_for_session(only).text.clear(); };
+    type("/merge extra");
+    press_enter();
+    require(r.desktop->shell().problem_lines().of(only).find("Use /merge on its own") != std::string::npos,
             "the /merge usage is said");
-    r.type("/close all extra");
-    require(r.desktop->pump_until([&] { return r.snap(only).transcript.size() == entries + 2; }), "answered again");
-    require(r.last_entry(only) ==
-                "/close takes nothing after it but all: /close all closes every session of this AI.",
+    require(r.desktop->shell().draft_for_session(only).text == "/merge extra", "and the draft stays");
+    clear_draft();
+    type("/close all extra");
+    press_enter();
+    require(r.desktop->shell().problem_lines().of(only).find("but all") != std::string::npos,
             "the /close all usage is said");
+    require(r.desktop->shell().draft_for_session(only).text == "/close all extra", "and that draft stays too");
+    clear_draft();
     require(r.open_sessions().size() == 1 && r.prompts.empty(), "misuse merges and sends nothing");
 }
 
