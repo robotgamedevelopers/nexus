@@ -4446,6 +4446,8 @@ void UnifiedServerEngine::close() {
     }
     active_reserves_.clear();
     recover_prompts_ = true;
+    doubt_said_at_.clear();
+    place_before_.reset();
     published_activity_.clear();
     published_stamp_.clear();
     transcript_log_.clear();
@@ -4522,6 +4524,13 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 }
 
 }  // namespace
+
+// Whether a typed line gives the AI something: a prompt, or a goal set.
+static bool gives_the_ai(starlark::StarlarkHost* host, const std::optional<SlashRoute>& route) {
+    if (!route) return false;
+    if (route->op != "goal" || route->args.size() != 1) return route->op == "prompt";
+    return sets_goal(host, route->args[0]);
+}
 
 bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {
     const auto route = route_slash_command(host, text);
@@ -4737,19 +4746,19 @@ static bool only_opening_owed(const store::Store& store, const store::Record& re
     return receipt && bytes_to_str(receipt->value) == std::to_string(row.allocated_id);
 }
 
+// Once, though a crash brings it here again: a session that was given something is past its opening.
+void UnifiedServerEngine::send_opening(const std::string& sid, const std::string& opening, std::uint64_t now_ms) {
+    const auto* made = drivers_->session(sid);
+    if (opening.empty() || made == nullptr || made->next_turn != 1 || !made->queue.empty()) return;
+    const auto opened = drivers_->submit_opening(sid, opening, now_ms);
+    if (!opened.is_ok() || !person_starts_ai(sid, now_ms)) {
+        std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n", sid.c_str(), opened.message().c_str());
+    }
+}
+
 store::Status UnifiedServerEngine::provision_window_sessions() {
     const auto pending = store_->list(kKindSessionCreate);
     if (pending.empty()) return store::Status::ok();
-    // Once, though a crash brings the request here again: a session that was given something is past its opening.
-    const auto send_opening = [&](const std::string& sid, const std::string& opening) {
-        const auto* made = drivers_->session(sid);
-        if (opening.empty() || made == nullptr || made->next_turn != 1 || !made->queue.empty()) return;
-        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-        const auto opened = drivers_->submit_opening(sid, opening, now_ms);
-        if (!opened.is_ok() || !person_starts_ai(sid, now_ms)) {
-            std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n", sid.c_str(), opened.message().c_str());
-        }
-    };
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
@@ -4757,7 +4766,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             // Made while an import held the AIs (import_hold.h): its opening goes with the person's word, and it is all
             // that is left to do. The session is theirs since, its name and all.
             if (import_held_) continue;
-            send_opening(std::to_string(row.allocated_id), row.opening);
+            send_opening(std::to_string(row.allocated_id), row.opening, bus_clock_ ? bus_clock_->now_ms() : 0ULL);
             if (store_->failed()) return store::Status::failed("the store failed");
             const auto done = store_->transact([&](store::Transaction& tx) { return tx.erase(kKindSessionCreate, record.key); });
             if (!done.is_ok()) return done;
@@ -4838,7 +4847,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
                 std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
             }
         }
-        if (!import_held_) send_opening(config.session_id, row.opening);
+        if (!import_held_) send_opening(config.session_id, row.opening, bus_clock_ ? bus_clock_->now_ms() : 0ULL);
         if (store_->failed()) return store::Status::failed("the store failed");
 
         const auto finished = finish_session_create(record, row.allocated_id, row.ai, {}, import_held_ && !row.opening.empty());
@@ -4923,16 +4932,28 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             return store::Status::failed("invalid previous session status");
         }
     }
+    const auto after_doubt = [this](const sync::PromptOutboxRecord& sent) {
+        const auto said = doubt_said_at_.find(sent.session_id);
+        return sent.enqueue_seq > (said != doubt_said_at_.end() ? said->second : place_before_.value_or(0));
+    };
     bool clean_success = false;
     if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
         status.error_code = "dispatch_uncertain";
         status.error_message = "Prompt delivery could not be confirmed. Check the transcript before retrying.";
+        doubt_said_at_[row.session_id] = sync::last_outbox_place(*store_);
     } else if (!result->ok) {
         status.error_code = "dispatch_failed";
         status.error_message = "The driver could not accept this prompt.";
         if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
+    } else if (status.uncertain_dispatch && row.action.empty() && after_doubt(row) &&
+               gives_the_ai(starlark_.get(), route_slash_command(starlark_.get(), row.prompt))) {
+        // The person sent it with the doubt before them. One that waited here already did not have their eye on it.
+        status.uncertain_dispatch = false;
+        status.uncertain_request_id.clear();
+        status.error_code.clear();
+        status.error_message.clear();
     } else if (status.error_code == "dispatch_failed") {
         // Success clears a confirmed failure. An older unconfirmed delivery stays.
         if (status.uncertain_dispatch) {
@@ -4994,6 +5015,7 @@ static bool has_answer(const drivers::SessionSnapshot& snap) {
 }
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
+    if (!place_before_) place_before_ = sync::last_outbox_place(*store_);
     if (recover_prompts_) {
         // While an import holds the AIs only a load is done, and the rest of this is done with the person's word.
         if (!import_held_) {
@@ -5031,7 +5053,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
             bool goal_set = false;
-            const bool sets_goal = is_goal && !route->args[0].empty() && route->args[0] != "clear";
+            const bool sets_goal = is_goal && gives_the_ai(starlark_.get(), route);
             if ((is_prompt || sets_goal) && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
@@ -5137,9 +5159,7 @@ sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord
         const bool stops = route && (route->op == "stop" || route->op == "restart");
         return stops ? sync::PromptFate::Always : sync::PromptFate::Again;
     }
-    const bool starts = route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
-                                                            !route->args[0].empty() && route->args[0] != "clear"));
-    if (starts && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
+    if (gives_the_ai(starlark_.get(), route) && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
     return sync::PromptFate::Taken;
 }
 
@@ -5293,7 +5313,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         input.queued_person_prompts.push_back(row->prompt);
         input.prompts_applied = row->enqueue_seq;
     }
-    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
+    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives what was submitted before it was said.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
@@ -5309,6 +5329,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         if (!cursor_->register_session(snap.config.ai_name, sid, false).is_ok())
             return store::Status::failed("cursor registration failed");
         published_activity_.erase(sid);
+    }
+    // A stop the cursor could not write, or the end of one, is owed until it can: what the bus holds is what is so.
+    if (const std::string& ai = snap.config.ai_name; bus_ && cursor_->stopped(ai) != bus_->stopped(bus::ascii_lower(ai))) {
+        const auto told = cursor_->stopped(ai) ? cursor_->prompted_by_person(ai) : cursor_->blank_slate(ai);
+        if (!told.is_ok()) return store::Status::failed("cursor stop failed");
     }
     if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid, account_texts_); !facts.is_ok()) return facts;
     sync::SessionActivityInputs activity;
@@ -5368,8 +5393,8 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
-            // Its close waits for the person's word: what came behind it would be given to a session that is gone.
-            if (import_held_ && cmd.name == sync::kCmdSessionSubmitPrompt && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
+            // Its close waits to be done: what came behind it would be given to a session that is gone.
+            if (cmd.name == sync::kCmdSessionSubmitPrompt && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
         };
@@ -6255,6 +6280,11 @@ bool UnifiedServerEngine::has_open_seat_endpoints() const noexcept {
     return seat_endpoints_ != nullptr && seat_endpoints_->has_open_endpoints();
 }
 
+core::platform::native_handle UnifiedServerEngine::async_wakeup_handle() {
+    const auto jobs = shared_async_jobs();
+    return jobs ? jobs->wakeup_read_handle() : core::platform::invalid_handle;
+}
+
 bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::platform::native_handle loop_connection,
                                                         const std::vector<std::intptr_t>& windows) {
     if (timeout_ms <= 0) return false;
@@ -6262,17 +6292,12 @@ bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::pl
     const bool has_async = has_active_async_work();
     if (has_open_seat_endpoints()) {
         // One wait over every source the loop serves, never one source after another: the seat endpoints' sockets,
-        // the loop's own L6 connection, the windows on other machines, the shells, and the async coordinator's wakeup handle while
-        // jobs run.
+        // the loop's own L6 connection, the windows on other machines, the shells, and the async coordinator's wakeup handle.
         std::vector<int> loop_fds;
         for (const auto window : windows) loop_fds.push_back(static_cast<int>(window));
         if (loop_connection != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(loop_connection));
-        if (has_async) {
-            if (const auto jobs = shared_async_jobs()) {
-                const core::platform::native_handle wake = jobs->wakeup_read_handle();
-                if (wake != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(wake));
-            }
-        }
+        // Also with no job: a walled git's connection wakes the loop by the same handle (GitGrant::open).
+        if (const auto wake = async_wakeup_handle(); wake != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(wake));
         // Every source wakes it, so with no job running it may wait as long as the drivers may (server_pace.h).
         const int slice = has_async ? std::min(timeout_ms, 2) : timeout_ms;
         const bool ready = seat_endpoints_->wait_for_io(slice, loop_fds);
@@ -6679,10 +6704,11 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 std::size_t UnifiedServerEngine::drain_async_completions() {
     std::size_t count = 0;
     if (project_shell_) project_shell_->look_for_waiting_messages();
-    if (git_grant_) git_grant_->look();
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();
+    // Behind the drain, which takes the wake: one that came before it is seen here, one after it ends the next wait.
+    if (git_grant_) git_grant_->look();
     read_wanted_definitions();
     return count;
 }
@@ -8424,6 +8450,7 @@ void UnifiedWindowEngine::sync_roster_tabs() {
                          assigned.message().c_str());
         }
     }
+    show_what_came_back();
     shell_.keep_problem_lines();
     shell_.drop_files_of_no_tab();
     if (roster_selection_) {
@@ -8834,6 +8861,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     advance_draft_uploads();
     apply_draft_submission_results();
     apply_session_action_results();
+    show_what_came_back();
     step_notices(status.is_ok() && win_sync_->ready());
     checkpoint_composers();
     return status;
@@ -10364,9 +10392,12 @@ int run_unified_l6_side(
                     !handler.has_deferred_replies() && !handler.step_waits()) {
                     // For core to say something, a window elsewhere or a shell; with something still to be sent to core
                     // soon again, since this wait does not see that core has read more.
+                    auto fds = others();
+                    if (const auto wake = server_eng.async_wakeup_handle(); wake != core::platform::invalid_handle)
+                        fds.push_back(static_cast<std::intptr_t>(wake));
                     wait_for_message(borrowed.handle, handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work() ||
                                                                                            host.session().unsent() != 0)),
-                                     others());
+                                     fds);
                 }
             } else if (!got_msg) {
                 core::platform::wait_ready(borrowed.handle, host.session().unsent() != 0, kDriversQuietWaitMs);

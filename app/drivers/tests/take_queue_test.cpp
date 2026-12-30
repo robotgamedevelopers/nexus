@@ -1162,6 +1162,147 @@ void test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn() {
     }
 }
 
+// A model typed alone takes the effort with it, back to the new model's default (setting_commands.star), which only a fresh
+// driver starts on. Typed while Grok runs its own turn inside the open one: what waits stays queued, Grok's own turn is shown
+// as a turn of its own, and then the driver is ended and the prompt goes to the next, on what the session shows. Grok's
+// turn may have ended before the open one, or not. With a child agent still at work no driver is ended: the model is told.
+void test_acp_model_that_clears_the_effort_waits_out_groks_own_turn() {
+    for (const bool ended_first : {false, true}) {
+        for (const bool child : {false, true}) {
+            Rig r(Harness::Grok);
+            CHECK(r.mgr->set_model_and_effort("1", "grok-4.7-build-fast", "medium").is_ok());
+            open_acp_turn(r, "one");
+            CHECK(r.acp_model == "grok-4.7-build-fast" && r.acp_effort == "medium" && r.host.spawned_specs().size() == 1);
+            if (child) r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"subagent_spawned","subagent_id":"w1","description":"Shard","model":"grok-4.7"}}})");
+            r.say(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"s-1"}})");
+            r.say(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OWN."}}}})");
+            const std::string own_end = R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})";
+            CHECK(r.mgr->set_model_and_effort("1", "grok-4.7", "").is_ok());
+            r.send("two");
+            std::uint64_t one_pid = 0;
+            for (const auto& l : r.lines) {
+                JsonValue d;
+                if (parse_json(l, d).is_ok() && d.get_str("method").value_or("") == "session/prompt")
+                    one_pid = d.get_u64("id").value_or(0);
+            }
+            CHECK(one_pid != 0 && r.count("\"session/prompt\"") == 1);
+            if (ended_first) r.say(own_end);
+            r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(one_pid) + R"(,"result":{"stopReason":"end_turn"}})");
+            CHECK(r.shown().find("OWN.") != std::string::npos || r.snap().growing_text.find("OWN.") != std::string::npos);
+            if (!ended_first) {
+                for (int i = 0; i < 5; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+                CHECK(r.count("\"session/prompt\"") == 1 && r.host.spawned_specs().size() == 1);
+                if (!child) CHECK(r.snap().open_turn_is_wake && r.snap().queue.size() == 1);
+                r.say(own_end);
+            }
+            // The fresh one's session is the harness's default until it is told.
+            if (!child) r.acp_effort = "high";
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 1; ++i)
+                CHECK(r.mgr->poll_session("1", 0, r.now += 1000).is_ok());
+            CHECK(r.count("\"session/prompt\"") == 2 && r.snap().open_turn != 0 && r.snap().queue.empty());
+            CHECK(r.acp_model == "grok-4.7" && r.snap().config.model == "grok-4.7" && r.snap().config.effort.empty());
+            CHECK(r.host.spawned_specs().size() == (child ? 1u : 2u));
+            CHECK(r.acp_effort == (child ? "medium" : "high"));
+            CHECK(r.shown().find("did not take") == std::string::npos);
+            if (!child) continue;
+            // The child agents have ended: the next turn has the fresh driver, on the default the session shows.
+            r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"subagent_finished","subagent_id":"w1","status":"completed","will_wake":false,"output":"done"}}})");
+            end_acp_turn(r);
+            CHECK(r.snap().child_count == 0);
+            r.acp_effort = "high";
+            r.send("three");
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 2; ++i)
+                CHECK(r.mgr->poll_session("1", 0, r.now += 1000).is_ok());
+            CHECK(r.count("\"session/prompt\"") == 3 && r.host.spawned_specs().size() == 2);
+            CHECK(r.acp_model == "grok-4.7" && r.acp_effort == "high" && r.snap().config.effort.empty());
+        }
+    }
+}
+
+// v1 writes the model and effort with the send (supervisor.cpp:2344-2353): a turn runs on what was chosen when it opened,
+// whatever is chosen after, also while its prompt still waits for Grok's own turn to end; the next turn has the later choice.
+void test_acp_a_turn_runs_on_what_was_chosen_as_it_opened() {
+    enum class When { BeforeOpen, AfterOpen, AfterOpenAgain, AfterWrite };
+    for (const When when : {When::BeforeOpen, When::AfterOpen, When::AfterOpenAgain, When::AfterWrite}) {
+        Rig r(Harness::Grok);
+        const auto choose = [&](const char* model, const char* effort) {
+            CHECK(r.mgr->set_model_and_effort("1", model, effort).is_ok());
+        };
+        const auto answer = [&] {   // the last prompt written
+            std::uint64_t pid = 0;
+            for (const auto& l : r.lines) {
+                JsonValue d;
+                if (parse_json(l, d).is_ok() && d.get_str("method").value_or("") == "session/prompt") pid = d.get_u64("id").value_or(0);
+            }
+            CHECK(pid != 0);
+            r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid) + R"(,"result":{"stopReason":"end_turn"}})");
+        };
+        const auto until_prompts = [&](std::size_t n) {
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") < n; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.count("\"session/prompt\"") == n);
+        };
+        choose("grok-4.7-build-fast", "medium");
+        open_acp_turn(r, "one");
+        r.say(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"s-1"}})");
+        r.say(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OWN."}}}})");
+        r.send("two");
+        r.send("three");
+        if (when == When::BeforeOpen) choose("grok-4.7", "low");
+        if (when == When::AfterOpenAgain) choose("grok-4.7", "high");
+        answer();
+        CHECK(r.snap().open_turn == 2 && r.count("\"session/prompt\"") == 1);     // two is open, its prompt not written
+        if (when == When::AfterOpen || when == When::AfterOpenAgain) choose(when == When::AfterOpen ? "grok-4.7" : "grok-4.7-build-fast", "low");
+        r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})");
+        until_prompts(2);
+        if (when == When::AfterWrite) choose("grok-4.7", "low");
+        const std::string model = when == When::BeforeOpen || when == When::AfterOpenAgain ? "grok-4.7" : "grok-4.7-build-fast";
+        const std::string effort = when == When::BeforeOpen ? "low" : when == When::AfterOpenAgain ? "high" : "medium";
+        CHECK(r.acp_model == model && r.acp_effort == effort);
+        answer();
+        until_prompts(3);
+        CHECK(r.snap().open_turn == 3 && r.acp_model == r.snap().config.model && r.acp_effort == "low");
+        CHECK(r.acp_model == (when == When::AfterOpenAgain ? "grok-4.7-build-fast" : "grok-4.7"));
+        CHECK(r.shown().find("did not take") == std::string::npos && r.host.spawned_specs().size() == 1);
+    }
+}
+
+// The effort is refused of the model the turn opened on, by the list of that model or by the harness's own word. Chosen
+// again meanwhile with another model, it stands and is the next turn's; with the same model it goes back; and a model
+// that is refused goes back whatever effort was chosen since.
+void test_acp_a_refusal_takes_back_no_later_choice() {
+    for (const bool by_list : {true, false}) {
+        for (const char* later : {"medium", "low", ""}) {   // "": no later choice
+            Rig r(Harness::Grok);
+            r.narrow_fast_efforts = by_list;
+            CHECK(r.mgr->set_model_and_effort("1", "grok-4.7-build-fast", "medium").is_ok());
+            r.send("one");
+            for (int i = 0; i < 40 && r.snap().open_turn != 1; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 1 && r.count("\"session/prompt\"") == 0);
+            if (*later) CHECK(r.mgr->set_model_and_effort("1", "grok-4.7", later).is_ok());
+            r.refuse_acp_set = !by_list;    // the model's answer is on its way already: the effort is what is refused
+            for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            r.refuse_acp_set = false;
+            CHECK(r.count("\"session/prompt\"") == 1 && r.acp_model == "grok-4.7-build-fast" && r.acp_effort == "high");
+            CHECK(r.snap().config.effort == later && r.snap().config.model == (*later ? "grok-4.7" : "grok-4.7-build-fast"));
+            CHECK(r.shown().find("N:") != std::string::npos);     // said all the same
+            if (!*later) continue;
+            end_acp_turn(r);
+            open_acp_turn(r, "two");
+            CHECK(r.acp_model == "grok-4.7" && r.acp_effort == later);
+            end_acp_turn(r);
+        }
+    }
+    Rig r(Harness::Grok);
+    r.refuse_acp_set = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 40 && r.snap().open_turn != 1; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == 0);
+    CHECK(r.mgr->set_model_or_effort("1", false, "low").is_ok());
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().config.model.empty() && r.snap().config.effort == "low" && r.acp_model == "grok-4.7");
+}
+
 // A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
 // nothing, and the choice stays back; the next turn still opens and runs.
 void test_acp_late_answer_after_give_up_is_ignored() {
@@ -1218,6 +1359,29 @@ void test_acp_late_answer_after_give_up_is_ignored() {
     CHECK(r.shown().find("P:one|") != std::string::npos && r.shown().find("P:two|") != std::string::npos);
     end_acp_turn(r);
     CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; the rest runs on the second
+}
+
+// A batch that must be written at once (another AI's message beside the AI's own timer) is split when a setting has to be
+// answered first, after that setting was told: with no turn open its wait has its 45 s all the same.
+void test_acp_setting_told_for_a_split_batch_gives_up() {
+    Rig r(Harness::Grok);
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    const BusGive both{1, 7, true, 0, false, true};
+    CHECK(r.mgr->submit_bus_prompt("1", "mail-and-timer", both).message() == DriverSessionManager::kSplitBeforeQueue);
+    CHECK(r.count("session/set_config_option") == 1 && r.snap().open_turn == 0 && r.mgr->driver_not_ready("1"));
+    r.now += 44'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.mgr->driver_not_ready("1"));
+    r.now += 2'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(!r.mgr->driver_not_ready("1") && r.snap().config.model.empty());
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") != std::string::npos);
+    r.never_answer_settings = false;
+    open_acp_turn(r, "two");
+    end_acp_turn(r);
 }
 
 // Changed twice, the last wins: one set carries the last choice, judged once, ahead of the prompt.
@@ -1346,13 +1510,12 @@ void test_acp_change_during_the_wait_waits_for_the_next_turn() {
     std::size_t effort_at = r.lines.size(), prompt_at = r.lines.size();
     for (std::size_t i = mark; i < r.lines.size(); ++i) {
         if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
-            r.lines[i].find("\"reasoning_effort\"") != std::string::npos &&
-            r.lines[i].find("\"medium\"") != std::string::npos)
+            r.lines[i].find("\"reasoning_effort\"") != std::string::npos)
             effort_at = std::min(effort_at, i);
         if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
         CHECK(r.lines[i].find("\"value\":\"grok-4.7\"") == std::string::npos);  // the second model waits
     }
-    CHECK(effort_at < prompt_at);  // the new effort went at the first model's answer
+    CHECK(effort_at == r.lines.size());  // nor the effort: the turn runs on what was chosen when it opened (v1)
     CHECK(prompt_at < r.lines.size());
     CHECK(r.shown() == "P:one|");
     end_acp_turn(r);
@@ -1367,6 +1530,7 @@ void test_acp_change_during_the_wait_waits_for_the_next_turn() {
         if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
     }
     CHECK(model_at < prompt_at);  // ... and the second model is told on the next turn
+    CHECK(r.acp_model == "grok-4.7" && r.acp_effort == "medium");
     CHECK(r.shown() == "P:one|P:two|");
     end_acp_turn(r);
 }
@@ -1637,6 +1801,10 @@ int main(int argc, char** argv) {
     test_acp_never_answered_setting_sent_after_groks_own_turn_gives_up();
     test_acp_setting_waits_out_groks_own_turn();
     test_acp_setting_after_an_earlier_one_waits_out_groks_own_turn();
+    test_acp_setting_told_for_a_split_batch_gives_up();
+    test_acp_a_turn_runs_on_what_was_chosen_as_it_opened();
+    test_acp_a_refusal_takes_back_no_later_choice();
+    test_acp_model_that_clears_the_effort_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();

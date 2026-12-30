@@ -260,6 +260,45 @@ void an_unwritten_steer_outlives_antigravitys_error() {
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
 }
 
+// Grok refuses the turn's prompt and says nothing more: neither what became of a message on its way into the turn, nor its
+// billing. The turn fails without them, the message is the next turn's prompt, once, and that turn ends as it is done; an
+// answer that comes late is that message's, and fails nothing.
+void a_failed_turn_gives_back_what_grok_never_answered() {
+    Rig r(Harness::Grok);
+    const std::uint64_t first = r.person("work");
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+    r.poll();
+    CHECK(r.count("MAIL-FROM-BO") == 1);
+    const std::string call = r.last("_x.ai/interject").get("id")->dump();
+    r.refuse("session/prompt", R"({"code":-32603,"message":"Internal error"})");
+    CHECK(r.snap().open_turn == first);     // its billing is asked first
+    r.now += 6000;
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.snap().opening_give == 42);
+    CHECK(r.count("MAIL-FROM-BO") == 2 && r.snap().queue.empty());
+    r.out(R"({"jsonrpc":"2.0","id":)" + call + R"(,"result":{}})");
+    CHECK(r.snap().open_turn == first + 1);
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 2);
+}
+
+// Of two messages written into the turn the second is refused, and the first never answered: both come back as they were sent.
+void untaken_messages_keep_their_order() {
+    Rig r(Harness::Grok);
+    const std::uint64_t first = r.person("work");
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-ONE", BusGive{17, 42}).is_ok());
+    r.poll();
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-TWO", BusGive{17, 43}).is_ok());
+    r.poll();
+    CHECK(r.count("MAIL-ONE") == 1 && r.count("MAIL-TWO") == 1);
+    r.refuse("_x.ai/interject", R"({"code":-32603,"message":"No."})");
+    r.refuse("session/prompt", R"({"code":-32603,"message":"Internal error"})");
+    r.now += 6000;
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.snap().open_turn == first + 1 && r.snap().opening_give == 42);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().give == 43);
+}
+
 // The previous turn's notification cannot name a pending steer for the new turn.
 void codex_waits_for_the_steered_turn() {
     Rig r(Harness::Codex);
@@ -307,6 +346,48 @@ void a_steer_antigravity_refuses_goes_back(bool end_first, const char* cause = "
     CHECK(r.snap().open_turn == first + 1 && r.snap().refused_steers.empty());
     r.ends("retry");
     CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("MAIL-FROM-BO") == 2);
+}
+
+// v1 backends.py:2718, 2738: the prompt was cut (a token limit), and a message written into the turn runs on after it. The turn
+// ends when that one is answered, and as the cut it was, not as a success; the message was read and is not given again.
+void antigravitys_cut_prompt_fails_the_turn_after_its_steer() {
+    for (const bool cut : {true, false}) {
+        Rig r(Harness::Antigravity);
+        const std::uint64_t first = r.person("work");
+        const std::string parent = r.last("session/prompt").get("id")->dump();
+        r.peer_steer("MAIL-FROM-BO");
+        r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+        r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+        r.poll();
+        CHECK(r.count("MAIL-FROM-BO") == 1);
+        const std::string steer = r.last("session/prompt").get("id")->dump();
+        r.out(R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":")" + (cut ? "max_tokens" : "end_turn") + R"("}})");
+        CHECK(r.snap().open_turn == first && !r.snap().last_turn_errored);
+        r.out(R"({"jsonrpc":"2.0","id":)" + steer + R"(,"result":{"stopReason":"end_turn"}})");
+        CHECK(r.snap().open_turn != first && r.snap().last_turn_errored == cut);
+        CHECK((r.snap().last_error_message.find("before completion (max_tokens)") != std::string::npos) == cut);
+        CHECK(r.count("MAIL-FROM-BO") == 1 && r.snap().queue.empty());
+    }
+    // The message is refused instead, before the prompt's end or after it: the cut is told all the same, and the message
+    // is the next turn's.
+    for (const bool cut_first : {true, false}) {
+        Rig r(Harness::Antigravity);
+        const std::uint64_t first = r.person("work");
+        const std::string parent = r.last("session/prompt").get("id")->dump();
+        CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+        r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+        r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+        r.poll();
+        const std::string steer = r.last("session/prompt").get("id")->dump();
+        const std::string cut = R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":"max_tokens"}})";
+        const std::string refused = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":"no"}})";
+        r.out(cut_first ? cut : refused);
+        CHECK(r.snap().open_turn == first);
+        r.out(cut_first ? refused : cut);
+        // Told in the conversation: the next turn, open already, has cleared the red.
+        CHECK(r.notices().find("before completion (max_tokens)") != std::string::npos);
+        CHECK(r.snap().open_turn == first + 1 && r.snap().opening_give == 42 && r.count("MAIL-FROM-BO") == 2);
+    }
 }
 
 // The old answer neither delivers anything to the fresh turn nor opens its gate for another steer.
@@ -1036,6 +1117,9 @@ int main(int argc, char** argv) {
     RUN(a_steer_antigravity_refuses_goes_back(false));
     RUN(a_steer_antigravity_refuses_goes_back(true));
     RUN(a_steer_antigravity_refuses_goes_back(true, "The driver failed the turn: late"));
+    RUN(a_failed_turn_gives_back_what_grok_never_answered());
+    RUN(untaken_messages_keep_their_order());
+    RUN(antigravitys_cut_prompt_fails_the_turn_after_its_steer());
     RUN(antigravity_ignores_an_old_steer_success());
     RUN(antigravity_ignores_an_old_prompt_end());
     RUN(a_message_claude_never_took_stays_another_ais());

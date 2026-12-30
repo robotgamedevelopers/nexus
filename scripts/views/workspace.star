@@ -2,7 +2,7 @@
 
 load("scripts/views/ui_dsl.star", "ui")
 load("scripts/views/theme.star", "drawn_theme")
-load("scripts/views/window_words.star", "COMMAND_PROBLEMS")
+load("scripts/views/window_words.star", "COMMAND_PROBLEMS", "PURCHASE_COMMANDS")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
 KIND_TO_GROUP = {
@@ -63,8 +63,7 @@ _SLASH_COMMANDS = {
     "/switch": ("account_hint", -1),
 }
 
-# Keep these verbs and the notice in sync with DriverSessionManager::submit_user_command.
-_PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
+# Keep the notice in sync with DriverSessionManager::submit_user_command.
 _PURCHASE_NOTICE = "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."
 
 _RESTART_USAGE = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."
@@ -72,7 +71,7 @@ _RESTART_USAGE = "Use /restart on its own to restart this AI's driver, or /resta
 def route_slash_command(text):
     # Permit ordinary surrounding whitespace and normalize argument separators.
     words = text.split()
-    if words and words[0].lower() in _PURCHASE_COMMANDS:
+    if words and words[0].lower() in PURCHASE_COMMANDS:
         return {"op": "notice", "args": [_PURCHASE_NOTICE]}
     if not words or words[0] not in _SLASH_COMMANDS:
         return {"op": "prompt", "args": []}

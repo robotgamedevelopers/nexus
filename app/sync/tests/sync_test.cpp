@@ -493,6 +493,52 @@ void test_outage_catchup_and_compaction_snapshot_fallback() {
     CHECK(!win.get("cards", "evil").has_value());
 }
 
+// The store moves on each time the snapshot is read, further than its history goes back: no try holds everything, and an
+// empty one is never sent in its place.
+void test_a_snapshot_that_could_not_be_read_blanks_no_window() {
+    store_ns::MemFs fs;
+    store_ns::OpenOptions sopt;
+    sopt.max_history_entries = 2;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-moving", sopt, store).is_ok());
+    const auto put = [&](const std::string& key) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", key, bytes_of(key)); }).is_ok());
+    };
+    for (int i = 0; i < 6; ++i) put("c" + std::to_string(i));
+
+    bool moving = false, writing = false;
+    int more = 0;
+    sync_ns::ServerOptions opt;
+    opt.expose_kind = [&](std::string_view) {
+        if (!moving || writing) return true;    // the server's own watcher asks this of what is written here
+        writing = true;
+        for (int i = 0; i < 4; ++i) put("more" + std::to_string(more++));
+        writing = false;
+        return true;
+    };
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync srv(*store, channels.server_side(), opt);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(channels.window_side());
+    pump(srv, win);
+    CHECK(win.ready() && win.list("cards").size() == 6 && win.snapshots_applied() == 1);
+
+    moving = true;
+    win.on_link_reconnected();
+    CHECK(win.send_hello(true).is_ok());
+    const auto asked = srv.tick();
+    CHECK(asked.code == sync_ns::Code::Failed);
+    CHECK(more >= 4 && srv.snapshots_sent() == 1);
+    CHECK(win.tick().is_ok());
+    CHECK(win.list("cards").size() == 6 && win.snapshots_applied() == 1);
+
+    // The link ended with that step (engine.cpp step_link); on the next one the window asks again.
+    moving = false;
+    win.on_link_reconnected();
+    pump(srv, win);
+    CHECK(win.ready() && win.list("cards").size() == 6u + static_cast<std::size_t>(more));
+}
+
 void test_reconnect_supersedes_refused_resync() {
     sync_ns::MemoryChannelPair link;
     FlakyTransport writer(link.window_side());
@@ -857,6 +903,19 @@ void test_a_window_tells_its_version() {
         CHECK(server.tick().is_ok() && told(server).empty());
         pump(server, window);
         CHECK(told(server) == "2.0.1" && window.last_error().is_ok());
+    }
+    {   // named as its commands are
+        sync_ns::MemoryChannelPair link;
+        sync_ns::ServerOptions named;
+        named.public_name = [](const std::string& id, std::uint64_t epoch) {
+            return "w" + std::to_string(id.size()) + (epoch != 0 ? "-e" : "");
+        };
+        sync_ns::ServerSync server(*store, link.server_side(), named);
+        CHECK(server.start().is_ok());
+        sync_ns::WindowSync window(link.window_side(), opt);
+        pump(server, window);
+        const auto clients = server.connected_clients();
+        CHECK(clients.size() == 1 && clients[0].id == "w5-e" && clients[0].app_version == "2.0.1");
     }
     {   // an older window: its hello as it always was, and nothing after it
         sync_ns::MemoryChannelPair link;
@@ -2272,6 +2331,53 @@ void test_failed_close_keeps_memory_and_disk_agreeing() {
     CHECK(engine->open(true).is_ok());
     CHECK(!engine->is_open(1));
     CHECK(engine->primary_of("alpha") == 2);
+}
+
+// The same of everything else that changes a session: a write that fails changes neither, and one done again is done.
+void test_failed_session_writes_keep_memory_and_disk_agreeing() {
+    // Refused before a byte is written, as when the descriptors for it cannot be had: the store goes on.
+    struct Refusing final : store_ns::MemFs {
+        bool refuses = false;
+        store_ns::Status ready_to_commit() override {
+            return refuses ? store_ns::Status::refused("no descriptor left") : store_ns::Status::ok();
+        }
+    } fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-failed-writes", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open(false).is_ok());
+    CHECK(engine.register_session("alpha", 1, true).is_ok());
+    const auto fails = [&](auto&& write) {
+        fs.refuses = true;
+        const bool ok = write().is_ok();
+        fs.refuses = false;
+        return !ok;
+    };
+
+    CHECK(fails([&] { return engine.register_session("alpha", 2, true); }));
+    CHECK(!engine.is_open(2) && !engine.inputs_for(2) && engine.primary_of("alpha") == 1);
+
+    sync_ns::SessionActivityInputs busy;
+    busy.session_id = 1;
+    busy.ai = "alpha";
+    busy.open_turn = true;
+    CHECK(fails([&] { return engine.set_session_state(busy); }));
+    CHECK(!engine.inputs_for(1)->open_turn && engine.activity_for(1) == sync_ns::Activity::Idle);
+
+    CHECK(engine.declare_ownership({"own-1", "alpha", 1, "a bench", false}).is_ok());
+    CHECK(engine.activity_for(1) == sync_ns::Activity::Working);
+    CHECK(fails([&] { return engine.blank_slate("alpha"); }));
+    CHECK(!engine.stopped("alpha") && engine.activity_for(1) == sync_ns::Activity::Working);
+    CHECK(engine.blank_slate("alpha").is_ok());
+    CHECK(engine.stopped("alpha") && engine.activity_for(1) == sync_ns::Activity::Idle);
+
+    // Done again it is written: with memory changed by the one that failed, the next found nothing left to write.
+    CHECK(fails([&] { return engine.prompted_by_person("alpha"); }));
+    CHECK(engine.stopped("alpha"));
+    CHECK(engine.prompted_by_person("alpha").is_ok());
+    sync_ns::SessionCursorEngine reopened(*store);
+    CHECK(reopened.open(true).is_ok());
+    CHECK(!reopened.stopped("alpha") && !reopened.is_open(2));
 }
 
 // open() repairs a stored primary that names a session with no record, and writes the repair: a second
@@ -4191,6 +4297,7 @@ int main(int argc, char** argv) {
         test_peer_filter_on_wire();
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
+        test_a_snapshot_that_could_not_be_read_blanks_no_window();
         test_reconnect_supersedes_refused_resync();
         test_catch_up_mark();
         test_handover_zero_resync_and_idempotent_commands();
@@ -4207,6 +4314,7 @@ int main(int argc, char** argv) {
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
         test_failed_close_keeps_memory_and_disk_agreeing();
+        test_failed_session_writes_keep_memory_and_disk_agreeing();
         test_open_writes_the_repaired_primary();
         test_session_meter_replication();
         test_config_dashboards();

@@ -2380,8 +2380,11 @@ SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord
         out.detail += part;
     };
 
-    if (status.uncertain_dispatch) {
-        out.severity = status.driver_down ? SessionStatusSeverity::Error : SessionStatusSeverity::Warning;
+    // An ended login and a stopped driver are the person's to act on, and are said before a delivery in doubt, which is then
+    // in the detail.
+    const bool doubt_first = status.uncertain_dispatch && !status.sign_in_held && !status.driver_down;
+    if (doubt_first) {
+        out.severity = SessionStatusSeverity::Warning;
         out.code = status.error_code.empty() ? "dispatch_uncertain" : status.error_code;
         out.summary = "Prompt delivery unconfirmed — check transcript before retrying";
         append_detail(status.error_message);
@@ -2393,32 +2396,43 @@ SessionStatusBanner format_session_status_banner(const sync::SessionStatusRecord
         }
         return out;
     }
+    // The record's own code and message are then the delivery's.
+    const std::string error_code = status.uncertain_dispatch ? std::string() : status.error_code;
+    const std::string error_message = status.uncertain_dispatch ? std::string() : status.error_message;
+    const auto append_doubt = [&] {
+        if (!status.uncertain_dispatch) return;
+        append_detail(status.error_message);
+        if (!status.uncertain_request_id.empty()) append_detail("request=" + status.uncertain_request_id);
+    };
 
     if (status.sign_in_held) {
         out.severity = SessionStatusSeverity::Warning;
-        out.code = status.error_code.empty() ? "sign_in_held" : status.error_code;
+        out.code = error_code.empty() ? "sign_in_held" : error_code;
         out.summary = "Sign-in required";
-        append_detail(status.error_message.empty() ? "Driver is held waiting for account sign-in." : status.error_message);
+        append_detail(error_message.empty() ? "Driver is held waiting for account sign-in." : error_message);
+        append_doubt();
         return out;
     }
 
     if (status.credits_out) {
         out.severity = SessionStatusSeverity::Warning;
-        out.code = status.error_code.empty() ? "credits_out" : status.error_code;
+        out.code = error_code.empty() ? "credits_out" : error_code;
         out.summary = "Account out of credits";
-        append_detail(status.error_message.empty() ? "Waiting for account credits reset." : status.error_message);
+        append_detail(error_message.empty() ? "Waiting for account credits reset." : error_message);
+        append_doubt();
         return out;
     }
 
     out.severity = SessionStatusSeverity::Error;
-    out.code = status.error_code.empty() ? (status.driver_down ? "driver_down" : "turn_error") : status.error_code;
+    out.code = error_code.empty() ? (status.driver_down ? "driver_down" : "turn_error") : error_code;
     out.summary = status.driver_down ? "Driver stopped" : "Turn failed";
     if (status.last_exit_status.has_value()) {
         out.summary += " (exit " + std::to_string(*status.last_exit_status) + ")";
     }
-    append_detail(status.error_message.empty()
+    append_detail(error_message.empty()
                       ? (status.driver_down ? "Driver process is not running." : "The last turn ended with an error.")
-                      : status.error_message);
+                      : error_message);
+    append_doubt();
     return out;
 }
 
