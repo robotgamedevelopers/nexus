@@ -75,12 +75,14 @@ struct Room {
     }
     // What `ai`'s harness says of its own Edit: asked for, then done or not.
     std::string asks(const char* ai, const char* name, bool broken) {
+        return asks_with(ai, "Edit", name, R"("old_string":")" + marked(!broken) + R"(","new_string":")" + marked(broken) + "\"");
+    }
+    std::string asks_with(const char* ai, const char* tool, const char* name, const std::string& input) {
         const auto before = snap(ai).transcript.size();
         const std::string n = std::to_string(++said);
         host.enqueue_stdout(ai, R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m)" + n +
-                                    R"(","content":[{"type":"tool_use","id":"t)" + n + R"(","name":"Edit","input":{"file_path":")" +
-                                    script(name).generic_string() + R"(","old_string":")" + marked(!broken) + R"(","new_string":")" +
-                                    marked(broken) + R"("}}]}})");
+                                    R"(","content":[{"type":"tool_use","id":"t)" + n + R"(","name":")" + tool + R"(","input":{"file_path":")" +
+                                    script(name).generic_string() + "\"," + input + "}}]}})");
         require(desktop->pump_until([&] { return snap(ai).transcript.size() > before; }), "the tool is seen");
         return n;
     }
@@ -204,6 +206,21 @@ void where_it_is_not_sure(const char* root) {
     }
 }
 
+// The other two of Claude's tools that write a file: Write, the whole of it, and MultiEdit, more than one part.
+void its_other_tools(const char* root) {
+    Room r(root);
+    const auto write = [&](const char* text) { write_fixture(r.script("a_new_one.star"), text); };
+    const auto asked = r.asks_with("ada", "Write", "a_new_one.star", R"("content":"def one(:\n# two two\n")");
+    write("def one(:\n# two two\n");
+    r.answered("ada", asked, false);
+    require(!r.told("bo") && r.told("ada"), "a script written whole");
+    const auto more = r.asks_with("ada", "MultiEdit", "a_new_one.star",
+                                  R"("edits":[{"old_string":"one","new_string":"three"},{"old_string":"two","new_string":"four","replace_all":true}])");
+    write("def three(:\n# four four\n");
+    r.answered("ada", more, false);
+    require(!r.told("bo") && r.calls("ada").find("a_new_one.star") != std::string::npos, "and edited in parts");
+}
+
 // What asks the scripts something says nothing of it either, to whoever asks, granted or refused.
 void a_game_call(const char* root) {
     Room r(root);
@@ -224,7 +241,8 @@ int main(int argc, char** argv) {
     using Phase = void (*)(const char*);
     for (const auto& [name, phase] : std::vector<std::pair<const char*, Phase>>{
              {"its_author_alone", its_author_alone}, {"one_right_one_wrong", one_right_one_wrong},
-             {"where_it_is_not_sure", where_it_is_not_sure}, {"a_game_call", a_game_call}}) {
+             {"where_it_is_not_sure", where_it_is_not_sure}, {"its_other_tools", its_other_tools},
+             {"a_game_call", a_game_call}}) {
         if (argc != 2) break;
         try {
             phase(argv[1]);
