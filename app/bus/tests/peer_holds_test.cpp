@@ -122,6 +122,32 @@ void new_mail_tries_again() {
     check(g.stage(first) == MessageStage::Delivered && g.stage(second) == MessageStage::Delivered, "new mail: delivered");
 }
 
+// A timed message is new mail too, whoever set it: it goes at once, and the one whose wake failed goes with it.
+void a_timed_message_tries_again() {
+    for (const bool own : {false, true}) {
+        Rig g;
+        g.sink.kind = WakeDeliveryOutcome::Kind::FailedStart;
+        g.sink.retry_at_ms = kRetryOnNewMail;
+        const std::string first = g.send("first");
+        (void)g.bus.dispatch_session(g.ada);
+        check(g.sink.calls.size() == 1 && g.stage(first) == MessageStage::WakeFailed, "timed: the first attempt fails");
+        check(g.bus.schedule(ScheduleRequest{own ? g.ada : g.bo, own ? "ada" : "bo", "ada", "Later", "look again", "", "10m", "", ""})
+                  .status.ok,
+              "timed: set");
+        g.clock.advance(5ULL * 60'000);
+        (void)g.bus.tick();
+        (void)g.bus.dispatch_all();
+        check(g.sink.calls.size() == 1, "timed: nothing is tried before it is due");
+        g.sink.kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+        g.sink.retry_at_ms = 0;
+        g.clock.advance(5ULL * 60'000);
+        check(g.bus.tick() == 1, "timed: it fires");
+        (void)g.bus.dispatch_session(g.ada);
+        check(g.sink.calls.size() == 2 && g.sink.calls.back().new_mail, "timed: tried at once, as new mail");
+        check(g.stage(first) == MessageStage::Delivered, "timed: the one that waited goes with it");
+    }
+}
+
 // The driver-fed holds: held with v1's words, no attempt, no write when unchanged, given when the hold ends.
 void driver_holds() {
     Rig g;
@@ -182,6 +208,7 @@ void holds_take_waiting_mail() {
 int main() {
     retry_time_is_kept();
     new_mail_tries_again();
+    a_timed_message_tries_again();
     driver_holds();
     holds_take_waiting_mail();
     std::printf("app_bus_peer_holds_test: %d checks, %d failed\n", g_checks, g_failed);

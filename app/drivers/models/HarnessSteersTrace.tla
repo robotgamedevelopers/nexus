@@ -32,7 +32,7 @@ SetOf(s) == {s[j] : j \in 1..Len(s)}
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ open = r.open /\ ends = r.ends /\ queue = r.queue /\ given = r.given
-             /\ r.held = (flight \cup SetOf(back) \cup SetOf(waits))
+             /\ r.held = (flight \cup back \cup SetOf(waits))
              /\ (open => k = r.turn)
 
 traceVars == <<n, k, open, ends, runs, flight, due, back, waits, queue, pipe, given, unsure, hurt, i>>

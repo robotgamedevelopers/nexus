@@ -483,6 +483,12 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, lp) == 0);
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
         CHECK(!eng.wait_for_seat_or_async_wakeup(5, lp[0]));  // nothing ready anywhere: the slice runs out
+        // A walled git at the gateway wakes it too, with no job running.
+        CHECK(!eng.has_active_async_work());
+        eng.shared_async_jobs()->wake();
+        CHECK(eng.wait_for_seat_or_async_wakeup(5, lp[0]));
+        (void)eng.drain_async_completions();
+        CHECK(!eng.wait_for_seat_or_async_wakeup(5, lp[0]));
         CHECK(::write(lp[1], "m", 1) == 1);
         CHECK(eng.wait_for_seat_or_async_wakeup(5, lp[0]));
         const auto t0 = std::chrono::steady_clock::now();

@@ -445,12 +445,13 @@ JobReply job_reply(std::string_view host, std::string_view job, std::int64_t sec
     const std::string wait_again = "Wait for it with nexus_ssh action wait, host " + h + ", job " + j +
                                    " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
     if (!head.has_value()) {
+        // The machine said it started, and nothing since: the call's deadline cut it, or its connection ended (ssh's 255).
+        if (started) {
+            return {"Running on " + h + " as job " + j + ": the call stopped waiting before the machine answered. " +
+                        wait_again,
+                    false, "running"};
+        }
         if (!code.has_value()) {
-            if (started) {
-                return {"Running on " + h + " as job " + j + ": the call stopped waiting before the machine answered. " +
-                            wait_again,
-                        false, "running"};
-            }
             return {"Timed out after " + std::to_string(seconds + kSlackSeconds) + " s (the limit): ssh to " + h +
                         " did not answer in time. The command may or may not have started there: look with nexus_ssh "
                         "action wait, host " + h + ", job " + j + ", timeoutSeconds 0.",
