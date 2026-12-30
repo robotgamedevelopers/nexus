@@ -914,7 +914,39 @@ void test_a_claude_title_stays_due() {
     std::filesystem::remove_all(std::filesystem::current_path() / "claude-name-home");
 }
 
+// Replaced while its reminder waits behind a turn, the old goal is not given any more; a replacement that is refused leaves
+// all as it was.
+void test_a_replaced_goal_is_not_sent_again() {
+    for (const bool refused : {false, true}) {
+        Rig r(Harness::Mock);
+        const auto done = [&] {
+            proto::Done d;
+            d.turn = r.snap().open_turn;
+            d.outcome = proto::Outcome::Ok;
+            r.say(proto::encode_driver_message(d));
+        };
+        r.goal("win");
+        r.now += 2 * kEvery;
+        CHECK(r.mgr->remind_goal("1", kEvery, r.now).is_ok());
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().is_wake);
+        if (refused) {
+            CHECK(!r.mgr->set_goal("1", std::string(proto::kMaxLineBytes, 'x'), kEvery, ++r.now).is_ok());
+            CHECK(r.snap().goal == "win" && r.snap().queue.size() == 1);
+            done();
+            CHECK(r.count("win") == 2);
+            continue;
+        }
+        r.goal("draw");
+        CHECK(r.snap().goal == "draw" && r.snap().queue.size() == 1 && r.snap().queue.front().text == "draw");
+        done();
+        CHECK(r.count("win") == 1 && r.count("draw") == 1);
+        done();
+        CHECK(r.snap().open_turn == 0 && r.count("win") == 1);
+    }
+}
+
 int main() {
+    test_a_replaced_goal_is_not_sent_again();
     test_a_goal_does_not_name_the_session();
     test_a_changed_goal_does_not_name_the_session();
     test_a_title_is_kept_when_the_read_is_done();
