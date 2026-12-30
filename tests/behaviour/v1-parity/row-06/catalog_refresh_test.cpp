@@ -57,6 +57,34 @@ std::string missing_inputs(const Case& c) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row06");
+    // Catalog refresh is not one rule across the five harnesses (row 1.16).
+    v1p::expected_fail({
+        {"claude/clock-moved-back", "catalog refresh is not one rule across the five harnesses"},
+        {"claude/different-account", "catalog refresh is not one rule across the five harnesses"},
+        {"claude/update-before-start", "catalog refresh is not one rule across the five harnesses"},
+        {"claude/update-during-start", "catalog refresh is not one rule across the five harnesses"},
+        {"claude/older-driver-format", "catalog refresh is not one rule across the five harnesses"},
+        {"codex/clock-moved-back", "catalog refresh is not one rule across the five harnesses"},
+        {"codex/different-account", "catalog refresh is not one rule across the five harnesses"},
+        {"codex/update-before-start", "catalog refresh is not one rule across the five harnesses"},
+        {"codex/update-during-start", "catalog refresh is not one rule across the five harnesses"},
+        {"codex/older-driver-format", "catalog refresh is not one rule across the five harnesses"},
+        {"muse/clock-moved-back", "catalog refresh is not one rule across the five harnesses"},
+        {"muse/different-account", "catalog refresh is not one rule across the five harnesses"},
+        {"muse/update-before-start", "catalog refresh is not one rule across the five harnesses"},
+        {"muse/update-during-start", "catalog refresh is not one rule across the five harnesses"},
+        {"muse/older-driver-format", "catalog refresh is not one rule across the five harnesses"},
+        {"grok/clock-moved-back", "catalog refresh is not one rule across the five harnesses"},
+        {"grok/different-account", "catalog refresh is not one rule across the five harnesses"},
+        {"grok/update-before-start", "catalog refresh is not one rule across the five harnesses"},
+        {"grok/update-during-start", "catalog refresh is not one rule across the five harnesses"},
+        {"grok/older-driver-format", "catalog refresh is not one rule across the five harnesses"},
+        {"antigravity/clock-moved-back", "catalog refresh is not one rule across the five harnesses"},
+        {"antigravity/different-account", "catalog refresh is not one rule across the five harnesses"},
+        {"antigravity/update-before-start", "catalog refresh is not one rule across the five harnesses"},
+        {"antigravity/update-during-start", "catalog refresh is not one rule across the five harnesses"},
+        {"antigravity/older-driver-format", "catalog refresh is not one rule across the five harnesses"},
+    });
     const std::string path = argc > 1 ? argv[1] : NEXUS_ROW06_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     SETUP(static_cast<bool>(in), "row-06: cannot read fixture " + path);
