@@ -123,7 +123,7 @@ struct Rig {
     Codex codex;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     engine::AsyncConnectionTag conn;
-    std::string tab;
+    std::string tab, seat;  // the session, and what its endpoint calls as
     int id = 0;
 
     explicit Rig(const std::string& name)
@@ -173,6 +173,7 @@ struct Rig {
         CHECK(eng->drivers().session(tab)->config.harness == drivers::Harness::Codex);
         conn = eng->open_async_connection(601);
         CHECK(eng->bind_async_connection_session(conn, "bo", tab));
+        CHECK(eng->issue_seat_credential("bo", tab, /*is_child=*/false, seat).ok());
     }
     ~Rig() {
         put(machine / "go", "");  // a command still there ends
@@ -202,10 +203,10 @@ struct Rig {
     std::shared_ptr<std::string> ask(const std::string& tool, const std::string& args) {
         auto answer = std::make_shared<std::string>();
         ++id;
-        const std::string now = eng->handle_rpc_async(
-            "bo", R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + R"(,"method":"tools/call","params":{"name":")" + tool +
+        const std::string now = eng->handle_driver_rpc_async(
+            seat, R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + R"(,"method":"tools/call","params":{"name":")" + tool +
                       R"(","arguments":)" + args + "}}",
-            conn, [answer](std::string late) { *answer = std::move(late); });
+            conn, [answer](std::string late) { *answer = std::move(late); }, /*mcp_only=*/true);
         if (!now.empty()) *answer = now;
         return answer;
     }
@@ -258,7 +259,7 @@ struct Rig {
 
 void test_nexus_ssh() {
     Rig rig("ssh");
-    if (check::failures() != 0) return;
+    if (!rig.conn.connection_id) return;
     const std::string m = rig.machine.string();
     const std::string said = rig.interrupted(
         "nexus_ssh",
@@ -289,7 +290,7 @@ void test_nexus_ssh() {
 
 void test_nexus_github() {
     Rig rig("gh");
-    if (check::failures() != 0) return;
+    if (!rig.conn.connection_id) return;
     long pid = 0;
     const std::string said = rig.interrupted("nexus_github", R"({"args":["run","watch","42","--repo","robotgamedevelopers/nexus"]})",
                                              [&] { return (pid = std::atol(text_of(rig.machine / "gh.pid").c_str())) > 1; });
