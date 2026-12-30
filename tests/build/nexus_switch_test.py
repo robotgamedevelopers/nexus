@@ -917,6 +917,8 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             wait(lambda: not held(root / "v1/store") and not held(root / "client"), "v1 did not end")
             # And a plain one starts it on what is there, and says what of that is not as at the switch.
             (root / "v1/by-hand").write_text("new since the switch")
+            state = json.loads((root / "work/state.json").read_text())
+            (root / "work/state.json").write_text(json.dumps({**state, "v1_ended": True}))   # as where the first could not start it
             result = switch("back")
             right(result, "1 entries were changed since the switch", "by-hand", "BACK on v1", "NOT all as at the switch", "`back --restore`")
             assert "v1 is as it was" not in result[1], result[1]

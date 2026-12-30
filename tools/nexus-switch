@@ -2108,7 +2108,10 @@ class Run:
         src, going = self.sources()[n], self.s.setdefault("restoring", {})
         if n not in going:
             os.makedirs(self.path("aside"), exist_ok=True)
-            going[n] = {"old": self.path("aside", "restored-%d-%s" % (time.time(), n)), "copied": False}
+            at, more = "restored-%d-%s" % (time.time(), n), 1
+            while there(self.path("aside", at if more == 1 else "%s-%d" % (at, more))):  # another restore's, of the same second
+                more += 1
+            going[n] = {"old": self.path("aside", at if more == 1 else "%s-%d" % (at, more)), "copied": False}
             self.save()
         old = going[n]["old"]
         if not there(old):
@@ -2147,12 +2150,13 @@ class Run:
                 os.rename(os.path.join(old, rel), to)
         if differ(json.load(open(self.path("manifest." + n))), manifest(src, self.leaves(n))):
             raise Stop("the backup of %s did not come back whole: it is in %s, and what was there in %s" % (n, self.path("backup", n), old))
-        saved = going.pop(n).get("later", [])
+        saved = going[n].get("later", [])
+        stays = [name for name in LATER if name not in saved and there(os.path.join(src, name))] if n == "v1" else []
+        going.pop(n)  # the last that can fail is behind: what comes now is only said
         self.save()
         say("  %s: put back from the backup%s; what was there is kept: %s" % (n, ", its %s too, byte for byte" % " and ".join(saved) if saved else "", old))
-        for name in LATER if n == "v1" else ():
-            if name not in saved and there(os.path.join(src, name)):
-                say("  %s was not saved at the switch: it stays as it is, and was not looked at" % name)
+        for name in stays:
+            say("  %s was not saved at the switch: it stays as it is, and was not looked at" % name)
 
     def look_at_v1(self, restore):
         """What was changed in v1 since the switch, said; and that v1 can start on what is there, or that there is what to restore."""

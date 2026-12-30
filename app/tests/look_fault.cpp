@@ -100,6 +100,39 @@ int openat(int at, const char* path, int flags, ...) {
     va_end(more);
     return fails("openat", at, path) ? -1 : go(at, path, flags, mode);
 }
+// The same under the names a program built for large files calls them by.
+int stat64(const char* path, struct stat64* st) noexcept {
+    static const auto go = real<int (*)(const char*, struct stat64*)>("stat64");
+    return fails("stat", AT_FDCWD, path) ? -1 : go(path, st);
+}
+int lstat64(const char* path, struct stat64* st) noexcept {
+    static const auto go = real<int (*)(const char*, struct stat64*)>("lstat64");
+    return fails("lstat", AT_FDCWD, path) ? -1 : go(path, st);
+}
+int fstatat64(int at, const char* path, struct stat64* st, int flags) noexcept {
+    static const auto go = real<int (*)(int, const char*, struct stat64*, int)>("fstatat64");
+    return fails("fstatat", at, path) ? -1 : go(at, path, st, flags);
+}
+int open64(const char* path, int flags, ...) {
+    static const auto go = real<int (*)(const char*, int, ...)>("open64");
+    va_list more;
+    va_start(more, flags);
+    const int mode = (flags & O_CREAT) != 0 ? va_arg(more, int) : 0;
+    va_end(more);
+    return fails("open", AT_FDCWD, path) ? -1 : go(path, flags, mode);
+}
+int openat64(int at, const char* path, int flags, ...) {
+    static const auto go = real<int (*)(int, const char*, int, ...)>("openat64");
+    va_list more;
+    va_start(more, flags);
+    const int mode = (flags & O_CREAT) != 0 ? va_arg(more, int) : 0;
+    va_end(more);
+    return fails("openat", at, path) ? -1 : go(at, path, flags, mode);
+}
+struct dirent64* readdir64(DIR* dir) {
+    static const auto go = real<struct dirent64* (*)(DIR*)>("readdir64");
+    return fails("readdir", ::dirfd(dir), "") ? nullptr : go(dir);
+}
 struct dirent* readdir(DIR* dir) {
     static const auto go = real<struct dirent* (*)(DIR*)>("readdir");
     return fails("readdir", ::dirfd(dir), "") ? nullptr : go(dir);
