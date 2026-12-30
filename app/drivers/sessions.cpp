@@ -3893,6 +3893,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (Status rs = take_back_given(rt.snap, unspent); !rs.is_ok()) {
             return Status::failed(ws.message() + "; the open turn it stored could not be taken back: " + rs.message());
         }
+        rt.prompt_unwritten = true;
         return ws;
     }
 
@@ -4065,8 +4066,21 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     rt.snap.await_person = false;
     // A start that failed is tried again by itself, and said once it is held (count_failed_start); only a refusal is said.
     const std::size_t entries = rt.snap.transcript.size();
-    if (rt.start_failed) retry_failed_start(rt);
-    else say_start_refused(rt, why);
+    // A driver that died before it read a word of it is no refusal either: its end is what is said.
+    if (rt.start_failed) {
+        retry_failed_start(rt);
+    } else if (!rt.prompt_unwritten) {
+        say_start_refused(rt, why);
+    } else if (auto& mine = first ? rt.snap.queue.front() : rt.snap.queue.back(); !mine.shown) {
+        // In the conversation at once, as v1 has it: a stop takes it out of the queue, and the words are still there.
+        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
+                                                                     rt.snap.next_turn, mine.text});
+        mine.shown = true;
+        if (!mine.command && mine.text != rt.snap.goal && !note_first_person_name(store_, rt.snap, mine.text).is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
+                         rt.snap.config.session_id.c_str());
+        }
+    }
     Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
     if (!ps.is_ok()) {
         if (first) rt.snap.queue.pop_front();
@@ -4247,6 +4261,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     bool cleared_down = false;
     rt.start_refused = false;
     rt.start_failed = false;
+    rt.prompt_unwritten = false;
     if (!is_peer && rt.snap.driver_down) {
         if (rt.snap.sign_in_held) {
             if (turn_out) *turn_out = 0;
@@ -4325,8 +4340,10 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, &shown,
                                    /*adopt=*/false, /*queue_restored=*/nullptr, delivery_uncertain);
     if (os.is_ok() && !is_peer) settle_held_wakes(rt, effective_now);
-    if (!os.is_ok() && !is_peer && (rt.start_refused || rt.start_failed) && rt.snap.open_turn == 0 && rt.snap.next_turn == previous_turn) {
-        // No driver would start, for whatever reason: what the person wrote is taken all the same. It waits at the front
+    if (!os.is_ok() && !is_peer && (rt.start_refused || rt.start_failed || rt.prompt_unwritten) && rt.snap.open_turn == 0 &&
+        rt.snap.next_turn == previous_turn) {
+        // No driver would start, for whatever reason, or the one there was had died and read none of it: what the person
+        // wrote is taken all the same. It waits at the front
         // of the queue, is shown there, and goes with the next driver that starts. An AI's prompt stays its sender's.
         if (cleared_down && rt.start_refused) rt.snap.driver_down = true;
         rt.snap.stopped_by_person = was_stopped;

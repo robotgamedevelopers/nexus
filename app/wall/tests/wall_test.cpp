@@ -647,6 +647,37 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
         CHECK(!any_detail_contains(p.refusals, "abcdef"));
     }
 
+    // 1b) An ordinary name is no key, and a key is found wherever a word starts.
+    {
+        const auto refused = [&](const std::string& argument) {
+            WallPolicySpec s;
+            s.role = SeatRole::ai;
+            s.login_home = login_home;
+            s.ai_home = ai_home;
+            s.tmp_dir = tmp_dir;
+            s.cwd = ai_home;
+            s.extra_read_dirs = {sdk};
+            s.argv = {sdk + "/runme", argument};
+            const WallPlan p = build_plan(s, fake_linux);
+            CHECK(p.ok() != contains_code(p.refusals, "secret_in_env_or_argv"));
+            return !p.ok();
+        };
+        const std::string tail = "fictional0key1of2no3account";
+        const std::string harmless = "disk-nova-space-timer-fix";
+        for (const std::string& name : {harmless, "--branch=rowan/" + harmless, std::string("task-proj-notes-for-the-next-release"),
+                                        std::string("risk-ant-hill"), "x_sk-" + tail, "xAIza" + tail, std::string("sk-short")}) {
+            CHECK_DETAIL(!refused(name), name);
+        }
+        for (const std::string lead : {"sk-", "sk-ant-", "sk-proj-", "AIza", "AGE-SECRET-KEY-PQ-1", "NXKEY-SECRET-V2-"}) {
+            for (const std::string before : {"", " ", "=", ":", "\"", "'", "/"}) {
+                CHECK_DETAIL(refused("a" + before + lead + tail) == (!before.empty() || lead.size() > 10), before + lead);
+                CHECK_DETAIL(refused(before + lead + tail), before + lead);
+            }
+            CHECK_DETAIL(refused(harmless + " " + lead + tail), lead);
+            CHECK_DETAIL(refused(lead.substr(0, 3) + " x" + lead + " " + lead + tail), lead);
+        }
+    }
+
     // 2) Admin unwalled allowed ONLY for SeatRole::admin with explicit audit warning; refused for ai & child!
     {
         WallPolicySpec s_admin;
