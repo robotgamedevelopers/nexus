@@ -145,9 +145,9 @@ void exercise(const S &repo, const S &scene) {
     auto at_work = [&](bool want, const S &when) {
         pump();
         const auto look = win->shell().cursor_for_session(day_id(*win, "codex")).state().look;
-        require(look == (want ? sync::CursorLook::Pulse : sync::CursorLook::Grey), "the pip " + when + ": " + sync::cursor_look_name(look));
+        require(look == (want ? sync::CursorLook::Pulse : sync::CursorLook::Grey), ("the pip " + when + ": " + sync::cursor_look_name(look)).c_str());
         const S who = server.who("ai-claude", "ai-codex");
-        require((who.find("ai-codex\tworking") != S::npos) == want && (who.find("ai-codex\tidle") != S::npos) != want, "who " + when + ": " + who);
+        require((who.find("ai-codex\tworking") != S::npos) == want && (who.find("ai-codex\tidle") != S::npos) != want, ("who " + when + ": " + who).c_str());
     };
     at_work(true, "while the job runs");
     std::uint64_t next_connection = 509;
