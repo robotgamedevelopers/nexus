@@ -156,6 +156,11 @@ void notificationClick(const std::string& dir) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row_29");
+    // Per-session wakes and the notification click are not v1s (rows 2.7, 4.4).
+    v1p::expected_fail({
+        {"notification-click/click-other-session", "per-session wakes and the notification click are not v1s"},
+        {"notification-click/click-unknown-session", "per-session wakes and the notification click are not v1s"},
+    });
     const std::string dir = argc > 1 ? argv[1] : "tests/fixtures/v1-parity/row-29";
     wakeRouting(dir);
     scheduledMarks(dir);
