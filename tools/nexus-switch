@@ -2111,7 +2111,12 @@ def own_rooms(work, root):
         if isinstance(a.get("memory"), str):
             live, a["memory"] = a["memory"], os.path.join(root, a["name"], "memory")
             if os.path.isdir(live):
-                shutil.copytree(live, a["memory"], symlinks=True)
+                left = {}
+                os.makedirs(a["memory"], mode=0o700)
+                copy_tree(live, a["memory"], lambda rel, is_dir: "secret" if not is_dir and is_secret(rel) else "link" if os.path.islink(os.path.join(live, rel)) else None,
+                          left, modes=False, what=a["name"] + "'s memory")
+                if left:
+                    say("  not copied of %s's memory: %s" % (a["name"], reasons(left)))
             else:
                 os.makedirs(a["memory"], mode=0o700)
         a.pop("old_homes", None)

@@ -520,6 +520,28 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             assert "Traceback" not in r.stdout and not (root / "rehearsal").exists(), r.stdout
             assert held(root / "v1/store") and held(root / "client") and not (root / "v2").exists()
             back_on_v1()
+
+            # For a drive: an AI's memory that is elsewhere is copied without what may be a login, and without its links.
+            ais = root / "v1/nexus-config/ais.json"
+            as_it_was, roster = ais.read_bytes(), json.loads(ais.read_text())
+            ai = roster["ais"][0]
+            live = root / "live-memory"
+            (live / "sub").mkdir(parents=True)
+            for name in ("login-notes.md", "sub/one.md", "api-token.txt"):
+                (live / name).write_text("made up")
+            (live / "way-out").symlink_to(root / "home")
+            ai["memory"] = str(live)
+            ais.write_text(json.dumps(roster))
+            try:
+                r = subprocess.run([sys.executable, "-I", source / "tools/nexus-switch", "rehearse", "--work", root / "drive", *words,
+                                    "--work-root", root / "drive/rooms"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                right((r.returncode, r.stdout), f"not copied of {ai['name']}'s memory: ", "READY FOR A DRIVE")
+                came = sorted(str(p.relative_to(root / "drive/rooms" / ai["name"] / "memory")) for p in (root / "drive/rooms" / ai["name"] / "memory").rglob("*"))
+                assert came == ["login-notes.md", "sub", "sub/one.md"], came
+            finally:
+                ais.write_bytes(as_it_was)
+                shutil.rmtree(root / "drive", ignore_errors=True)
+            back_on_v1()
             print("ok   the rehearsal on a copy, with v1 up", flush=True)
 
         def updated():
