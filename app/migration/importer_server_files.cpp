@@ -201,8 +201,6 @@ std::unique_ptr<ImportKind> make_cairns_kind() {
     f.kind = "cairns";
     f.roots = {"cairn"};
     f.what = "nexus's per-session cairns are";
-    f.unread = "nexus's per-session cairns are carried to cairn/; v2's nexus_cairn uses each AI's own store and does not read "
-               "them yet";
     return std::make_unique<FilesKind>(std::move(f));
 }
 

@@ -494,7 +494,10 @@ enum class BusFault : std::uint8_t {
     PruneAsideMark = 14,
     // A delivery's refused finish is forgotten, as before row 3.8 (AppBus.tla Mode "finishforget"): the tab is
     // held behind a take the driver already answered.
-    FinishForget = 15
+    FinishForget = 15,
+    // Closing a tab leaves the mail it may have had there, and nobody is told: the reversed witness of AppBusPrune.tla
+    // UnknownIsTold (strandunknown).
+    StrandUnknown = 16
 };
 
 // Codec & pure string/time helpers (codec.cpp).

@@ -143,7 +143,7 @@ void stopped() {
     std::vector<nexus::app::jobs::ReserveLease> leases;
     check(st && nexus::app::engine::A2ReserveStore(*st).load(capacity, leases).ok() && capacity == 8 && leases.empty(),
           "the pool has eight slots, all free");
-    check(r.notices("cairns").find("does not read them yet") != std::string::npos &&
+    check(r.notices("cairns").find("read") == std::string::npos &&      // nexus_cairn reads them beside the AI's own
               r.notices("services").find("nothing in v2 starts services yet") != std::string::npos,
           "what nothing in v2 uses yet is named");
     check(r.notices("tool_grants").find("give nothing yet: birch reserve.set") != std::string::npos &&

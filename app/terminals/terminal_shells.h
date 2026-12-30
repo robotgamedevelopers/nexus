@@ -18,7 +18,7 @@
 //
 // One thread uses it, and no call waits (terminal_runner.h gives it a thread of its own, never the engine's loop):
 // output is read without blocking, at most kReadBudget bytes a terminal a serve; input the pseudoterminal cannot take
-// now waits in order, all of it: a paste to a busy program loses nothing. The emulator's answers
+// now waits in order, up to kPendingLimit bytes, past which it is dropped with a line in the log. The emulator's answers
 // to a program that asks without reading them are kept up to kAnswerLimit at a time, however many keys wait. POSIX only.
 #pragma once
 
@@ -57,7 +57,7 @@ struct ShellLaunch {
 class TerminalShells {
 public:
     static constexpr std::size_t kReadBudget = 64u * 1024u;
-    static constexpr std::size_t kTakenKept = 1024u * 1024u;    // of the input the shell has taken, before its room is given up
+    static constexpr std::size_t kPendingLimit = 1024u * 1024u;
     static constexpr std::size_t kAnswerLimit = 64u * 1024u;
     static constexpr std::chrono::milliseconds kWatchEvery{250};    // v1's
 
