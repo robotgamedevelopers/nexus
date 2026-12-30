@@ -48,7 +48,7 @@ using BrokerSecretLookup = std::function<bool(std::string_view vault_name, vault
 // already nothing is run, and `done` is called at once. nexus_secrets exec does not, as in v1.
 bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const broker::BrokerRunPlan& plan, const BrokerSecretLookup& secrets,
-                       broker::BrokerRunDone done, std::string& why, LiveCalls* live = nullptr);
+                       broker::BrokerRunDone done, std::string& why, LiveCalls* live);
 
 // nexus_ssh's fleet read (row 1.12 part 4), the step before its plan: one job on the coordinator whose worker runs
 // broker::read_fleet_for (the registry through `registry_runner`, the this-machine probe, the known_hosts copy and,
@@ -75,6 +75,6 @@ broker::CommandOutput run_registry_read(broker::ProcessRunner& runner, broker::C
 bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const std::string& host, const broker::BrokerDirectory& dir,
                        const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,
-                       std::function<void(broker::FleetSnapshot)> done, std::string& why, LiveCalls* live = nullptr);
+                       std::function<void(broker::FleetSnapshot)> done, std::string& why, LiveCalls* live);
 
 }  // namespace nexus::app::engine

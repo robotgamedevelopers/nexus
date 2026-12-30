@@ -3,7 +3,7 @@
 // each harness is given it, and calls the tool over that connection. Real walls, real processes, the engine's own loop.
 //   For each of the three: what it is listed as; files, git and the environment; what the wall refuses; the refusals;
 //   a deadline; several at once; 64 MB of output; a secret in the output; the harness's cancel; /stop and the driver's
-//   end with everything the command started; and for Antigravity the person's message.
+//   end with everything the command started; and the person's message.
 #include "app/common/testing/plain_words.h"
 #include "app/broker/json.h"
 #include "app/bus/bus.h"
@@ -728,11 +728,18 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         EXPECT(given, !given.error && starts(given.text, "[nexus: interrupted"));
     }
 
-    // The person's message, on the harness that takes none while it works.
-    if (harness == drivers::Harness::Antigravity) {
+    // The person's message: on Antigravity, which takes none while it works, as soon as it waits; on the others when the person
+    // has it go in, and until then the command runs on.
+    {
         const auto pids = start_hanging(rig, "steered");
         const std::int64_t id = static_cast<std::int64_t>(rig.next_id);
         CHECK(rig.prompt("stop that and look here"));
+        if (harness != drivers::Harness::Antigravity) {
+            CHECK(rig.until([&]() { return rig.eng->drivers().session(rig.sid)->queue.size() == 1; }, 20));
+            for (int i = 0; i < 3; ++i) (void)rig.eng->drain_async_completions();
+            CHECK(rig.eng->running_async_job_count() == 1);
+            CHECK(rig.eng->drivers().take_queue(rig.sid, "\n\n", rig.eng->engine_now_ms()).is_ok());
+        }
         CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }, 20));
         const auto cut = rig.answer(id);
         EXPECT(cut, !cut.error && starts(cut.text, "[nexus: interrupted"));
