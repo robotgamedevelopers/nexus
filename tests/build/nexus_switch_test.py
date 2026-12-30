@@ -755,6 +755,9 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             v1 up. (What the import alone refuses: log_damaged.)"""
             counter = root / "bin/engine_import_accept.py"
             whole = counter.read_text()
+            for name in ("trial", "trial-vault-wrap"):     # of these names, and nobody's of this
+                (root / "work" / name).mkdir(parents=True)
+                (root / "work" / name / "kept").write_text("made by somebody else")
             for text, says in (("raise ValueError('a session has an ending this reader does not know')", "an ending this reader does not know"),
                                ("import subprocess, sys\nr = subprocess.run([sys.executable, '-I', %r, *sys.argv[1:]], stdout=subprocess.PIPE, text=True)\n"
                                 "print(r.stdout.replace('entries person ', 'entries person 1'), end='')\nsys.exit(r.returncode)" % str(root / "counter.py"),
@@ -764,8 +767,45 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                 result = switch("go", "--accept", "v1-counted")
                 stops(result, "v1-counted: ", says)
                 assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
-                assert not (root / "work/trial").exists()
+                assert not list((root / "work").glob("trial-*")) and (root / "work/trial/kept").read_text() == (root / "work/trial-vault-wrap/kept").read_text()
             counter.write_text(whole)
+            # Of a trial that was cut the next run removes what the notes say, and nothing that only has its name.
+            state = json.loads((root / "work/state.json").read_text())
+            for name, own in (("trial-1-cut", True), ("trial-1-another", False)):
+                at = root / "work" / name
+                at.mkdir()
+                (at / "kept").write_text("kept")
+                st = at.stat()
+                for notes in ("state.json", "state.json.2"):
+                    (root / "work" / notes).write_text(json.dumps({**state, "trial": {"at": str(at), "is": [st.st_dev, st.st_ino if own else 1]}}))
+                (root / "guard-away").exists() or (root / "guard").rename(root / "guard-away")   # so that it stops there, with v1 up
+                result = switch("go")
+                assert result[0] == 1 and held(root / "v1/store") and at.exists() != own, result[1]
+                assert own or "is left alone" in result[1], result[1]
+            (root / "guard-away").rename(root / "guard")
+            # With v1 down a look tries it all the same, and nothing of a login, a vault or v1's lock is in it.
+            way(root, "quit", [])
+            way(root, "stop", [])
+            wait(lambda: not held(root / "v1/store") and not held(root / "client"), "v1 did not end")
+            look = lambda: subprocess.run([sys.executable, "-I", source / "tools/nexus-switch", "look", "--work", root / "work-look", *map(str, begin)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            before = picture()
+            r = look()
+            assert "the import and the counter see the same in v1" in r.stdout and "v1-counted" not in r.stdout and picture() == before, r.stdout
+            assert not (root / "work-look").exists() and "Traceback" not in r.stdout, r.stdout
+            (root / "work-look").mkdir()
+            (root / "work-look/kept").write_text("somebody's")
+            r = look()
+            assert r.returncode and "is there already, and no look that was cut left it" in r.stdout and (root / "work-look/kept").exists(), r.stdout
+            (root / "work-look/kept").unlink()
+            st = (root / "work-look").stat()
+            (root / "work-look/state.json").write_text(json.dumps({"done": {}, "look": [st.st_dev, st.st_ino]}))
+            (root / "work-look/lock").write_text("")
+            r = look()
+            assert "what a look that was cut left" in r.stdout and not (root / "work-look").exists(), r.stdout
+            way(root, "start", [])
+            way(root, "open", [str(installed)])
+            v1_up()
             right(switch("go"), "the import and the counter see the same in v1", "SWITCHED")
             right(switch("back"), "BACK on v1")
             back_on_v1()
