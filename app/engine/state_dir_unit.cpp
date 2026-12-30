@@ -93,6 +93,9 @@ int main() {
     SU_CHECK(opened_by_login_item("com.robotgamedevelopers.nexus-client"));
     for (const char* other : {static_cast<const char*>(nullptr), "", "0", "com.robotgamedevelopers.nexus",
                               "application.com.robotgamedevelopers.nexus.123.456"}) SU_CHECK(!opened_by_login_item(other));
+    // Opened with no option it is launchd's to start; with one (--no-overlay, --repo-root <dir>) it would lose it there.
+    SU_CHECK(hands_to_login_item(1, false));
+    SU_CHECK(!hands_to_login_item(2, false) && !hands_to_login_item(3, false) && !hands_to_login_item(1, true));
     SU_CHECK(refused_exit(2, true) == 0 && refused_exit(1, true) == 0 && refused_exit(2, false) == 2 && refused_exit(1, false) == 1);
 
     std::printf("[PASS] resolve_state_dir: order, nothing set, relative and root refusals\n");

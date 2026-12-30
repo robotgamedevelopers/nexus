@@ -508,9 +508,8 @@ int main(int argc, char** argv) {
         bool hands_over = false;
         if (mode == "interactive" || application_child) {
             const char* home = NSHomeDirectory().fileSystemRepresentation;
-            // By a person, on his own state: launchd is asked to open it, which opens it again after a crash.
-            hands_over = !by_item && !headless && !application_child && cfg.state_dir.empty() && home != nullptr &&
-                         login_item_is_this(home);
+            // launchd is asked to open it, which opens it again after a crash.
+            hands_over = hands_to_login_item(argc, by_item) && home != nullptr && login_item_is_this(home);
             const auto status = resolve_desktop_state(cfg.state_dir, home ? home : "",
                                                       headless || application_child, cfg.state_dir);
             if (!status.ok()) {

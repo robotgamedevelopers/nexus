@@ -17,6 +17,10 @@ inline bool opened_by_login_item(const char* service) {
     return service != nullptr && std::strcmp(service, kLoginItem) == 0;
 }
 
+// Whether a start is one to hand to launchd: a person's, with no word beside the program's name. launchd starts the login item
+// with none, so one that has options stays what it is, and nothing opens it again.
+inline bool hands_to_login_item(int argc, bool by_login_item) { return argc <= 1 && !by_login_item; }
+
 // The status of a start that was refused, for a cause the person is told of and mends. launchd would try it again every ten
 // seconds, with the same notice each time.
 inline int refused_exit(int status, bool by_login_item) { return by_login_item ? 0 : status; }
