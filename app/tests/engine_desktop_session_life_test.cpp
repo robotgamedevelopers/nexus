@@ -734,7 +734,8 @@ void a_buying_command_goes_alone(const char* root) {
 }
 
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
-void closed_before_it_is_made(const char* root) {
+// `typed`: by /close confirm; `held`: with a line held on its page, which is held in the old prompt then.
+void closed_before_it_is_made(const char* root, bool typed = false, bool held = false) {
     Rig r(root);
     r.answer = true;
     const auto old = r.shown();
@@ -742,13 +743,25 @@ void closed_before_it_is_made(const char* root) {
     require(r.server->bus().stopped("alpha"), "stopped");
     const auto given = r.prompts.size();
     r.press('n', kCommand);
-    r.press('w', kCommand);
-    require(r.shown() == old, "its page is gone");
+    require(r.shown() != old, "its page is in view");
+    if (held) {
+        r.type("a held line");
+        r.press(kEnter);
+    }
+    if (typed) {
+        r.type("/close confirm");
+        r.press(kEnter);
+    } else {
+        r.press('w', kCommand);
+    }
+    const auto words = [&] { return r.draft(old).held_text == (held ? "a held line" : "") && r.draft(old).text.empty(); };
+    require(r.shown() == old && words(), "its page is gone, there and then, and what was held is held here");
     require(r.desktop->pump_until([&] {
                 return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha").size() == 1;
             }), "what came is archived");
     r.desktop->pump(20);
     require(r.server->bus().stopped("alpha") && r.prompts.size() == given, "and the AI is stopped still, given nothing");
+    require(r.shown() == old && words(), "and the prompt is as it was");
 }
 
 // The same from the pick of an archived session on, until it is open again (v1.0.80 src/sync/mirror.h awaitLoadShown).
@@ -983,7 +996,7 @@ void a_long_one_is_handed_over(const char* root) {
     require(!next.transcript_for_session(sid).has_unread_tail() && next.transcript_for_session(sid).scroll_y() == 120.0f, "nothing of it is unread");
 }
 
-// /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear.
+// /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear, and /close confirm is not.
 void typed_new_and_close(const char* root) {
     Rig r(root);
     const auto first = r.shown();
@@ -1017,6 +1030,11 @@ void typed_new_and_close(const char* root) {
     r.press(kEnter);
     require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the only one is cleared");
     require(r.is_open(first) && r.open_sessions().size() == 1, "and stays, too");
+    // /close confirm closes it, and a fresh one is in view.
+    r.type("/close confirm");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return !r.is_open(first) && r.shown() != first && r.shown() != 0; }), "the only one is closed");
+    require(r.open_sessions().size() == 1 && r.draft(r.shown()).text.empty(), "for a fresh one");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
@@ -1104,6 +1122,8 @@ int main(int argc, char** argv) {
             pressed_before_it_is_made(argv[1]);
             stopped_before_it_is_made(argv[1]);
             closed_before_it_is_made(argv[1]);
+            closed_before_it_is_made(argv[1], true);
+            closed_before_it_is_made(argv[1], true, true);
             commands_that_wait_on_its_page(argv[1]);
             stopped_twice_before_it_is_made(argv[1], false);
             stopped_twice_before_it_is_made(argv[1], true);

@@ -98,9 +98,11 @@ bool new_session(const WindowActionContext& c, const jl::JsonValue& action, std:
     return asked(c, sync::kCmdSessionNew, c.engine->new_session(name != nullptr ? *name : std::string()));
 }
 
-bool close_session(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+bool close_session(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     if (!on_a_session(c, why)) return false;
-    return asked(c, sync::kCmdSessionClose, c.engine->close_shown_session());
+    const auto& object = *action.as_object();
+    const auto confirmed = object.find("confirmed");
+    return asked(c, sync::kCmdSessionClose, c.engine->close_shown_session(confirmed != object.end() && confirmed->second == jl::JsonValue(true)));
 }
 
 bool set_account(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
