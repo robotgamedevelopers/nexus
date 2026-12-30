@@ -1165,6 +1165,10 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_login_item_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
             set_tests_properties(app_nexus_login_item_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
+            add_test(NAME app_nexus_login_item_by_others_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_login_item_test.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp by_others)
+            set_tests_properties(app_nexus_login_item_by_others_test PROPERTIES LABELS "functional;switch;nightly" TIMEOUT 600)
             # The app's part of it: opened by hand beside a launchctl of the test's, and behind another nexus's lock.
             add_executable(app_engine_login_item_test engine/login_item_test.cpp)
             target_link_libraries(app_engine_login_item_test PRIVATE nexus_app_engine)

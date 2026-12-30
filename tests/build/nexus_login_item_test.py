@@ -1,6 +1,6 @@
 """nexus's login item, by which launchd opens v2's app and opens it again after a crash: what tools/nexus-switch makes of it.
 
-usage: nexus_login_item_test.py <source root> <scratch directory> [case]...
+usage: nexus_login_item_test.py <source root> <scratch directory> [case]...     (without a name: all but by_others)
 The script's own steps over a made-up launchd, which goes by the login item as it was loaded. No process and no launchctl.
 """
 import contextlib
@@ -24,6 +24,7 @@ assert source.rstrip().endswith("sys.exit(main())")
 tool = {"__name__": "nexus_switch", "__file__": str(ROOT / "tools/nexus-switch")}
 exec(compile(source.rstrip()[:-len("sys.exit(main())")], "nexus-switch", "exec"), tool)
 
+os.fsync = lambda _fd: None     # no power is cut here, and there are thousands of notes
 V1S = b'<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>v1</string></dict></plist>'
 
 
@@ -59,6 +60,8 @@ class Launchd:
     def bootstrap(self, at):
         if self.refuses or self.job:
             return 5
+        if not Path(at).exists():
+            return 2
         self.job = plistlib.loads(Path(at).read_bytes())
         if self.job.get("RunAtLoad") and not self.late:
             self.start()
@@ -849,6 +852,6 @@ def turned_off():
 
 for case in (opened_again, back, crashed_as_it_ended, go_again, launchd_keeps_it, launchd_is_silent, taken_after_all, item_stays, hangs,
              everywhere, tried_first, changed_meanwhile, by_others, every_look, notes_unseen, stale_number, refused, turned_off):
-    if not sys.argv[3:] or case.__name__ in sys.argv[3:]:
+    if case.__name__ in sys.argv[3:] or not sys.argv[3:] and case is not by_others:     # thousands of runs: by name
         case()
 print("nexus_login_item_test: passed")
