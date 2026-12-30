@@ -7492,7 +7492,18 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         // that came before the drop has no note: its answer reaches nobody.
         const auto note = method == "tools/call" && !caller.is_child && drivers_ ? drivers_->tool_note(caller.session_id)
                                                                                  : nullptr;
-        if (!note) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        // The note below is said beside what is left of a long answer, never lost with the rest.
+        const auto answered = [&](broker::McpServer::Reply reply) {
+            if (!mcp_only || !reply || rpc_tool.rfind("nexus_", 0) != 0) {
+                return broker_->handle_json(caller, request_json, std::move(reply));
+            }
+            std::string said = broker_->handle_json(caller, request_json, [this, conn, caller, rpc_tool, reply](std::string late) {
+                if (!hold_long_answer(conn, caller, rpc_tool, late, reply)) reply(std::move(late));
+            });
+            if (hold_long_answer(conn, caller, rpc_tool, said, reply)) said.clear();
+            return said;
+        };
+        if (!note) return answered(std::move(on_reply));
         const auto told = [note](std::string said) {
             if (!note->given && !said.empty()) note->given = drivers::join_tool_note(said, note->text);
             return said;
@@ -7500,7 +7511,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         if (on_reply) {
             on_reply = [reply = std::move(on_reply), told](std::string late) { reply(told(std::move(late))); };
         }
-        return told(broker_->handle_json(caller, request_json, std::move(on_reply)));
+        return told(answered(std::move(on_reply)));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
