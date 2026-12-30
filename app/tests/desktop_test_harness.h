@@ -160,7 +160,13 @@ private:
             return drivers::Status::ok();
         }
 
-        drivers::Status close_stdin() override { return drivers::Status::ok(); }
+        drivers::Status close_stdin() override {
+            if (!exited) {  // a harness ends with its input
+                exited = true;
+                exit_status = 0;
+            }
+            return drivers::Status::ok();
+        }
 
         drivers::Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
             lines_out.clear();
