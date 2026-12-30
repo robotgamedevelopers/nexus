@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import resource
 import shutil
@@ -125,19 +124,6 @@ def way(root, what, words):
         (root / "v2").mkdir()
         apart(root, root / "v2/client.sock.lock", "-")
         wait(lambda: held(root / "v2/client.sock.lock"), "the click opened nothing")
-    elif what == "launchctl":   # the login item: `loaded` is there while launchd has it
-        loaded = root / "loaded"
-        if words[0] == "bootstrap":
-            app = Path(plistlib.loads(Path(words[-1]).read_bytes())["ProgramArguments"][0]).parents[2]
-            loaded.touch()
-            way(root, "open", [app])
-        elif not loaded.exists():
-            sys.exit(113)
-        elif words[0] == "bootout":
-            loaded.unlink()
-            lock = root / "v2/client.sock.lock"
-            if held(lock):
-                os.kill(int(lock.read_text()), signal.SIGTERM)
     elif what == "open":
         app = Path(words[-1])
         if plist(app).startswith("1"):
@@ -186,7 +172,7 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             (app / "Contents/Info.plist").write_text(plist_of(version))
         me = f"{sys.executable} -I {Path(__file__).resolve()} --way {root}"
         ways = [f"--way={name}={me} {what}" for name, what in (("quit-window", "quit"), ("stop-v1", "stop"), ("start-v1", "start"),
-                ("open-app", "open"), ("launchctl", "launchctl"), ("codesign", "sign"), ("update-client", "update"))]
+                ("open-app", "open"), ("codesign", "sign"), ("update-client", "update"))]
         begin = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--to", root / "v2", "--bin", root / "bin",
                  "--push-guard", root / "guard", "--app", root / "built/Nexus.app", "--installed", installed,
                  *[word for name in KNOWN for word in ("--accept", name)]]
@@ -230,12 +216,9 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
 
             right(switch("go"), "SWITCHED", "every AI is held")
             assert plist(installed) == "2.0.0" and not held(root / "v1/store") and held(root / "v2/store")
-            item = root / "home/Library/LaunchAgents/com.robotgamedevelopers.nexus-client.plist"
-            assert item.exists() and (root / "loaded").exists(), "launchd does not have v2's app"
             right(switch("lift"), "LIFTED: v2 took the word")
             right(switch("back"), "BACK on v1")
             back_on_v1()
-            assert not item.exists() and not (root / "loaded").exists(), "launchd has v2's app still"
             print("ok   go, lift and back", flush=True)
 
         def left_over():

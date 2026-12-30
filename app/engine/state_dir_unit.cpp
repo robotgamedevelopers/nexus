@@ -90,8 +90,8 @@ int main() {
 
     // Started by the login item, a refused start is not tried again; started by anybody else it says that it failed.
     using namespace nexus::app::engine;
-    SU_CHECK(opened_by_login_item("com.robotgamedevelopers.nexus-client"));
-    for (const char* other : {static_cast<const char*>(nullptr), "", "0", "com.robotgamedevelopers.nexus",
+    SU_CHECK(opened_by_login_item(kLoginItem));
+    for (const char* other : {static_cast<const char*>(nullptr), "", "0", "com.robotgamedevelopers.nexus", "com.robotgamedevelopers.nexus-client",
                               "application.com.robotgamedevelopers.nexus.123.456"}) SU_CHECK(!opened_by_login_item(other));
     // Opened with no option it is launchd's to start; with one (--no-overlay, --repo-root <dir>) it would lose it there.
     SU_CHECK(hands_to_login_item(1, false));

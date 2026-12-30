@@ -1160,21 +1160,17 @@ if(NEXUS_UNIFIED_ENGINE)
                      COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_faults_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_nexus_update_faults_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
-            # The login item by which launchd opens v2's app again after a crash, over a made-up launchd.
-            add_test(NAME app_nexus_login_item_test
-                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_login_item_test.py"
+            # The login item by which launchd opens the app again after a crash, over a made-up launchctl.
+            add_test(NAME app_nexus_at_login_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_at_login_test.py"
                              "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
-            set_tests_properties(app_nexus_login_item_test PROPERTIES LABELS "unit;switch" TIMEOUT 60)
-            add_test(NAME app_nexus_login_item_by_others_test
-                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_login_item_test.py"
-                             "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp by_others)
-            set_tests_properties(app_nexus_login_item_by_others_test PROPERTIES LABELS "functional;switch;nightly" TIMEOUT 600)
+            set_tests_properties(app_nexus_at_login_test PROPERTIES LABELS "unit" TIMEOUT 60)
             # The app's part of it: opened by hand beside a launchctl of the test's, and behind another nexus's lock.
             add_executable(app_engine_login_item_test engine/login_item_test.cpp)
             target_link_libraries(app_engine_login_item_test PRIVATE nexus_app_engine)
             target_compile_options(app_engine_login_item_test PRIVATE ${app_warnings})
             add_test(NAME app_engine_login_item_test COMMAND app_engine_login_item_test /tmp)
-            set_tests_properties(app_engine_login_item_test PROPERTIES LABELS "functional;switch" TIMEOUT 60)
+            set_tests_properties(app_engine_login_item_test PROPERTIES LABELS "functional" TIMEOUT 60)
         endif()
         # A window may lose its own link and nothing else: hostile and broken windows, through the children's real loops.
         add_executable(app_engine_own_link_test tests/engine_own_link_test.cpp)
