@@ -174,6 +174,9 @@ struct WallPolicySpec {
     std::string shell_line_to_check;  // optional explicit shell line (e.g. "/bin/sh -c <line>")
     std::string ssh_stand_in_dir;
     std::string mcp_config_dir;               // engine-owned read-only per-seat MCP config dir (e.g. Claude --mcp-config)
+    // The notes the server itself keeps for the session that asks (<state_dir>/cairn/<session>), read only: for that one
+    // run of the AI's nexus_cairn. The engine holds it to that exact place.
+    std::string session_notes_dir;
     std::vector<std::string> allow_unix_sockets; // per-seat literal Unix sockets allowed on macOS Seatbelt
     std::vector<std::string> helper_exec_files;  // trusted single-file helper binaries allowed read+exec on Linux Landlock
     std::string push_guard_dir;

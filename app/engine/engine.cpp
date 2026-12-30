@@ -3539,6 +3539,7 @@ Status UnifiedServerEngine::open_components(
             wreq.working_directory = helper_run_dir();
             wreq.server_helper = true;
         }
+        wreq.session_notes_dir = prep.session_notes_dir;
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
         wreq.check_before_start = std::move(prep.check_before_start);

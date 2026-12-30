@@ -144,6 +144,26 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cairn/test_cairn_v1_parity.py" AND TARGET
                      --broker $<TARGET_FILE:nexus_broker_host>
                      --nova-bin-dir "${CMAKE_CURRENT_SOURCE_DIR}/cairn")
     set_tests_properties(v1_parity_cairn PROPERTIES LABELS "behaviour;v1-parity;v1-parity-expected-fail" TIMEOUT 300)
+    # The AI's own store with nexus's older one beside it, on the packaged helper, built here from tools/cairn. Its label is
+    # not v1-parity: the parity jobs build no Go helper, and their gate's list is of what they build.
+    find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" /opt/homebrew/bin)
+    if(NEXUS_GO AND NOT WIN32)
+        set(cairn_helper_src "${PROJECT_SOURCE_DIR}/tools/cairn")
+        if(NOT EXISTS "${cairn_helper_src}/go.mod")
+            get_filename_component(cairn_helper_src "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/cairn" ABSOLUTE)
+        endif()
+        file(GLOB cairn_helper_inputs CONFIGURE_DEPENDS "${cairn_helper_src}/*.go" "${cairn_helper_src}/go.mod")
+        set(cairn_helper_dir "${CMAKE_CURRENT_BINARY_DIR}/cairn-helper")
+        add_custom_command(OUTPUT "${cairn_helper_dir}/nexus-cairn"
+            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                "${NEXUS_GO}" build -mod=readonly -trimpath -buildvcs=false -o "${cairn_helper_dir}/nexus-cairn" .
+            WORKING_DIRECTORY "${cairn_helper_src}" DEPENDS ${cairn_helper_inputs} VERBATIM)
+        add_custom_target(v1_parity_cairn_helper ALL DEPENDS "${cairn_helper_dir}/nexus-cairn")
+        add_test(NAME v1_parity_cairn_own
+                 COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_CURRENT_SOURCE_DIR}/cairn/test_cairn_v1_parity.py"
+                         --broker $<TARGET_FILE:nexus_broker_host> --nova-bin-dir "${cairn_helper_dir}" --own-only --require-own)
+        set_tests_properties(v1_parity_cairn_own PROPERTIES LABELS "behaviour" TIMEOUT 120)
+    endif()
 else()
     message(FATAL_ERROR "v1-parity: cairn needs nexus_broker_host and Python 3")
 endif()

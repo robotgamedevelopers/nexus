@@ -2540,6 +2540,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         ai_project_dir = dir.ai_work_root_base + "/" + caller.ai_name;
     }
 
+    std::string session_notes_dir;
     NovaBridgeFinishKind finish_kind = NovaBridgeFinishKind::GenericHelper;
     std::string bin_name;
     std::vector<std::string> cli_argv;
@@ -2789,6 +2790,17 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             bin_name = "nexus-cairn";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call", store_dir, sess_id};
+            // The store nexus kept for this session itself (v1 src/server/drivers.cpp:2898-2906, cairnPrevious): read beside
+            // the AI's own, and copied into it by import.
+            const std::string& id = caller.session_id;
+            if (!dir.server_dir.empty() && !id.empty() && id.find_first_not_of("0123456789") == std::string::npos) {
+                const std::string kept = dir.server_dir + "/cairn/" + id;
+                std::error_code kept_ec;
+                if (std::filesystem::symlink_status(kept, kept_ec).type() == std::filesystem::file_type::directory) {
+                    cli_argv.push_back(kept);
+                    session_notes_dir = kept;
+                }
+            }
             stdin_payload = dump_json(strip_timeout_seconds_key(args));
         } else {
             bin_name = "nova-cairn";
@@ -3284,6 +3296,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     prep.working_directory = std::move(working_dir);
     prep.argv_after_bin = std::move(cli_argv);
     prep.first_argv = std::move(first_argv);
+    prep.session_notes_dir = std::move(session_notes_dir);
     // As v1's sandboxEnv (tools/nova/main.go): a sandbox run is the AI's own command, so it gets no NOVA_* setting.
     prep.clean_env = tool_name == "nexus_sandbox" ? minimal_safe_env(inherited_env)
                                                   : clean_nova_bridge_env(inherited_env, caller);

@@ -183,19 +183,15 @@ func openRootStore(store string, create, allowRootSymlink bool) (*rootStore, err
 		if !info.IsDir() {
 			return nil, fmt.Errorf("store %q is not a directory", store)
 		}
-		var r *os.Root
-		if clean == "/" {
-			r, err = os.OpenRoot(clean)
-		} else {
-			pRoot, perr := os.OpenRoot(filepath.Dir(clean))
-			if perr != nil {
-				return nil, perr
-			}
-			r, err = pRoot.OpenRoot(filepath.Base(clean))
-			_ = pRoot.Close()
-		}
+		// Opened by its own path, for the directory above it may be one this process cannot read; and held to be the
+		// one looked at, so that no link put there meanwhile is followed.
+		r, err := os.OpenRoot(clean)
 		if err != nil {
 			return nil, err
+		}
+		if now, serr := r.Stat("."); serr != nil || !os.SameFile(info, now) {
+			_ = r.Close()
+			return nil, fmt.Errorf("%w: %s", errSymlink, store)
 		}
 		return &rootStore{path: store, root: r, noSymlinks: true}, nil
 	}
