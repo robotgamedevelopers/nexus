@@ -101,7 +101,8 @@ def route_slash_command(text):
         return {"op": "notice", "args": [COMMAND_PROBLEMS[verb]]}
     if len(args) > max_args:
         usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]", "sign_in": "/signin",
-                 "sign_out": "/logout"}
+                 "sign_out": "/logout", "clear": "/clear on its own.", "compact": "/compact on its own.",
+                 "update": "/update on its own to refresh all harnesses."}
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
     return {"op": op, "args": args}
 

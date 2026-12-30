@@ -808,7 +808,8 @@ QuestionOverlay WindowShell::logout_question(const ResponsiveMetrics& metrics) c
     const float w = std::clamp(metrics.viewport_w - 24.0f, 1.0f, 440.0f);
     const float h = std::clamp(metrics.viewport_h - 24.0f, 1.0f, 56.0f);
     // The hand-drawn fallback names the account; the game's card shows its email (window_cards.star logout).
-    return QuestionOverlay{"Log out of " + pending_logout_->account + "?",
+    // The title lives in the pending question: the overlay only keeps a view of it (as the archive's does).
+    return QuestionOverlay{pending_logout_->title,
                            Rect{(metrics.viewport_w - w) * 0.5f, (metrics.viewport_h - h) * 0.5f, w, h}};
 }
 
@@ -817,7 +818,7 @@ UiAction WindowShell::request_logout_question(std::uint64_t tab_id, std::uint64_
     if (!logout_submit_ || account.empty()) return {};
     pending_archive_.reset();   // one question at a time
     close_tab_menu(tab_id);
-    pending_logout_ = PendingLogout{tab_id, session_id, account};
+    pending_logout_ = PendingLogout{tab_id, session_id, "Log out of " + account + "?", account};
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_logout_question", 0};
 }
 

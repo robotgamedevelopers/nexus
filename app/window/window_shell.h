@@ -538,7 +538,8 @@ private:
     struct PendingLogout {
         std::uint64_t tab_id = 0;
         std::uint64_t session_id = 0;
-        std::string account;    // the conversation's account, by its name; the card shows its email
+        std::string title;      // the hand-drawn fallback's line, naming the account; the card shows its email
+        std::string account;    // the conversation's account, by its name
     };
     LogoutSubmitFn logout_submit_;
     std::optional<PendingLogout> pending_logout_;

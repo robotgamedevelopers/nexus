@@ -3945,6 +3945,7 @@ void test_logout_question_names_account_and_answers() {
     CHECK(shell.select_tab(41, 1.0).is_ok());
 
     // ... and its conversation's: when the tab no longer shows it, the answer sends nothing.
+    CHECK(shell.set_tab_sessions(41, {101, 103}).is_ok());
     shell.set_logout_submit_handler([&](std::uint64_t tab_id, std::uint64_t session_id) {
         const auto* active = shell.tab_strip().active_tab();
         if (active == nullptr || active->tab_id != tab_id || active->session_id != session_id) return false;
