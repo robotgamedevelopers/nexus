@@ -528,10 +528,12 @@ endforeach()
 
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
-# A server that stops ends its drivers (app/drivers/driver_ending.h).
+# How a driver is ended, by a server that stops too (app/drivers/driver_ending.h).
 app_drivers_tlc(app_drivers_tlc_driver_ending AppDriverEnding AppDriverEnding.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_driver_ending_no_time AppDriverEnding witnesses/WAppDriverEndingNoTime.cfg invariant
                 PROPERTY HasItsTime NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_driver_ending_forgets AppDriverEnding witnesses/WAppDriverEndingForgets.cfg invariant
+                PROPERTY NeverLeftBehind NODEADLOCK)
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_driver_ending_trace_${seed} AppDriverEndingTrace AppDriverEndingTrace.cfg pass
                     WALK app_drivers_driver_ending_walk DATA AppDriverEndingTraceData SEED ${seed} STEPS 300)

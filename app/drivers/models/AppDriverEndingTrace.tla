@@ -5,9 +5,9 @@ VARIABLE cursor
 allVars == <<cursor, vars>>
 Do(r) == CASE r.op = "exits" -> Exits [] r.op = "term" -> Term [] r.op = "kill" -> Kill [] r.op = "done" -> Done
            [] r.op = "second" -> Second
-           [] r.op = "again" -> /\ done /\ phase' = "closed" /\ waited' = 0 /\ driver' = "runs" /\ deaf' = r.deaf /\ done' = FALSE /\ hurried' = FALSE
+           [] r.op = "again" -> /\ done /\ phase' = "closed" /\ waited' = 0 /\ driver' = "runs" /\ deaf' = r.deaf /\ done' = FALSE /\ hurried' = FALSE /\ server' = r.server
            [] OTHER -> FALSE
-TraceInit == Init /\ cursor = 1 /\ deaf = Trace[1].deaf
+TraceInit == Init /\ cursor = 1 /\ deaf = Trace[1].deaf /\ server = Trace[1].server
 TraceNext == \/ cursor < Len(Trace) /\ cursor' = cursor + 1 /\ Do(Trace[cursor'])
              \/ cursor = Len(Trace) /\ UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars

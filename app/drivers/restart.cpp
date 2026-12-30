@@ -116,7 +116,7 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms, bool ending_server) 
             bool eof = false;
             (void)row.proc->read_lines(0, unread, eof);  // a full pipe can keep a driver from ending
             const bool exited = row.proc->poll_exit().exited;
-            const auto act = row.ending->step(now_ms, exited);
+            const auto act = row.ending->step(now_ms, exited, ending_server);
             // A successful force stop can still be waiting to be reaped. Only a failed request needs
             // to leave the live mark behind for recovery when the shutdown grace is spent.
             if (exited || (act == DriverEnding::Act::done && row.force_stop_accepted)) {
@@ -258,6 +258,8 @@ bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string
         rt.snap.last_error_code = "start_failed";
         rt.snap.last_error_message = scrub_text(why);
         (void)persist_session(rt.snap);
+        // Said, and what waits still goes once the old one has gone (start_owed_work).
+        if (old_driver_ending(session_id)) start_what_waits(rt);
     }
     return true;
 }
