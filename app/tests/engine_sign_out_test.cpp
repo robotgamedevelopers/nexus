@@ -329,8 +329,17 @@ int main(int argc, char** argv) {
             ++failed;
         }
     };
-    run("codex", [&] { codex(root); });
-    run("claude", [&] { claude(root); });
-    run("open turn", [&] { open_turn(root); });
+    if (::getenv("SIGN_OUT_ONLY")) {
+        run(::getenv("SIGN_OUT_ONLY"), [&](void) {
+            const std::string which = ::getenv("SIGN_OUT_ONLY");
+            if (which == "codex") codex(root);
+            else if (which == "claude") claude(root);
+            else open_turn(root);
+        });
+    } else {
+        run("codex", [&] { codex(root); });
+        run("claude", [&] { claude(root); });
+        run("open turn", [&] { open_turn(root); });
+    }
     return failed == 0 ? 0 : 1;
 }
