@@ -812,6 +812,56 @@ void looked_at_first() {
     }
 }
 
+// v1 writes while it is looked at: a healthy one is not refused for that, and a damaged one is all the same. An import refuses to take
+// what never stood still.
+void looked_at_while_it_writes() {
+    struct Writes final : ImportObserver {
+        std::string v1;
+        int n = 0;
+        void on_step(std::string_view step, std::string_view kind) override {
+            // After the last kind has read, and before it is compared: v1 replaces its notes, and appends to its log.
+            if (step != "read_kind" || kind != "secrets") return;
+            fixture_put(v1 + "/notes/notes.new", "nexus-notes 1\n4:next" + std::string("1:") + std::to_string(++n % 10));
+            fs::rename(v1 + "/notes/notes.new", v1 + "/notes/notes");
+        }
+    };
+    V1Change append;
+    append.kind = V1Change::Kind::Append;
+    append.entry = fixture_entry(1, "Record", kT0);
+    const auto rec = encode_v1_log_record(10001, encode_v1_record_payload(2, {append}));
+    const std::string whole(rec.begin(), rec.end());
+    const auto good = encode_v1_snapshot_file(10000, encode_v1_snapshot_payload(fixture_store()));
+    for (const bool damaged : {false, true}) {
+        for (const std::string& log : {whole, whole.substr(0, whole.size() - 5)}) {     // and one that is being appended to
+            TempDir t;
+            Writes writes;
+            writes.v1 = t.path + "/v1";
+            make_v1_with_sessions(writes.v1);
+            std::string snapshot(good.begin(), good.end());
+            if (damaged) snapshot[30] = static_cast<char>(snapshot[30] ^ 1);
+            fixture_put(writes.v1 + "/store/snapshot", snapshot);
+            fixture_put(writes.v1 + "/store/log", log);
+            fixture_put(writes.v1 + "/notes/notes", "nexus-notes 1\n4:next1:0");
+            ImportOptions o;
+            o.from = writes.v1;
+            o.to = t.path + "/v2";
+            o.observer = &writes;
+            o.look_only = true;
+            ImportReport rep;
+            const Status looked = run_import(o, rep);
+            if (damaged) {
+                check(!looked.ok() && looked.message.find("CRC-32C mismatch") != std::string::npos, "a damaged store is named though v1 writes: " + looked.message);
+                continue;
+            }
+            check(looked.ok() && writes.n >= o.snapshot_attempts, "a healthy v1 that writes is not refused: " + looked.message);
+            check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.second.find("not all at one moment") != std::string::npos; }),
+                  "and that it never stood still is said");
+            o.look_only = false;
+            check(run_import(o, rep).code == StatusCode::ConcurrentV1Mutation && !fs::exists(o.to), "an import does not take it");
+        }
+    }
+}
+
 // A session v1 closed for good, before it archived them, with a prompt that never went: named, by its tab and where the words are. And an
 // archived one with no name, which v1 lists by its first prompt, though a /clear put that behind it.
 void closed_for_good() {
@@ -1085,6 +1135,7 @@ int main() {
     log_and_snapshot();
     closed_for_good();
     looked_at_first();
+    looked_at_while_it_writes();
     bad_store_refuses();
     stopped_stays_stopped();
     too_long_is_no_length();

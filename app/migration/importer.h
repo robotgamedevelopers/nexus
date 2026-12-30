@@ -198,6 +198,7 @@ public:
     // that is empty (importer_window.cpp says so in read()); else they are a line of the conversation: what somebody typed is not touched.
     struct GoalUnset {
         std::string goal;
+        std::string named;          // the session, as a notice names it
         std::string tab_of;         // the AI whose tab shows this session; empty: another of its sessions
         bool in_prompt = false;
     };

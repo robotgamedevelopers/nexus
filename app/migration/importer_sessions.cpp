@@ -264,7 +264,8 @@ public:
         v1.goals_unset().clear();
         for (const auto& [id, goal] : goals_unset_) {
             const bool shown = std::any_of(bs_.continuing_sessions.begin(), bs_.continuing_sessions.end(), [&, id = id](const auto& c) { return c.second == id; });
-            v1.goals_unset()[id] = {goal, shown ? store_.sessions.at(id).info.ai_name : std::string(), false};
+            const V1SessionInfo& info = store_.sessions.at(id).info;
+            v1.goals_unset()[id] = {goal, v1_tab(id, info), shown ? info.ai_name : std::string(), false};
         }
         for (const auto& snap : snaps_) {
             const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
@@ -325,7 +326,7 @@ public:
                 said.text = std::string(kGoalNotCarried) + unset.goal;
                 snap->transcript.push_back(std::move(said));
             }
-            notices_.push_back(kCameWithout + v1_tab(id, store_.sessions.at(id).info) + kLeftGoal +
+            notices_.push_back(kCameWithout + unset.named + kLeftGoal +
                                (unset.in_prompt ? ": its words stand in the tab's prompt, not sent; Enter sets it again"
                                                 : ": its words are the last line of the conversation; to set it again, type /goal with them"));
         }

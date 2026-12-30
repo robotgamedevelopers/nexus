@@ -455,6 +455,7 @@ int main(int argc, char** argv) {
         }
         if (import_look) {
             std::printf("nexus-engine import --look ok\n");
+            for (const auto& [name, line] : irep.notices) std::printf("notice %s: %s\n", name.c_str(), line.c_str());
             return 0;
         }
         std::printf("nexus-engine import ok: kinds=%zu reads=%zu\n", irep.kinds.size(), irep.v1_reads.size());

@@ -475,17 +475,18 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             stamps.write_text("{")
             way_of.mkdir()
             result = switch("back")
-            stops(result, "IsADirectoryError", "fault.txt", "what was changed in v1 since the switch is not known")
+            stops(result, "IsADirectoryError", "fault.txt", "in `back` after the step `homes`", "v1 is as it was: ")   # by its bytes, without the stamps
             assert held(root / "v2/store") and "NO NEXUS" not in result[1], result[1]
             os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
             wait(lambda: not held(root / "v2/store") and not held(root / "v2/client.sock.lock"), "v2 did not end")
             stops(switch("back"), "IsADirectoryError", "NO NEXUS RUNS NOW")
             way_of.rmdir()
-            kept = state.read_text()
+            kept, second = state.read_text(), root / "work/state.json.2"
             state.write_text("{")
+            second.write_text("")
             stops(switch("back"), "state.json", "does not read", "SWITCH-STEPS.md, G")
-            state.write_text(kept)
-            right(switch("back"), "BACK on v1")
+            second.write_text(kept)
+            right(switch("back"), "taken from the second copy of these notes", "BACK on v1")
             back_on_v1()
             print("ok   an error nobody thought of: said in words; and a list that does not read stops no way back", flush=True)
 
@@ -740,6 +741,27 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             back_on_v1()
             print("ok   a damaged log of v1's: v1 is not ended for it, and back goes past it", flush=True)
 
+        def two_readers():
+            """The import and the counter both read v1 before it is ended, and have to agree: one that refuses, or sees something else, stops it with
+            v1 up. (What the import alone refuses: log_damaged.)"""
+            counter = root / "bin/engine_import_accept.py"
+            whole = counter.read_text()
+            for text, says in (("raise ValueError('a session has an ending this reader does not know')", "an ending this reader does not know"),
+                               ("import subprocess, sys\nr = subprocess.run([sys.executable, '-I', %r, *sys.argv[1:]], stdout=subprocess.PIPE, text=True)\n"
+                                "print(r.stdout.replace('entries person ', 'entries person 1'), end='')\nsys.exit(r.returncode)" % str(root / "counter.py"),
+                                "do not see the same in v1: entries")):
+                (root / "counter.py").write_text(whole)
+                counter.write_text(text)
+                result = switch("go", "--accept", "v1-counted")
+                stops(result, "v1-counted: ", says)
+                assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+                assert not (root / "work/trial").exists()
+            counter.write_text(whole)
+            right(switch("go"), "the import and the counter see the same in v1", "SWITCHED")
+            right(switch("back"), "BACK on v1")
+            back_on_v1()
+            print("ok   the import and the counter are asked before v1 is ended", flush=True)
+
         def secret_names():
             """The secrets v1's credentials.json names: one the import would lose, or a store that does not open, stops it with v1 up; one
             v1 has not either is only said."""
@@ -954,7 +976,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
                                                      again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut, rename_refused,
-                                                     log_damaged, memories, restore_homes, secret_names)}
+                                                     log_damaged, memories, restore_homes, secret_names, two_readers)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])

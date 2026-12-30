@@ -1801,6 +1801,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     // something, every kind reads again, from a fresh look at v1. No copy is made: v1 replaces its files by rename
     // and otherwise only appends (V1Growth), so a file found unchanged is the file that was read.
     const int attempts = opts.snapshot_attempts < 1 ? 1 : opts.snapshot_attempts;
+    // For a look alone: what refused in a read that v1 wrote into, and in how many reads it did, in the same words.
+    Status unsure = Status::Ok();
+    int unsure_times = 0;
     for (int attempt = 1;; ++attempt) {
         if (attempt > 1) {
             // The last read's held files go first: a read again never holds two reads' descriptors at once.
@@ -1824,6 +1827,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
         }
         std::string changed;
+        bool all_read = true;
         // What every kind refuses, so that one run says all there is to put right.
         Status bad = Status::Ok();
         for (auto& k : *kinds) {
@@ -1834,6 +1838,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
             if (st.code == StatusCode::ConcurrentV1Mutation) {
                 changed = st.message;  // a file cut while it was read
+                all_read = false;
                 break;
             }
             if (!st.ok()) {
@@ -1843,7 +1848,12 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                     tell(opts.observer, "refuse");
                     return checked.code == StatusCode::Busy ? Status::Refused(checked.message, checked.fix) : checked;
                 }
-                if (!changed.empty()) break;
+                if (!changed.empty()) {
+                    unsure_times = st.message == unsure.message ? unsure_times + 1 : 1;
+                    unsure = st;
+                    all_read = false;
+                    break;
+                }
                 if (bad.ok()) {
                     bad = st;
                 } else if (st.message != bad.message) {
@@ -1865,6 +1875,17 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
         }
         if (changed.empty()) break;
+        // v1 runs and writes: it never held still for one moment. A look then goes by each file, which v1 replaces whole or appends to, and
+        // each was read whole: all of them read and none refused is well; refused each time in the same words is that refusal.
+        if (attempt >= attempts && opts.look_only && (all_read || unsure_times == attempts)) {
+            if (!all_read) {
+                tell(opts.observer, "refuse");
+                return unsure;
+            }
+            report.notices.emplace_back("look", "v1 wrote during each of " + std::to_string(attempts) + " looks (last: " + changed +
+                                                    "): each of its files was read whole, and not all at one moment");
+            return Status::Ok();
+        }
         if (attempt >= attempts) {
             tell(opts.observer, "refuse");
             return Status::ConcurrentV1Mutation("import: v1 changed what the import read (last: " + changed +

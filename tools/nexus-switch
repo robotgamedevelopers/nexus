@@ -719,11 +719,53 @@ class Run:
         """{name: why} of what the import refuses in v1, asked of the import itself, which reads all of v1 as it will at the switch and
         writes nothing. v1 may run: it reads again when v1 wrote meanwhile."""
         try:
-            self.tool("nexus-engine", "import", "--look", "--from", self.v1, "--to", self.path("nothing-here"), "--home", self.home,
+            said = self.tool("nexus-engine", "import", "--look", "--from", self.v1, "--to", self.path("nothing-here"), "--home", self.home,
                       "--client", self.client, *(["--profile", self.profile] if self.profile else []))
         except Stop as e:
             return {"store-log" if "store/snapshot" in str(e) or "store/log" in str(e) else "v1-data": str(e)}
+        for l in said.splitlines():
+            if l.startswith("notice look: "):
+                say("  " + l[len("notice look: "):])
         return {}
+
+    # What of v1 stays the same whether it runs or not: its logins, its conversations' files and its grants come at the switch only.
+    AGREE = ("sessions ", "session ", "tabs ", "entries ", "settings ", "messages ", "notes ", "wakes ", "owed ", "stopped ", "duty ", "own_work ",
+             "credits ", "session_facts ", "notes_off ", "ui_layer ", "window ", "quiet ", "left_out ")
+
+    def readers_fault(self):
+        """{name: why}: the two readers that are to agree once v1 is down are asked now, with v1 up. The counter reads all of v1's files, and an
+        import of them as they are is made in WORK, counted against it, and removed. No login or secret is in it: those wait for v1's end."""
+        def counted():
+            return [l for l in self.count_v1().splitlines() if l.startswith(self.AGREE)]
+        trial = self.path("trial")
+        try:
+            before = counted()
+            for _ in range(3):
+                for p in (trial, trial + "-vault-wrap"):
+                    if there(p):
+                        shutil.rmtree(p)
+                self.tool("nexus-engine", "import", "--from", self.v1, "--to", trial, "--home", self.home, "--client", self.client,
+                          *(["--profile", self.profile] if self.profile else []))
+                came = [l for l in self.tool("app_engine_import_accept", "counts", trial, "--quick").splitlines() if l.startswith(self.AGREE)]
+                after = counted()
+                if after == before:
+                    other = [x for x in before if x not in came] + [x for x in came if x not in before]
+                    if other:
+                        return {"v1-counted": "the import and the counter do not see the same in v1: %s. The switch would stop at that with v1 down" % ", ".join(
+                            sorted({" ".join(l.split()[:2 if l.startswith("session ") else 1]) for l in other})[:8])}
+                    say("  the import and the counter see the same in v1: %d lines" % len(before))
+                    return {}
+                before = after
+            say("  v1 wrote during each of 3 looks, so what the import and the counter see was not compared: each of them reads all of it")
+            return {}
+        except Stop as e:
+            if "ConcurrentV1Mutation" in str(e) or "v1 changed what the import read" in str(e):
+                say("  v1 writes all the time, so no import of it was made to compare: the import and the counter each read all of it")
+                return {}
+            return {"v1-counted": str(e)}
+        finally:
+            for p in (trial, trial + "-vault-wrap"):
+                shutil.rmtree(p, ignore_errors=True)
 
     def put_aside(self, path, why):
         if not there(path):
@@ -1154,6 +1196,8 @@ class Run:
             found["store-log"] += (". This is v1's own store, whether v2 comes or not: v1 has all of it in memory while it runs, and may not open "
                                    "it again, or without some of it, once it has ended. Leave it running, do not restart it, and look at this first"
                                    if looking and locked(self.v1 + "/store") else ". This is v1's own store: v1 may not open it either")
+        if looking and not found.keys() & {"store-log", "v1-data"}:
+            found.update(self.readers_fault())
         why = self.names_fault()  # whatever is wrong with the programs, and accepted: one that cannot be asked is no yes
         if why:
             found["secret-names"] = why
@@ -1218,7 +1262,7 @@ class Run:
                 if n != m and (d + "/").startswith(e + "/"):
                     found["home " + n] = "%s's home is in %s's" % (n, m)
         # What the import itself refuses is not to be found once v1 is down: no --accept lets it by.
-        accept = self.accept - {"secret-names", "store-log", "v1-data"}
+        accept = self.accept - {"secret-names", "store-log", "v1-data", "v1-counted"}
         for name, why in found.items():
             say("  %s: %s%s" % (name, why, "   [accepted]" if name in accept else ""))
         self.s["would_stop"] = {n: w for n, w in found.items() if n not in accept}
