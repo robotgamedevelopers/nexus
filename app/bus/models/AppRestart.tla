@@ -114,6 +114,9 @@ Waits(t) == AiOf[t] \in Needs
 Pre(t) == Codex(t) \/ Waits(t)
 Is(d) == d \in Defects
 TrackTimedRecovery == FALSE
+\* The configurations of liveness alone set this: see Told.
+ForLiveness == FALSE
+Yes == TRUE
 
 VARIABLES
     tab,       \* per tab, what the driver session manager and the bus hold of it (TabState below)
@@ -751,14 +754,25 @@ Do(C, op, t) ==
 \* A message written and no longer held, waiting or queued anywhere is gone, and its id free again.
 Forget(x) == [x EXCEPT !.w = x.w \cap Live(x), !.tr = @ \cap Live(x)]
 
+\* Two states that differ only in what nothing reads any more are one. A field is put to its resting value here once no
+\* action, no invariant and no other field can tell what it was, so every behaviour and every verdict stays (with timed
+\* recovery, in the trace, all are kept as the code has them):
+\*   error  is read by RecoveryPoll, to put rec.runs to 0, and by ExitReset, to call OweRecovery. Without timed recovery
+\*          runs is always 0 and OweRecovery changes nothing.
+\*   seen   is read of a pending tab alone (Seen, DoExit, Unseen), and StartingTab, which makes a tab pending, clears it.
+\*   fin    is read by FailedStarts, of a driver that is live or has just ended (closing); Spawn, the one way to a live
+\*          driver, clears it.
+Rest(x) == IF TrackTimedRecovery THEN x
+           ELSE [x EXCEPT !.error = FALSE, !.seen = @ /\ x.pending, !.fin = @ /\ (x.proc = "live" \/ x.closing)]
+
 \* pre: what the step gave the prompt's tab before the person's prompt was written to it. A prompt written at all
 \* is written by submit_prompt, before anything else of the step; one that waits, or was not accepted, is behind
 \* everything the step gave. A /restart is followed by two settles (the walk reads its answer between them).
 After(C, op, t) ==
     LET N1 == Settle(Do([C EXCEPT !.o = NoOut], op, t))
         N2 == IF op = "restart" THEN Settle(N1) ELSE N1
-        N == [N2 EXCEPT !.s["a1"] = Forget(N2.s["a1"]), !.s["a2"] = Forget(N2.s["a2"]),
-                        !.s["b1"] = Forget(N2.s["b1"])]
+        N == [N2 EXCEPT !.s["a1"] = Rest(Forget(N2.s["a1"])), !.s["a2"] = Rest(Forget(N2.s["a2"])),
+                        !.s["b1"] = Rest(Forget(N2.s["b1"]))]
     IN IF op = "prompt" /\ ~N.o.wrote THEN [N EXCEPT !.o.pre = N.o.gave[t]] ELSE N
 
 -----------------------------------------------------------------------------
@@ -881,6 +895,15 @@ Init ==
     /\ last = [op |-> "init", tab |-> "a1"]
     /\ ghost = Ghost0
 
+\* What a step leaves of itself: what it did (out), which it was (last) and what the rules remember (ghost). No action reads
+\* out, last or ghost.fresh. The configurations that check a restart's end alone (ForLiveness) keep of it only what
+\* RestartEnds and its fairness read: ghost.rs, and whether the step was one that fairness names.
+Told(o) == IF ForLiveness THEN NoOut ELSE o
+Marked(op, t) == IF ~ForLiveness THEN [op |-> op, tab |-> t]
+                 ELSE IF op \in {"arrive", "refuse"} THEN [op |-> "arrive", tab |-> t]
+                 ELSE IF op \in {"timeout", "restart"} THEN [op |-> op, tab |-> "a1"] ELSE [op |-> "init", tab |-> "a1"]
+Remembered(g) == IF ForLiveness THEN [Ghost0 EXCEPT !.rs = g.rs] ELSE g
+
 \* The step (op, t).
 \* (\E N \in {...} makes TLC compute the step's state once, where a LET in an action is computed at each use.)
 Step(op, t) ==
@@ -890,9 +913,9 @@ Step(op, t) ==
         /\ busStop' = N.busStop
         /\ busAwait' = N.busAwait
         /\ curStop' = N.curStop
-        /\ out' = N.o
-        /\ last' = [op |-> op, tab |-> t]
-        /\ ghost' = GhostNext(ghost, op, t, Cur, N)
+        /\ out' = Told(N.o)
+        /\ last' = Marked(op, t)
+        /\ ghost' = Remembered(GhostNext(ghost, op, t, Cur, N))
 
 Next ==
     \/ \E op \in Ops \ {"timeout"}, t \in Tabs : AiOf[t] \in Actors /\ Step(op, t)
@@ -1006,6 +1029,19 @@ WaitIsReal == WaitIsRealOf(Cur, ghost, last)
 OnlyThroughGate == OnlyThroughGateOf(Cur, ghost, last)
 PromptKept == PromptKeptOf(Cur, ghost, last)
 RefusalKeepsWork == ~ghost.refusalChanged
+
+\* The state without the mark its last step left: out, last and ghost.fresh. No action reads them (After clears out before
+\* the operation, Can and GhostNext read neither last nor fresh), so two states with one View have the same steps, to states
+\* with one View each: TLC may take them for one (VIEW), and every state it leaves out has a twin it looked at. An
+\* invariant that reads only the rest holds of both alike. Those that read the mark are asked of every step instead, also
+\* of one that comes to a state seen before: TLC looks at an action property at each step, at an invariant at each new
+\* state alone. (Not for liveness, where TLC needs the states themselves.)
+View == <<tab, busStop, busAwait, curStop, [ghost EXCEPT !.fresh = Ghost0.fresh]>>
+TypeOKStep == [][TypeOK']_vars
+RestartAnswerTrueStep == [][RestartAnswerTrue']_vars
+ReadyIsSeenAliveStep == [][ReadyIsSeenAlive']_vars
+BlankSlateHoldsStep == [][BlankSlateHolds']_vars
+HeldMailOnceStep == [][HeldMailOnce']_vars
 
 \* R1, liveness: a restart that is starting ends, ready or failed (under FairSpec: the boot budget passes).
 RestartEnds == \A a \in AIs : (ghost.rs[a] = "starting") ~> (ghost.rs[a] # "starting")

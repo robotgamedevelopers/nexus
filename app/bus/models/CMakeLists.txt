@@ -128,9 +128,11 @@ endforeach()
 # and for one whose harness does not boot; its liveness; then the reversed cases. Each model fault, and each defect the
 # code once had (AppRestart.tla, Defects), must break the invariant named. The traces of the code that bind this model (AppRestartTrace.tla, the walk
 # app/tests/restart_walk.cpp) are registered in app/CMakeLists.txt, where the engine the walk drives is built.
-# The whole model takes minutes of TLC (one queued prompt and one message: 93 s with 2 workers on a loaded bench), so
-# it runs only where the 120 s cap is lifted (the nightly): the rules, their liveness, the rules at the bounds the walk
-# keeps to (two queued prompts, two messages). Every pull request runs the reversed cases below, in seconds, and the
+# The whole model takes minutes of TLC, so it runs only where the 120 s cap is lifted (the nightly): the rules, their
+# liveness, the rules at the bounds the walk keeps to (two queued prompts, two messages). Its state space is finite, and
+# every field a tab gains multiplies it by both tabs: states that differ only in the mark of the last step are one there
+# (AppRestart.tla View), and a field nothing reads any more is at rest (Rest). A new field that is not at rest when it
+# says nothing belongs in Rest, with its argument. Every pull request runs the reversed cases below, in seconds, and the
 # trace checks (app/CMakeLists.txt).
 if(NEXUS_TLC_UNCAPPED)
     app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
@@ -181,6 +183,15 @@ app_bus_tlc(app_bus_tlc_restart_readyatfork AppRestart witnesses/WAppRestartRead
             PROPERTY RestartAnswerTrue)
 app_bus_tlc(app_bus_tlc_restart_pendinghidesexit AppRestart witnesses/WAppRestartPendingHidesExit.cfg invariant
             PROPERTY ReadyIsSeenAlive)
+# The rules that read the last step's mark, asked of every step under View, as the whole model asks them.
+app_bus_tlc(app_bus_tlc_restart_deadready_step AppRestart witnesses/WAppRestartDeadReadyStep.cfg action
+            PROPERTY RestartAnswerTrueStep)
+app_bus_tlc(app_bus_tlc_restart_killwithheld_slate_step AppRestart witnesses/WAppRestartKillWithheldSlateStep.cfg action
+            PROPERTY BlankSlateHoldsStep)
+app_bus_tlc(app_bus_tlc_restart_pendinghidesexit_step AppRestart witnesses/WAppRestartPendingHidesExitStep.cfg action
+            PROPERTY ReadyIsSeenAliveStep)
+app_bus_tlc(app_bus_tlc_restart_queuedisbusy_step AppRestart witnesses/WAppRestartQueuedIsBusyStep.cfg action
+            PROPERTY HeldMailOnceStep)
 # A start that waits for its definition and login (Needs).
 app_bus_tlc(app_bus_tlc_restart_stopkeepswait AppRestart witnesses/WAppRestartStopKeepsWait.cfg invariant
             PROPERTY NothingStartsStopped)
