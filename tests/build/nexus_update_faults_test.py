@@ -232,6 +232,24 @@ def stale_number():
                 held.write(f"{os.getpid()}\n")
                 held.flush()
                 assert real_holder(state) == os.getpid(), "the one that wrote it is not known"
+                for part in (f"{os.getpid()}", f"{os.getpid()}\n8\n", f"{os.getpid()} \n"):
+                    held.seek(0)
+                    held.truncate()
+                    held.write(part)
+                    held.flush()
+                    assert real_holder(state) == -1, f"a number that is not whole is taken for one: {part!r}"
+                was, platform = tool.begun, tool.sys.platform
+                held.seek(0)
+                held.truncate()
+                held.write(f"{os.getpid()}\n")
+                held.flush()
+                os.utime(lock, (1000.5, 1000.5))
+                try:
+                    for tool.sys.platform, began, right in (("darwin", 1000, True), ("darwin", 1001, False), ("linux", 1001, True), ("linux", 1002, False)):
+                        tool.begun = lambda pid: began
+                        assert (real_holder(state) > 0) == right, (tool.sys.platform, began)
+                finally:
+                    tool.begun, tool.sys.platform = was, platform
                 held.seek(0)
                 held.truncate()
                 held.write(f"{other.pid}\n")

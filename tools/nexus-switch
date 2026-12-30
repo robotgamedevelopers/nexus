@@ -440,13 +440,17 @@ def begun(pid):
     return None if len(out) < 2 or out[0].startswith("Z") else time.mktime(time.strptime(out[1].strip(), "%a %b %d %H:%M:%S %Y"))
 
 
+WHOLE = re.compile(r"([1-9]\d*)\n")  # as core/platform/posix.cpp Lock::try_acquire writes it
+
+
 def writer(lock):
-    """(the number, when it began) of the process that wrote its number into this lock, while it runs; (None, None) else. A number
-    that was left there may be another program's by now: that one began after it was written. ps says whole seconds."""
+    """(the number, when it began) of the process that wrote its number into this lock, while it runs; (None, None) else, and where
+    the record is not whole. A number that was left there may be another program's by now: that one began after it was written. ps
+    says the second it began in; Linux reckons it anew at each look, and may be one off."""
     with open(lock) as f:
-        at, pid = os.fstat(f.fileno()).st_mtime, re.match(r"[1-9]\d*", f.read())
-    since = pid and begun(pid[0])
-    return (pid[0], since) if since and since <= at + 1 else (None, None)
+        at, pid = os.fstat(f.fileno()).st_mtime, WHOLE.fullmatch(f.read())
+    since = pid and begun(pid[1])
+    return (pid[1], since) if since and since <= at + (0 if sys.platform == "darwin" else 1) else (None, None)
 
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -821,9 +825,14 @@ class Run:
         r = self.ask(self.way("quarantine", ["/usr/bin/xattr", "-p", "com.apple.quarantine"]) + [self.app], 120, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         ask("macOS opens v2's app without a question (it was built here, not downloaded)", r.returncode != 0, "" if r.returncode else "NO: it is marked as downloaded")
         if self.has_launchd():
-            off = re.search(r'"%s" => (disabled|true)' % re.escape(ITEM), self.launchd("print-disabled", "gui/%d" % os.getuid())[1])
-            ask("launchd may open v2's app, and again after a crash", not off, off and "NO: nexus's login item is turned off. System Settings, "
-                "General, Login Items: allow nexus in the background")
+            try:
+                code, said = self.launchd("print-disabled", "gui/%d" % os.getuid())
+            except (OSError, Stop) as e:
+                code, said = None, str(e)
+            off = re.search(r'"%s" => (disabled|true)' % re.escape(ITEM), said)
+            ask("launchd may open v2's app, and again after a crash", code == 0 and not off,
+                "could not ask launchd (%s)" % " ".join(said.split())[-200:] if code != 0 else off and
+                "NO: nexus's login item is turned off. System Settings, General, Login Items: allow nexus in the background")
             has, said = self.job()
             ask("launchd says whether it has nexus's login item", has is not None, "NO: " + said if has is None else "")
         return wrong
@@ -861,29 +870,83 @@ class Run:
     def item():
         return os.path.expanduser("~/Library/LaunchAgents/%s.plist" % ITEM)
 
+    @staticmethod
+    def as_it_is(path):
+        """What a login item is, to compare it by: "" where there is none."""
+        if not there(path):
+            return ""
+        return "link " + os.readlink(path) if is_link(path) else digest(path)
+
+    def is_v2s(self, at):
+        try:
+            with open(at, "rb") as f:
+                job = plistlib.load(f)
+        except (FileNotFoundError, ValueError, plistlib.InvalidFileException):
+            return False
+        return isinstance(job, dict) and job.get("KeepAlive") == {"SuccessfulExit": False} and job.get("ProgramArguments") == [self.program_()]
+
+    def program_(self):
+        return os.path.join(self.installed, "Contents/MacOS/Nexus")
+
+    def save_item(self):
+        """v1's login item kept in WORK as it is now, and noted as `v1_item`; whether it is replaced is `item`'s to say. `go` does it
+        before v1 is ended, and looks again right before it is replaced: one that was changed meanwhile is kept anew."""
+        at, kept = self.item(), self.path("login-item.plist")
+        try:
+            if self.is_v2s(at) and "v1_item" in self.s:
+                return
+            now = "" if self.is_v2s(at) else self.as_it_is(at)
+            if now == self.s.get("v1_item") and (not now or self.as_it_is(kept) == now):
+                return
+            if now:
+                self.lay(at, kept)
+                if self.as_it_is(kept) != now:
+                    raise OSError(errno.EIO, "it was changed as it was copied")
+            self.s["v1_item"] = now
+            self.save()
+        except OSError as e:
+            raise Stop("v1's login item %s could not be kept in %s (%s). Nothing of it was changed and v2 is not opened: mend that, and type the "
+                       "same again, or `back`%s" % (at, self.work, e, "" if self.running() else ", which brings v1 up"))
+
+    def try_first(self):
+        """What the steps after v1's end write outside WORK, and what they go by, tried while v1 is as it was."""
+        log = os.path.join(os.path.dirname(self.work), "updates")
+        for d in (os.path.dirname(self.item()) if self.has_launchd() else self.work, log, os.path.dirname(self.installed), os.path.dirname(self.to),
+                  self.work):
+            mark = os.path.join(d, ".nexus-switch.%d" % os.getpid())
+            try:
+                os.makedirs(d, exist_ok=True)
+                os.mkdir(mark)
+                os.rmdir(mark)
+            except OSError as e:
+                raise Stop("%s cannot be written in (%s), and the switch has to. Nothing was changed: mend that, and type the same again" % (d, e.strerror))
+        if is_dir(self.installed) and not self.version(self.installed):
+            raise Stop("%s does not say which version it is, and the way back goes by it. Nothing was changed" % self.installed)
+        for at in (self.path("v2.log"), os.path.join(log, "nexus.log")):
+            try:
+                os.close(os.open(at, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+            except OSError as e:
+                raise Stop("%s, v2's log, cannot be written (%s). Nothing was changed: mend that, and type the same again" % (at, e.strerror))
+        if self.has_launchd():
+            self.launchd_answers()
+            self.save_item()
+
     def take_item(self):
         """The login item made v2's, v1's kept in WORK: the command that has launchd open the app, and the log it then has. None:
         its file cannot be written, or there is no launchd here."""
         if not self.has_launchd():
             return None
-        at, kept, log = self.item(), self.path("login-item.plist"), os.path.join(os.path.dirname(self.work), "updates/nexus.log")
+        at, log = self.item(), os.path.join(os.path.dirname(self.work), "updates/nexus.log")
         job = {"Label": ITEM, "AssociatedBundleIdentifiers": APP_ID, "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive",
-               "ProgramArguments": [os.path.join(self.installed, "Contents/MacOS/Nexus")],
+               "ProgramArguments": [self.program_()],
                # Again after a crash or a kill, and not after an end that was asked for, which exits 0. Never sooner than 10 s after
                # the last start, as v1's server.
                "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10,
                # As long as the app may take to end in order (core/boot/ordered_stop.h kServiceEndSeconds).
                "ExitTimeOut": 72, "AbandonProcessGroup": True, "StandardOutPath": log, "StandardErrorPath": log}
-        try:
-            if "item" not in self.s:
-                had = there(at)
-                if had:
-                    self.lay(at, kept)
-                self.s["item"] = had
-                self.save()
-        except OSError as e:
-            raise Stop("v1's login item %s could not be kept in %s (%s). Nothing of it was changed and v2 is not opened: mend that, and type the "
-                       "same again, or `back`, which brings v1 up" % (at, self.work, e))
+        self.save_item()
+        self.s["item"] = bool(self.s["v1_item"])
+        self.save()  # before it is so
         self.drop_item()  # v1's, which launchd has since the login
         try:
             for d in (os.path.dirname(at), os.path.dirname(log)):
@@ -891,6 +954,9 @@ class Run:
             os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))  # launchd would make it readable to all
             with open(at + ".new", "wb") as f:
                 plistlib.dump(job, f)
+            self.save_item()  # that took a while
+            self.s["item"] = bool(self.s["v1_item"])
+            self.save()
             os.replace(at + ".new", at)
         except OSError as e:
             say("  the login item was not made v2's: %s" % e)
@@ -942,11 +1008,11 @@ class Run:
         except OSError as e:
             raise Stop("the login item %s is v2's still (%s). v1's is kept, and v1 is not started before it is back: mend that, and type "
                        "`back` again, which then brings v1 up" % (at, e))
-        had = self.s.pop("item")
+        was = {k: self.s.pop(k) for k in ("item", "v1_item") if k in self.s}
         try:
             self.save()
         except OSError:
-            self.s["item"] = had
+            self.s.update(was)
             raise
 
     def agents(self):
@@ -1585,7 +1651,7 @@ class Run:
         """The app's own process is named in its lock, and ends its server and its window in order. Never killed."""
         at = os.path.join(self.to, "client.sock.lock")
         # Its number is written just after the lock is taken, and goes just before that is let go.
-        until(10, lambda: not locked(at) or re.search(r"\d+", open(at).read()))
+        until(10, lambda: not locked(at) or WHOLE.fullmatch(open(at).read()))
         if locked(at):
             self.ask_v2(at)
         # The lock is free a moment before the process is gone, and its file names nobody then. While that process is there, macOS
@@ -1875,12 +1941,15 @@ class Run:
                 raise Stop("v2 runs on %s (pids %s): its state is not touched under it. `back`, or `lift`" % (self.to, listed(left)))
         if there(self.to) and not self.s.get("made"):
             raise Stop("%s is there already and this run did not make it: name another --to, or look at what it is" % self.to)
-        if self.app and not self.rehearsal and self.running():
+        up = self.app and not self.rehearsal and self.running()
+        if up:
             say("This ends nexus v1: its window, then its server. If macOS asks whether this terminal may control nexus, allow it: it is\n"
                 "how the window is asked to quit. Unanswered, this stops after two minutes with v1's server still up, and can be run again.")
             say("look, with v1 still up:")
             self.before(looking=True)
-            self.launchd_answers()
+        if self.app and not self.rehearsal:
+            self.try_first()
+        if up:
             self.end_v1()
         self.s["made"] = True
         self.save()
