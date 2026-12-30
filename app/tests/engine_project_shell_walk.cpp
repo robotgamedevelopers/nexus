@@ -384,6 +384,25 @@ bool walk_from(const walk::Args& args, unsigned seed) {
         if (how != "end") me().undecided = false;
         which = r;
     };
+    auto toggle_stop = [&] {
+        if (!stopped) {
+            // As the person's /stop: what the ledger has goes, and then the jobs.
+            for (const auto& entry : std::vector<nexus::app::jobs::OwnedEntry>(owned.entries())) (void)owned.release(entry.owner, entry.id);
+            live.forget("emma");
+            jobs.on_ai_stopped("emma");
+            for (Call& call : calls) {
+                if (call.ssh && !call.stopped) {
+                    ++reached["stopped: " + (call.undecided ? call.at : std::string(call.told == 1 ? "answered" : call.dropped ? "gone" : "ended"))];
+                }
+                call.stopped = true;
+                ended(call);
+            }
+        } else {
+            jobs.on_ai_resumed("emma");
+        }
+        stopped = !stopped;
+        emit(stopped ? "stop" : "resume", 0);
+    };
     step = [&]() {
         // What the harness can still give up: a call it has no answer to, or one of nexus_ssh whose answer is on its way.
         const auto waited_for = [&]() {
@@ -467,23 +486,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 emit("turn", 0);
                 return;
             case 17:
-                if (!stopped) {
-                    // As the person's /stop: what the ledger has goes, and then the jobs.
-                    for (const auto& entry : std::vector<nexus::app::jobs::OwnedEntry>(owned.entries())) (void)owned.release(entry.owner, entry.id);
-                    live.forget("emma");
-                    jobs.on_ai_stopped("emma");
-                    for (Call& call : calls) {
-                        if (call.ssh && !call.stopped) {
-                            ++reached["stopped: " + (call.undecided ? call.at : std::string(call.told == 1 ? "answered" : call.dropped ? "gone" : "ended"))];
-                        }
-                        call.stopped = true;
-                        ended(call);
-                    }
-                } else {
-                    jobs.on_ai_resumed("emma");
-                }
-                stopped = !stopped;
-                emit(stopped ? "stop" : "resume", 0);
+                toggle_stop();
                 return;
             case 18:
             case 19:
@@ -492,6 +495,8 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 emit("deliver", 0);
                 return;
             default:
+                // An even seed's walk is about the stop: it comes often, and is soon over.
+                if (args.seed % 2 == 0 && random.below(stopped ? 2 : 6) == 0) return toggle_stop();
                 if (depth < 3) begin();
                 return;
         }
