@@ -531,6 +531,7 @@ def changed_meanwhile():
                 run.drop_item = tool["Run"].drop_item.__get__(run)
                 assert run.is_v2s(str(item))
                 run.running, run.s["v1_app"] = lambda: None, None
+                run.start_v1 = lambda: None     # it asks for the first one
                 said(run.back)
                 assert (item.read_bytes() if item.exists() else None) == to, (when, to)
     print("ok   v1's login item changed while the switch works: the changed one is what comes back")
