@@ -877,32 +877,62 @@ class Run:
             return ""
         return "link " + os.readlink(path) if is_link(path) else digest(path)
 
-    def is_v2s(self, at):
-        try:
-            with open(at, "rb") as f:
-                job = plistlib.load(f)
-        except (FileNotFoundError, ValueError, plistlib.InvalidFileException):
-            return False
-        return isinstance(job, dict) and job.get("KeepAlive") == {"SuccessfulExit": False} and job.get("ProgramArguments") == [self.program_()]
+    # Whose the installed login item is, in the notes as `login_item` {phase, v1, v2}: what v1's is, by as_it_is ("" for none), and what
+    # v2's is. Only these moves are made, each noted at once and whole:
+    #
+    #   phase      the item's place holds   WORK's copy          move                                       by
+    #   (none)     v1's                     nothing of worth     -> saved: v1's is copied                   save_item
+    #   saved      v1's                     v1's                 -> saved: changed since, copied anew       save_item
+    #                                                            -> pending: right before the rename        take_item
+    #   pending    v1's, or v2's            v1's                 -> replaced: the rename was made           take_item, settle
+    #                                                            -> saved: it was not (a cut)               settle
+    #   replaced   v2's, or what somebody   v1's, and nothing    -> replaced: v2's is laid anew             take_item
+    #              made of it               writes over it       -> (none): v1's is put back                item_back
+    #   (none), saved, or pending with no rename                 -> (none): what is there is left alone     item_back
+    #
+    # Which way out of `pending`: the rename took v2's new file from beside its place, so where that file is, it was not made.
+    # Whether launchd is to forget the job is another fact, `job`, noted before launchd is first asked to.
 
-    def program_(self):
-        return os.path.join(self.installed, "Contents/MacOS/Nexus")
+    def v2s(self):
+        """v2's login item, the file's bytes."""
+        log = os.path.join(os.path.dirname(self.work), "updates/nexus.log")
+        return plistlib.dumps({
+            "Label": ITEM, "AssociatedBundleIdentifiers": APP_ID, "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive",
+            "ProgramArguments": [os.path.join(self.installed, "Contents/MacOS/Nexus")],
+            # Again after a crash or a kill, and not after an end that was asked for, which exits 0. Never sooner than 10 s after
+            # the last start, as v1's server.
+            "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10,
+            # As long as the app may take to end in order (core/boot/ordered_stop.h kServiceEndSeconds).
+            "ExitTimeOut": 72, "AbandonProcessGroup": True, "StandardOutPath": log, "StandardErrorPath": log})
+
+    def settle(self):
+        """The phase, with a cut in `pending` looked into."""
+        now = self.s.get("login_item") or {"phase": None}
+        if now["phase"] == "pending":
+            made = self.as_it_is(self.item()) == now["v2"] or not there(self.item() + ".new")
+            now["phase"] = "replaced" if made else "saved"
+            self.save()
+        return now["phase"]
 
     def save_item(self):
-        """v1's login item kept in WORK as it is now, and noted as `v1_item`; whether it is replaced is `item`'s to say. `go` does it
-        before v1 is ended, and looks again right before it is replaced: one that was changed meanwhile is kept anew."""
+        """v1's login item kept in WORK as it is now. `go` does it before v1 is ended, and again right before the first replacement."""
+        if self.settle() == "replaced":
+            return
         at, kept = self.item(), self.path("login-item.plist")
         try:
-            if self.is_v2s(at) and "v1_item" in self.s:
+            now = self.as_it_is(at)
+            if now == hashlib.sha256(self.v2s()).hexdigest():
+                raise Stop("%s is v2's login item, and nothing here says what v1's was. Nothing was changed. Had v1 none, or is it lost: "
+                           "`rm %s`, then the same again" % (at, shlex.quote(at)))
+            if (self.s.get("login_item") or {}).get("v1") == now and (not now or self.as_it_is(kept) == now):
                 return
-            now = "" if self.is_v2s(at) else self.as_it_is(at)
-            if now == self.s.get("v1_item") and (not now or self.as_it_is(kept) == now):
-                return
+            self.s.pop("login_item", None)
+            self.save()  # until the copy is whole there is none
             if now:
                 self.lay(at, kept)
                 if self.as_it_is(kept) != now:
                     raise OSError(errno.EIO, "it was changed as it was copied")
-            self.s["v1_item"] = now
+            self.s["login_item"] = {"phase": "saved", "v1": now}
             self.save()
         except OSError as e:
             raise Stop("v1's login item %s could not be kept in %s (%s). Nothing of it was changed and v2 is not opened: mend that, and type the "
@@ -937,27 +967,34 @@ class Run:
         if not self.has_launchd():
             return None
         at, log = self.item(), os.path.join(os.path.dirname(self.work), "updates/nexus.log")
-        job = {"Label": ITEM, "AssociatedBundleIdentifiers": APP_ID, "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive",
-               "ProgramArguments": [self.program_()],
-               # Again after a crash or a kill, and not after an end that was asked for, which exits 0. Never sooner than 10 s after
-               # the last start, as v1's server.
-               "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10,
-               # As long as the app may take to end in order (core/boot/ordered_stop.h kServiceEndSeconds).
-               "ExitTimeOut": 72, "AbandonProcessGroup": True, "StandardOutPath": log, "StandardErrorPath": log}
         self.save_item()
-        self.s["item"] = bool(self.s["v1_item"])
-        self.save()  # before it is so
+        self.s["job"] = True
+        self.save()
         self.drop_item()  # v1's, which launchd has since the login
         try:
             for d in (os.path.dirname(at), os.path.dirname(log)):
                 os.makedirs(d, exist_ok=True)
             os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))  # launchd would make it readable to all
-            with open(at + ".new", "wb") as f:
-                plistlib.dump(job, f)
-            self.save_item()  # that took a while
-            self.s["item"] = bool(self.s["v1_item"])
-            self.save()
+            for _ in range(20):
+                with open(at + ".new", "wb") as f:
+                    f.write(self.v2s())
+                self.save_item()  # that took a while
+                now = self.s["login_item"]
+                if now["phase"] == "replaced":
+                    break
+                now.update(phase="pending", v2=self.as_it_is(at + ".new"))
+                self.save()
+                if self.as_it_is(at) == now["v1"]:
+                    break
+                now["phase"] = "saved"
+            else:
+                raise Stop("%s is written by something else again and again: end that, and type the same again" % at)
             os.replace(at + ".new", at)
+            now["phase"] = "replaced"
+            try:
+                self.save()
+            except OSError:  # `pending` says as much
+                pass
         except OSError as e:
             say("  the login item was not made v2's: %s" % e)
             return None
@@ -973,7 +1010,7 @@ class Run:
     def drop_item(self, sure=True):
         """launchd forgets the login item until the next login, and opens nothing more. An app of its that runs is asked to end, and
         is there as long as that takes. `sure`: this goes on only once launchd says that it does not have it."""
-        if "item" not in self.s:
+        if not self.s.get("job"):
             return
         try:
             code, _said = self.launchd("bootout", self.target(), 120)
@@ -993,22 +1030,29 @@ class Run:
                            self.target()))
 
     def item_back(self):
-        """v1's login item as it was, for the next login; none, where it had none. Until that is done it stays noted."""
-        if "item" not in self.s:
+        """v1's login item as it was, for the next login; none, where it had none. Until that is done it stays noted. One that v2's
+        never took the place of is v1's own, and left alone, whatever it is by now."""
+        if self.settle() != "replaced":
+            self.item_done()
             return
-        at, kept = self.item(), self.path("login-item.plist")
-        whole = self.s["item"] and there(kept)
+        at, kept, had = self.item(), self.path("login-item.plist"), self.s["login_item"]["v1"]
+        whole = had and there(kept)
         try:
             if whole:
                 self.lay(kept, at)
             else:
-                if self.s["item"]:
+                if had:
                     say("  v1's login item is not in %s any more, and v2's is removed: open nexus by hand after a login" % self.work)
                 gone(at)
         except OSError as e:
             raise Stop("the login item %s is v2's still (%s). v1's is kept, and v1 is not started before it is back: mend that, and type "
                        "`back` again, which then brings v1 up" % (at, e))
-        was = {k: self.s.pop(k) for k in ("item", "v1_item") if k in self.s}
+        self.item_done()
+
+    def item_done(self):
+        was = {k: self.s.pop(k) for k in ("login_item", "job") if k in self.s}
+        if not was:
+            return
         try:
             self.save()
         except OSError:
@@ -1603,7 +1647,7 @@ class Run:
             "v2 is as it was" if self.v2_up() else "no nexus runs: mend it, and type `back` again"))
         if not cut and not start_v1 and self.s.get("v1_ended") and "start-v1" not in self.ways and not is_file(self.v1_program()):
             raise fault("v1's own program is not where it was (%s)" % self.v1_program())
-        if "item" in self.s:
+        if self.s.get("job"):
             try:
                 self.launchd_answers()
             except Stop as e:
@@ -2080,7 +2124,7 @@ class Run:
         """v2 ended, all of it, and its state put aside at once: from here on nothing that opens v2's app finds that state."""
         if not stop_v2 and not self.rehearsal:  # none was opened there, and the wall lets no `ps` look for one
             self.end_v2()
-        if not self.rehearsal and "item" in self.s:
+        if not self.rehearsal and self.s.get("job"):
             # Before --stop-v2: launchd would open again what that kills, and has a v2 that hangs until it is killed. One that crashed
             # as it ended may be opened already.
             self.drop_item(sure=not stop_v2)
@@ -2094,7 +2138,7 @@ class Run:
             elif locked(os.path.join(self.to, "store")):
                 pids = " ".join(self.v2_processes())
                 raise Stop("v2's server runs without its app (pids %s), and nothing else was changed: `back --stop-v2 'kill %s'`" % (pids, pids))
-        if stop_v2 and not self.rehearsal and "item" in self.s:
+        if stop_v2 and not self.rehearsal and self.s.get("job"):
             self.drop_item()
             until(self.patience(75), self.v2_gone)
         if locked(os.path.join(self.to, "store")):

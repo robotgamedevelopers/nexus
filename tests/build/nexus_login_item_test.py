@@ -167,7 +167,7 @@ def back():
                 said(lambda: run.v2_away(stop))
                 assert launchd.app is None and launchd.job is None, f"launchd opened v2 again beside v1 ({stop})"
                 assert (item.read_bytes() if item.exists() else None) == v1s, "v1's login item is not as it was"
-                assert "item" not in run.s
+                assert not {"login_item", "job"} & set(run.s)
     print("ok   back: launchd lets go of v2, killed or not, and the login item is v1's again, or none")
 
 
@@ -204,7 +204,7 @@ def second_back(run, launchd, item, v1s=V1S):
     assert launchd.v1 == 0 and run.s["done"], "nothing is left to go back from"
     text = said(run.back)
     assert "BACK on v1" in text and launchd.v1 == 1 and launchd.job is None, text
-    assert (item.read_bytes() if item.exists() else None) == v1s and "item" not in run.s
+    assert (item.read_bytes() if item.exists() else None) == v1s and not {"login_item", "job"} & set(run.s)
 
 
 def launchd_keeps_it():
@@ -295,7 +295,7 @@ def item_stays():
                 stopped(run.back, "is v2's still", "Operation not permitted", "type `back` again")
             finally:
                 setattr(os, name, real)
-            assert "item" in run.s and (v1s is None or (Path(run.work) / "login-item.plist").read_bytes() == v1s)
+            assert run.s["login_item"]["phase"] == "replaced" and (v1s is None or (Path(run.work) / "login-item.plist").read_bytes() == v1s)
             second_back(run, launchd, item, v1s)
     with switch() as (run, launchd, item):      # v1's is gone from WORK: v2's goes all the same, and that is said
         said(lambda: run.start(None))
@@ -473,10 +473,9 @@ def tried_first():
     with going() as (run, launchd, item, order):
         said(lambda: run.go(None))
         assert order == ["look", "end v1", "before", "backup", "import", "receipt", "counts", "release", "guard", "open", "after", "exchange", "homes"], order
-        assert launchd.app == "launchd" and run.is_v2s(str(item))
-        run.running, run.s["v1_app"] = lambda: None, None      # the app's own way back is not this case's
+        assert launchd.app == "launchd" and item.read_bytes() == run.v2s()
         said(run.back)
-        assert launchd.v1 == 1 and item.read_bytes() == V1S and not {"item", "v1_item"} & set(run.s)
+        assert launchd.v1 == 1 and item.read_bytes() == V1S and not {"login_item", "job"} & set(run.s)
 
     def nothing(*_a, **_k):
         raise OSError(errno.EIO, "Input/output error")
@@ -505,7 +504,7 @@ def tried_first():
             finally:
                 setattr(where, name, real)
             assert order == ["look"], f"{what}: found after {order[-1]}"
-            assert item.read_bytes() == V1S and launchd.app is None and "item" not in run.s, what
+            assert item.read_bytes() == V1S and launchd.app is None and "job" not in run.s, what
             order.clear()
             said(lambda: run.go(None))
             assert launchd.app == "launchd" and (Path(run.work) / "login-item.plist").read_bytes() == V1S, what
@@ -520,22 +519,144 @@ def changed_meanwhile():
             with going() as (run, launchd, item, order):
                 def change():
                     if to is None:
-                        item.unlink(missing_ok=True)
-                    elif item.read_bytes() == V1S:
+                        if item.exists() and item.read_bytes() == V1S:
+                            item.unlink()
+                    elif item.exists() and item.read_bytes() == V1S:
                         item.write_bytes(to)
                 if when == "after":
                     run.after = change
                 else:
                     real = run.drop_item
-                    run.drop_item = lambda *a, **k: (real(*a, **k), change() if not run.is_v2s(str(item)) else None)
+                    run.drop_item = lambda *a, **k: (real(*a, **k), change())
                 said(lambda: run.go(None))
                 run.drop_item = tool["Run"].drop_item.__get__(run)
-                assert run.is_v2s(str(item))
-                run.running, run.s["v1_app"] = lambda: None, None
+                assert item.read_bytes() == run.v2s()
                 run.start_v1 = lambda: None     # it asks for the first one
                 said(run.back)
                 assert (item.read_bytes() if item.exists() else None) == to, (when, to)
     print("ok   v1's login item changed while the switch works: the changed one is what comes back")
+
+
+def by_others():
+    """Somebody else removes, makes or changes the login item at each step of a `go`, and the process ends at each step from there on; then
+    `back`, or `go` again and `back`. And the same in a second `go`, whose item is v2's: what is done to that is not v1's. What comes back
+    is v1's as somebody last left it, never v2's, and launchd has nothing of v2's."""
+    new, runs = V1S.replace(b"v1", b"v1, changed"), 0
+
+    def one(v1s, to, second, i, j, how, again):
+        """None: there are fewer steps than `i` or `j`. False: a change in the very moment of the rename, which nobody can see."""
+        with going() as (run, launchd, item, order):
+            if v1s is None:
+                item.unlink()
+            truth, v2_there, calls, armed = [v1s], [False], [0], [False]
+            up = [True]
+            run.running = lambda: "v1 is running" if up[0] else None
+
+            def end_v1():
+                up[0], run.s["v1_ended"] = False, True
+                run.save()
+
+            def start_v1():
+                assert launchd.app is None and "KeepAlive" not in (launchd.job or {}), "v1 beside v2's job"
+                assert (item.read_bytes() if item.exists() else None) == truth[0], "the login item is not v1's"
+                up[0] = True
+                run.s.pop("v1_ended")
+                run.save()
+            run.end_v1, run.start_v1 = end_v1, start_v1
+
+            def change():
+                if to is None:
+                    item.unlink(missing_ok=True)
+                else:
+                    item.write_bytes(to)
+                if not v2_there[0]:
+                    truth[0] = to
+            unseen = [False]
+
+            def point(real, what):
+                def call(*a, **k):
+                    lands = what == "replace" and str(a[1]) == str(item)
+                    if not armed[0]:
+                        r = real(*a, **k)
+                        if lands:
+                            v2_there[0] = item.read_bytes() == run.v2s()
+                        return r
+                    calls[0] += 1
+                    n = calls[0]
+                    if n == i:
+                        if lands and not v2_there[0]:
+                            unseen[0] = True
+                            raise Cut
+                        change()
+                    if n == j and how == "before":
+                        raise Cut
+                    r = real(*a, **k)
+                    if lands:
+                        v2_there[0] = item.read_bytes() == run.v2s()
+                    if n == j:
+                        raise Cut
+                    return r
+                return call
+            reals = os.replace, tool["shutil"].copy2
+            inner = run.save
+            os.replace, tool["shutil"].copy2 = point(reals[0], "replace"), point(reals[1], "copy")
+            run.launchd, run.command, run.save = point(run.launchd, "launchd"), point(run.command, "command"), point(inner, "save")
+            try:
+                if second:
+                    said(lambda: run.go(None))
+                    launchd.ends(0)
+                armed[0], cut = True, False
+                try:
+                    said(lambda: run.go(None))
+                except (Cut, tool["Stop"]) as e:
+                    cut = isinstance(e, Cut)
+                armed[0] = False
+                if unseen[0]:
+                    return False
+                if calls[0] < i or cut is False and calls[0] < j:
+                    return None
+                run.s = json.loads(Path(run.at).read_text())
+                if up[0]:
+                    assert (item.read_bytes() if item.exists() else None) == truth[0], "touched with v1 up"
+                if again or up[0]:
+                    if not launchd.app:
+                        said(lambda: run.go(None))
+                    assert launchd.app
+                said(run.back)
+                assert up[0] and not {"login_item", "job"} & set(run.s)
+                v2_there[0] = False
+                if again:       # and all of it once more, on what is there now
+                    said(lambda: run.go(None))
+                    said(run.back)
+                    assert up[0]
+                return True
+            finally:
+                os.replace, tool["shutil"].copy2 = reals
+
+    for v1s in (V1S, None):
+        for to in (new, None):
+            for second in (False, True):
+                for again in (False, True):
+                    for i in range(1, 200):
+                        some = False
+                        for j in range(i, 200):
+                            for how in ("before", "after"):
+                                try:
+                                    r = one(v1s, to, second, i, j, how, again)
+                                except (AssertionError, tool["Stop"]) as e:
+                                    raise AssertionError(f"v1 {'had one' if v1s else 'had none'}, {'changed' if to else 'removed'} at {i}, cut {how} {j}, "
+                                                         f"{'second' if second else 'first'} go, {'go and back' if again else 'back'}: {e}") from e
+                                if r is None:
+                                    break
+                                some = True
+                                runs += r
+                            if r is None or r is False:
+                                break
+                        if not some:
+                            assert i > 5, i
+                            break
+    assert runs > 1000, runs
+    print(f"ok   {runs} times somebody else's change, a cut, and the way back: v1's login item is as somebody left it")
 
 
 def asks(frame):
@@ -590,7 +711,7 @@ def every_look():
         if step == "start":
             return launchd.app == "launchd" and (work / "login-item.plist").read_bytes() == V1S
         if step.startswith("back,") or step == "back":
-            return launchd.v1 == 1 and version(run.installed) == "1.0.80" and not Path(run.to).exists() and "item" not in run.s
+            return launchd.v1 == 1 and version(run.installed) == "1.0.80" and not Path(run.to).exists() and not {"login_item", "job"} & set(run.s)
         if step == "backup":
             return run.s.get("backup") and all((work / "backup/v1" / n).read_text() == n for n in ("store/log", "accounts/one"))
         if step == "restore":
@@ -700,7 +821,7 @@ def refused():
             stopped(lambda: run.start(None), "could not be kept", "`back`, which brings v1 up")
         finally:
             tool["shutil"].copy2 = real
-        assert launchd.app is None and launchd.job and item.read_bytes() == V1S and "item" not in run.s
+        assert launchd.app is None and launchd.job and item.read_bytes() == V1S and "job" not in run.s
         said(lambda: run.start(None))
         assert launchd.app == "launchd"
     print("ok   a login item launchd does not take: v2 is opened all the same, and that is said")
@@ -726,7 +847,7 @@ def turned_off():
 
 
 for case in (opened_again, back, crashed_as_it_ended, go_again, launchd_keeps_it, launchd_is_silent, taken_after_all, item_stays, hangs,
-             everywhere, tried_first, changed_meanwhile, every_look, notes_unseen, stale_number, refused, turned_off):
+             everywhere, tried_first, changed_meanwhile, by_others, every_look, notes_unseen, stale_number, refused, turned_off):
     if not sys.argv[3:] or case.__name__ in sys.argv[3:]:
         case()
 print("nexus_login_item_test: passed")
