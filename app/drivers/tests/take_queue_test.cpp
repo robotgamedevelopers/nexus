@@ -181,6 +181,12 @@ struct Rig {
         for (int i = 0; i < 4 && snap().config.harness != Harness::Claude && snap().open_turn == 0; ++i)
             CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
+    // The first prompt, up to its turn: Codex and Muse are asked more before it than send() waits for.
+    void start(const std::string& text) {
+        send(text);
+        for (int i = 0; i < 16 && snap().open_turn == 0; ++i) CHECK(mgr->poll_session("1", 0, ++now).is_ok());
+        CHECK(snap().open_turn != 0);
+    }
     void say(const std::string& line) {
         host.enqueue_stdout_all(line);
         CHECK(mgr->poll_session("1", 0, ++now).is_ok());
@@ -273,9 +279,7 @@ void test_a_tool_call_is_ended_not_the_turn() {
             if (in_call) ended.push_back(session);
             return std::exchange(in_call, false);
         });
-        r.send("one");
-        for (int i = 0; i < 16 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
-        CHECK(r.snap().open_turn != 0);
+        r.start("one");
         (void)r.mgr->steer_open_turn("1", "another AI's", /*person=*/false);
         r.send("prompt-b");
         CHECK(ended.empty());  // typed, and not yet to go in
@@ -322,9 +326,9 @@ void test_whose_call_it_is() {
 
     for (const Harness harness : {Harness::Muse, Harness::Grok, Harness::Antigravity}) {
         Rig r(harness);
-        r.send("one");
+        r.start("one");
         const std::uint64_t turn = r.snap().open_turn;
-        CHECK(turn != 0 && r.mgr->turn_waits_on("1", "", turn));
+        CHECK(r.mgr->turn_waits_on("1", "", turn));
         CHECK(r.mgr->turn_waits_on("1", "", turn + 1) == (harness != Harness::Muse));
         CHECK(!r.mgr->turn_waits_on("2", "", turn));
     }
