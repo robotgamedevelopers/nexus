@@ -24,7 +24,7 @@
      "forget"  a restart loses what the record's stops dropped.
    The failure's already-there guard (no double give-back across a crash between the requeue and the
    marked record) covers a window this model abstracts atomically; the desktop test's double restart
-   checks exactly-once instead, and NoDoubleQueue holds the accounting here.
+   checks exactly-once instead, and NoDoubleQueue holds the accounting here. *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS MaxId, MaxHeld, MaxCrashes, Fault
