@@ -759,9 +759,11 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         // The driver ends with a command running: nothing of it is left.
         const auto pids = start_hanging(rig, "left");
         const auto driver = rig.eng->drivers().session(rig.sid)->last_driver_pid;
-        CHECK(driver > 1);
-        (void)::kill(static_cast<pid_t>(driver), SIGKILL);
-        CHECK(all_gone(rig, pids));
+        CHECK(driver > 1);      // and nothing else is ever signalled: 0 and -1 are whole groups of processes
+        if (driver > 1) {
+            (void)::kill(static_cast<pid_t>(driver), SIGKILL);
+            CHECK(all_gone(rig, pids));
+        }
     } else {
         std::fprintf(stderr, "%s: no turn after /stop: open %llu\n", name.c_str(),
                      static_cast<unsigned long long>(rig.eng->drivers().session(rig.sid)->open_turn));
