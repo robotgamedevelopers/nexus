@@ -221,6 +221,9 @@ Status SessionRecords::commit(const SessionSnapshot& snap, const Extra& extra) {
 }
 
 Status SessionRecords::commit(const std::vector<const SessionSnapshot*>& snaps, const Extra& extra) {
+    if (now_ms_ != nullptr && *now_ms_ != 0) {
+        for (const SessionSnapshot* snap : snaps) snap->transcript.time_new_entries(*now_ms_);
+    }
     std::vector<Plan> plans(snaps.size());
     std::size_t in_one = 0;
     for (std::size_t i = 0; i < snaps.size(); ++i) {

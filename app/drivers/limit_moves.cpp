@@ -12,34 +12,42 @@
 #include "sessions.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 namespace nexus::app::drivers {
 
 using Waits = SessionSnapshot::Limit::Waits;
 
-void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn) const {
+void DriverSessionManager::put_back_request(Runtime& rt, std::uint64_t turn, std::uint64_t opening_give) const {
+    auto& snap = rt.snap;
+    auto request = std::exchange(snap.turn_request, std::nullopt);
+    if (!request) {
+        // The harness's own turn, or a request too large to keep beside its entry. What was typed into the turn and not
+        // taken is in the queue already (give_back.h).
+        const auto given_back = [&snap](const std::string& text) {
+            return std::any_of(snap.queue.begin(), snap.queue.end(), [&](const auto& p) { return p.text == text; });
+        };
+        for (std::size_t i = snap.transcript.size(); i-- > 0 && !request;) {
+            const auto& entry = snap.transcript[i];
+            if (entry.turn < turn && entry.turn != 0) break;
+            if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer && !entry.goal_command &&
+                !given_back(entry.text))
+                request = SessionSnapshot::QueuedPrompt{entry.text};
+        }
+        if (!request) request = SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt));
+    }
+    request->shown = true;
+    request->unfinished = true;
+    request->give = opening_give;
+    snap.queue.push_front(std::move(*request));
+}
+
+void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64_t turn, std::uint64_t opening_give) const {
     auto& snap = rt.snap;
     if (turn == 0 && snap.limit.waits != Waits::No) return;     // it waits already
     if (turn != 0) {
-        auto request = std::exchange(snap.turn_request, std::nullopt);
-        if (!request) {
-            // The harness's own turn, or a request too large to keep beside its entry. What was typed into the turn and not
-            // taken is in the queue already (give_back.h).
-            const auto given_back = [&snap](const std::string& text) {
-                return std::any_of(snap.queue.begin(), snap.queue.end(), [&](const auto& p) { return p.text == text; });
-            };
-            for (std::size_t i = snap.transcript.size(); i-- > 0 && !request;) {
-                const auto& entry = snap.transcript[i];
-                if (entry.turn < turn && entry.turn != 0) break;
-                if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer && !given_back(entry.text))
-                    request = SessionSnapshot::QueuedPrompt{entry.text};
-            }
-            if (!request) request = SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt));
-        }
-        request->shown = true;
-        request->unfinished = true;
-        snap.queue.push_front(std::move(*request));
+        put_back_request(rt, turn, opening_give);
         snap.wake_pending = !snap.held_wake.empty();    // the request is what goes on at the reset
     }
     auto& limit = snap.limit;
@@ -134,7 +142,12 @@ Status DriverSessionManager::switch_model_after_limit(const std::string& session
     snap.last_turn_errored = false;
     snap.last_error_code.clear();
     snap.last_error_message.clear();
-    if (!notice.empty()) append_items_internal(rt, {account_switch_item(rt, notice, 0)});
+    if (!notice.empty()) {
+        // v1's mark (src/sync/hub.cpp switchModelAfterLimit): there is no email, and the window draws the switch by it.
+        constexpr std::string_view kSwitchedTo = "Switched to ";
+        const bool switched = notice.compare(0, kSwitchedTo.size(), kSwitchedTo) == 0;
+        append_items_internal(rt, {account_switch_item(rt, notice, switched ? kSwitchedTo.size() : 0)});
+    }
     if (Status ps = persist_session(snap); !ps.is_ok()) {
         snap.config.model = was;
         snap.limit = limit;

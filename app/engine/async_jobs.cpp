@@ -131,6 +131,7 @@ AsyncConnectionTag AsyncJobCoordinator::open_connection(std::uint64_t connection
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;
                 rec->on_reply = {};
+                rec->drop_endings();
                 if (rec->on_cancel) {
                     cancels.push_back(std::move(rec->on_cancel));
                     rec->on_cancel = {};
@@ -188,6 +189,7 @@ void AsyncJobCoordinator::on_connection_closed(std::uint64_t connection_id) {
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;
                 rec->on_reply = {};
+                rec->drop_endings();
                 if (rec->on_cancel) {
                     cancels.push_back(std::move(rec->on_cancel));
                     rec->on_cancel = {};
@@ -249,6 +251,7 @@ void AsyncJobCoordinator::on_ai_stopped(std::string_view ai_name) {
                         retired_order_.push_back(rec->job_id);
                     }
                 }
+                rec->drop_endings();
             }
         }
         unqueue_ended_locked(dropped);
@@ -528,6 +531,7 @@ void AsyncJobCoordinator::fail_worker(std::uint64_t job_id, const std::string& e
         } else {
             target->on_reply = {};
         }
+        target->drop_endings();
     }
     if (cancel_fn) {
         try { cancel_fn(); } catch (...) {}
@@ -662,6 +666,7 @@ bool AsyncJobCoordinator::complete(std::uint64_t job_id, std::string reply_paylo
         rec->state = AsyncJobState::finished;
         rec->group_alive = false;
         rec->on_cancel = {};
+        rec->drop_endings();
         if (!shutting_down_ && is_connection_active_locked(rec->conn) && !rec->reply_claimed && rec->on_reply) {
             rec->reply_claimed = true;
             completions_.push_back(PendingCompletion{rec, std::move(reply_payload)});
@@ -708,6 +713,7 @@ bool AsyncJobCoordinator::cancel_job(std::uint64_t job_id) {
                 prune_retired_jobs_locked();
             }
         }
+        target->drop_endings();
     }
     if (cancel_fn) {
         try { cancel_fn(); } catch (...) {}
@@ -747,6 +753,7 @@ bool AsyncJobCoordinator::abort_without_reply(std::uint64_t job_id) {
     rec->reply_claimed = true;
     rec->on_cancel = {};
     rec->on_reply = {};
+    rec->drop_endings();
     retired_order_.push_back(rec->job_id);
     prune_retired_jobs_locked();
     return true;
@@ -794,6 +801,7 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
                         retired_order_.push_back(rec->job_id);
                     }
                 }
+                rec->drop_endings();
             }
         }
         if (expired > 0) prune_retired_jobs_locked();
@@ -1047,6 +1055,7 @@ void AsyncJobCoordinator::shutdown(bool join) {
                 }
             }
             rec->on_reply = {};
+            rec->drop_endings();
         }
         completions_.clear();
         if (join) to_join.swap(workers_);
@@ -1074,10 +1083,7 @@ void AsyncJobCoordinator::shutdown(bool join) {
             rec->worker_active = false;
             rec->on_reply = {};
             rec->on_cancel = {};
-            rec->make_timeout_reply = {};
-            rec->make_cancel_reply = {};
-            rec->make_stop_reply = {};
-            rec->make_error_reply = {};
+            rec->drop_endings();
         }
     }
 }

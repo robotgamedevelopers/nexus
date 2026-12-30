@@ -149,6 +149,7 @@ JsonValue::Object transcript_item_json(const SessionSnapshot::TranscriptItem& ti
     if (ti.continues) to["continues"] = true;
     if (ti.answer) to["answer"] = true;
     if (ti.compaction) to["compaction"] = true;
+    if (ti.goal_command) to["goal_command"] = true;
     if (ti.detail_start != 0) to["detail_start"] = JsonValue(static_cast<std::uint64_t>(ti.detail_start));
     if (ti.account_email_end != 0)
         to["account_email_end"] = JsonValue(static_cast<std::uint64_t>(ti.account_email_end));
@@ -398,9 +399,11 @@ SessionSnapshot::TranscriptItem transcript_item_of(const JsonValue& item) {
     ti.text = item.get_str("text").value_or("");
     ti.peer = item.get_bool("peer").value_or(false);
     ti.at_ms = item.get_u64("at_ms").value_or(0);
+    ti.time_unknown = ti.at_ms == 0;
     ti.continues = item.get_bool("continues").value_or(false);
     ti.answer = item.get_bool("answer").value_or(false);
     ti.compaction = item.get_bool("compaction").value_or(false);
+    ti.goal_command = item.get_bool("goal_command").value_or(false);
     // A mark past the text's end marks nothing (v1 src/server/durable.cpp).
     const auto mark = [&](const char* name) -> std::uint32_t {
         const auto at = item.get_u64(name).value_or(0);
@@ -513,6 +516,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         request.is_peer = asked->get_bool("is_peer").value_or(true);
         request.is_wake = asked->get_bool("is_wake").value_or(false);
         request.command = asked->get_bool("command").value_or(false);
+        request.timer_only = asked->get_bool("timer_only").value_or(false);
         request.unfinished = asked->get_bool("unfinished").value_or(false);
         request.shown = true;
         if (!request.text.empty()) out.turn_request = std::move(request);
@@ -1517,8 +1521,10 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
         } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
             auto notice = transcript.begin() + cut.notice_index;
             const auto turn = notice == transcript.end() ? rt.snap.open_turn : notice->turn;
+            // Said before the notice, so no later than it.
+            const auto at_ms = notice == transcript.end() ? 0 : notice->at_ms;
             transcript.insert(notice, SessionSnapshot::TranscriptItem{
-                SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer});
+                SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer, at_ms});
             rt.output_checkpoint_before = transcript.stored_as();
             for (auto& pending : cuts) ++pending.notice_index;
             rt.snap.growing_continuing = true;
@@ -1536,7 +1542,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
 DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid,
                                            std::string server_home, DriverFaultToggles faults)
     : store_(store),
-      records_(store),
+      records_(store, SessionRecords::kPieceBytes, &last_now_ms_),
       host_(host),
       server_guid_(std::move(server_guid)),
       server_home_(std::move(server_home)),
@@ -3205,11 +3211,11 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         return Status::ok();
     }
     JsonValue doc;
-    if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok() ||
-        doc.get("method") ||
-        doc.get_u64("id") != rt.codex_boot_req_id) {
-        return Status::ok();
-    }
+    if (!parse_vendor_json(line, doc, proto::kMaxVendorLineBytes, proto::kMaxVendorLineValues).is_ok()) return Status::ok();
+    // It can say so before it answers the thread's open.
+    std::vector<proto::DriverMessage> failed;
+    if (rt.adapter->take_codex_tools_failure(doc, 0, failed)) return apply_driver_message(rt, failed.front(), now_ms);
+    if (doc.get("method") || doc.get_u64("id") != rt.codex_boot_req_id) return Status::ok();
     const auto* result = doc.get("result");
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
     if (rt.codex_boot == Runtime::CodexBoot::ReadAccount) {
@@ -3764,6 +3770,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!adopt && !prompt.empty() && !rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt) {
         rt.snap.turn_request = SessionSnapshot::QueuedPrompt{scrub_text(prompt), is_peer, is_wake, true};
         rt.snap.turn_request->command = command;
+        rt.snap.turn_request->timer_only = timer_only;
         rt.snap.turn_request->unfinished = queued != nullptr && queued->unfinished;
     }
     rt.snap.turn_gives.clear();
@@ -5328,6 +5335,7 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
         }
         return os;
     }
+    rt.settings.codex_command.clear();  // Codex works at the goal: the turn has it
     return replay_own_lines(rt, held, now_ms);
 }
 
@@ -5951,7 +5959,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
         const proto::Error said = refusal_as_read(rt, *er);
         er = &said;
-        if (!er->turn && rt.snap.open_turn != 0 && !rt.adapter->account_check_failed()) {
+        // Codex without nexus's tools: the turn fails, what it was asked goes to a fresh driver, and this one is ended.
+        const bool no_tools = rt.adapter->tools_failed();
+        if (!er->turn && rt.snap.open_turn != 0 && !rt.adapter->account_check_failed() && !no_tools) {
             // Row 2.10, as v1 (src/server/supervisor.cpp:1371-1373): an error that names no turn is the driver's
             // notice, never the open turn's end; only an error naming the open turn fails it. A missing login is still
             // the account's: held for sign-in. A failed account check is not a notice: while the prompt waits for
@@ -6003,7 +6013,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // commit below has succeeded the held originals are cleared, or reset_dead_driver would queue the same
         // mail again beside the copy (give_back_unsent_peer).
         std::optional<SessionSnapshot::QueuedPrompt> unbegun_retry;
-        if (failed_turn != 0 && retry_prompt == nullptr && !stopped_turn && rt.adapter->account_check_failed() &&
+        if (failed_turn != 0 && retry_prompt == nullptr && !stopped_turn && (rt.adapter->account_check_failed() || no_tools) &&
             !rt.unsent_prompt.empty()) {
             if (!rt.unsent_peer_text.empty()) {
                 unbegun_retry = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true};
@@ -6017,8 +6027,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         const SessionSnapshot::QueuedPrompt* const retry_or_unbegun =
             retry_prompt != nullptr ? retry_prompt : (unbegun_retry ? &*unbegun_retry : nullptr);
-        // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165).
-        if (failed_turn != 0) {
+        // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165). One that came
+        // up without its tools never started right, and is not started for ever.
+        if (failed_turn != 0 && !no_tools) {
             rt.finished_since_start = true;
             rt.snap.failed_starts = 0;
         }
@@ -6079,7 +6090,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.adapter->set_turn_active(false);
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
-        rt.snap.opening_give = 0;
+        const auto opening_give = std::exchange(rt.snap.opening_give, 0);
         rt.last_errored_turn = failed_turn;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
@@ -6093,9 +6104,13 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         if (retry_or_unbegun) rt.snap.queue.push_front(*retry_or_unbegun);
         const bool model_limit = er->code == proto::ErrorCode::ModelLimit;
         if (!retry_prompt && !stopped_turn && (er->code == proto::ErrorCode::UsageLimit || (model_limit && failed_turn != 0))) {
-            hold_at_limit(rt, model_limit, failed_turn);
+            hold_at_limit(rt, model_limit, failed_turn, opening_give);
         } else if (failed_turn != 0) {
             rt.snap.limit = {};
+        }
+        if (no_tools && !stopped_turn) {
+            if (failed_turn != 0 && !retry_or_unbegun) put_back_request(rt, failed_turn, opening_give);
+            put_back_goal(rt, failed_turn);
         }
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
@@ -6136,7 +6151,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // own path, no rate limit, which the harness has retried already, no missing login, and no account Google
         // wants verified (v1 supervisor.cpp:1387-1388: shown once, never retried). A turn the person
         // stopped is not told to go on.
-        const bool recovers = !retry_or_unbegun && failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
+        const bool recovers = !retry_or_unbegun && !no_tools && failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
                               er->code != proto::ErrorCode::ModelLimit && er->code != proto::ErrorCode::RateLimit &&
                               er->code != proto::ErrorCode::AccountVerification &&
                               er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::Unreachable &&
@@ -6158,6 +6173,11 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             rt.unsent_peer_replay_order = 0;
         }
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
+        if (rt.adapter->take_tools_failed()) {
+            // A failed start, however far it came: tried again after the recovery's wait, kMaxFailedStarts times in a row.
+            const Status ended = fail_codex_boot(rt, er->cause);
+            return store_.failed() ? ended : Status::ok();
+        }
         if (retry_or_unbegun) return Status::ok();  // the refused model must not cause immediate resubmission
         if (rt.adapter->take_host_spent() && rt.proc && !rt.closing_since_ms) {
             // The harness still runs something for the failed turn: it is ended, as v1 ends its host after a failed
@@ -6795,6 +6815,21 @@ void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
                                      "be brought back.";
         (void)persist_session(rt.snap);
     }
+}
+
+void DriverSessionManager::tools_connection_ended(const std::string& session_id, std::string_view cause, bool by_nexus) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return;
+    Runtime& rt = it->second;
+    const Harness h = rt.snap.config.harness;
+    // One that ends with its driver is no drop.
+    if (!rt.proc || !rt.adapter || rt.closing_since_ms || rt.codex_boot_reaping ||
+        (h != Harness::Codex && h != Harness::Grok && h != Harness::Antigravity)) {
+        return;
+    }
+    std::vector<std::string> log;
+    rt.adapter->tool_link().ended(harness_name(h), cause, by_nexus, log);
+    for (const auto& line : log) log_line("nexus drivers[" + session_id + "]: " + line);
 }
 
 std::shared_ptr<ToolNote> DriverSessionManager::tool_note(const std::string& session_id) const {

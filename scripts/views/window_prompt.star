@@ -35,7 +35,7 @@ load("scripts/views/window_words.star", "ACCOUNTS_KNOWN", "ACCOUNTS_NONE", "ACT_
 
 # What prompt_key may ask for that this window does itself. Its other window commands (/merge, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
-_CARRIED_OUT = ["load", "new_session", "open_terminal", "close", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
+_CARRIED_OUT = ["load", "new_session", "open_terminal", "close", "close_session", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
 
 def prompt_chords(layer = {}, platform = "macos"):
     """Every chord that is the prompt's own, with its name."""
@@ -175,6 +175,8 @@ def prompt_actions(state, layer = {}):
             out += [{"do": "command_ran", "remember": True}, {"do": "open_terminal"}]
         elif name == "close":           # Command-W without its question; the AI's last session is cleared
             out += [{"do": "command_ran", "remember": True}, {"do": "close_session"}]
+        elif name == "close_session":   # /close confirm: the last session too, with no cue
+            out += [{"do": "command_ran", "remember": True}, {"do": "close_session", "confirmed": True}]
         elif name == "take_queue":
             out.append({"do": "take_queue"})
         elif name in ["hold", "release"] and state.get("too_long", False):
@@ -557,6 +559,7 @@ def test_refusals_and_commands():
         ("a terminal", _press("Enter", "/terminal"), ["command_ran", "open_terminal"]),
         ("a terminal in a window that draws none", _press("Enter", "/terminal", cards = False), ["send_draft"]),
         ("the session closed", _press("Enter", "/close"), ["command_ran", "close_session"]),
+        ("the session closed, confirmed", _press("Enter", "/close confirm"), ["command_ran", "close_session"]),
         ("every session closed", _press("Enter", "/close all"), ["send_draft"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
         ("clear", _press("clear", "hi"), ["clear_composer"]),

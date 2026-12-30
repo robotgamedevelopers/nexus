@@ -2462,6 +2462,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         if (!spec.mcp_config_dir.empty()) {
             add_dir_checked("read", spec.mcp_config_dir, plan.read_dirs, true, nullptr);
         }
+        if (!spec.session_notes_dir.empty()) {
+            add_dir_checked("read", spec.session_notes_dir, plan.read_dirs, true, nullptr);
+        }
         for (const std::string& raw_sock : spec.allow_unix_sockets) {
             if (raw_sock.empty()) continue;
             if (!is_abs(raw_sock)) {

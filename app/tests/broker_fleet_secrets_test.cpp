@@ -172,13 +172,13 @@ void test_a_play_is_handed_the_secrets_it_names() {
     CHECK(!err && !b.policy->writes.empty() && !b.policy->writes.back());
 }
 
-// TestSecretsNeedTheExecGrantAndPlainNames, the grant half: in v2 only the admin itself may hand secrets to a program
-// (nexus_secrets exec's v2-secrets-exec-scope); v1's secrets.exec grant for other AIs is row 5.7's to decide. Nothing runs.
+// TestSecretsNeedTheExecGrantAndPlainNames, the grant half: an AI without the admin mark needs the play's own grant and
+// secrets.exec, and its sub-agents are handed none. Nothing runs.
 void test_secrets_are_scoped_as_exec() {
     Bridge b;
     bool err = false;
     std::string out = b.call(plain_ai(), "nexus_fleet", R"({"action":"health","secrets":["PUSH_KEY"]})", err);
-    CHECK(err && contains(out, "v2-secrets-exec-scope"));
+    CHECK(err && contains(out, "fleet.run"));
     CallerContext child = admin_ai();
     child.is_child = true;
     child.session_id = "sess-adm-child";
@@ -198,6 +198,44 @@ void test_secrets_are_scoped_as_exec() {
     (void)b.call(plain_ai(), "nexus_fleet", R"({"action":"plays"})", err);
     CHECK(!err && b.runner.specs.size() == 1);
 }
+
+#if !defined(_WIN32)  // the grants file is read on POSIX only
+// The grants decide for an AI without the admin mark, as in v1: with both its play is handed what it names; with one of
+// them it is refused, by the name of the other. A sub-agent of the same AI is handed nothing.
+void test_the_grants_decide_for_other_ais() {
+    std::error_code ec;
+    const std::filesystem::path server = std::filesystem::current_path() / "fleet-secrets-grants";
+    std::filesystem::remove_all(server, ec);
+    std::filesystem::create_directories(server);
+    (void)::chmod(server.c_str(), 0700);
+    const std::string play = R"({"action":"security-check","secrets":["PUSH_KEY"]})";
+    struct Case { const char* grants; const char* refused_by; };
+    for (const Case& c : {Case{"emma secrets.exec\n", "fleet.run"}, Case{"emma fleet.run\n", "secrets.exec"},
+                          Case{"emma fleet.run\nemma secrets.exec-name.OTHER\n", "secrets.exec"},
+                          Case{"rowan fleet.run\nrowan secrets.exec\n", "fleet.run"},
+                          Case{"emma fleet.run\nemma secrets.exec\n", nullptr},
+                          Case{"emma fleet.run\nemma secrets.exec-name.PUSH_KEY\n", nullptr}}) {
+        std::ofstream(server / "tool-grants", std::ios::trunc) << c.grants;
+        (void)::chmod((server / "tool-grants").c_str(), 0600);
+        BrokerDirectory dir = fixture_directory("/opt/nova/bin");
+        dir.server_dir = server.string();
+        Bridge b(std::move(dir));
+        bool err = false;
+        std::string out = b.call(plain_ai(), "nexus_fleet", play, err);
+        if (c.refused_by != nullptr) {
+            CHECK(err && contains(out, c.refused_by) && b.runner.specs.empty());
+        } else {
+            CHECK(!err && b.runner.specs.size() == 1 && has(b.runner.specs.back().env, std::string("PUSH_KEY=") + kPush));
+        }
+        const std::size_t ran = b.runner.specs.size();
+        CallerContext child = plain_ai();
+        child.is_child = true;
+        out = b.call(child, "nexus_fleet", play, err);
+        CHECK(err && !leaks(out, kPush) && b.runner.specs.size() == ran);
+    }
+    std::filesystem::remove_all(server, ec);
+}
+#endif
 
 // TestSecretsNeedTheExecGrantAndPlainNames, the names half, and v1's bound of 64 names (args.go fleetCommand).
 void test_secret_names_are_plain_and_bounded() {
@@ -413,6 +451,9 @@ int main(int argc, char** argv) {
     if (!functional) {
         test_a_play_is_handed_the_secrets_it_names();
         test_secrets_are_scoped_as_exec();
+#if !defined(_WIN32)
+        test_the_grants_decide_for_other_ais();
+#endif
         test_secret_names_are_plain_and_bounded();
         test_secrets_only_on_nexus_fleet();
         test_a_missing_secret_is_named_and_nothing_runs();

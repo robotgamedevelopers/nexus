@@ -417,10 +417,10 @@ void test_files_stay_inside_and_small() {
     CHECK(!link.ok);
     CHECK_IN(link.text, "is outside your work directory");
 #endif
-    const fs::path fenced = w.work("emma") / "vault" / "synthetic.bin";
+    const fs::path fenced = w.work("emma") / ".aws" / "synthetic.bin";
     write_file(fenced, {});
     fs::resize_file(fenced, 10u * 1024u * 1024u + 1u);
-    const Answer protected_path = w.call("emma", R"({"action":"board post","text":"x","attach":["vault/synthetic.bin"]})");
+    const Answer protected_path = w.call("emma", R"({"action":"board post","text":"x","attach":[".aws/synthetic.bin"]})");
     CHECK(!protected_path.ok);
     CHECK_IN(protected_path.text, "is outside your work directory");
     write_file(w.work("emma") / "big.bin", std::string(10u * 1024u * 1024u + 1u, 'b'));

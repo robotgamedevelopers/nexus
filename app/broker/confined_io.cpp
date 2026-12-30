@@ -599,6 +599,34 @@ bool confined_create_new(const std::string& root, const std::string& rel, const 
     return true;
 }
 
+bool confined_make_folder(const std::string& root, const std::string& name, std::string& why) {
+    std::vector<std::string> parts;
+    if (!split_rel(name, parts) || parts.size() != 1) {
+        why = "not a plain name";
+        return false;
+    }
+    const Fd root_fd(open_root(root));
+    if (root_fd.fd < 0 || ::mkdirat(root_fd.fd, name.c_str(), 0700) != 0) {
+        why = root_fd.fd < 0 ? "the directory cannot be opened" : errno == EEXIST ? "is already there" : "cannot be written";
+        return false;
+    }
+    return true;
+}
+
+void confined_remove_file(const std::string& root, const std::string& rel) {
+    std::vector<std::string> parts;
+    if (!split_rel(rel, parts)) return;
+    const Fd root_fd(open_root(root));
+    if (root_fd.fd < 0) return;
+    const std::string last = parts.back();
+    parts.pop_back();
+    std::string up;
+    for (const std::string& p : parts) up += (up.empty() ? "" : "/") + p;
+    const Fd folder(parts.empty() ? ::fcntl(root_fd.fd, F_DUPFD_CLOEXEC, 0)
+                                  : open_beneath(root_fd.fd, up, parts, O_RDONLY | O_DIRECTORY, 0));
+    if (folder.fd >= 0) (void)::unlinkat(folder.fd, last.c_str(), 0);
+}
+
 #else  // _WIN32
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
@@ -754,6 +782,14 @@ bool confined_create_new(const std::string& root, const std::string& rel, const 
     }
     return true;
 }
+
+// No driver runs on Windows, so nothing asks for these there.
+bool confined_make_folder(const std::string&, const std::string&, std::string& why) {
+    why = "no folder is made on Windows";
+    return false;
+}
+
+void confined_remove_file(const std::string&, const std::string&) {}
 
 #endif
 

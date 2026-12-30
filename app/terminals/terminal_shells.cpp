@@ -147,8 +147,13 @@ void TerminalShells::apply(TerminalEffect e) {
         case TerminalEffect::Kind::Write:
             if (it != running_.end() && it->second->process) {
                 Running& t = *it->second;
-                t.pending.insert(t.pending.end(), e.input.begin(), e.input.end());
-                flush(t);
+                if (t.waiting() + e.input.size() > kPendingLimit) {
+                    std::fprintf(stderr, "nexus engine: terminal %llu's shell is not reading its input; %zu bytes were "
+                                 "not sent\n", static_cast<unsigned long long>(e.id), e.input.size());
+                } else {
+                    t.pending.insert(t.pending.end(), e.input.begin(), e.input.end());
+                    flush(t);
+                }
             }
             wipe(e.input);
             return;
@@ -233,7 +238,7 @@ void TerminalShells::flush(Running& t) {
     if (t.taken == t.pending.size()) {
         t.pending.clear();
         t.taken = t.answers = 0;
-    } else if (t.taken > kTakenKept && t.taken >= t.waiting()) {
+    } else if (t.taken > kPendingLimit) {
         t.pending.erase(t.pending.begin(), t.pending.begin() + static_cast<std::ptrdiff_t>(t.taken));
         t.taken = 0;
     }
