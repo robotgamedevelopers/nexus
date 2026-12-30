@@ -365,9 +365,12 @@ void merge_holds_prompts_for_the_opening(const char* root) {
             "the pass was sent its prompt");
     const auto pass = r.pass_session();
     require(pass != 0 && r.snap(pass).open_turn != 0, "the pass is running");
-    std::fprintf(stderr, "merge-debug: hold shown=%llu pass=%llu open_turn_shown=%llu\n",
+    std::fprintf(stderr, "merge-debug: hold shown=%llu pass=%llu open_turn_shown=%llu closed_shown=%d\n",
                  (unsigned long long)r.shown(), (unsigned long long)pass,
-                 (unsigned long long)r.snap(r.shown()).open_turn);
+                 (unsigned long long)r.snap(r.shown()).open_turn, (int)r.snap(r.shown()).closed);
+    std::string open_ids;
+    for (const auto id : r.open_sessions()) open_ids += std::to_string(id) + ",";
+    std::fprintf(stderr, "merge-debug: tab sessions: %s\n", open_ids.c_str());
     r.type("later");
     require(r.desktop->pump_until([&] {
                 return r.last_entry(r.shown()).find("waits and will go after the opening") != std::string::npos;
