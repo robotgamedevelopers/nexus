@@ -184,6 +184,49 @@ void missing(const char* group, const d::JsonValue* cases, const char* v1_does) 
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row16");
+    // Grok and Antigravity are not walled on Linux as v1 walls them (rows 2.1, 2.2).
+    v1p::expected_fail({
+        {"launch/grok-chat-dialogue", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/grok-chat-project-tools", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/grok-admin-still-walled", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/grok-login", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/grok-version-probe-has-no-dial", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/grok-project-without-dial-refused", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/grok-no-wall-in-build-refused", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/agy-chat-dialogue", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/agy-chat-project-outside-home", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/agy-chat-project-inside-home", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/agy-admin-still-walled", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/agy-login", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/agy-project-without-dial-refused", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"launch/agy-no-wall-in-build-refused", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"mcp/mcp-in-linux-wall-is-dial", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"mcp/acp-session-params-four-fields", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"walled/env-names-sorted-keeps-dropped", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"walled/not-the-wall-unchanged", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"walled/wall-without-separator-unchanged", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"walled/only-keeps-no-env-flags", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/linux-grok-no-wall-in-build", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/linux-agy-no-variable", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/linux-grok-kernel-cannot-hold", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/linux-grok-check-silent-nonzero", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/linux-grok-check-timeout", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/linux-grok-wall-holds", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/other-os-grok-neither", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"check/no-sandbox-flag-skips", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/0", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/1", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/2", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/3", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/4", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/5", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/grok-hash-mismatch", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/not-https", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/unknown-harness", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/agy-manifest-incomplete", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/agy-archive-no-program", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+        {"fetch/bad-version", "Grok and Antigravity are not walled on Linux as v1 walls them"},
+    });
     SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-16/cases.json>");
     std::ifstream in(argv[1], std::ios::binary);
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
