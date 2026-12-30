@@ -3,6 +3,9 @@
 // down in it, B opens over it, and the key repeats, types and comes up: nobody hears that. What is then typed, pasted and
 // pressed is B's alone. Return, and Escape in another round, close or answer B; their releases and what they type reach
 // nobody; and A has the keys again, and what was typed in it before.
+//
+//   engine_desktop_key_order_test <repo root> page|prompt|find|two     the pairs over one part, or two over the prompt: each
+//                                                                      draws thousands of frames, so each is a test of its own
 #include "desktop_test_harness.h"
 
 #include "app/engine/secret_service.h"
@@ -18,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -46,7 +50,7 @@ constexpr const char* kPage =
     "['keydown','keyup','input'].forEach(function(k){addEventListener(k,function(e){"
     "var c=k=='input'?e.data:e.key;if(c!='p')bad=(''+c).charCodeAt(0);n++;show();},true);});</script>";
 
-void run(const std::string& repo_root) {
+void run(const std::string& repo_root, const std::string& share) {
     test::Scratch state("nexus-key-order");
     (void)test::write_roster_fixtures(state.path,
         R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"default":"fixture","admin":true}]})");
@@ -369,7 +373,8 @@ void run(const std::string& repo_root) {
     require(settle([&] { return holder() != KeyHolder::Secret; }, 200) && !window.secret_input(), "and not once it is answered");
 
     front(alpha);
-    for (const Part* a : {&page, &prompt, &find}) {
+    for (const auto& [name, a] : {std::pair<std::string, const Part*>{"page", &page}, {"prompt", &prompt}, {"find", &find}}) {
+        if (share != name) continue;
         for (const std::uint32_t ends : {kEnter, kEscape}) {
             for (const Part* b : {&picker, &menu, &hand, &question, &help, &ask, &lost, &lock}) {
                 // The session's own menus and question are of an AI's tab.
@@ -385,7 +390,7 @@ void run(const std::string& repo_root) {
     // Two over the prompt: the one before in the order has the keys, whichever came first, and the other has them after.
     front(alpha);
     const Part* const above[] = {&lock, &help, &ask, &lost, &picker, &hand, &menu};
-    for (std::size_t i = 0; i < std::size(above); ++i) {
+    for (std::size_t i = 0; share == "two" && i < std::size(above); ++i) {
         for (std::size_t j = i + 1; j < std::size(above); ++j) {
             for (const bool first_first : {true, false}) {
                 const Part &high = *above[i], &low = *above[j];
@@ -428,7 +433,8 @@ void run(const std::string& repo_root) {
             }
         }
     }
-    std::printf("engine_desktop_key_order_test: %d pairs\n", pairs);
+    std::printf("engine_desktop_key_order_test %s: %d pairs\n", share.c_str(), pairs);
+    require(pairs != 0, "page, prompt, find or two");
     server.close();
 }
 
@@ -436,8 +442,8 @@ void run(const std::string& repo_root) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 2, "usage: engine_desktop_key_order_test <repo root>");
-        run(argv[1]);
+        require(argc == 3, "usage: engine_desktop_key_order_test <repo root> page|prompt|find|two");
+        run(argv[1], argv[2]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "engine_desktop_key_order_test: %s\n", e.what());
         return 1;
