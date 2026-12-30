@@ -197,6 +197,32 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row_04");
+    // Throttles do not end the turn as a rate limit (row 2.8).
+    v1p::expected_fail({
+        {"session/Grok_global_rate_limit", "throttles do not end the turn as a rate limit"},
+        {"session/Grok_concurrency_limit", "throttles do not end the turn as a rate limit"},
+        {"session/Grok_rate_limited", "throttles do not end the turn as a rate limit"},
+        {"session/Grok_service_unavailable", "throttles do not end the turn as a rate limit"},
+        {"adapter/Grok_prompt_completion", "throttles do not end the turn as a rate limit"},
+        {"session/Grok_prompt_completion", "throttles do not end the turn as a rate limit"},
+        {"session/Grok_prompt_result", "throttles do not end the turn as a rate limit"},
+        {"session/Muse_terminal_model_error_after_HTTP_429", "throttles do not end the turn as a rate limit"},
+        {"session/Muse_terminal_model_error_after_HTTP_503", "throttles do not end the turn as a rate limit"},
+        {"session/Muse_terminal_model_error_after_HTTP_529", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_modelError_with_no_retry", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_later_retry_without_a_status_replaces_429", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_retries_of_another_session_or_turn_do_not_count", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_last_retry_500_after_503", "throttles do not end the turn as a rate limit"},
+        {"session/Muse_last_retry_of_this_turn_is_429", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_item/started_clears_the_retry", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_item/delta_of_an_open_item_clears_the_retry", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_item/completed_clears_the_retry", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_token_usage_clears_the_retry", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_context_too_long_after_a_successful_step", "throttles do not end the turn as a rate limit"},
+        {"adapter/Muse_unrelated_progress_does_not_clear_the_retry", "throttles do not end the turn as a rate limit"},
+        {"session/Muse_unrelated_progress_does_not_clear_the_retry", "throttles do not end the turn as a rate limit"},
+        {"adapter/Grok_usage_limit_reached_completion_is_a_usage_limit", "throttles do not end the turn as a rate limit"},
+    });
     const std::string path = argc > 1 ? argv[1] : ROW04_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     SETUP(static_cast<bool>(in), "cannot read " + path);
