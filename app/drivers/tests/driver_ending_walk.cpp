@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
         while (!done) {
             switch (ending.step(now + (args.faulty == "hasty" ? 2000 : 0), driver == "gone", server)) {
                 case DriverEnding::Act::terminate: phase = "termed"; waited = 0; record("term"); break;
-                case DriverEnding::Act::kill: 
+                case DriverEnding::Act::kill:
                     again = again || phase == "killed";
                     phase = "killed";
                     waited = 0;
