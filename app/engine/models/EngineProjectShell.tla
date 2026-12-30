@@ -20,6 +20,8 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS
     MaxCalls,
     MaxTurns,
+    Ssh,    \* the kinds of call there are: a subset of BOOLEAN, whether nexus_ssh's
+    Apart,  \* likewise, whether a sub-agent's over the harness's own connection
     Fault  \* "none" | "group_only" | "answer_after_close" | "start_while_stopped" | "never_unlisted" | "ends_far"
            \* | "ends_apart" | "not_said"
 
@@ -214,7 +216,7 @@ Deliver ==
     /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, far, phase, ending, alive, said, wronged>>
 
 Next ==
-    \/ \E c \in Conns : Open(c) \/ Close(c) \/ \E s, a \in BOOLEAN : Ask(c, s, a)
+    \/ \E c \in Conns : Open(c) \/ Close(c) \/ \E s \in Ssh, a \in Apart : Ask(c, s, a)
     \/ \E r \in Calls : Begin(r) \/ Starts(r) \/ Exit(r) \/ Deadline(r) \/ End(r) \/ GiveUp(r) \/ \E k \in Kinds : Fork(r, k)
     \/ \E v \in BOOLEAN : Message(v)
     \/ NewTurn \/ Look \/ Press \/ Stop \/ Resume \/ Deliver
