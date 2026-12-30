@@ -385,7 +385,11 @@ void merge_holds_prompts_for_the_opening(const char* root) {
             }),
             "the prompt waits, said");
     for (const auto& line : r.prompts) require(line.find("later") == std::string::npos, "never sent while held");
+    // Releasing the hold answers the pass the way the mock answers any other turn: the held pass has no new
+    // write coming, so its summary is enqueued to its driver, the last one the mock spawned for the AI.
     r.hold_pass = false;
+    r.host.enqueue_stdout("alpha", make_text_delta("Standing work stands thus."));
+    r.host.enqueue_stdout("alpha", kResult);
     require(r.desktop->pump_until([&] { return r.open_sessions().size() == 1; }), "the pass answered and archived");
     require(r.snap(r.shown()).queue.size() == 1 && r.snap(r.shown()).queue.front().text == "later",
             "held prompts go after the opening, in order");
