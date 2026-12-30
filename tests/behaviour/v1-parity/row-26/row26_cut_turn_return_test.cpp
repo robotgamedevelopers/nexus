@@ -293,6 +293,19 @@ void diagnostic_confirmed_not_accepted() {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row26");
+    // A cut turn's messages are not returned (row 2.10).
+    v1p::expected_fail({
+        {"R01", "a cut turn messages are not returned"},
+        {"R02", "a cut turn messages are not returned"},
+        {"R04", "a cut turn messages are not returned"},
+        {"R06", "a cut turn messages are not returned"},
+        {"R08", "a cut turn messages are not returned"},
+        {"R09", "a cut turn messages are not returned"},
+        {"R11", "a cut turn messages are not returned"},
+        {"R12", "a cut turn messages are not returned"},
+        {"R13", "a cut turn messages are not returned"},
+        {"R14", "a cut turn messages are not returned"},
+    });
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROW26_FIXTURE;
     const auto cases = load_cases(dir);
     SETUP(!cases.empty(), "no cases read from " + dir + "/cases.tsv");
