@@ -649,6 +649,13 @@ bool apply_b1_override(std::vector<std::pair<int, std::string>>& lines, const B1
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_bus_blob");
+    // Delivered mail, wakes and timers keep their body (row 3.1).
+    v1p::expected_fail({
+        {"M1", "delivered mail keeps its body"},
+        {"M2", "delivered mail keeps its body"},
+        {"W1", "v1.0.80 refuses the 51st wake; overrides.json accepts it"},
+        {"W2", "v1.0.80 refuses the 51st open note; overrides.json accepts it"},
+    });
     // The card's own loader checks: a failure is the card's, so the rig's.
     SETUP(w1_id_does_not_match_w10(), "case W1 selected W10");
     SETUP(refused_override_fails_load(), "a refused override was loaded");
