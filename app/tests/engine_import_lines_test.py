@@ -41,7 +41,7 @@ source = Path(o.switch).read_text().rstrip()
 assert source.endswith("sys.exit(main())")
 exec(compile(source[:-len("sys.exit(main())")], o.switch, "exec"), switch.__dict__)
 switch.say = lambda *_a: None
-LIMIT = 60
+LIMIT = 15
 RELEASED = [] if o.old else ["--released"]
 
 
