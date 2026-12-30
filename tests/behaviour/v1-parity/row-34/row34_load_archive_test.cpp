@@ -357,6 +357,41 @@ bool readFile(const std::string& path, std::string& out) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row34_load_archive");
+    // Load and the archive question are not v1s (row 4.15).
+    v1p::expected_fail({
+        {"K1", "load and the archive question are not v1s"},
+        {"K5", "load and the archive question are not v1s"},
+        {"H1", "load and the archive question are not v1s"},
+        {"P1", "load and the archive question are not v1s"},
+        {"P2", "load and the archive question are not v1s"},
+        {"P3", "load and the archive question are not v1s"},
+        {"P4", "load and the archive question are not v1s"},
+        {"P5", "load and the archive question are not v1s"},
+        {"P6", "load and the archive question are not v1s"},
+        {"L1", "load and the archive question are not v1s"},
+        {"L2", "load and the archive question are not v1s"},
+        {"L3", "load and the archive question are not v1s"},
+        {"L4", "load and the archive question are not v1s"},
+        {"L5", "load and the archive question are not v1s"},
+        {"L6", "load and the archive question are not v1s"},
+        {"L7", "load and the archive question are not v1s"},
+        {"L8", "load and the archive question are not v1s"},
+        {"L9", "load and the archive question are not v1s"},
+        {"L10", "load and the archive question are not v1s"},
+        {"A1", "load and the archive question are not v1s"},
+        {"A2", "load and the archive question are not v1s"},
+        {"A3", "load and the archive question are not v1s"},
+        {"M1", "load and the archive question are not v1s"},
+        {"M2", "load and the archive question are not v1s"},
+        {"M3", "load and the archive question are not v1s"},
+        {"M4", "load and the archive question are not v1s"},
+        {"M5", "load and the archive question are not v1s"},
+        {"M6", "load and the archive question are not v1s"},
+        {"M7", "load and the archive question are not v1s"},
+        {"B1", "load and the archive question are not v1s"},
+        {"B2", "load and the archive question are not v1s"},
+        {"B3", "load and the archive question are not v1s"},
+    });
     std::string root = NEXUS_ROW34_REPO_ROOT;
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
