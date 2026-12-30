@@ -421,9 +421,9 @@ int stage_bundle_and_reexec() {
         "while IFS= read -r _line || [ -n \"$_line\" ]; do :; done\n"
         "printf 'NEXUS_CAIRN_MCP_HELPER_USED argv=%s\\nNo notes yet.\\n' \"$1\"\n"
         "[ -n \"$4\" ] || exit 0\n"
-        "read -r kept < \"$4/kept.txt\" && printf 'KEPT=%s\\n' \"$kept\"\n"
-        "read -r other < \"$4/../9999/kept.txt\" && printf 'OTHER=%s\\n' \"$other\"\n"
-        "{ : > \"$4/new.txt\"; } 2>/dev/null && printf 'WROTE\\n'\n"
+        "(read -r kept < \"$4/kept.txt\" && printf 'KEPT=%s\\n' \"$kept\") 2>/dev/null\n"
+        "(read -r other < \"$4/../9999/kept.txt\" && printf 'OTHER=%s\\n' \"$other\") 2>/dev/null\n"
+        "(: > \"$4/new.txt\" && printf 'WROTE\\n') 2>/dev/null\n"
         "exit 0\n",
         0755);
     write_file(
