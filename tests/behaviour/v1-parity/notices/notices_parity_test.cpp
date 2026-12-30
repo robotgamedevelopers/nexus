@@ -243,6 +243,28 @@ void run_replayed(const std::string& dir, const std::string& file) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_notices");
+    // The broker built here has no bus, so notify is not answered (row 1.6).
+    v1p::expected_fail({
+        {"notify/show-default", "the broker built here has no bus, so notify is not answered"},
+        {"notify/off-three-said-in-kind-order", "the broker built here has no bus, so notify is not answered"},
+        {"notify/show-after-off", "the broker built here has no bus, so notify is not answered"},
+        {"notify/on-two", "the broker built here has no bus, so notify is not answered"},
+        {"notify/off-already-off-no-change", "the broker built here has no bus, so notify is not answered"},
+        {"notify/on-already-on-no-change", "the broker built here has no bus, so notify is not answered"},
+        {"notify/unknown-kind-refused-with-list", "the broker built here has no bus, so notify is not answered"},
+        {"notify/removed-kind-human-refused", "the broker built here has no bus, so notify is not answered"},
+        {"notify/one-unknown-refuses-whole-list", "the broker built here has no bus, so notify is not answered"},
+        {"notify/show-unchanged-after-refusals", "the broker built here has no bus, so notify is not answered"},
+        {"notify/off-every-kind", "the broker built here has no bus, so notify is not answered"},
+        {"notify/on-one-from-none", "the broker built here has no bus, so notify is not answered"},
+        {"notify/on-every-kind", "the broker built here has no bus, so notify is not answered"},
+        {"notify/off-wake-from-others-is-a-setting", "the broker built here has no bus, so notify is not answered"},
+        {"notify/on-and-off-together-refused", "the broker built here has no bus, so notify is not answered"},
+        {"notify/on-with-other-action-refused", "the broker built here has no bus, so notify is not answered"},
+        {"notify/show-unchanged-after-driver-refusals", "the broker built here has no bus, so notify is not answered"},
+        {"notify/show-after-restart", "the broker built here has no bus, so notify is not answered"},
+        {"notify/other-ai-unaffected", "the broker built here has no bus, so notify is not answered"},
+    });
 #if defined(NEXUS_V1_PARITY_NOTICES_DIR)
     std::string dir = NEXUS_V1_PARITY_NOTICES_DIR;
 #else
