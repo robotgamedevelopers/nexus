@@ -875,7 +875,7 @@ void PlatformWallEnforcer::set_written_dirs_provider(SiblingHomesProvider fn) {
     written_dirs_provider_ = std::move(fn);
 }
 
-std::vector<std::string> PlatformWallEnforcer::written_dirs(std::string_view seat_name) const {
+std::vector<std::string> PlatformWallEnforcer::written_dirs_of(std::string_view seat_name) const {
     SiblingHomesProvider fn;
     {
         std::lock_guard<std::mutex> lk(config_mu_);
@@ -2333,6 +2333,7 @@ std::vector<std::string> harness_shell_temp_dirs(drivers::Harness harness, const
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
                                                  const std::vector<std::string>& listed_siblings,
+                                                 const std::vector<std::string>& written,
                                                  wall::WallPolicySpec& pspec) const {
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
@@ -2352,7 +2353,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     if (!wopts.write_dirs.empty()) {
         pspec.ai_home = wopts.write_dirs.front();
         for (std::size_t i = 1; i < wopts.write_dirs.size(); ++i) {
-            if (Status ws = add_own_write_dir(pspec, wopts.write_dirs[i], written_dirs(pspec.seat_name)); !ws.ok()) return ws;
+            if (Status ws = add_own_write_dir(pspec, wopts.write_dirs[i], written); !ws.ok()) return ws;
         }
     } else {
         if (!scfg.project_dir.empty()) {
@@ -2393,7 +2394,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
 #endif
         }
         const std::string& mem = !wopts.memory_dir.empty() ? wopts.memory_dir : scfg.memory_dir;
-        if (Status ms = add_own_write_dir(pspec, mem, written_dirs(pspec.seat_name)); !ms.ok()) return ms;
+        if (Status ms = add_own_write_dir(pspec, mem, written); !ms.ok()) return ms;
     }
 
     if (Status ts = ensure_seat_tmp_dir(pspec.seat_name, pspec.tmp_dir); !ts.ok()) {
@@ -2489,7 +2490,7 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
         pspec.own_harness_home = canonical_clean(req.account_home);
         wopts.read_dirs.insert(wopts.read_dirs.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
     }
-    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
+    if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, req.written_dirs, pspec); !bs.ok()) {
         return bs;
     }
 #if defined(__APPLE__)
@@ -2935,7 +2936,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);
     if (!room_only) {
         pspec.extra_read_dirs = scfg.read_dirs;
-        if (Status ms = add_own_write_dir(pspec, scfg.memory_dir, written_dirs(pspec.seat_name)); !ms.ok()) {
+        if (Status ms = add_own_write_dir(pspec, scfg.memory_dir, written_dirs_of(pspec.seat_name)); !ms.ok()) {
             return drivers::Status::refused(ms.what);
         }
     }

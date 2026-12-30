@@ -42,6 +42,9 @@
     };
     const Lines linked{"acct-codex", "acct-codex-2", "acct-codex-3", "acct-codex-4", "acct-codex-5"};
     advance(1000);
+    if (const char* mode = std::getenv("MORNING_ARCHIVE")) {
+#include "winter.inc"
+    }
     expect(server.import_held() == !after, "hold");
     if (!after) expect(win->selected_session() == 2, "selected", std::to_string(win->selected_session()));
     auto draft = [&] { return shell.draft_for_session(5).text; };

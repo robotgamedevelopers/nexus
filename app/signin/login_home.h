@@ -47,6 +47,8 @@ public:
         std::function<int(std::string_view raw)> accept;
         // Told before each change of the disk, by its name (the walk kills a run there).
         std::function<void(const char* change)> step;
+        // Asked before each look at what a run left, by its name: an errno the disk answers instead, or 0. For the tests.
+        std::function<int(const char* look)> look;
     };
 
     // Where a home's sign-ins are made.
@@ -79,7 +81,8 @@ public:
 
     // The stamp of the login that is there; empty for none. For the tests and the walk.
     std::string login_stamp();
-    bool journalled() const;
+    // Whether a record is there. True as well when the disk could not say (`unread`, errno).
+    bool journalled(bool* unread = nullptr) const;
     // The walk's alone: this run goes as a killed one does, cleaning nothing up.
     void killed() { stage_name_.clear(); }
 
@@ -95,6 +98,7 @@ private:
     };
     LoginHome(int fd, int home, int lock, std::string path, std::string provider, Env env);
     void step(const char* change) const { if (env_.step) env_.step(change); }
+    int look(const char* what) const { return env_.look ? env_.look(what) : 0; }
     int fail(const char* what, int err);
     // The stamp of the whole private login under `home_fd`, or empty. False: the disk could not be read now (errno).
     bool stamp_under(int home_fd, std::string& out, int* accepted = nullptr);
@@ -103,7 +107,8 @@ private:
     std::optional<Record> read_record(bool* unread = nullptr) const;
     bool publish(const Record& record);
     bool forget();
-    bool staged(const Record& record) const;
+    // Whether the record's stage is there, as it was made. `unread`: the disk could not say just now (errno).
+    bool staged(const Record& record, bool* unread = nullptr) const;
     int recover(bool own_run);
     int give_up(const Record& record, int status);
     bool promote(const Record& record);
