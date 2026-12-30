@@ -658,7 +658,7 @@ void a_stop_gives_back_what_waits(const char* root, bool typed) {
     r.type("/goal without");
     r.press(kEnter);
     r.send("and a line");
-    (void)r.other_ai_uploads();
+    const auto beta = r.other_ai_uploads();
     r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
     require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
     const auto made = r.shown();
@@ -674,7 +674,7 @@ void a_stop_gives_back_what_waits(const char* root, bool typed) {
     require(back() && r.desktop->window().sending_bubbles(made).empty(), "they are back, in the order pressed, with the file");
     require(r.desktop->shell().problem_lines().of(made).empty(), "and no command was cancelled");
     r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
-    require(r.desktop->pump_until([&] { return r.server->bus().stopped("alpha") && r.given("for the other one"); }, 400), "the AI is stopped, the other's message goes");
+    require(r.desktop->pump_until([&] { return r.server->bus().stopped("alpha") && r.snap(beta).queue.size() == 1; }, 400), "the AI is stopped, and the other has its message");
     r.desktop->pump(20);
     require(back() && r.server->bus().stopped("alpha"), "and stays so");
     require(!r.given("with a file") && !r.given("/goal without") && !r.given("and a line"), "nothing that was stopped goes");
