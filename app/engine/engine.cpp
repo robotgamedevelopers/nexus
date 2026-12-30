@@ -5079,6 +5079,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : route && route->op == "sign_in" && secrets_
                 ? (secrets_->sign_in_asked(row.session_id), drivers::Status::ok())
+                : route && route->op == "sign_out" && secrets_
+                ? (secrets_->sign_out(row.session_id), drivers::Status::ok())
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
                 : typed
