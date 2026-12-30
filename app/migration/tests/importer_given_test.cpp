@@ -220,7 +220,7 @@ void grants() {
         r.import();
         const std::string said = r.notices("tool_grants");
         check(r.same("tool-grants") && (said.find("grants nothing in v2") == std::string::npos) == good &&
-                  (said.find(secret) != std::string::npos) == (line == secret),
+                  said.find(secret) == std::string::npos,      // v2 asks for that power: nothing to say
               "a line v1 takes or not (" + line + "): " + said);
     }
     Run none;

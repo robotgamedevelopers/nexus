@@ -485,6 +485,42 @@ void names_of_credentials() {
     check(st.code == StatusCode::Refused && st.message.find("nexus-server.yaml does not open") != std::string::npos, "a store with another key: " + st.message);
 }
 
+// A trial of a v1 that is stopped, with all it takes to carry its secrets: none is, there is no vault and no wrapping key, v1's lock is not
+// taken, and it is not released.
+void trial() {
+    TempDir t;
+    const std::string home = t.path + "/home", v1 = home + "/v1", to = home + "/v2";
+    make_v1(v1);
+    make_login(home);
+    struct Locks final : ImportObserver {
+        std::string v1;
+        bool held = false;
+        void on_step(std::string_view, std::string_view) override {
+            const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
+            held = held || fd < 0 || ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+            if (fd >= 0) ::close(fd);
+        }
+    } locks;
+    locks.v1 = v1;
+    ImportOptions o;
+    o.from = v1;
+    o.to = to;
+    o.home_dir = home;
+    o.trial = true;
+    o.observer = &locks;
+    ImportReport rep;
+    const Status st = run_import(o, rep);
+    check(st.ok() && !rep.stopped && !locks.held, "a trial of a v1 that is down, and its lock is free all the while: " + st.message);
+    check(tally_of(rep) != nullptr && tally_of(rep)->count == 0 && !fs::exists(to + "/vault") && !fs::exists(to + "-vault-wrap") && !fs::exists(to + "/harness") &&
+              !fs::exists(to + "/migration/login-seeded"),
+          "no secret, no login and no vault");
+    GateOptions g;
+    g.from = v1;
+    g.to = to;
+    GateReport gate;
+    check(!release_v1_gate(g, gate).ok(), "it is not released");
+}
+
 void running_v1() {
     TempDir t;
     const std::string home = t.path + "/home", v1 = home + "/v1", to = home + "/v2";
@@ -760,6 +796,7 @@ int main() {
     carried();
     admins();
     names_of_credentials();
+    trial();
     running_v1();
     refusals();
     no_server_key();
