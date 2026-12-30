@@ -4078,7 +4078,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
             active_mcp_calls_.clear();
-            if (const std::string end = std::exchange(agy_end_, {}); !end.empty() && claude_stopping_turn_ != active_turn) stop_reason = end;
+            const bool stopping = claude_stopping_turn_ == active_turn;
+            if (const std::string end = std::exchange(agy_end_, {}); !end.empty() && !stopping) stop_reason = end;
+            // The person stopped it: however its last answer says it was cut, it ended as a stop, never as a failure.
+            if (stopping && *stop_reason != "end_turn") stop_reason = "cancelled";
             if (*stop_reason != "end_turn" && *stop_reason != "cancelled") {
                 // Cut by a token or request limit, or refused: what was said stands, and the turn is no success (v1
                 // backends.py:2738-2739).

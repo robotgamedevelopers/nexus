@@ -11006,6 +11006,7 @@ void test_stop_blank_slate_and_stay_stopped() {
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(mem, "stop-blank", st::OpenOptions{}, store).is_ok());
     MockProcessHost host;
+    host.ends_on_eof = true;
     std::vector<std::string> sent;
     host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
         sent.emplace_back(line);

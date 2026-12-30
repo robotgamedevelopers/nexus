@@ -208,6 +208,7 @@ void a_stopped_ai_is_not_told() {
     // A turn that fails while it is being stopped, too, and one whose driver dies then.
     for (const bool dies : {false, true}) {
         ServerRig s(Harness::Mock);
+        s.host.ends_on_eof = true;
         prompt(s, "work", 10'000);
         CHECK(s.mgr->blank_slate("s").is_ok());
         prompt(s, "instead", 10'050);

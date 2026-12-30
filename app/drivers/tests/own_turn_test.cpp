@@ -414,7 +414,6 @@ void antigravitys_turn_ends_as_its_prompt_says() {
         for (const bool cut : {false, true}) {
             for (const bool prompt_first : {true, false}) {
                 for (const bool stopped : {false, true}) {
-                    if (stopped && (!prompt_first || std::string(said) != "cancelled")) continue;
                     Rig r(Harness::Antigravity);
                     const std::uint64_t first = r.person("work");
                     const std::string parent = r.last("session/prompt").get("id")->dump();
@@ -428,12 +427,13 @@ void antigravitys_turn_ends_as_its_prompt_says() {
                     const std::string steer_end = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"result":{"stopReason":")" + said + R"("}})";
                     r.out(prompt_first ? prompt_end : steer_end);
                     CHECK(r.snap().open_turn == first);
-                    if (stopped) CHECK(r.mgr->stop_open_turn("s").is_ok());
+                    if (stopped) CHECK(r.mgr->blank_slate("s").is_ok());
                     r.out(prompt_first ? steer_end : prompt_end);
                     const bool fails = cut && !stopped;
                     CHECK(r.snap().last_turn_errored == fails && r.snap().go_on_owed == fails);
                     CHECK((r.notices().find("before completion (max_tokens)") != std::string::npos) == fails);
                     CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 1);
+                    CHECK(r.snap().stopped_by_person == stopped && r.snap().driver_alive == !stopped);
                 }
             }
         }
