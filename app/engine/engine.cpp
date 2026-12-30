@@ -3692,6 +3692,7 @@ Status UnifiedServerEngine::open_components(
         first.working_directory = wreq.working_directory;
         first.server_env = wreq.server_env;
         first.timeout_ms = 60'000;
+        first.more_follows = true;
         const auto then = std::make_shared<WalledRunRequest>(std::move(wreq));
         const Status opened = walled_runner_->submit(std::move(first), [this, run, then, shared_prep, answer](WalledRunResult r) {
             // An AI stopped, or a call given up, starts nothing more. Any other failure is the second run's to say.

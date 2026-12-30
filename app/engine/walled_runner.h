@@ -290,6 +290,9 @@ struct WalledRunRequest {
     // refused if non-empty on SeatWorkspace or AdminUnwalled.
     std::vector<std::string> pinned_helper_net_tcp;
 
+    // AsyncJobSpec::more_follows: what it answers begins the call's next run.
+    bool more_follows = false;
+
     // Whether the program may be running, or have run: set before its start can happen, taken back when it could not be
     // started, and true from then on. A run ended before that is not started. For whoever has to know of it when no result
     // comes. Any thread.
