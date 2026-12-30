@@ -172,12 +172,12 @@ void claude_at_rest_with_a_result(Rig& r) {
     CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
 }
 
-// A Claude whose own turn has begun while a credits hold keeps its wake.
-void claude_with_a_held_own_turn(Rig& r) {
+// A Claude whose own turn has begun while a credits hold, until `resets` (seconds), keeps its wake.
+void claude_with_a_held_own_turn(Rig& r, const std::string& resets = "4000") {
     claude_at_rest_with_a_result(r);
     // The account is throttled until a time ahead, so the own turn's wake is held.
     CHECK(r.mgr->submit_prompt("s", "throttled", nullptr, false, 1210).is_ok());
-    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":4000}})",
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":)" + resets + "}}",
           1220);
     r.out(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})", 1230);
     CHECK(r.snap().open_turn == 0);
@@ -207,24 +207,11 @@ void a_stop_at_rest_leaves_no_own_turn_to_cross() {
     std::printf("  PASS a_stop_at_rest_leaves_no_own_turn_to_cross\n");
 }
 
-// A fresh Claude that waits for the person after a /restart, and has begun a turn by itself: dropped, and interrupted.
-void claude_drops_its_own_turn(Rig& r) {
-    claude_at_rest_with_a_result(r);
-    CHECK(r.mgr->restart_driver("s", 1210).is_ok());
-    for (std::uint64_t now = 1220; now < 1300 && !r.snap().await_person; now += 10)
-        r.out(R"({"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}})", now);
-    CHECK(r.snap().await_person && !r.snap().stopped_by_person && r.snap().driver_alive);
-    r.out(kBgStart, 1310);
-    r.out(kBgEnd, 1320);
-    r.out(says("own", "Claude's own turn"), 1400);
-    CHECK(r.snap().open_turn == 0 && r.snap().held_wake.empty());
-}
-
 constexpr auto kFirstWaitingPrompt = "first prompt waiting for Claude";
 constexpr auto kLaterQueuedPrompt = "later prompt in the queue";
 
 std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r, bool steer = false) {
-    claude_drops_its_own_turn(r);
+    claude_with_a_held_own_turn(r, "2");
     std::uint64_t original_turn = 0;
     CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &original_turn, false, 1500).is_ok());
     CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(kFirstWaitingPrompt) == 0);
