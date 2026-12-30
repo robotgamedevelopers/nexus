@@ -52,7 +52,7 @@ public:
 };
 
 std::string script(int live) {
-    // The view's key is "<script> <tab> <line>"; script 2 fails while locked. The tab that cannot be drawn is one
+    // The view's key is "<script> <tab>"; script 2 fails while locked. The tab that cannot be drawn is one
     // the view fails on, or one whose tree the engine refuses, by the seed: one state to the model.
     const std::string n = std::to_string(live);
     // A layer nothing draws with fails the call, or has its tree refused, by the script.
@@ -67,9 +67,7 @@ std::string script(int live) {
            "    if title == \"fails\":\n"
            "        fail(\"cannot draw this\")\n"
            "    return {\"theme\": {}, \"view\": {\"key\": \"refused\" if title == \"refused\" else \"" +
-           n + " \" + title + \" 0\"}}\n"
-           "def with_error(view, error, layer = {}):\n"
-           "    return {\"key\": view[\"key\"][:-1] + \"1\"}\n";
+           n + " \" + title}}\n";
 }
 
 }  // namespace
@@ -140,7 +138,7 @@ int main(int argc, char** argv) {
             calls = host.frame_calls() - before;
         }
         }
-        // {"key":"<script> <tab> <line>"}, {"key":"lock"}, or nothing yet.
+        // {"key":"<script> <tab>"}, {"key":"lock"}, or nothing yet. `line`: the host has it for what failed since.
         std::string kind = "none", tab = "none";
         int live = 0;
         bool line = false;
@@ -152,8 +150,8 @@ int main(int argc, char** argv) {
         } else if (!key.empty()) {
             kind = "view";
             live = key.front() - '0';
-            tab = key.substr(2, key.size() - 4);
-            line = key.back() == '1';
+            tab = key.substr(2);
+            line = host.stands_in();
         }
         if (faulty && records == 0) calls += 1;
         out << (records++ > 0 ? ",\n" : "") << "    [op |-> \"" << op << "\", calls |-> " << calls << ", drawn |-> "

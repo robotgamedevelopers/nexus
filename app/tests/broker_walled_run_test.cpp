@@ -1796,7 +1796,7 @@ void test_a_remote_job_is_never_lost() {
         CHECK(says == c.says && kept == c.ledger);
         const bool stopped = std::string(c.does).find('s') != std::string::npos;
         CHECK(rig.log.size() == (stopped ? 1u : 0u));
-        if (stopped) CHECK(contains(rig.log[0], "nexus_ssh job " + job + " on bench1 of ada runs on"));
+        if (stopped && !rig.log.empty()) CHECK(contains(rig.log[0], "nexus_ssh job " + job + " on bench1 of ada runs on"));
         CHECK(rig.backend->calls == 1 && rig.live.size() == 0);
     }
     // One that never started is on no ledger.

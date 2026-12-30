@@ -289,7 +289,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
     };
 
     int depth = 0;
-    std::function<void()> step;
+    std::function<void()> step, toggle_stop;
     auto begin = [&]() {
         how.clear();
         if (!jobs.run_next_manual_work() || how.empty()) return;  // nothing waits, or its call ended before it began
@@ -311,6 +311,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
         // The walk's other steps, where the code can be come upon.
         const auto meanwhile = [&] {
             for (unsigned n = full() ? 0 : random.below(4); n > 0; --n) step();
+            if (args.seed % 2 == 0 && !full() && !stopped && random.below(3) == 0) toggle_stop();
         };
         if (ssh) {
             me().at = "launching";
@@ -384,7 +385,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
         if (how != "end") me().undecided = false;
         which = r;
     };
-    auto toggle_stop = [&] {
+    toggle_stop = [&] {
         if (!stopped) {
             // As the person's /stop: what the ledger has goes, and then the jobs.
             for (const auto& entry : std::vector<nexus::app::jobs::OwnedEntry>(owned.entries())) (void)owned.release(entry.owner, entry.id);

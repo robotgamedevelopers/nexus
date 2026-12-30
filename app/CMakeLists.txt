@@ -449,6 +449,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/limit_moves.cpp
         engine/admin_mend.cpp
         engine/session_goal_person.cpp
+        engine/script_fault.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
         engine/sign_in_runner.cpp
@@ -1475,7 +1476,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look sounds overlay import_held_prompt)
+                pressed_look sounds overlay import_held_prompt script_author)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
@@ -1523,6 +1524,13 @@ if(NEXUS_UNIFIED_ENGINE)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
                 target_compile_options(${target} PRIVATE ${app_warnings})
+                if(scenario STREQUAL "key_order")
+                    foreach(share page prompt find two)
+                        add_test(NAME ${target}_${share} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/.." ${share})
+                        set_tests_properties(${target}_${share} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+                    endforeach()
+                    continue()
+                endif()
                 add_test(NAME ${target} COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/..")
                 set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
             endforeach()
@@ -2261,7 +2269,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
         add_test(NAME app_engine_project_shell_functional_test COMMAND app_engine_project_shell_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
-        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 300)
+        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 900)
 
         # git from inside Claude's and Codex's walls: a stand-in harness, a real sshd, the engine's gateway.
         add_executable(app_engine_git_grant_functional_test tests/engine_git_grant_functional_test.cpp)

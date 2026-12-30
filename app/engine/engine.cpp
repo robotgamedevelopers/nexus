@@ -2464,6 +2464,7 @@ Status UnifiedServerEngine::open_components(
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     drivers_->set_limit_chooser(true);
     look_at_import_hold(true);
+    drivers_->set_script_edited([this](const std::string& ai, const drivers::FileEdit& edit) { script_edited(ai, edit); });
     drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     drivers_->set_return_summary(
         [this](const std::string& sid) {
@@ -2724,6 +2725,8 @@ Status UnifiedServerEngine::open_components(
         });
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
+        scripts_edited_.clear();
+        script_fault_told_.reset();
         const auto rep = starlark_->load_game_tree(s_root);
         if (!rep.ok) {
             {
@@ -4414,6 +4417,7 @@ void UnifiedServerEngine::close() {
     starlark_.reset();
     starlark_caps_.reset();
     if (drivers_) drivers_->set_turn_rider({});
+    if (drivers_) drivers_->set_script_edited({});
     friend_turns_.reset();
     friend_facts_.reset();
     friends_seeded_ = false;
@@ -6231,6 +6235,26 @@ std::string attach_starlark_error(std::string reply, const std::string& err) {
 
 namespace {
 
+// Whether a call on the server's own interface asks the game's scripts for something, or how they are: its answer says that
+// an edit of them was refused. No driver's reply does (handle_driver_rpc): an AI is told of its own edit (script_fault.cpp).
+bool asks_the_scripts(std::string_view request_json) {
+    if (request_json.find("starlark.") == std::string_view::npos && request_json.find("nexus_game_call") == std::string_view::npos) return false;
+    broker::JsonValue request;
+    std::string why, op, method, name;
+    if (!broker::parse_json(request_json, request, why, false, 1u << 26)) return false;
+    if (request.get_string("op", op)) return op == "starlark.call" || op == "starlark.reload" || op == "starlark.status";
+    const broker::JsonValue* params = request.find("params");
+    return request.get_string("method", method) && method == "tools/call" && params != nullptr &&
+           params->get_string("name", name) && name == "nexus_game_call";
+}
+
+bool calls_a_tool(std::string_view request_json) {
+    if (request_json.find("tools/call") == std::string_view::npos) return false;
+    broker::JsonValue request;
+    std::string why, method;
+    return broker::parse_json(request_json, request, why, false, 1u << 26) && request.get_string("method", method) && method == "tools/call";
+}
+
 // Whether an AI asks for its own shell: what comes back is its files and diffs, which it edits by what it reads, so only what
 // the vault names is taken out of it (broker/mcp_server.cpp make_tool_response).
 bool asks_for_its_shell(std::string_view request_json) {
@@ -6254,7 +6278,6 @@ std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, 
     std::string reply = handle_rpc_inner(id->ai_name, request_json, default_async_conn_, {},
                                          id->session_id, id->is_child);
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
-    reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
     }
@@ -6281,10 +6304,12 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     const auto scrubbed = [this, own = asks_for_its_shell(request_json)](const std::string& text) {
         return own ? shared_redactor_->scrub_known(text) : shared_redactor_->scrub(text);
     };
+    const bool tells_author = !id->is_child && calls_a_tool(request_json);
     broker::McpServer::Reply wrapped;
     if (on_reply) {
-        wrapped = [this, scrubbed, user_reply = std::move(on_reply)](std::string late) mutable {
+        wrapped = [this, scrubbed, tells_author, ai = id->ai_name, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;
+            if (tells_author) tell_script_author(late, ai);
             if (shared_redactor_ && !late.empty()) {
                 late = scrubbed(late);
             }
@@ -6295,7 +6320,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
                                          id->session_id, id->is_child, mcp_only);
     if (const Status stop = fail_stop(); !stop.ok()) return stopped_reply(stop);
     if (!reply.empty()) {
-        reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (tells_author) tell_script_author(reply, id->ai_name);
         if (shared_redactor_) {
             reply = scrubbed(reply);
         }
@@ -7406,8 +7431,16 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
                 starlark_tests_ = rep.test_count;
             }
         } else if (!rep.error.empty()) {
+            if (starlark_last_error_ != rep.error) {
+                std::fprintf(stderr, "nexus server: an edit of the scripts was refused, the last good version stays: %s\n",
+                             rep.error.c_str());
+            }
             starlark_last_error_ = rep.error;
         }
+    }
+    if (rep.ok) {   // what was edited so far is in it, or put back
+        scripts_edited_.clear();
+        script_fault_told_.reset();
     }
     if (out_changed) *out_changed = changed;
     return rep;
@@ -7435,7 +7468,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     std::string reply = handle_rpc_inner(caller_ai, request_json, default_async_conn_, {});
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
-    reply = attach_starlark_error(std::move(reply), starlark_last_error());
+    if (asks_the_scripts(request_json)) reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
     }
@@ -7462,7 +7495,7 @@ std::string UnifiedServerEngine::handle_rpc_async(
     std::string reply = handle_rpc_inner(caller_ai, request_json, resolved, std::move(wrapped));
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     if (!reply.empty()) {
-        reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (asks_the_scripts(request_json)) reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
             reply = shared_redactor_->scrub(reply);
         }
@@ -8612,21 +8645,14 @@ Status UnifiedWindowEngine::render_surface_rgba(
         } else {
             window::WidgetTree tree = arena_to_widget_tree(panel_rt_->last_good(), panel_rt_->reconciler());
             shell_.set_panel_tree(1, std::move(tree));
-            if (!reload_err.empty()) {
-                shell_.set_panel_starlark_error(
-                    1,
-                    surface_module,
-                    "script error: " + first_error_line(reload_err) + " - showing the last good version",
-                    reload_err);
-            } else if (!eval_out.ok) {
-                shell_.set_panel_starlark_error(
-                    1,
-                    surface_module,
-                    "script error: " + first_error_line(eval_out.error) + " - showing the last good version",
-                    eval_out.error);
-            } else {
-                shell_.clear_panel_starlark_error(1);
+            // The last good version is what shows, with nothing drawn that says so: the log does, once (v1.0.80
+            // docs/ui-configuration.md, "Changing the UI live"), here or in window_host.cpp.
+            shell_.clear_panel_starlark_error(1);
+            const std::string refused = !reload_err.empty() ? reload_err : eval_out.ok ? std::string() : eval_out.error;
+            if (!refused.empty() && refused != panel_refusal_said_ && !window_host_) {
+                std::fprintf(stderr, "nexus window: the last good window is shown: %s\n", refused.c_str());
             }
+            panel_refusal_said_ = refused;
         }
     } else if (follow_active_tab && panel_rt_) {
         shell_.set_panel_tree(1, window::WidgetTree{});
@@ -11164,8 +11190,8 @@ Status run_ssp_client(
         if (c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: expected starlark_last_error on broken startup script"};
         }
-        // RPC reply while startup is broken MUST carry starlark_error.
-        const std::string r_broken_start = c3_srv.handle_rpc("c3-caller", "{\"op\":\"bus.status\"}");
+        // The scripts' own status while startup is broken MUST carry starlark_error.
+        const std::string r_broken_start = c3_srv.handle_rpc("c3-caller", "{\"op\":\"starlark.status\"}");
         if (r_broken_start.find("\"starlark_error\":") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: RPC reply missing starlark_error on broken startup: " + r_broken_start};
         }
@@ -11221,8 +11247,8 @@ Status run_ssp_client(
         if (r2.find("pong-v2-live") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
         }
-        // Break script live -> last-good pong-v2-live keeps serving, RPC carries starlark_error,
-        // AND window shows "script error: ... - showing the last good version" banner!
+        // Break script live -> last-good pong-v2-live keeps serving, the call that asked the scripts carries
+        // starlark_error, and the window shows its last good version with nothing said in it.
         {
             std::ofstream f(c3_root / "scripts" / "policy" / "credentials.star", std::ios::binary);
             f << "def classify_domain(: broken\n";
@@ -11237,12 +11263,8 @@ Status run_ssp_client(
         (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
         {
             const auto& diags = c3_win.shell().diagnostics();
-            if (diags.empty() || !diags[0].active ||
-                diags[0].summary.find("script error:") == std::string::npos ||
-                diags[0].summary.find("showing the last good version") == std::string::npos) {
-                return Status{Code::invalid, 0,
-                              "C3: last-good window banner missing on broken live edit: " +
-                                  (diags.empty() ? std::string("<none>") : diags[0].summary)};
+            if (!diags.empty() && diags[0].active) {
+                return Status{Code::invalid, 0, "C3: a broken live edit is drawn in the window: " + diags[0].summary};
             }
         }
         c3_srv.close();
