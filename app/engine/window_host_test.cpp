@@ -665,7 +665,7 @@ void cards() {
     check(!rig.key(0xFFC3u) && !rig.shell.painter_cards(), "a key its script fails on");
     check(!rig.paint() && !rig.key(13), "is the hand-drawn card's, and so is the next");
     (void)rig.shell.cancel_secret_dialog(false);   // answered there
-    check(rig.paint() && has(rig.painter->shown, " | "), "and the window says why once the card is gone");
+    check(rig.paint() && rig.host.stands_in(), "and the last good window is there once the card is gone");
 
     // The help sheet, which has no hand-drawn one, closes when its script fails, on a key or in drawing it: it does not
     // come and go, and the key goes no further.

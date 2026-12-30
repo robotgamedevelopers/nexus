@@ -63,7 +63,8 @@ struct Room {
         host.enqueue_stdout(ai, R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m)" + n +
                                     R"(","content":[{"type":"tool_use","id":"t)" + n + R"(","name":")" + tool +
                                     R"(","input":{"file_path":")" + file.generic_string() + R"("}}]}})");
-        require(desktop->pump_until([&] { return snap(ai).transcript.size() == before + 1; }), "the tool is seen");
+        require(desktop->pump_until([&] { return snap(ai).transcript.size() > before && snap(ai).transcript.back().text == tool + (": " + file.generic_string()); }),
+                "the tool is seen");
     }
     void write(const char* name, bool broken) {
         const auto file = script(name);
