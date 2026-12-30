@@ -3355,6 +3355,19 @@ bool DriverSessionManager::resume_refused(const Runtime& rt, std::string_view li
            (from_stderr || line.find("\"is_error\":true") != std::string_view::npos);
 }
 
+// The transcript without the entries of prompts that wait to be given again: each comes itself, once.
+static std::vector<SessionSnapshot::TranscriptItem> entries_not_waiting(const SessionSnapshot& snap) {
+    std::vector<SessionSnapshot::TranscriptItem> entries(snap.transcript.begin(), snap.transcript.end());
+    for (auto q = snap.queue.rbegin(); q != snap.queue.rend(); ++q) {
+        if (!q->shown && !(q->bus_shown && q->bus_shown->empty())) continue;
+        const auto of = std::find_if(entries.rbegin(), entries.rend(), [&](const auto& item) {
+            return item.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && item.text == q->text;
+        });
+        if (of != entries.rend()) entries.erase(std::next(of).base());
+    }
+    return entries;
+}
+
 std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown,
                                               const TurnWords& with) const {
     // What became of the last driver's background work, ahead of everything else (v1 Supervisor's send).
@@ -3369,7 +3382,7 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
     // The conversation so far, as it was put together when it was left behind, or else as it is now.
     if (with.summary) {
         full_prompt += rt.snap.summary_text.empty()
-                           ? fresh_session_summary(rt.snap.config.ai_name, rt.snap.transcript, prompt, is_peer, shown)
+                           ? fresh_session_summary(rt.snap.config.ai_name, entries_not_waiting(rt.snap), prompt, is_peer, shown)
                            : rt.snap.summary_text;
     }
     if (with.unfinished) full_prompt += kUnfinished;

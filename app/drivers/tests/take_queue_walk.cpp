@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -82,7 +83,9 @@ public:
             } else if (line.find(claude_ ? "\"interrupt\"" : "\"stop\"") != std::string_view::npos) {
                 stop_line_ = true;
             }
-            return std::vector<std::string>{};
+            // Claude names its conversation first of all, so that each driver after resumes it.
+            if (!claude_ || ids.empty() || std::exchange(named_, true)) return std::vector<std::string>{};
+            return std::vector<std::string>{R"({"type":"system","subtype":"init","session_id":"vend-1"})"};
         });
         if (!st::Store::open(mem_, "walk", st::OpenOptions{}, store_).is_ok()) fail("cannot open the store");
         ok(DriverSessionManager::open(*store_, host_, "srv1", "/srv", mgr_), "open");
@@ -374,6 +377,7 @@ private:
 
     std::uint64_t rng_;
     bool claude_;
+    bool named_ = false;
     std::string fault_;
     st::MemFs mem_;
     std::unique_ptr<st::Store> store_;

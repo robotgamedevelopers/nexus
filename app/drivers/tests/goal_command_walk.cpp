@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -72,7 +73,9 @@ private:
                 const auto at = line.find("\"uuid\":\"") + 8;
                 written_.push_back({what(line), std::string(line.substr(at, line.find('"', at) - at))});
             }
-            return std::vector<std::string>{};
+            // It names its conversation first of all, so that each driver after resumes it.
+            if (std::exchange(named_, true)) return std::vector<std::string>{};
+            return std::vector<std::string>{R"({"type":"system","subtype":"init","session_id":"vend-1"})"};
         });
         ok(DriverSessionManager::open(*store_, *host_, "srv1", "/srv", mgr_), "open");
         mgr_->set_admin_authority([](const std::string&) { return true; });
@@ -200,6 +203,7 @@ private:
 
     std::uint64_t rng_;
     bool faulty_;
+    bool named_ = false;
     st::MemFs mem_;
     std::unique_ptr<st::Store> store_;
     std::unique_ptr<MockProcessHost> host_;

@@ -584,6 +584,22 @@ void first_words_are_told_again(bool server_goes) {
     CHECK(resumes(r) && r.count(kGoOn) == 3 && r.count(kSaidFirst) == 2);
 }
 
+// What they wrote into that turn and Claude had not taken comes again itself, and is in no summary beside it.
+void words_given_back_come_once() {
+    ServerRig r(Harness::Claude);
+    prompt(r, kFirst, 10'000);
+    prompt(r, "SECOND-WORDS", 10'010);
+    CHECK(r.mgr->take_queue("s", "\n\n", 10'020).is_ok());
+    const auto before = r.count("SECOND-WORDS");
+    r.host.inject_crash_all(9);
+    CHECK(poll(r, 10'100) && poll(r, 10'101) && poll(r, 900'000));
+    for (std::uint64_t now = 900'100; now < 900'500; now += 100) {
+        CHECK(line(r, kNamed, now) && line(r, kAnswer, now + 1) && line(r, kEnd, now + 2) && poll(r, now + 3));
+    }
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+    CHECK(r.count(kSaidFirst) == 1 && r.count("SECOND-WORDS") == before + 1);
+}
+
 // The person's /restart in those seconds: nothing goes on by itself, and their next prompt has the words before it.
 void first_words_over_a_restart() {
     ServerRig r(Harness::Claude);
@@ -610,6 +626,7 @@ void a_message_that_was_first_is_the_buss() {
 int main() {
     first_words_are_told_again(false);
     first_words_are_told_again(true);
+    words_given_back_come_once();
     first_words_over_a_restart();
     a_message_that_was_first_is_the_buss();
     a_driver_that_dies_in_a_turn();
