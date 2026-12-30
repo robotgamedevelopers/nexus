@@ -252,6 +252,18 @@ std::string run_case(const std::vector<Step>& steps) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row_43");
+    // Commands against uploads are not v1s (row 4.4).
+    v1p::expected_fail({
+        {"01-queries-pass-mutations-wait.case", "commands against uploads are not v1s"},
+        {"02-first-upload-fails-queue-still-drains.case", "commands against uploads are not v1s"},
+        {"03-stop-escape-before-worker.case", "commands against uploads are not v1s"},
+        {"04-stop-other-ai-keeps-upload.case", "commands against uploads are not v1s"},
+        {"05-stop-after-worker-returned.case", "commands against uploads are not v1s"},
+        {"06-stop-all-cancels-queued-setting.case", "commands against uploads are not v1s"},
+        {"07-stop-before-worker.case", "commands against uploads are not v1s"},
+        {"08-command-leaves-ready-file.case", "commands against uploads are not v1s"},
+        {"09-unknown-slash-line-is-a-prompt.case", "commands against uploads are not v1s"},
+    });
     const fs::path dir = argc > 1 ? fs::path(argv[1]) : fs::path("tests/fixtures/v1-parity/row-43");
     std::vector<fs::path> cases;
     for (const auto& e : fs::directory_iterator(dir))
