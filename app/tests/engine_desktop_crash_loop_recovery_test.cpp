@@ -33,7 +33,7 @@ void test_crash_loop_recovery_and_reopen(const char* repo_root) {
         if (line.find(kTurn1Prompt) != std::string_view::npos) {
             ++sends;
             return {
-                R"({"type":"system","subtype":"init","session_id":"cl-1"})",    // what is resumed after each crash
+                R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"cl-1"})",    // what is resumed after each crash
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"cl-t1"}}})",
                 make_text_delta(kTurn1Partial),
             };
