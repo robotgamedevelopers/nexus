@@ -2678,12 +2678,15 @@ std::string HarnessAdapter::encode_goal_query() const {
     return JsonValue(std::move(root)).dump();
 }
 
-std::string HarnessAdapter::encode_goal_command(std::string_view command) const {
+std::string HarnessAdapter::encode_goal_command(std::string_view command) {
     auto request = goal_.make_request(command);
     if (!request || request->first == "thread/goal/get") return {};
     JsonValue::Object root;
     root["jsonrpc"] = "2.0";
-    root["id"] = std::string(request->first == "thread/goal/set" ? kGoalSetId : kGoalClearId) + std::to_string(goal_.revision);
+    // The goal's revision as it was asked, which the answer is read by, then the request's own number.
+    goal_request_ = std::string(request->first == "thread/goal/set" ? kGoalSetId : kGoalClearId) + std::to_string(goal_.revision) +
+                    "-" + std::to_string(++goal_requests_);
+    root["id"] = goal_request_;
     root["method"] = request->first;
     root["params"] = std::move(request->second);
     return JsonValue(std::move(root)).dump();
@@ -2704,13 +2707,15 @@ bool HarnessAdapter::take_codex_goal_answer(const JsonValue& doc, std::vector<pr
             // A command refused leaves the goal as it was; why goes to the log (docs/goals.md).
             const JsonValue* error = doc.get("error");
             if (method != "thread/goal/get")
-                events_out.push_back(proto::Goal{"refused", error ? error->get_str("message").value_or("") : ""});
+                events_out.push_back(proto::Goal{"refused", error ? error->get_str("message").value_or("") : "", *id});
             return true;
         }
         if (method == "thread/goal/get" && result->get("goal") == nullptr) return true;
         bool changed = false;
         const std::uint64_t asked_at = std::strtoull(id->c_str() + head.size(), nullptr, 10);
         if (goal_.on_answer(method, *result, asked_at, &changed).is_ok() && changed) report_codex_goal(events_out);
+        else if (method != "thread/goal/get") events_out.push_back(proto::Goal{"answered", {}});
+        if (method != "thread/goal/get") std::get<proto::Goal>(events_out.back()).request = *id;
         return true;
     }
     return false;
@@ -2889,6 +2894,33 @@ void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
 bool HarnessAdapter::acp_prompt_usage(const JsonValue& usage, proto::Usage& out) {
     if (!parse_acp_usage_fields(usage, out)) return false;
     uncache_input(out);
+    return true;
+}
+
+bool HarnessAdapter::take_codex_tools_failure(const JsonValue& doc, std::uint64_t active_turn,
+                                              std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex || doc.get("id") || doc.get_str("method") != "mcpServer/startupStatus/updated") return false;
+    const JsonValue* params = doc.get("params");
+    if (!params || params->get_str("name") != "nexus" || params->get_str("status") != "failed" ||
+        (!vendor_sid_.empty() && params->get_str("threadId") != vendor_sid_)) {
+        return false;
+    }
+    std::string why = params->get_str("error").value_or("");
+    if (why.empty()) why = params->get_str("failureReason").value_or("");
+    why = without_keys(why);
+    if (why.size() > 600) {
+        std::size_t end = 600;
+        while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+        why.resize(end);
+    }
+    while (!why.empty() && why.back() == ' ') why.pop_back();
+    proto::Error error;
+    if (active_turn != 0) error.turn = active_turn;
+    error.code = proto::ErrorCode::Harness;
+    error.cause = "Codex could not load the nexus toolbox" + (why.empty() ? std::string(".") : ": " + why);
+    error.fix = "Check the nexus tool server and restart the session.";
+    events_out.push_back(std::move(error));
+    tools_failed_ = true;
     return true;
 }
 
@@ -4105,6 +4137,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
+    if (take_codex_tools_failure(doc, active_turn, events_out)) return Status::ok();
     if (params && take_own_turn_line(method, *params, line, active_turn, events_out)) return Status::ok();
     if (harness_ == Harness::Codex && params && !vendor_sid_.empty() && params->get_str("threadId") == vendor_sid_ &&
         (method == "item/started" || method == "item/completed")) {
