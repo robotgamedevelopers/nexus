@@ -918,6 +918,62 @@ void settle_account(const ConfiguredRoster& roster, std::size_t i, drivers::Sess
     config.effort.clear();
 }
 
+// What a session of the roster's AI `i` is started with, as the drivers file and ais.json said it when the server opened.
+struct LaunchSettings {
+    ConfiguredRoster roster;
+    std::vector<RosterAiSettings> settings;     // the roster's, an imported memory filled in
+    DriverBinaries binaries;
+    std::filesystem::path root;
+    RosterContext context;
+};
+
+// While an entry of the roster is aside, a session whose account or instance the roster no longer says keeps its complete
+// launch settings, until the old one is confirmed gone.
+bool keeps_its_settings(const ConfiguredRoster& roster, std::size_t i, const drivers::SessionConfig& config) {
+    if (!roster.incomplete) return false;
+    const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
+    const bool account_unlinked = !config.account.empty() && linked != nullptr &&
+                                  std::find(linked->begin(), linked->end(), config.account) == linked->end();
+    const migration::V1Instance* instance = i < roster.settings.size()
+        ? instance_of(roster.settings[i], config.instance) : nullptr;
+    return account_unlinked || (!config.instance.empty() && (instance == nullptr || instance->name != config.instance));
+}
+
+void take_launch_settings(const LaunchSettings& from, const LaunchRoster& launch, std::size_t i, bool settle,
+                          drivers::SessionConfig& config, std::vector<std::string>* notes) {
+    const auto& [roster, settings, binaries, root, roster_ctx] = from;
+    const std::string& ai = roster.ais[i];
+    // The retired shared home of the account it had, whatever it moves to below.
+    const bool legacy_home = config.account_home == (root / "accounts" / config.account).string();
+    if (settle) settle_account(roster, i, config);
+    config.api_billed = !config.account.empty() &&
+                        std::find(roster.account_names.begin(), roster.account_names.end(), config.account) !=
+                            roster.account_names.end() &&
+                        std::find(roster.subscriptions.begin(), roster.subscriptions.end(), config.account) ==
+                            roster.subscriptions.end();
+    // No program named: the settings still apply, and the start is refused. No drivers file: the one it has.
+    const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
+    if (!binaries.empty()) config.binary = binary == binaries.end() ? std::string() : binary->second;
+    // Its account's own home, at every open: never the one it was stored with, but for a place outside the server's.
+    const bool servers_own = PlatformWallEnforcer::directory_holds((root / "harness").string(), config.account_home) ||
+                             PlatformWallEnforcer::directory_holds((root / "harness-accounts").string(), config.account_home);
+    if (config.account_home.empty() || legacy_home || servers_own) {
+        config.account_home = home_of_account(launch.state_dir, launch, config.harness, ai, config.account);
+    }
+    if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
+    // Row 1.16: the roster's settings for the AI (v1 reads them at each start).
+    if (i >= roster.settings.size()) return;
+    apply_roster_settings(settings[i], ai, roster_ctx, config, notes);
+    config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
+    const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
+    if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
+    if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
+        std::error_code ec;  // by its real path, as ready_home names the default one
+        config.project_dir = std::filesystem::weakly_canonical(in->dir, ec).string();
+        if (ec) config.project_dir = in->dir;
+    }
+}
+
 // Each AI's main session is made when there is none, and every open session of every AI takes what the drivers file and
 // ais.json say now (v1 resolves each session from them, src/server/drivers.cpp:687-812): the program, the home, the
 // directory of its instance, the limit of the account it is on, sub-agents, memory, keep-outs and old homes. A session
@@ -927,7 +983,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
                                  const LaunchRoster& launch, bool cold_start, bool import_held,
-                                 drivers::DriverSessionManager& manager) {
+                                 drivers::DriverSessionManager& manager,
+                                 std::function<void(drivers::SessionConfig&)>& later) {
     if (roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
 
@@ -1016,6 +1073,16 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     }
     roster_ctx.writers.push_back((root / "tmp").string());
     for (std::string& t : login_temp_dirs(std::getenv("TMPDIR"))) roster_ctx.writers.push_back(std::move(t));
+    const auto kept = std::make_shared<const LaunchSettings>(LaunchSettings{roster, settings, binaries, root, roster_ctx});
+    // A session loaded or made while the server runs takes them too, its account settled by whoever asks: it works from its
+    // first turn on where it will after the next open.
+    later = [kept, &launch](drivers::SessionConfig& config) {
+        const auto& ais = kept->roster.ais;
+        const auto at = std::find(ais.begin(), ais.end(), config.ai_name);
+        if (at == ais.end() || config.harness == drivers::Harness::Mock) return;
+        const auto i = static_cast<std::size_t>(at - ais.begin());
+        if (!keeps_its_settings(kept->roster, i, config)) take_launch_settings(*kept, launch, i, false, config, nullptr);
+    };
     std::map<std::string, std::uint64_t> primary;
     std::map<std::string, std::vector<std::string>> open_sessions;  // by AI: its stored sessions that are not archived
     for (const auto& endpoint : bus_state.sessions) {
@@ -1053,46 +1120,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         std::set<std::string> said;  // one line for the AI, not one for each of its tabs
         for (drivers::SessionConfig& config : configs) {
             if (config.harness == drivers::Harness::Mock) continue;
-            const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
-            const bool account_unlinked = !config.account.empty() && linked != nullptr &&
-                std::find(linked->begin(), linked->end(), config.account) == linked->end();
-            const migration::V1Instance* instance = i < roster.settings.size()
-                ? instance_of(roster.settings[i], config.instance) : nullptr;
-            const bool instance_unlisted = !config.instance.empty() &&
-                (instance == nullptr || instance->name != config.instance);
-            // Keep the complete launch settings until the old account or instance is confirmed gone.
-            if (roster.incomplete && (account_unlinked || instance_unlisted)) continue;
-            // The retired shared home of the account it had, whatever it moves to below.
-            const bool legacy_home = config.account_home == (root / "accounts" / config.account).string();
-            settle_account(roster, i, config);
-            config.api_billed = !config.account.empty() &&
-                                std::find(roster.account_names.begin(), roster.account_names.end(), config.account) !=
-                                    roster.account_names.end() &&
-                                std::find(roster.subscriptions.begin(), roster.subscriptions.end(), config.account) ==
-                                    roster.subscriptions.end();
-            // No program named: the settings still apply, and the start is refused. No drivers file: the one it has.
-            const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
-            if (!binaries.empty()) config.binary = binary == binaries.end() ? std::string() : binary->second;
-            // Its account's own home, at every open: never the one it was stored with, but for a place outside the server's.
-            const bool servers_own = PlatformWallEnforcer::directory_holds((root / "harness").string(), config.account_home) ||
-                                     PlatformWallEnforcer::directory_holds((root / "harness-accounts").string(), config.account_home);
-            if (config.account_home.empty() || legacy_home || servers_own) {
-                config.account_home = home_of_account(launch.state_dir, launch, config.harness, ai, config.account);
-            }
-            if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
-            // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
+            if (keeps_its_settings(roster, i, config)) continue;
             std::vector<std::string> notes;
-            if (i < roster.settings.size()) {
-                apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
-                config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
-                const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
-                if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
-                if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
-                    std::error_code ec;  // by its real path, as ready_home names the default one
-                    config.project_dir = std::filesystem::weakly_canonical(in->dir, ec).string();
-                    if (ec) config.project_dir = in->dir;
-                }
-            }
+            take_launch_settings(*kept, launch, i, true, config, &notes);
             for (const std::string& line : notes) {
                 if (said.insert(line).second) std::fprintf(stderr, "%s\n", line.c_str());
             }
@@ -2572,7 +2602,7 @@ Status UnifiedServerEngine::open_components(
             settle_accounts();
             provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                     bus_->snapshot(), launch_roster_,
-                                                    live_drivers == nullptr && !import_held_ && !loaded.incomplete, import_held_, *drivers_);
+                                                    live_drivers == nullptr && !import_held_ && !loaded.incomplete, import_held_, *drivers_, launch_settings_);
             return drivers::Status::ok();
         });
         if (!provisioned.ok()) return provisioned;
@@ -4416,6 +4446,8 @@ void UnifiedServerEngine::close() {
     }
     active_reserves_.clear();
     recover_prompts_ = true;
+    doubt_said_at_.clear();
+    place_before_.reset();
     published_activity_.clear();
     published_stamp_.clear();
     transcript_log_.clear();
@@ -4492,6 +4524,13 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 }
 
 }  // namespace
+
+// Whether a typed line gives the AI something: a prompt, or a goal set.
+static bool gives_the_ai(starlark::StarlarkHost* host, const std::optional<SlashRoute>& route) {
+    if (!route) return false;
+    if (route->op != "goal" || route->args.size() != 1) return route->op == "prompt";
+    return sets_goal(host, route->args[0]);
+}
 
 bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {
     const auto route = route_slash_command(host, text);
@@ -4674,7 +4713,8 @@ store::Status UnifiedServerEngine::queue_session_create(
 }
 
 store::Status UnifiedServerEngine::finish_session_create(const store::Record& request, std::uint64_t sid,
-                                                         const std::string& ai, const std::string& failure) {
+                                                         const std::string& ai, const std::string& failure,
+                                                         bool opening_owed) {
     return store_->transact([&](store::Transaction& tx) {
         // Keep a bounded completion history across reconnects, including failures.
         std::vector<store::Record> receipts = tx.list("roster", "created:");
@@ -4693,9 +4733,27 @@ store::Status UnifiedServerEngine::finish_session_create(const store::Record& re
         }
         const auto result = tx.put("roster", (failure.empty() ? "created:" : "failed:") + request.key,
                                    str_to_bytes(failure.empty() ? std::to_string(sid) : failure));
-        if (!result.is_ok()) return result;
+        if (!result.is_ok() || opening_owed) return result;
         return tx.erase(kKindSessionCreate, request.key);
     });
+}
+
+// Made and shown, its opening alone still owed (import_hold.h). A receipt can be of an earlier request of the same name, a
+// session closed as its AI's last a second time: it names another session.
+static bool only_opening_owed(const store::Store& store, const store::Record& request, const SessionCreate& row) {
+    if (row.allocated_id == 0) return false;
+    const auto receipt = store.get("roster", "created:" + request.key);
+    return receipt && bytes_to_str(receipt->value) == std::to_string(row.allocated_id);
+}
+
+// Once, though a crash brings it here again: a session that was given something is past its opening.
+void UnifiedServerEngine::send_opening(const std::string& sid, const std::string& opening, std::uint64_t now_ms) {
+    const auto* made = drivers_->session(sid);
+    if (opening.empty() || made == nullptr || made->next_turn != 1 || !made->queue.empty()) return;
+    const auto opened = drivers_->submit_opening(sid, opening, now_ms);
+    if (!opened.is_ok() || !person_starts_ai(sid, now_ms)) {
+        std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n", sid.c_str(), opened.message().c_str());
+    }
 }
 
 store::Status UnifiedServerEngine::provision_window_sessions() {
@@ -4704,6 +4762,16 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
+        if (only_opening_owed(*store_, record, row)) {
+            // Made while an import held the AIs (import_hold.h): its opening goes with the person's word, and it is all
+            // that is left to do. The session is theirs since, its name and all.
+            if (import_held_) continue;
+            send_opening(std::to_string(row.allocated_id), row.opening, bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+            if (store_->failed()) return store::Status::failed("the store failed");
+            const auto done = store_->transact([&](store::Transaction& tx) { return tx.erase(kKindSessionCreate, record.key); });
+            if (!done.is_ok()) return done;
+            continue;
+        }
         const auto* source = roster_session_template(row.ai, std::to_string(row.template_id));
         if (!source) {
             if (roster_incomplete_) continue;  // Keep the accepted request until its template can be checked again.
@@ -4757,6 +4825,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             row.allocated_id = sid;
         }
         config.session_id = std::to_string(row.allocated_id);
+        if (launch_settings_) launch_settings_(config);
         if (const auto* existing = drivers_->session(config.session_id)) {
             if (existing->config.ai_name != row.ai)
                 return store::Status::failed("session ID already belongs to a different AI");
@@ -4772,26 +4841,19 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             });
             if (!named.is_ok()) return named;
         }
-        // Once, though a crash brings the request here again: a session that was given something is past its opening.
         const auto* made = drivers_->session(config.session_id);
         if (made != nullptr && made->next_turn == 1 && made->queue.empty()) {
             if (!sync::note_session_opening(*store_, config.session_id, row.opening).is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
             }
         }
-        if (!row.opening.empty() && made != nullptr && made->next_turn == 1 && made->queue.empty()) {
-            const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-            const auto opened = drivers_->submit_opening(config.session_id, row.opening, now_ms);
-            if (!opened.is_ok() || !person_starts_ai(config.session_id, now_ms)) {
-                std::fprintf(stderr, "nexus engine: session %s was not sent its opening prompt: %s\n",
-                             config.session_id.c_str(), opened.message().c_str());
-            }
-            if (store_->failed()) return store::Status::failed("the store failed");
-        }
+        if (!import_held_) send_opening(config.session_id, row.opening, bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+        if (store_->failed()) return store::Status::failed("the store failed");
 
-        const auto finished = finish_session_create(record, row.allocated_id, row.ai, {});
+        const auto finished = finish_session_create(record, row.allocated_id, row.ai, {}, import_held_ && !row.opening.empty());
         if (!finished.is_ok()) return finished;
     }
+    if (import_held_) return store::Status::ok();
     retry_failed_login_seed_notice();
     announce_roster_aside();
     return store::Status::ok();
@@ -4813,7 +4875,7 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
-        if (row.allocated_id) incomplete.insert(row.allocated_id);
+        if (row.allocated_id && !only_opening_owed(*store_, record, row)) incomplete.insert(row.allocated_id);
     }
     std::map<std::string, store::Bytes> rows;
     std::set<std::string> archived;
@@ -4870,16 +4932,28 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             return store::Status::failed("invalid previous session status");
         }
     }
+    const auto after_doubt = [this](const sync::PromptOutboxRecord& sent) {
+        const auto said = doubt_said_at_.find(sent.session_id);
+        return sent.enqueue_seq > (said != doubt_said_at_.end() ? said->second : place_before_.value_or(0));
+    };
     bool clean_success = false;
     if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
         status.error_code = "dispatch_uncertain";
         status.error_message = "Prompt delivery could not be confirmed. Check the transcript before retrying.";
+        doubt_said_at_[row.session_id] = sync::last_outbox_place(*store_);
     } else if (!result->ok) {
         status.error_code = "dispatch_failed";
         status.error_message = "The driver could not accept this prompt.";
         if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
+    } else if (status.uncertain_dispatch && row.action.empty() && after_doubt(row) &&
+               gives_the_ai(starlark_.get(), route_slash_command(starlark_.get(), row.prompt))) {
+        // The person sent it with the doubt before them. One that waited here already did not have their eye on it.
+        status.uncertain_dispatch = false;
+        status.uncertain_request_id.clear();
+        status.error_code.clear();
+        status.error_message.clear();
     } else if (status.error_code == "dispatch_failed") {
         // Success clears a confirmed failure. An older unconfirmed delivery stays.
         if (status.uncertain_dispatch) {
@@ -4941,14 +5015,18 @@ static bool has_answer(const drivers::SessionSnapshot& snap) {
 }
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
+    if (!place_before_) place_before_ = sync::last_outbox_place(*store_);
     if (recover_prompts_) {
-        if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
+        // While an import holds the AIs only a load is done, and the rest of this is done with the person's word.
+        if (!import_held_) {
+            if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
+        }
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
         }, nullptr, [this, now_ms](const auto& row) { return prompt_fate(row, now_ms); });
         if (!recovered.is_ok()) return recovered;
-        recover_prompts_ = false;
-        prompts_from_before_ = false;
+        recover_prompts_ = import_held_;
+        if (!import_held_) prompts_from_before_ = false;
     }
     std::set<std::string> wait_for_jobs;
     // The claim commits before any driver I/O. A failed completion must be
@@ -4975,7 +5053,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
             bool goal_set = false;
-            const bool sets_goal = is_goal && !route->args[0].empty() && route->args[0] != "clear";
+            const bool sets_goal = is_goal && gives_the_ai(starlark_.get(), route);
             if ((is_prompt || sets_goal) && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
@@ -5056,6 +5134,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     }, [this](const auto& row, const auto& result) {
         return row.action.empty() ? record_prompt_result(row, &result) : record_action_result(row, result);
     }, nullptr, [this, &wait_for_jobs](const auto& row) {
+        // A load starts nothing, and what is typed there next must find its session. All else waits for the person's word.
+        if (import_held_ && row.action != sync::kCmdSessionLoad) return true;
         // Its AI is set aside, which is unknown and not removed: what the person sent it waits for the entry to be mended.
         if (!roster_incomplete_) return prompt_waits_for_jobs(row, wait_for_jobs);
         const auto* session = drivers_->session(row.session_id);
@@ -5079,9 +5159,7 @@ sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord
         const bool stops = route && (route->op == "stop" || route->op == "restart");
         return stops ? sync::PromptFate::Always : sync::PromptFate::Again;
     }
-    const bool starts = route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
-                                                            !route->args[0].empty() && route->args[0] != "clear"));
-    if (starts && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
+    if (gives_the_ai(starlark_.get(), route) && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
     return sync::PromptFate::Taken;
 }
 
@@ -5235,7 +5313,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         input.queued_person_prompts.push_back(row->prompt);
         input.prompts_applied = row->enqueue_seq;
     }
-    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
+    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives what was submitted before it was said.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
@@ -5251,6 +5329,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         if (!cursor_->register_session(snap.config.ai_name, sid, false).is_ok())
             return store::Status::failed("cursor registration failed");
         published_activity_.erase(sid);
+    }
+    // A stop the cursor could not write, or the end of one, is owed until it can: what the bus holds is what is so.
+    if (const std::string& ai = snap.config.ai_name; bus_ && cursor_->stopped(ai) != bus_->stopped(bus::ascii_lower(ai))) {
+        const auto told = cursor_->stopped(ai) ? cursor_->prompted_by_person(ai) : cursor_->blank_slate(ai);
+        if (!told.is_ok()) return store::Status::failed("cursor stop failed");
     }
     if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid, account_texts_); !facts.is_ok()) return facts;
     sync::SessionActivityInputs activity;
@@ -5309,6 +5392,9 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
             if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
+                return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
+            // Its close waits to be done: what came behind it would be given to a session that is gone.
+            if (cmd.name == sync::kCmdSessionSubmitPrompt && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
         };
@@ -5482,8 +5568,15 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (secrets_ && !import_held_) secrets_->tick();
     if (!bus_) return 0;
     if (import_held_) {
-        // Shown, and no more: nothing is started, given, fired or sent.
+        // Shown, and no more: nothing is started, given, fired or sent. The session the person asks for, an archived one
+        // or a new one, opens all the same, so that what they type next waits in it.
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        if (drivers_) {
+            if (const auto made = provision_window_sessions(); !made.is_ok())
+                std::fprintf(stderr, "nexus engine: session creation needs recovery: %s\n", made.message().c_str());
+            if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok())
+                std::fprintf(stderr, "nexus engine: a load needs recovery\n");
+        }
         const auto shown = window_prompt_routes();
         // What the person sends meanwhile waits in the outbox, and is shown as a prompt that waits, to a window opened anew too.
         std::vector<sync::PromptOutboxRecord> waiting;
@@ -6187,6 +6280,11 @@ bool UnifiedServerEngine::has_open_seat_endpoints() const noexcept {
     return seat_endpoints_ != nullptr && seat_endpoints_->has_open_endpoints();
 }
 
+core::platform::native_handle UnifiedServerEngine::async_wakeup_handle() {
+    const auto jobs = shared_async_jobs();
+    return jobs ? jobs->wakeup_read_handle() : core::platform::invalid_handle;
+}
+
 bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::platform::native_handle loop_connection,
                                                         const std::vector<std::intptr_t>& windows) {
     if (timeout_ms <= 0) return false;
@@ -6194,17 +6292,12 @@ bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::pl
     const bool has_async = has_active_async_work();
     if (has_open_seat_endpoints()) {
         // One wait over every source the loop serves, never one source after another: the seat endpoints' sockets,
-        // the loop's own L6 connection, the windows on other machines, the shells, and the async coordinator's wakeup handle while
-        // jobs run.
+        // the loop's own L6 connection, the windows on other machines, the shells, and the async coordinator's wakeup handle.
         std::vector<int> loop_fds;
         for (const auto window : windows) loop_fds.push_back(static_cast<int>(window));
         if (loop_connection != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(loop_connection));
-        if (has_async) {
-            if (const auto jobs = shared_async_jobs()) {
-                const core::platform::native_handle wake = jobs->wakeup_read_handle();
-                if (wake != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(wake));
-            }
-        }
+        // Also with no job: a walled git's connection wakes the loop by the same handle (GitGrant::open).
+        if (const auto wake = async_wakeup_handle(); wake != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(wake));
         // Every source wakes it, so with no job running it may wait as long as the drivers may (server_pace.h).
         const int slice = has_async ? std::min(timeout_ms, 2) : timeout_ms;
         const bool ready = seat_endpoints_->wait_for_io(slice, loop_fds);
@@ -6611,10 +6704,11 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 std::size_t UnifiedServerEngine::drain_async_completions() {
     std::size_t count = 0;
     if (project_shell_) project_shell_->look_for_waiting_messages();
-    if (git_grant_) git_grant_->look();
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();
+    // Behind the drain, which takes the wake: one that came before it is seen here, one after it ends the next wait.
+    if (git_grant_) git_grant_->look();
     read_wanted_definitions();
     return count;
 }
@@ -8355,8 +8449,8 @@ void UnifiedWindowEngine::sync_roster_tabs() {
             std::fprintf(stderr, "nexus window: cannot assign tab sessions: %s\n",
                          assigned.message().c_str());
         }
-        show_loaded_session(tab.tab_id);
     }
+    show_what_came_back();
     shell_.keep_problem_lines();
     shell_.drop_files_of_no_tab();
     if (roster_selection_) {
@@ -8767,6 +8861,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     advance_draft_uploads();
     apply_draft_submission_results();
     apply_session_action_results();
+    show_what_came_back();
     step_notices(status.is_ok() && win_sync_->ready());
     checkpoint_composers();
     return status;
@@ -9219,7 +9314,14 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     for (auto& [sid, waiting] : std::exchange(after_uploads_, {}))
         for (auto& next : waiting) take_back_waiting(shell_.draft_for_session(sid), std::move(next));
     for (auto& made : new_sessions_)
-        if (made.on_page) leave_new_page(made, "left");
+        if (made.on_page) {
+            // What was entered for a session that is loaded is that session's, in the next window too.
+            if (made.loads) {
+                give_back_page(made, shell_.draft_for_session(made.made), std::exchange(shell_.draft_for_session(made.page), {}));
+                made.entered.clear();
+            }
+            leave_new_page(made, "left");
+        }
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {
         out = std::move(shell_bytes);
@@ -10290,9 +10392,12 @@ int run_unified_l6_side(
                     !handler.has_deferred_replies() && !handler.step_waits()) {
                     // For core to say something, a window elsewhere or a shell; with something still to be sent to core
                     // soon again, since this wait does not see that core has read more.
+                    auto fds = others();
+                    if (const auto wake = server_eng.async_wakeup_handle(); wake != core::platform::invalid_handle)
+                        fds.push_back(static_cast<std::intptr_t>(wake));
                     wait_for_message(borrowed.handle, handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work() ||
                                                                                            host.session().unsent() != 0)),
-                                     others());
+                                     fds);
                 }
             } else if (!got_msg) {
                 core::platform::wait_ready(borrowed.handle, host.session().unsent() != 0, kDriversQuietWaitMs);

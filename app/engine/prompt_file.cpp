@@ -247,7 +247,8 @@ void UnifiedWindowEngine::each_attached(
     const std::function<void(std::uint64_t, const std::vector<window::QuotedImageRef>&)>& with) const {
     const auto home = [&](std::uint64_t session) {
         const auto* page = new_page(session);
-        return page != nullptr && page->asked_from != 0 ? page->asked_from : session;
+        const auto keeps = page == nullptr ? 0 : page->loads ? page->made : page->asked_from;
+        return keeps != 0 ? keeps : session;
     };
     for (const auto& [session, draft] : shell_.composer_drafts())
         if (!draft.quoted_images.empty()) with(home(session), draft.quoted_images);
@@ -529,8 +530,19 @@ void UnifiedWindowEngine::dismiss_newest_prompt_file(std::uint64_t session) {
     if (load != 0 && prompt_file_pool_) prompt_file_pool_->skip(load);
 }
 
+// A drop on another tab is not the shown prompt's, nor was the strip a place to drop on in v1: nothing comes of it.
+bool UnifiedWindowEngine::dropped_on_another_tab(const core::interface::Input& input) const {
+    if (input.kind != core::interface::InputKind::drop) return false;
+    const auto active = shell_.tab_strip().active_tab_id();
+    const auto& tabs = shell_.rendered_tab_strip().tabs;
+    return std::any_of(tabs.begin(), tabs.end(), [&](const auto& rect) {
+        return rect.tab_id != active && input.x >= rect.x && input.y >= rect.y && input.x < rect.x + rect.w &&
+               input.y < rect.y + rect.h;
+    });
+}
+
 bool UnifiedWindowEngine::prompt_accepts_attachments(const core::interface::Input& input) const {
-    if (!shell_.client_lock().draws_content()) return false;
+    if (!shell_.client_lock().draws_content() || dropped_on_another_tab(input)) return false;
     // Whatever covers the window takes its input (v1.0.80 src/view.cpp pickerInput).
     if (shell_.secret_dialog_covers() || shell_.help_open() || shell_.vault_card_open() || shell_.picker() != nullptr ||
         shell_.disconnected_holds() || shell_.archive_question_open())
@@ -566,13 +578,7 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
     using core::interface::InputKind;
     // v1.0.80 src/frame_host.cpp: while locked, nothing is pasted or dropped. The handle is closed unread.
     if (!shell_.client_lock().draws_content()) return;
-    // A drop on another tab is not the shown prompt's, nor was the strip a place to drop on in v1: nothing comes of it.
-    if (input.kind == InputKind::drop) {
-        for (const auto& rect : shell_.rendered_tab_strip().tabs) {
-            if (rect.tab_id != shell_.tab_strip().active_tab_id() && input.x >= rect.x && input.y >= rect.y &&
-                input.x < rect.x + rect.w && input.y < rect.y + rect.h) return;
-        }
-    }
+    if (dropped_on_another_tab(input)) return;
     apply_prompt_file_inbox();
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
@@ -692,6 +698,19 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
 void UnifiedWindowEngine::attach_pasted_text(std::uint64_t session, const std::string& text) {
     window::QuotedImageRef file;
     file.path = window::kPastedName;
+    attach_bytes(session, std::move(file), text);
+}
+
+// A picture quoted from a reply is counted as a pasted one is (v1.0.80 src/view.cpp quoteImageIntoPrompt), and kept on disk
+// as a long paste is.
+void UnifiedWindowEngine::attach_quoted_image(std::uint64_t session, std::string path, std::string alt, const std::string& bytes) {
+    window::QuotedImageRef image;
+    image.path = std::move(path);
+    image.alt = std::move(alt);
+    attach_bytes(session, std::move(image), bytes);
+}
+
+void UnifiedWindowEngine::attach_bytes(std::uint64_t session, window::QuotedImageRef file, const std::string& text) {
     if (const auto staged = staged_attachment_bytes(); staged > kMaxStagedAttachmentBytes || text.size() > kMaxStagedAttachmentBytes - staged) {
         file.file_state = window::QuotedFileState::Failed;
         file.file_error = kBudgetSentence;
@@ -702,6 +721,7 @@ void UnifiedWindowEngine::attach_pasted_text(std::uint64_t session, const std::s
         });
         if (on_disk <= ComposerCheckpoint::kMaxBytes / 2) file.original_bytes.assign(text.begin(), text.end());
         else file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(text.begin(), text.end());
+        if (file.path != window::kPastedName) file.header = window::inspect_image_header(window::quoted_bytes(file));
     }
     shell_.end_prompt_history();
     shell_.draft_for_session(session).quoted_images.push_back(std::move(file));

@@ -44,6 +44,8 @@ def describe_accounts(window, state, config):
     names = [a["name"] for a in options]
     current = ui.get("current", "")
     highlighted = ui.get("highlighted", current)
+    if names and highlighted not in names:
+        highlighted = names[0]   # the row the arrows count from is the one that is lit, and the one Enter takes
     signed_out = state.get("needs_sign_in", False)
     opened = state.get("account_picker_open", False)
     dismissed = ui.get("dismissed", False)
@@ -86,3 +88,13 @@ def describe_accounts(window, state, config):
             bindings["Enter"] = ["account_action", "reveal"]
     window["shortcuts"] = [b for b in window["shortcuts"] if b[1] != "account_picker" and b[0] not in bindings] + [[key] + action for key, action in bindings.items()]
     return window
+
+def test_enter_takes_the_row_that_is_lit():
+    accounts = [{"name": "a", "label": "Work"}, {"name": "b", "label": "Home"}]
+    for highlighted, lit, below in [("b", "b", "a"), ("gone", "a", "b"), ("", "a", "b")]:
+        window = {"message_card": {}, "prompt_command": None, "ui_text": {}, "panels": [], "shortcuts": []}
+        state = {"tab": "ai", "prompt_open": True, "account_picker_open": True, "ui": {"accounts": accounts, "current": "b", "highlighted": highlighted}}
+        said = describe_accounts(window, state, {"account_picker_keys": {"Enter": "confirm", "ArrowDown": "next"}})
+        rows = [item["action"] for item in said["account_items"] if item["selected"]]
+        if rows != ["select:" + lit] or said["shortcuts"] != [["Enter", "account_action", "select:" + lit], ["ArrowDown", "account_action", "focus:" + below]]:
+            fail("with %s: %s, %s" % (highlighted, rows, said["shortcuts"]))

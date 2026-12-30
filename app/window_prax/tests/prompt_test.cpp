@@ -248,6 +248,17 @@ void a_long_paste_is_cut() {
     check(r.draft().text == text + "y", "one byte fits, the next does not");
 }
 
+void a_line_break_does_not_cut_the_draft() {
+    Rig r;
+    const std::string full = std::string(32 * 1024 - 1, 'x') + "Z";
+    r.type(full);
+    r.key(kLeft);
+    r.key(kEnter, ci::mod::shift);
+    check(r.draft().text == full, "a full prompt takes no line break, and keeps its end: " + std::to_string(r.draft().text.size()));
+    r.key(kBackspace);
+    check(r.draft().text == std::string(32 * 1024 - 2, 'x') + "Z", "the caret where it was");
+}
+
 void a_paste_is_cut_and_not_the_draft() {
     Rig r;
     r.type("hello");
@@ -287,6 +298,11 @@ void a_paste_is_a_file_a_quote_or_a_link() {
     check(paste("Blue moon\n") == "> Blue moon\n\n" && r.draft().caret == 13, "words are a quote, the caret under it");
     r.type("yes");
     check(r.draft().text == "> Blue moon\n\nyes", "and typing goes on there: " + r.draft().text);
+    clear();
+    check(paste("hello") == "> hello\n\n", "a quote");
+    r.key('a', ci::mod::super);
+    r.type("h");
+    check(r.draft().text == "h" && r.draft().caret == 1, "typed over, by the letter it begins with: " + r.draft().text);
     clear();
     r.type("ab");
     r.key(kLeft);
@@ -655,7 +671,8 @@ int main(int argc, char** argv) {
         typing_edits_the_draft();
         an_input_method_composes();
         a_long_paste_is_cut();
-        a_paste_is_cut_and_not_the_draft();
+        a_line_break_does_not_cut_the_draft();
+    a_paste_is_cut_and_not_the_draft();
         a_paste_is_a_file_a_quote_or_a_link();
         up_and_down_move_in_the_draft();
         the_selection_and_the_caret();

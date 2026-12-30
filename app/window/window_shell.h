@@ -28,6 +28,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace nexus::app::window {
@@ -178,6 +179,8 @@ public:
     void close_picker() noexcept;
     void settle_picker() noexcept;
     const WindowPicker* picker() const noexcept;
+    // A new session's page is that session now: a picker open on the page is its picker.
+    void picker_follows(std::uint64_t page, std::uint64_t session) noexcept { if (picker_.session_id == page) picker_.session_id = session; }
     // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
@@ -336,7 +339,8 @@ public:
     // The tabs, or their sessions, changed.
     void keep_problem_lines();
     // The files above a prompt that no tab has go: nobody sees them, and they would count, and hold an update, for ever
-    // (v1.0.80 src/frame_host.cpp dropTabsNotIn). The words stay. Once the server's tabs are in the strip.
+    // (v1.0.80 src/frame_host.cpp dropTabsNotIn). The words stay. Once the server's tabs are in the strip. Of a session that
+    // no tab of this window has had they stay too: its load may still be on its way.
     void drop_files_of_no_tab();
     bool in_a_tab(std::uint64_t session) const;
     ReplyImageCache& image_cache() noexcept { return images_; }
@@ -529,6 +533,7 @@ private:
     bool help_ = false;
     bool vault_card_ = false;
     WindowPicker picker_;
+    bool picker_is_here() const noexcept;
     DisconnectNotice disconnect_;
     std::string link_refusal_;
 
@@ -574,6 +579,7 @@ private:
     std::uint64_t pressed_menu_session_ = 0;
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
     std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;
+    std::unordered_set<std::uint64_t> had_in_tab_;      // the sessions a tab of this window has had (drop_files_of_no_tab)
     std::map<std::uint64_t, std::uint64_t> pending_sessions_;
 
     WidgetTree live_tree_;

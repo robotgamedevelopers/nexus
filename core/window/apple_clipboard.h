@@ -26,9 +26,15 @@ struct MacClipboard {
     NSArray<NSString*>* files = nil;
     NSString* text = nil;
     NSData* png = nil;
-    NSData* other_image = nil;  // an image in another form (a screenshot's TIFF), still to be made a PNG
+    NSData* other_image = nil;  // an image in another form (a screenshot's TIFF, a JPEG), still to be made a PNG
     bool failed = false;        // it says it holds an image and gave none
 };
+
+// The images a paste takes, the first of them the clipboard holds. A copy from this window has its image's own bytes from
+// the start, and its PNG and TIFF only once they are made (apple_clipboard.mm).
+inline NSArray<NSPasteboardType>* mac_image_types() {
+    return @[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg", @"com.compuserve.gif", @"org.webmproject.webp" ];
+}
 
 inline MacClipboard read_mac_pasteboard(NSPasteboard* board) {
     MacClipboard held;
@@ -43,7 +49,7 @@ inline MacClipboard read_mac_pasteboard(NSPasteboard* board) {
         return held;
     }
     held.text = [board stringForType:NSPasteboardTypeString];
-    NSString* image = [board availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+    NSString* image = [board availableTypeFromArray:mac_image_types()];
     if (image != nil) {
         NSData* bytes = [board dataForType:image];
         if ([image isEqualToString:NSPasteboardTypePNG]) held.png = bytes;

@@ -148,6 +148,9 @@ struct SessionStatusRecord {
 // enqueue_seq): taken, queued or failed, what came of it was published before this said so (v1.0.80's nextAction). 0: none.
 [[nodiscard]] std::uint64_t read_prompts_applied(const WindowSync& win, std::uint64_t session_id);
 
+// The place of the last prompt or act that was put in the outbox, done or not. 0: none.
+[[nodiscard]] std::uint64_t last_outbox_place(const store::Store& store);
+
 // Crash-safe prompt outbox state machine:
 //   1. CommandHandler (inside ServerSync's atomic A2 tx): writes state = Queued.
 //   2. Drain step A (A2 tx BEFORE external submit_prompt): transitions Queued -> Dispatching.
@@ -207,7 +210,11 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
                                                  const SyncCommand& cmd,
                                                  const std::string& session_id,
                                                  const std::string& text,
-                                                 std::string& out_request_id);
+                                                 std::string& out_request_id,
+                                                 std::uint64_t* out_enqueue_seq = nullptr);
+
+// Whether that act on that session waits in the outbox.
+[[nodiscard]] bool action_waits_in_tx(const store::Transaction& tx, const std::string& session_id, std::string_view action);
 
 // Builds a ServerSync::CommandHandler for kCmdSessionSubmitPrompt.
 // Fails closed (Code::Refused) if `validator` is empty.

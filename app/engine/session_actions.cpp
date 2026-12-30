@@ -66,6 +66,13 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
     }
 
     if (row.action == sync::kCmdSessionClose) return close_session(sid);
+    if (row.action == sync::kCmdSessionOpening) {
+        if (!sync::note_session_opening(*store_, sid, row.prompt).is_ok()) {
+            std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
+        }
+        send_opening(sid, row.prompt, now_ms);
+        return store_->failed() ? drivers::Status::failed("the store failed") : drivers::Status::ok();
+    }
     if (row.action == sync::kCmdSessionSetAccount) return choose_account(sid, row.prompt, row.request_id, now_ms);
 
     const bool model = row.action == sync::kCmdSessionSetModel;
@@ -147,7 +154,7 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);
-    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command, std::string_view(command) == sync::kCmdSessionLoad ? shown_session() : session_id});
+    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command});
     return sent;
 }
 
@@ -167,9 +174,7 @@ void UnifiedWindowEngine::apply_session_action_results() {
             if (it->second.command == sync::kCmdSessionStop)
                 shell_.problem_lines().say(it->second.session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text",
                                                                         "[" + nexus::starlark::detail::json_escape(why) + "]"));
-            else act_refused(it->second.asked_in != 0 ? it->second.asked_in : it->second.session_id, it->second.command, why);
-            if (it->second.command == sync::kCmdSessionLoad && loading_ && loading_->session_id == it->second.session_id)
-                loading_.reset();
+            else act_refused(it->second.session_id, it->second.command, why);
         }
         it = session_action_commands_.erase(it);
     }

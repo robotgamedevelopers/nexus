@@ -141,10 +141,11 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
         upload.files.push_back(std::move(file));
     }
 
-    // A goal set with files goes alone, as any command; what is held waits.
-    const std::string goal = goal_set_text(draft.text);
+    // A goal set with files goes alone, as any command; what is held waits. One that came back is held, and is a goal still.
+    std::string goal = goal_set_text(draft.text);
     if (goal.empty()) {
         upload.typed = window::composer::take(draft);
+        goal = goal_set_text(upload.typed);
     } else {
         upload.typed = draft.text;
         window::composer::clear_text(draft);
@@ -187,6 +188,7 @@ void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload
     shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
     auto& draft = shell_.draft_for_session(sid);
     window::composer::hold_again(draft, upload.order, std::move(upload.typed), std::move(upload.images));
+    came_back(sid);
 }
 
 // What waited for an upload and was not sent is in the prompt again, when nothing was typed since; a goal, whose words
@@ -209,12 +211,9 @@ std::uint64_t UnifiedWindowEngine::pressed_now() const {
 // wait for that.
 void UnifiedWindowEngine::send_after_uploads() {
     while (draft_uploads_.empty() && !after_uploads_.empty()) {
-        // What waits on the page of a session not yet made waits for that too (session_life.cpp).
-        const auto first = std::min_element(after_uploads_.begin(), after_uploads_.end(), [&](const auto& a, const auto& b) {
-            const bool a_page = new_page(a.first) != nullptr, b_page = new_page(b.first) != nullptr;
-            return a_page != b_page ? b_page : a.second.front().pressed < b.second.front().pressed;
+        const auto first = std::min_element(after_uploads_.begin(), after_uploads_.end(), [](const auto& a, const auto& b) {
+            return a.second.front().pressed < b.second.front().pressed;
         });
-        if (new_page(first->first) != nullptr) return;
         const auto sid = first->first;
         auto next = std::move(first->second.front());
         first->second.pop_front();

@@ -311,7 +311,8 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         return;
     }
     const bool with_images = composer::has_ready_image(draft) && !goal_set_text(text).empty();   // a goal takes its images with it
-    if (after_files && !draft_uploads_.empty()) {
+    // On the page of a session on its way everything waits in one line, in the order pressed (session_life.cpp).
+    if (after_files && !draft_uploads_.empty() && new_page(sid) == nullptr) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt, entering_for_him_};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
@@ -376,6 +377,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 // A goal's words are the person's to the AI: held, where something was typed since.
                 if (back->slash_position && !draft.text.empty() && !goal_set_text(back->text).empty()) back->slash_position.reset();
                 composer::take_back(draft, std::move(*back));
+                came_back(sent.session);
             }
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.problem_lines().say(
@@ -414,7 +416,7 @@ std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t sess
     if (const auto* page = new_page(session_id)) {
         for (const auto& one : page->entered) {
             auto text = one.files ? composer::body(*one.files) : one.text;
-            if (one.act.empty() && !one.slash_position && !text.empty()) out.push_back(std::move(text));
+            if (one.act.empty() && (!one.slash_position || !goal_set_text(text).empty()) && !text.empty()) out.push_back(std::move(text));
         }
     }
     return out;
@@ -423,13 +425,27 @@ std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t sess
 void UnifiedWindowEngine::cancel_uploads() {
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr) return;
+    // On the page of a session on its way nothing has gone yet: what was entered there is in the prompt again, held, or the
+    // stop would be done before a message whose files take longer, which would end it (session_life.cpp fill_new_session).
+    if (auto* page = new_page(tab->session_id)) take_back_entered(*page);
     bool dropped = false;
     const auto cancel = [&](std::uint64_t sid) {
         if (draft_uploads_.erase(sid) != 0) shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
         const auto waiting = after_uploads_.find(sid);
         if (waiting == after_uploads_.end()) return;
-        for (const auto& next : waiting->second) dropped = dropped || goal_set_text(next.text).empty();
+        // The person's words are in the prompt again, held, with their files, in the order pressed, beside what is typed
+        // there now (the stop itself may be); a command is cancelled.
+        auto& draft = shell_.draft_for_session(sid);
+        for (auto& next : waiting->second) {
+            if (next.position && goal_set_text(next.text).empty()) {
+                dropped = true;
+                continue;
+            }
+            composer::hold_again(draft, pressed_now(), std::move(next.text),
+                                 next.upload ? std::move(next.upload->images) : std::vector<window::QuotedImageRef>{});
+        }
         after_uploads_.erase(waiting);
+        checkpoint_composers();
     };
     cancel(tab->session_id);
     if (const auto* sessions = shell_.tab_sessions(tab->tab_id))
@@ -447,11 +463,12 @@ std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() c
     }
     for (const auto& [sid, waiting] : after_uploads_)
         for (const auto& next : waiting) take_back_waiting(drafts[sid], next);
-    // A window that starts again knows of no page: what was entered there is kept where the person came from.
+    // A window that starts again knows of no page: what was entered there is kept where the person came from, or in the
+    // session that is loaded.
     for (const auto& made : new_sessions_) {
         auto page = drafts.extract(made.page);
-        if (made.on_page && made.asked_from != 0)
-            give_back_page(made, drafts[made.asked_from], page.empty() ? window::DraftState{} : std::move(page.mapped()));
+        if (const auto home = made.loads ? made.made : made.asked_from; made.on_page && home != 0)
+            give_back_page(made, drafts[home], page.empty() ? window::DraftState{} : std::move(page.mapped()));
     }
     for (auto& [sid, draft] : drafts) window::leave_out_files(draft, false);
     return drafts;

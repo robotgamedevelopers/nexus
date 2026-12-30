@@ -1733,6 +1733,111 @@ void test_transcript_find_input_navigation_and_highlights() {
     CHECK(!shell.insert_transcript_find_text("another session"));
 }
 
+// What is picked is for the session that showed when the picker opened: with another in the tab it is gone.
+void test_a_picker_goes_with_its_session() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
+    TabState ai;
+    ai.tab_id = 10;
+    ai.session_id = 100;
+    ai.group = TabGroup::Ai;
+    ai.title = "Ada";
+    CHECK(shell.open_tab(ai).is_ok());
+    CHECK(shell.select_tab(10, 0.0).is_ok());
+    CHECK(shell.set_tab_sessions(10, {100, 300}).is_ok());
+    shell.set_painter_cards(true);
+    CHECK(shell.open_picker("model").is_ok());
+    CHECK(shell.set_tab_sessions(10, {300, 100}).is_ok());
+    CHECK(shell.picker() != nullptr);
+    CHECK(shell.set_tab_sessions(10, {300}).is_ok());       // the one it opened on was closed elsewhere
+    CHECK(shell.picker() == nullptr);
+    shell.settle_picker();
+    CHECK(shell.open_picker("model").is_ok());
+    CHECK(shell.set_tab_sessions(10, {300, 100}).is_ok());
+    CHECK(shell.select_session(10, 100, 0.0).is_ok());
+    CHECK(shell.picker() == nullptr);
+    shell.settle_picker();
+    CHECK(shell.select_session(10, 300, 0.0).is_ok());
+    CHECK(shell.picker() == nullptr);                       // and does not come back
+    // A new session's page that becomes the session keeps it.
+    CHECK(shell.open_picker("model").is_ok());
+    CHECK(shell.set_tab_sessions(10, {301, 100}).is_ok());
+    shell.tab_strip().find_tab_mut(10)->session_id = 301;
+    shell.picker_follows(300, 301);
+    CHECK(shell.picker() != nullptr);
+}
+
+// A prompt recalled in one session is its draft once another was shown: Down there leaves it.
+void test_a_recalled_prompt_is_kept_over_a_session_switch() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
+    TabState ai;
+    ai.tab_id = 10;
+    ai.session_id = 100;
+    ai.group = TabGroup::Ai;
+    ai.title = "Ada";
+    CHECK(shell.open_tab(ai).is_ok());
+    CHECK(shell.select_tab(10, 0.0).is_ok());
+    CHECK(shell.set_tab_sessions(10, {100, 300}).is_ok());
+    WidgetTree ui;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const std::uint32_t root_id = ui.add_node(std::move(root));
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.label = "Active prompt";
+    composer.focusable = composer.interactive = true;
+    const std::uint32_t composer_id = ui.add_node(std::move(composer), root_id);
+    shell.set_panel_tree(0, std::move(ui));
+    shell.renderer().set_prompt_widget_id(composer_id);
+    shell.renderer().set_focused_widget_id(composer_id);
+    (void)shell.render_active_frame();
+    shell.remember_slash_submission(100, shell.prompt_history_position(100), "/model opus");
+    CHECK(shell.recall_prompt(true));
+    CHECK(shell.draft_for_session(100).text == "/model opus" && shell.browsing_prompts());
+    CHECK(shell.set_tab_sessions(10, {100, 300, 400}).is_ok());
+    CHECK(shell.browsing_prompts());                        // another session opened: nothing changed here
+    CHECK(shell.select_session(10, 300, 0.0).is_ok());
+    CHECK(shell.select_session(10, 100, 0.0).is_ok());
+    (void)shell.recall_prompt(false);
+    CHECK(shell.draft_for_session(100).text == "/model opus");
+}
+
+// However many tabs were closed, the next window takes over what is unsent, and the newest of them can be opened again.
+void test_a_handover_after_many_closed_tabs() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState tab;
+    tab.group = TabGroup::Ai;
+    for (std::uint64_t id = 1; id <= 1031; ++id) {
+        tab.tab_id = id;
+        tab.session_id = 5000 + id;
+        tab.title = "tab " + std::to_string(id);
+        CHECK(shell.open_tab(tab).is_ok());
+        if (id > 1) CHECK(shell.close_tab(id, 0.0).is_ok());
+    }
+    shell.draft_for_session(5001).text = "not sent";
+    const auto all = shell.tab_strip().undo_tabs();
+    CHECK(all.size() == 1030);
+    WindowShell next(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(next.restore_handover(shell.save_handover()).is_ok());
+    CHECK(next.draft_for_session(5001).text == "not sent");
+    const auto kept = next.tab_strip().undo_tabs();
+    CHECK(kept.size() == 1024 && kept.back().tab_id == all.back().tab_id && kept.front().tab_id == all[6].tab_id);
+}
+
+// Every prompt with words in it is handed over, however many there are, and none of the empty ones.
+void test_a_handover_of_many_prompts() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    for (std::uint64_t session = 1; session <= 5000; ++session) (void)shell.draft_for_session(session);
+    shell.draft_for_session(7).text = "not sent";
+    WindowHandoverState state;
+    CHECK(decode_window_handover(shell.save_handover(), state).is_ok());
+    CHECK(state.session_drafts.size() == 1 && state.session_drafts[7].text == "not sent");
+    for (std::uint64_t session = 1; session <= 5000; ++session) shell.draft_for_session(session).text = "words";
+    CHECK(decode_window_handover(shell.save_handover(), state).is_ok());
+    CHECK(state.session_drafts.size() == 5000);
+}
+
 void test_transcript_follows_and_jumps_per_session() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
@@ -4050,6 +4155,10 @@ int main() {
     test_secret_dialog_ai_name_takes_the_shared_ai_name_rule();
     test_r242_ai_opened_named_session();
     test_r243_streaming_command_ordering();
+    test_a_picker_goes_with_its_session();
+    test_a_recalled_prompt_is_kept_over_a_session_switch();
+    test_a_handover_after_many_closed_tabs();
+    test_a_handover_of_many_prompts();
     test_transcript_follows_and_jumps_per_session();
     test_transcript_sync_tail_distinguishes_sealing_from_growth();
     test_transcript_slot_virtualizes_a_long_reply();

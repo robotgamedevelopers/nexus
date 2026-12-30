@@ -178,9 +178,15 @@ std::vector<std::string> detect_login_homes(const std::string& account_home) {
     std::string win_home;
     if (core::platform::environment_value("USERPROFILE", win_home) && !win_home.empty()) add_home(win_home);
 #else
-    if (const struct passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr) {
-        add_home(pw->pw_dir);
+    // Many runs start at once, each on a worker: getpwuid answers all of them in one buffer.
+    struct passwd entry{};
+    struct passwd* pw = nullptr;
+    std::vector<char> names(16384);
+    int err = 0;
+    while ((err = ::getpwuid_r(::geteuid(), &entry, names.data(), names.size(), &pw)) == ERANGE && names.size() < (1u << 20)) {
+        names.resize(names.size() * 2);
     }
+    if (err == 0 && pw != nullptr && pw->pw_dir != nullptr) add_home(pw->pw_dir);
 #endif
     return homes;
 }
@@ -1450,7 +1456,10 @@ Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeat
         return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
     }
     out = std::move(*seat);
-    if (cfg_.wall_builder != nullptr) out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+    if (cfg_.wall_builder != nullptr) {
+        out.sibling_homes = cfg_.wall_builder->sibling_homes_of(out.seat_name);
+        out.written_dirs = cfg_.wall_builder->written_dirs_of(out.seat_name);
+    }
     return Status{};
 }
 
@@ -1686,6 +1695,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
         wreq.sibling_homes = seat.sibling_homes;
+        wreq.written_dirs = seat.written_dirs;
         wreq.own_command = req.own_command;
         wreq.stand_in_dir = req.stand_in_dir;
         wreq.own_harness_reads = req.own_harness_reads;

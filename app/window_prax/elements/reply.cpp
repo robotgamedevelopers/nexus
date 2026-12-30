@@ -766,6 +766,8 @@ void ReplyDrawer::Draw::run(PrLayoutNode parent) {
         }
         // A list item's marker and the space after it are the gutter's: a double-click, a drag and a copy leave them out.
         select(text);
+        // The piece above ends with the space it was cut after, or, code, without its line feed (paragraph_text).
+        if (from > 0) sink.goes_on(text, p.code_block ? "\n" : "");
         space_above(i, block);
     }
     if (look.prose && !report && (m.piece == nullptr || m.piece->index == 0)) seat(prose, paragraphs);
