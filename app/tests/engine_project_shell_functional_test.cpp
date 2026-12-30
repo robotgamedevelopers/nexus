@@ -746,6 +746,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         CHECK(all_gone(rig, pids));
         CHECK(rig.eng->running_async_job_count() == 0);
     }
+    // The person's next prompt has the tool again, in a new driver.
     if (!rig.eng->drivers().session(rig.sid)->driver_alive) CHECK(rig.eng->drivers().start_driver(rig.sid).is_ok());
     CHECK(rig.prompt("go on"));
     CHECK(rig.until([&]() {
@@ -755,6 +756,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     if (rig.eng->drivers().session(rig.sid)->open_turn == 0) {
         a = rig.one("echo back");
         EXPECT(a, a.text == "Exit 0\nback\n");
+        // The driver ends with a command running: nothing of it is left.
         const auto pids = start_hanging(rig, "left");
         const auto driver = rig.eng->drivers().session(rig.sid)->last_driver_pid;
         CHECK(driver > 1);      // and nothing else is ever signalled: 0 and -1 are whole groups of processes
