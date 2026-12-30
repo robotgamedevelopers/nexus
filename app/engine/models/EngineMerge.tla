@@ -64,8 +64,10 @@ Init ==
 
 \* The person's prompt queues behind what waits; a prompt typed to the merged
 \* session while the pass runs waits for the opening instead.
+\* One prompt waiting per session at most (dropped and owed are taken down 0/1): more would ride the same
+\* record steps, and the give-back counts stay exact.
 Type(i) ==
-    /\ i \in open /\ Cardinality(open) < MaxId
+    /\ i \in open /\ Cardinality(open) < MaxId /\ queued[i] = 0
     /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1 /\ UNCHANGED queued
        ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1] /\ UNCHANGED held
     /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, opened, answered, back,
