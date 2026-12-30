@@ -3124,7 +3124,7 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_script_commit_trace_deadlock ScriptCommitTrace ScriptCommitTrace.cfg
                        deadlock
                        WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY disabled-step)
-            # The calls the person's message ends (LiveCalls: project_shell's, nexus_ssh's): the model with its liveness, eleven reversed witnesses, the walk over
+            # The calls the person's message ends (LiveCalls: project_shell's, nexus_ssh's): the model with its liveness, twelve reversed witnesses, the walk over
             # the real objects at three seeds, and its two reversed walks.
             # Two calls of project_shell and one of any kind with the liveness, and, the nightly's, two of any kind without it.
             engine_tlc(app_engine_tlc_project_shell EngineProjectShell EngineProjectShell.cfg pass NODEADLOCK)
@@ -3134,14 +3134,15 @@ if(NEXUS_UNIFIED_ENGINE)
             foreach(w IN ITEMS "GroupOnly NothingLeft" "AnswerAfterClose NoAnswerAfterClose"
                                "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed"
                                "EndsFar FarRunsOn" "EndsApart NoneWronged" "NotSaid FarIsSaid"
-                               "ForgetsRead EndedIsEnded" "ForgetsRun IsKnown" "OneEnder IsKnown" "Unsettled IsKnown")
+                               "ForgetsRead EndedIsEnded" "ForgetsRun IsKnown" "OneEnder IsKnown" "Unsettled IsKnown"
+                               "StopKept StopForgets")
                 string(REPLACE " " ";" w "${w}")
                 list(GET w 0 fault)
                 list(GET w 1 broken)
                 engine_tlc(app_engine_tlc_project_shell_${fault} EngineProjectShell
                            witnesses/WEngineProjectShell${fault}.cfg invariant PROPERTY ${broken} NODEADLOCK)
             endforeach()
-            foreach(seed IN ITEMS 1 2 3)
+            foreach(seed IN ITEMS 1 2 3 4)  # an odd one's calls are ended at every place, an even one's stopped there
                 engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
                            pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 150)
             endforeach()

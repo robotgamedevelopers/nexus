@@ -217,7 +217,8 @@ struct Rig {
     bool token_in_vault = true;
     int lookups = 0;
     bool message = false;  // a message of the person's waits behind the turn
-    engine::LiveCalls live{coord, {{}, [this](const std::string&) { return message; }, {}}};
+    std::vector<std::string> log;
+    engine::LiveCalls live{coord, {{}, [this](const std::string&) { return message; }, {}, [this](const std::string& line) { log.push_back(line); }}};
 
     explicit Rig(std::function<void(Rig&, BrokerConfig&)> tweak = {}) {
         const fs::path state = tmp.path / "state";
@@ -1722,7 +1723,8 @@ void test_a_remote_job_is_never_lost() {
         const char* name;
         When when;
         bool started;               // the machine has said so
-        std::string does;           // m: the message, g: the harness gives up, c: the connection closes, d: the loop's turn, s: a stop
+        std::string does;           // m: the message, g: the harness gives up, c: the connection closes, d: the loop's turn,
+                                    // s: the person's stop, p: his prompt after it
         const char* says;           // left, unsure, or none: no answer is given
         std::size_t ledger;
     };
@@ -1740,8 +1742,15 @@ void test_a_remote_job_is_never_lost() {
         {"the message, then closed", kRuns, true, "mcd", "none", 1},
         {"closed", kRuns, true, "cd", "none", 1},
         {"closed before the start", kBefore, false, "cd", "none", 1},
-        {"stopped, then closed", kRuns, true, "scd", "none", 1},
-        {"closed and stopped", kReturning, true, "csd", "none", 1},
+        // A stop clears everything: on no ledger, whatever comes later, and the server's log says that it runs on.
+        {"stopped", kRuns, true, "sd", "left", 0},
+        {"stopped, then closed", kRuns, true, "scd", "none", 0},
+        {"closed and stopped", kReturning, true, "csd", "none", 0},
+        {"stopped and prompted", kRuns, true, "spd", "left", 0},
+        {"stopped, closed and prompted", kRuns, true, "scpd", "none", 0},
+        {"closed, stopped and prompted", kRuns, true, "cspd", "none", 0},
+        {"answered, stopped and prompted, then given up", kRuns, true, "mdspg", "left", 0},
+        {"given up, stopped and prompted", kRuns, true, "gspd", "left", 0},
     };
     const std::string job = "00000000000000ab";
     for (const Case& c : cases) {
@@ -1755,7 +1764,11 @@ void test_a_remote_job_is_never_lost() {
                 if (what == 'm') (void)rig.live.end("s-ada");
                 if (what == 'g') rig.live.give_up(caller_named("ada"), "i:1");
                 if (what == 'c') rig.coord.on_connection_closed(7);
-                if (what == 's') rig.coord.on_ai_stopped("ada");
+                if (what == 's') {
+                    rig.live.forget("Ada");
+                    rig.coord.on_ai_stopped("ada");
+                }
+                if (what == 'p') rig.coord.on_ai_resumed("ada");
                 if (what == 'd') turn();
             }
         };
@@ -1781,6 +1794,9 @@ void test_a_remote_job_is_never_lost() {
             std::fprintf(stderr, "%s: said %s, %zu on the ledger\n", c.name, says.c_str(), kept);
         }
         CHECK(says == c.says && kept == c.ledger);
+        const bool stopped = std::string(c.does).find('s') != std::string::npos;
+        CHECK(rig.log.size() == (stopped ? 1u : 0u));
+        if (stopped) CHECK(contains(rig.log[0], "nexus_ssh job " + job + " on bench1 of ada runs on"));
         CHECK(rig.backend->calls == 1 && rig.live.size() == 0);
     }
     // One that never started is on no ledger.
@@ -1793,6 +1809,29 @@ void test_a_remote_job_is_never_lost() {
     CHECK(rig.coord.run_next_manual_work());
     rig.live.look();
     CHECK(rig.backend->calls == 1 && rig.srv->ledger().list("ada").empty());
+}
+
+// A harness's cancel finds its own connection's answer, however many others were given since, and none once it has closed.
+void test_a_late_cancel_finds_its_own_answer() {
+    AsyncJobCoordinator jobs{/*manual_executor=*/true};
+    engine::LiveCalls live(jobs, {});
+    const auto answered = [&](const std::string& connection, int& kept) {
+        CallerContext c = caller_named("ada");
+        c.connection = connection;
+        c.request = "i:1";
+        const auto listed = live.put(c);
+        (void)listed->keeps(std::make_shared<std::atomic<bool>>(true), [&kept] { ++kept; }, "a job");
+        listed->answered(/*over=*/false);
+        return c;
+    };
+    int mine = 0, gone = 0, others = 0;
+    const CallerContext a = answered("1.1", mine), b = answered("2.1", gone);
+    for (int i = 0; i < 100; ++i) (void)answered("3." + std::to_string(i), others);
+    live.closed("2.1");
+    live.give_up(a, "i:1");
+    live.give_up(a, "i:1");
+    live.give_up(b, "i:1");
+    CHECK(mine == 1 && gone == 0 && others == 0);
 }
 
 // Whose calls a message ends: the AI's own, and with them its sub-agents' of the same turn over their own connection.
@@ -1844,6 +1883,7 @@ int main() {
     test_a_live_message_ends_the_fleet_read();
     test_a_call_is_ended_between_its_two_jobs();
     test_a_remote_job_is_never_lost();
+    test_a_late_cancel_finds_its_own_answer();
     test_whose_calls_a_message_ends();
     test_github_without_token_runs_nothing();
     test_github_non_admin_runs_as_broker();

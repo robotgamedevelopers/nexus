@@ -6601,7 +6601,9 @@ void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id
     if (broker_) {
         const auto jobs = shared_async_jobs();
         const std::uint64_t generation = jobs ? jobs->active_generation(connection_id) : 0;
-        broker_->forget_connection(std::to_string(connection_id) + "." + std::to_string(generation));
+        const std::string connection = std::to_string(connection_id) + "." + std::to_string(generation);
+        broker_->forget_connection(connection);
+        if (live_calls_) live_calls_->closed(connection);
     }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
     std::lock_guard<std::mutex> lock(async_conn_child_mu_);
@@ -6639,6 +6641,7 @@ void UnifiedServerEngine::drop_declarations(const std::string& ai) {
         }
     }
     if (job_sweeps_) job_sweeps_->forget(ai);
+    if (live_calls_) live_calls_->forget(ai);
 }
 
 broker::CallerContext UnifiedServerEngine::seat_caller(const std::string& ai) const {
@@ -6720,6 +6723,7 @@ void UnifiedServerEngine::pause_job_sweeps() {
 }
 
 void UnifiedServerEngine::stop_ai_async_jobs(std::string_view ai_name) {
+    if (live_calls_) live_calls_->forget(std::string(ai_name));
     if (const auto jobs = shared_async_jobs()) jobs->on_ai_stopped(ai_name);
 }
 

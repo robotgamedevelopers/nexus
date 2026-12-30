@@ -238,6 +238,8 @@ struct CommandOutput {
     bool by_message = false;
     // The harness gave the call up, before or after whatever ended it: nobody reads the answer.
     bool unread = false;
+    // nexus_ssh run, the server's: BrokerRunPlan::keep_job as it holds for this call by now (LiveCalls::Listed::keeps).
+    std::function<void()> keep_job = {};
     std::string stdout_text, stderr_text, spawn_error;
 };
 

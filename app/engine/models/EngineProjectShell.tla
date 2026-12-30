@@ -20,7 +20,8 @@
    command. A command may run from before ssh is started ("launching") on, whatever comes of it (may), and ssh's end is not
    known before its worker says so ("returning"). A command that may run is known: an answer its AI reads names it, or it is
    on the AI's ledger (kept). Nobody reads the answer of a call the harness gave up (unread), be it before or after what
-   decided the call, nor one never given (settled). That much is kept of a nexus_ssh call alone. *)
+   decided the call, nor one never given (settled). The person's stop is the one exception: it clears the ledger, and what
+   was started before it is forgotten (forgot), whatever comes of the call later, though the AI goes on. That much is kept of a nexus_ssh call alone. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -29,7 +30,7 @@ CONSTANTS
     Ssh,    \* the kinds of call there are: a subset of BOOLEAN, whether nexus_ssh's
     Apart,  \* likewise, whether a sub-agent's over the harness's own connection
     Fault  \* "none" | "group_only" | "answer_after_close" | "start_while_stopped" | "never_unlisted" | "ends_far"
-           \* | "ends_apart" | "not_said" | "forgets_read" | "forgets_run" | "one_ender" | "unsettled"
+           \* | "ends_apart" | "not_said" | "forgets_read" | "forgets_run" | "one_ender" | "unsettled" | "stop_kept"
 
 Conns == {1, 2}
 Calls == 1..MaxCalls
@@ -51,6 +52,7 @@ VARIABLES
     by,         \* [Calls -> BOOLEAN]  the person's message ended it
     kept,       \* [Calls -> 0..2]  how often it stands on the AI's ledger
     settled,    \* [Calls -> BOOLEAN]  one with no answer to come was looked after
+    forgot,     \* [Calls -> BOOLEAN]  the person stopped the AI after it was asked
     phase,      \* [Calls -> Phases]  the command
     ending,     \* [Calls -> BOOLEAN]  its call ended first: the command is being ended
     alive,      \* [Calls -> SUBSET Kinds]
@@ -63,10 +65,10 @@ VARIABLES
 Phases == {"unused", "reading", "read", "queued", "launching", "running", "returning", "ended"}
 Words == {"none", "exit", "failed", "timeout", "interrupted", "left", "unsure", "stopped", "dropped"}
 
-callVars == <<asked, conn, of, apart, ssh, far, may, unread, by, kept, settled, phase, ending, alive, said, told, late, listed, wronged>>
+callVars == <<asked, conn, of, apart, ssh, far, may, unread, by, kept, settled, forgot, phase, ending, alive, said, told, late, listed, wronged>>
 vars == <<open, stopped, message, turn, callVars>>
 fixed == <<conn, of, apart, ssh>>
-known == <<unread, by, kept, settled>>
+known == <<unread, by, kept, settled, forgot>>
 
 Runs(r) == phase[r] \in {"launching", "running", "returning"}
 Undecided(r) == phase[r] \notin {"unused", "ended"} /\ said[r] = "none"
@@ -87,6 +89,7 @@ Init ==
     /\ by = [r \in Calls |-> FALSE]
     /\ kept = [r \in Calls |-> 0]
     /\ settled = [r \in Calls |-> FALSE]
+    /\ forgot = [r \in Calls |-> FALSE]
     /\ phase = [r \in Calls |-> "unused"]
     /\ ending = [r \in Calls |-> FALSE]
     /\ alive = [r \in Calls |-> {}]
@@ -211,14 +214,17 @@ End(r) ==
     /\ alive' = [alive EXCEPT ![r] = Ended(r)]
     /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, known, far, may, ending, said, told, late, listed, wronged>>
 
+\* The one place that every way to the ledger asks.
+MayKeep(r) == may[r] /\ ssh[r] /\ (~forgot[r] \/ Fault = "stop_kept")
+
 \* The harness gives one call up (notifications/cancelled): nobody reads its answer, whatever decided it, and one on its way
 \* may be crossed.
 GiveUp(r) ==
     /\ ~unread[r] /\ (listed[r] \/ (ssh[r] /\ told[r] = 1 /\ open[conn[r]]))
     /\ unread' = [unread EXCEPT ![r] = ssh[r]]
     /\ Decide({r} \cap {q \in Calls : Undecided(q)}, "interrupted")
-    /\ kept' = [kept EXCEPT ![r] = IF told[r] = 1 /\ may[r] /\ far[r] /= "ended" /\ Fault /= "one_ender" THEN 1 ELSE @]
-    /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, may, by, settled, alive, told, late, listed, wronged>>
+    /\ kept' = [kept EXCEPT ![r] = IF told[r] = 1 /\ MayKeep(r) /\ far[r] /= "ended" /\ Fault /= "one_ender" THEN 1 ELSE @]
+    /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, may, by, settled, forgot, alive, told, late, listed, wronged>>
 
 Message(v) ==
     /\ message /= v
@@ -241,20 +247,23 @@ ForMessage(go) ==
     /\ Decide(S, "interrupted")
     /\ wronged' = (wronged \/ \E r \in S : apart[r] \/ (conn[r] = 2 /\ ~\E o \in Calls : listed[o] /\ Own(o)))
     /\ by' = [r \in Calls |-> by[r] \/ (r \in S /\ ssh[r])]
-    /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, may, unread, alive, told, late, listed>>
+    /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, may, unread, forgot, alive, told, late, listed>>
 \* Each time round the loop, which also keeps what the calls left that will have no answer.
 Look ==
     /\ ForMessage(message)
     /\ settled' = [r \in Calls |-> settled[r] \/ Settle(r)]
-    /\ kept' = [r \in Calls |-> IF Settle(r) /\ may[r] /\ Fault /= "unsettled" THEN 1 ELSE kept[r]]
+    /\ kept' = [r \in Calls |-> IF Settle(r) /\ MayKeep(r) /\ Fault /= "unsettled" THEN 1 ELSE kept[r]]
 \* The person has a message go in now, on a harness that takes one while it works.
 Press == ForMessage(TRUE) /\ UNCHANGED <<kept, settled>>
 
+\* The person's stop drops what is on the ledger.
 Stop ==
     /\ ~stopped
     /\ stopped' = TRUE
     /\ Decide({r \in Calls : Undecided(r)}, "stopped")
-    /\ UNCHANGED <<open, message, turn, asked, fixed, may, known, alive, told, late, listed, wronged>>
+    /\ kept' = [r \in Calls |-> 0]
+    /\ forgot' = [r \in Calls |-> forgot[r] \/ (ssh[r] /\ r <= asked)]
+    /\ UNCHANGED <<open, message, turn, asked, fixed, may, unread, by, settled, alive, told, late, listed, wronged>>
 
 Resume ==
     /\ stopped
@@ -266,7 +275,7 @@ Owed(r) == said[r] \notin {"none", "dropped"} /\ told[r] = 0
 \* What an answer puts on the ledger: a job that may run, but one that the answer names to an AI that reads it, the person's
 \* message having ended the call or the machine not having said that it started.
 Keeps(r) ==
-    /\ may[r] /\ ssh[r]
+    /\ MayKeep(r)
     /\ CASE said[r] = "stopped" -> TRUE
          [] said[r] \in {"left", "unsure"} -> ~by[r] \/ (unread[r] /\ Fault /= "one_ender")
          [] said[r] = "timeout" -> far[r] /= "none" \/ unread[r]
@@ -282,7 +291,7 @@ Deliver ==
     /\ late' = (late \/ \E r \in Calls : Owed(r) /\ ~open[conn[r]])
     /\ listed' = [r \in Calls |-> listed[r] /\ ~Owed(r) /\ r \notin now]
     /\ kept' = [r \in Calls |-> IF Owed(r) /\ Keeps(r) THEN kept[r] + 1 ELSE kept[r]]
-    /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, far, may, unread, by, settled, ending, alive, wronged>>
+    /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, far, may, unread, by, settled, forgot, ending, alive, wronged>>
 
 Next ==
     \/ \E c \in Conns : Open(c) \/ Close(c) \/ \E s \in Ssh, a \in Apart : Ask(c, s, a)
@@ -303,7 +312,7 @@ TypeOK ==
     /\ apart \in [Calls -> BOOLEAN] /\ ssh \in [Calls -> BOOLEAN]
     /\ far \in [Calls -> {"none", "runs", "ended"}]
     /\ may \in [Calls -> BOOLEAN] /\ unread \in [Calls -> BOOLEAN] /\ by \in [Calls -> BOOLEAN]
-    /\ kept \in [Calls -> 0..2] /\ settled \in [Calls -> BOOLEAN]
+    /\ kept \in [Calls -> 0..2] /\ settled \in [Calls -> BOOLEAN] /\ forgot \in [Calls -> BOOLEAN]
     /\ phase \in [Calls -> Phases]
     /\ ending \in [Calls -> BOOLEAN] /\ listed \in [Calls -> BOOLEAN]
     /\ alive \in [Calls -> SUBSET Kinds]
@@ -324,9 +333,11 @@ FarRunsOn == \A r \in Calls : (far[r] = "ended" /\ ending[r]) => alive[r] = {}
 FarIsSaid == \A r \in Calls : (ssh[r] /\ said[r] = "interrupted") => ~may[r]
 \* A call that was given up goes no further: what it had not begun it never does.
 EndedIsEnded == \A r \in Calls : unread[r] => said[r] /= "none"
-\* The rule: a command that may run on a machine is named by an answer the AI reads, or is on its ledger, once.
-IsKnown == \A r \in Calls : (may[r] /\ far[r] /= "ended" /\ (told[r] = 1 \/ settled[r])) =>
+\* The rule: a command that may run on a machine is named by an answer the AI reads, or is on its ledger, once; or
+\* the person stopped the AI after asking for it, and then it is on no ledger, whatever comes later.
+IsKnown == \A r \in Calls : (may[r] /\ ~forgot[r] /\ far[r] /= "ended" /\ (told[r] = 1 \/ settled[r])) =>
                (kept[r] = 1 \/ (told[r] = 1 /\ ~unread[r] /\ said[r] \in {"left", "unsure", "timeout"}))
+StopForgets == \A r \in Calls : forgot[r] => kept[r] = 0
 KeptOnce == \A r \in Calls : kept[r] <= 1
 \* As in v1, one that the person's message left running is not on the ledger as well as in the answer.
 NotKeptToo == \A r \in Calls : (by[r] /\ told[r] = 1 /\ ~unread[r]) => kept[r] = 0

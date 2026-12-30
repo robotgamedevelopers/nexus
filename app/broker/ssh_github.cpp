@@ -1241,6 +1241,8 @@ std::function<void()> ssh_job_keeper(OwnedWorkLedger& ledger, const CallerContex
         const std::pair<std::string, std::string> at{host, job};
         if (ledger.declare(ai, what, "", "nexus_ssh action wait, host " + host + ", job " + job, own_id, own_err, session, &at)) {
             ledger.link_ssh_job(ai, host, job, own_id);
+        } else {
+            std::fprintf(stderr, "nexus-server: %s of %s runs on and is not on its ledger: %s\n", prefix.c_str(), ai.c_str(), own_err.c_str());
         }
     };
 }
@@ -1250,7 +1252,7 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     const std::string& action = plan.action;
     const std::string& host = plan.target;
     if (action == "login") return finish_ssh_login(plan, out);
-    const auto declare_job = [&] { ssh_job_keeper(ledger, caller, plan)(); };
+    const auto declare_job = [&] { out.keep_job ? out.keep_job() : ssh_job_keeper(ledger, caller, plan)(); };
     if (out.call_ended) {
         // v1 _call: what waited here is over, and the job on the machine is not. One the person's message ended is not put on
         // the ledger, as in v1: the answer names it. It is when the harness gave the call up as well, since no one reads that.

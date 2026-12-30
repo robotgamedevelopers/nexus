@@ -10,6 +10,7 @@
 #include "app/broker/ssh_github.h"
 #include "app/broker/toolkit.h"
 #include "app/engine/broker_walled_run.h"
+#include "app/engine/jobs_store.h"
 #include "core/tests/walk.h"
 
 #include <algorithm>
@@ -54,7 +55,7 @@ struct Call {
     int conn = 0, of = 0;
     bool apart = false, ssh = false;
     int starts = 0;  // how often its command was started on the machine
-    bool unread = false, closed = false;
+    bool unread = false, closed = false, stopped = false;
     std::string at = "reading";  // a nexus_ssh call's place, where it can be come upon
     // What the walk supposes, only to choose steps the model allows: a wrong supposition fails the trace.
     bool undecided = false, dropped = false;
@@ -134,8 +135,16 @@ bool walk_from(const walk::Args& args, unsigned seed) {
     lc.open_turn = [&](const std::string&) { return static_cast<std::uint64_t>(turn); };
     lc.message_waits = [&](const std::string&) { return message; };
     lc.own = [](const engine::LiveCalls::Call& call) { return call.request.rfind("s:", 0) != 0; };
-    engine::LiveCalls live(jobs, lc);
+    // The ledger is the server's own, which takes nothing for a stopped AI.
+    nexus::app::jobs::ManualClock clock;
+    nexus::app::jobs::AuditLog audit(clock);
+    nexus::app::jobs::OwnedLedger owned(clock, audit);
+    engine::StoredOwnedWork stored(owned, clock, [&](const std::string&) { return stopped; });
     broker::OwnedWorkLedger ledger;
+    ledger.set_host(&stored);
+    int forgotten = 0;  // the server's log
+    lc.log = [&](const std::string&) { ++forgotten; };
+    engine::LiveCalls live(jobs, lc);
     engine::ProjectShell::Config sc;
     sc.state_dir = rc.state_dir;
     sc.login_home = "/home/person";
@@ -431,6 +440,7 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 Call& call = calls[static_cast<std::size_t>(r)];
                 shell.cancel(caller_on(call.conn), (call.apart ? "s:" : "i:") + std::to_string(r));
                 if (call.ssh && !call.undecided) ++reached[call.told == 0 ? "given up when ended" : "given up when answered"];
+                if (call.stopped && call.told == 1 && !stopped && call.starts > 0) ++reached["given up after a stop and its end"];
                 ended(call);
                 call.unread = true;
                 emit("giveup", r);
@@ -458,8 +468,17 @@ bool walk_from(const walk::Args& args, unsigned seed) {
                 return;
             case 17:
                 if (!stopped) {
+                    // As the person's /stop: what the ledger has goes, and then the jobs.
+                    for (const auto& entry : std::vector<nexus::app::jobs::OwnedEntry>(owned.entries())) (void)owned.release(entry.owner, entry.id);
+                    live.forget("emma");
                     jobs.on_ai_stopped("emma");
-                    for (Call& call : calls) ended(call);
+                    for (Call& call : calls) {
+                        if (call.ssh && !call.stopped) {
+                            ++reached["stopped: " + (call.undecided ? call.at : std::string(call.told == 1 ? "answered" : call.dropped ? "gone" : "ended"))];
+                        }
+                        call.stopped = true;
+                        ended(call);
+                    }
                 } else {
                     jobs.on_ai_resumed("emma");
                 }
@@ -498,11 +517,14 @@ bool walk_from(const walk::Args& args, unsigned seed) {
     jobs.shutdown();
     if (args.faulty.empty()) {
         std::string said;
-        for (const char* place : {"read", "launching", "running", "returning", "given up when ended", "given up when answered"}) {
+        const std::vector<const char*> ends = {"read", "launching", "running", "returning", "given up when ended", "given up when answered"};
+        const std::vector<const char*> stops = {"stopped: read",      "stopped: launching", "stopped: running", "stopped: returning",
+                                                "stopped: ended",     "stopped: answered",  "stopped: gone",    "given up after a stop and its end"};
+        for (const char* place : args.seed % 2 == 1 ? ends : stops) {
             if (reached[place] == 0) return false;
             said += std::string(said.empty() ? "" : ", ") + place + " " + std::to_string(reached[place]);
         }
-        std::printf("calls ended: %s\n", said.c_str());
+        std::printf("calls ended: %s; %d jobs forgotten\n", said.c_str(), forgotten);
     }
     if (!walk::write(args.out, "EngineProjectShellTraceData", records, "")) fail("the trace could not be written");
     return true;
@@ -517,5 +539,5 @@ int main(int argc, char** argv) {
     for (unsigned attempt = 0; attempt < 5000; ++attempt) {
         if (walk_from(args, args.seed * 1000 + attempt)) return 0;
     }
-    fail("no walk came upon a call at every place: read, launching, running, returning, given up when ended and when answered");
+    fail("no walk came upon a call at every place: read, launching, running, returning, given up when ended and when answered (an even seed: stopped at each)");
 }
