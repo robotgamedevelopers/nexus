@@ -407,8 +407,21 @@ void clear_ends_the_merge(const char* root) {
                 });
             }),
             "the pass was sent its prompt");
-    const auto merged = r.shown();
-    require(r.pass_session() != 0, "the pass is running");
+    const auto pass = r.pass_session();
+    require(pass != 0, "the pass is running");
+    std::uint64_t merged = 0;
+    for (const auto& sid : r.server->drivers().session_ids()) {
+        const auto* snap = r.server->drivers().session(sid);
+        if (snap == nullptr || snap->closed || sid == std::to_string(first) || sid == std::to_string(second) ||
+            sid == std::to_string(pass))
+            continue;
+        merged = std::stoull(sid);
+    }
+    require(merged != 0, "one merged session is left");
+    require(r.desktop->shell()
+                .select_session(r.desktop->tab("alpha").tab_id, merged, 0)
+                .is_ok(),
+            "the tab shows the merged session");
     r.type("/clear");
     require(r.desktop->pump_until([&] { return r.open_sessions().size() == 1; }), "the pass is gone");
     require(r.snap(merged).transcript.empty(), "the session is cleared and goes on");
