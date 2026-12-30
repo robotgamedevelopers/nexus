@@ -127,6 +127,16 @@ public:
         ada_ = desktop_->tab("ada").session_id;
     }
 
+    // As when the cursor's own write of the stop failed, and then its write of the stop's end.
+    void missed_by_the_cursor() {
+        require(server_->bus().stop_by_person("ada").ok && !cursor_stopped(), "stopped, and the cursor not told");
+        desktop_->pump();
+        require(cursor_stopped(), "the cursor has a stop it missed");
+        require(server_->bus().prompted_by_person("ada").ok && cursor_stopped(), "the stop ended, and the cursor not told");
+        desktop_->pump();
+        require(!cursor_stopped(), "the cursor has the end of a stop it missed");
+    }
+
     bool cursor_stopped() const { return server_->cursor_engine().stopped("ada"); }
 
     void shows_in(std::uint64_t sid, sync::CursorLook want, const char* when) {
@@ -221,6 +231,8 @@ void run(const char* repo_root) {
     room.turn("once more");
     require(has(room.call("nexus_own", R"({"action":"declare","what":"a fourth bench"})"), "Declared own-4"), "own-4");
     room.shows(Look::Pulse, "declared in the new conversation");
+
+    room.missed_by_the_cursor();
 
     // Closing the AI's last conversation is its blank slate too: what was declared is released, the cursor knows the AI is
     // stopped, and the fresh conversation shows grey.

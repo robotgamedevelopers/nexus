@@ -86,15 +86,17 @@ std::optional<drivers::Status> UnifiedServerEngine::typed_setting(const std::str
                                                                   const std::vector<std::string>& args) {
     const auto* snap = drivers_->session(sid);
     if (!snap) return std::nullopt;
-    const std::string harness(drivers::harness_name(snap->config.harness));
-    const auto record = store_->get(sync::kKindModelCatalog, sync::model_catalog_key(harness, snap->config.account));
+    // On its way to another account, what is typed is that one's, as it is set (session_settings.cpp).
+    const drivers::SessionConfig shown = snap->shown_config();
+    const std::string harness(drivers::harness_name(shown.harness));
+    const auto record = store_->get(sync::kKindModelCatalog, sync::model_catalog_key(harness, shown.account));
     const auto catalog = record ? sync::record_facts_json(sync::kKindModelCatalog, *record) : std::nullopt;
     if (!catalog) return std::nullopt;
     std::string words;
     for (const auto& arg : args) words += (words.empty() ? "" : ",") + jl::json_escape(arg);
     const auto answer = ask_game(starlark_.get(), "scripts/views/setting_commands.star", "setting_command",
                                  "[" + jl::json_escape(op) + ",[" + words + "]," + jl::json_escape(harness) + "," +
-                                     jl::json_escape(snap->config.model) + "," + jl::json_escape(snap->config.effort) +
+                                     jl::json_escape(shown.model) + "," + jl::json_escape(shown.effort) +
                                      "," + *catalog + "]");
     const auto* fields = answer ? answer->as_object() : nullptr;
     if (!fields) return std::nullopt;
