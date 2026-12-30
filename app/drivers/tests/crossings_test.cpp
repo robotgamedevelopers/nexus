@@ -210,8 +210,10 @@ void a_stop_at_rest_leaves_no_own_turn_to_cross() {
 constexpr auto kFirstWaitingPrompt = "first prompt waiting for Claude";
 constexpr auto kLaterQueuedPrompt = "later prompt in the queue";
 
-std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r, bool steer = false) {
+std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r, bool steer = false, bool lifts_a_stop = false) {
     claude_with_a_held_own_turn(r, "2");
+    // The AI stopped in another tab, which this one was not told of: the prompt here lifts that stop.
+    if (lifts_a_stop) r.mgr->set_ai_stopped([](const std::string&) { return true; });
     std::uint64_t original_turn = 0;
     CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &original_turn, false, 1500).is_ok());
     CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(kFirstWaitingPrompt) == 0);
@@ -489,7 +491,7 @@ void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
     constexpr std::uint64_t now = 4000 * 1000ULL + 1;
     std::uint64_t original = 0;
     if (resuming) {
-        original = submit_prompt_behind_claudes_own_turn(r, true);
+        original = submit_prompt_behind_claudes_own_turn(r, true, true);
     } else {
         // Let the throttle expire without polling the held wake. This opener has no
         // stop-lifting priority that could conceal a failure to preserve its order.
