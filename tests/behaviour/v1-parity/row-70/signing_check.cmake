@@ -1,9 +1,26 @@
 
 # The lines common/v1_check.h prints (this card is a script, so it writes them itself): one check per build kind.
-function(row70_parity passed failed)
+# Each build kind is a case of its own; the team kind is the expected failure (row 4.18).
+function(row70_parity passed failed kinds_failed)
     math(EXPR checks "${passed} + ${failed}")
+    set(team_in_expected TRUE)
+    foreach(k IN LISTS kinds_failed)
+        if(NOT k STREQUAL "team")
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "V1-UNLISTED v1_parity_row70_signing ${k}")
+        endif()
+    endforeach()
+    list(FIND kinds_failed "team" team_at)
+    if(team_at EQUAL -1)
+        if(checks EQUAL 0)
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E echo
+                "V1-LIST-UNMATCHED v1_parity_row70_signing team")
+        else()
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E echo
+                "V1-LIST-PASSES v1_parity_row70_signing team")
+        endif()
+    endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" -E echo
-        "V1-CARD v1_parity_row70_signing checks=${checks} failed=${failed} cases=${checks} listed=0 list=no")
+        "V1-CARD v1_parity_row70_signing checks=${checks} failed=${failed} cases=${checks} listed=1 list=yes")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "PARITY v1_parity_row70_signing passed=${passed} failed=${failed}")
     if(DEFINED ENV{NEXUS_PARITY_DIR})
         file(WRITE "$ENV{NEXUS_PARITY_DIR}/v1_parity_row70_signing" "PARITY v1_parity_row70_signing passed=${passed} failed=${failed}
@@ -196,6 +213,12 @@ foreach(line IN LISTS lines)
     message("${out}${err}")
     if(NOT rc EQUAL 0)
         math(EXPR failed "${failed} + 1")
+        list(APPEND kinds_failed "${build}")
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E echo
+            "CASE v1_parity_row70_signing ${build} fail failed=1 checks=1")
+    else()
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E echo
+            "CASE v1_parity_row70_signing ${build} pass checks=1")
     endif()
 endforeach()
 math(EXPR row70_passed "${count} - ${failed}")
@@ -203,8 +226,8 @@ if(NOT count EQUAL 3)
     row70_setup_failed("signing.tsv: expected 3 builds, read ${count}")
 endif()
 if(failed)
-    row70_parity("${row70_passed}" "${failed}")
+    row70_parity("${row70_passed}" "${failed}" "${kinds_failed}")
     message(FATAL_ERROR "row70: ${failed} of ${count} build kinds differ from v1")
 endif()
 message(STATUS "row70:PASS signing for team, local and ad hoc builds matches v1")
-row70_parity("${row70_passed}" "${failed}")
+row70_parity("${row70_passed}" "${failed}" "${kinds_failed}")
