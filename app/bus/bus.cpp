@@ -1353,7 +1353,14 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
             ResolvedTarget target = resolve_target(st, req.to);
             if (!target.error.ok) return target.error;
 
-            if (!req.reply_to.empty()) {
+            if (!req.reply_to.empty() && target.kind == ResolvedTarget::Kind::OutsideBridge) {
+                if (!outside_bus_id(req.reply_to)) {
+                    return Status::Refused(
+                        "bad_reply_to",
+                        "Reply to an AI outside nexus with the message bus id of its message, or send without reply_to.",
+                        "use an outside message bus id or omit reply_to");
+                }
+            } else if (!req.reply_to.empty()) {
                 if (req.reply_to.size() > kMaxReplyToBytes) {
                     return Status::Refused("bad_reply_to", "reply_to id too long", "pass valid message id");
                 }

@@ -38,6 +38,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -181,9 +182,14 @@ public:
     // The pending messages due by now_ms, each marked sending in the store before it is returned. Empty when the
     // mark could not be written: nothing is handed to the transport that the store does not say is being sent.
     std::vector<OutboundMail> take_due(std::uint64_t now_ms);
-    // Ends the attempt take_due started for key. how: Relayed's outside bus id; Unknown's cause ("it ran past 15 s")
-    // or Refused's, in the words the AI is told (NotStarted has v1's own words, and takes none). Refused not_in_flight for a key no attempt of this bridge runs.
-    Status finish(const std::string& key, RelayOutcome outcome, std::uint64_t now_ms, std::string how = {});
+    // Marks one pending key as sending in the store before handing it to its transport; nullopt if absent/not pending
+    // or if the store write failed.
+    std::optional<OutboundMail> take_one(const std::string& key, std::uint64_t now_ms);
+    // Ends the attempt take_due/take_one started for key. how: Relayed's outside bus id; Unknown's cause ("it ran past 15 s")
+    // or Refused's, in the words the AI is told (NotStarted has v1's own words, and takes none). already_told marks
+    // Unknown/NotSent as already reported to a synchronous caller. Refused not_in_flight for a key no attempt of this bridge runs.
+    Status finish(const std::string& key, RelayOutcome outcome, std::uint64_t now_ms, std::string how = {},
+                  bool already_told = false);
     // At start and on every tick: every message the store says is sending, which no attempt of this image runs (the
     // last image ended between its mark and its answer, or a finish could not save its answer), is settled unknown,
     // never resent.

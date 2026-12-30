@@ -221,7 +221,7 @@ BrokerInfraResult handle_send(const CallerContext& caller, const JsonValue& args
         return answer(caller, false, "Give reply_to as a nexus message id (nx-...) or a message bus id.", cap, to,
                       "send");
     }
-    if (is_nova_reply(reply)) {
+    if (is_nova_reply(reply) && (peer == nullptr || !peer->is_outside_recipient(to))) {
         body = "In reply to message bus id " + reply + "\n\n" + body;
         reply.clear();
     }

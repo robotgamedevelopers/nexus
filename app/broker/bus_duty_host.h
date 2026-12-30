@@ -271,6 +271,9 @@ public:
     }
 
     DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) override;
+    bool is_outside_recipient(const std::string& to) const override {
+        return bus::resolve_target(bus_.snapshot(), to).kind == bus::ResolvedTarget::Kind::OutsideBridge;
+    }
     DutyAnswer peer_ledger(const CallerContext& caller, LedgerView& out) override {
         bus::BusState state;
         if (const auto status = bus_.snapshot_checked(state); !status.ok) return {false, status.message};

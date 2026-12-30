@@ -58,6 +58,7 @@ public:
     virtual DutyAnswer peer_ledger(const CallerContext& caller, LedgerView& out) = 0;
     // delivery, who, pending, show agents, show codex-agents, show codex-wake, status, notify.
     virtual DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) = 0;
+    virtual bool is_outside_recipient(const std::string&) const { return false; }
 };
 
 inline constexpr std::size_t kMaxDutyNoteBytes = 200;

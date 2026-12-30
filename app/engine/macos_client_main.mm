@@ -411,6 +411,9 @@ int main(int argc, char** argv) {
         cfg.viewport_w = 960;
         cfg.viewport_h = 600;
         cfg.scale = 2.0f;
+        if (argc == 3 && std::strcmp(argv[1], "bus-deliver") == 0) {
+            return ae::run_bus_deliver_cli(argv[2]);
+        }
         if (argc > 1 && std::strcmp(argv[1], "text-client") == 0) {
             cfg.repo_root = bundled_game_root();
             return run_travel_client(argc, argv, cfg);

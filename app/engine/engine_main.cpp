@@ -49,6 +49,13 @@ int main(int argc, char** argv) {
     }
 
     const std::string mode = argv[1];
+    if (mode == "bus-deliver") {
+        if (argc != 3) {
+            std::fprintf(stderr, "usage: nexus-engine bus-deliver <socket>\n");
+            return 2;
+        }
+        return nexus::app::engine::run_bus_deliver_cli(argv[2]);
+    }
     EngineConfig cfg;
     SspClientOptions connection;
     bool read_latest = false;

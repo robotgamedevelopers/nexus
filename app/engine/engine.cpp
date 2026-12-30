@@ -1366,6 +1366,25 @@ bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus:
     return bus_status_from_store(st);
 }
 
+bus::Status A2OutsideBridgeStore::load(bus::StoredState& out) {
+    store::Record rec;
+    if (!store_.get_into("outside_bridge", "primary", rec)) {
+        out.version = 0;
+        out.encoded_bytes.clear();
+        return bus::Status::Ok();
+    }
+    out.version = rec.version;
+    out.encoded_bytes.assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+    return bus::Status::Ok();
+}
+
+bus::Status A2OutsideBridgeStore::commit(std::uint64_t expected_version, const bus::StoredState& next) {
+    const store::Status st = store_.transact([&](store::Transaction& tx) {
+        return tx.put_if_version("outside_bridge", "primary", str_to_bytes(next.encoded_bytes), expected_version);
+    });
+    return bus_status_from_store(st);
+}
+
 bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
     out = bus::KeyedSnapshot{};
     store::Record meta;
@@ -2585,6 +2604,29 @@ Status UnifiedServerEngine::open_components(
         std::fprintf(stderr, "%s\n", line.c_str());
     }
 
+    outside_bridge_backend_ = std::make_unique<A2OutsideBridgeStore>(*store_);
+    outside_bridge_ = std::make_unique<bus::OutsideBridge>(
+        *outside_bridge_backend_,
+        [this](const bus::BridgeReceiveRequest& r) { return bus_->receive_bridge(r); },
+        [this](const std::string& ai, const std::string& subj, const std::string& body) {
+            return bus_->notice(ai, subj, body);
+        });
+    {
+        const std::uint64_t bridge_now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        (void)outside_bridge_->recover(bridge_now, bus::RecoverCause::Restart);
+        (void)outside_bridge_->tell(bridge_now);
+    }
+    bus_->set_outside_relay_fn([this](const std::string& endpoint, const bus::SendRequest& req) {
+        const std::uint64_t t = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        return outside_bridge_->enqueue(
+            bus::OutboundMail{req.upstream_id, endpoint, req.from_ai, req.subject, req.body, req.reply_to}, t);
+    });
+    bus_->set_bridge_refusal_log_fn([](const bus::BridgeRefusalLog& entry) {
+        std::fprintf(stderr, "nexus-server: message bus: refused inbound on %s (id %s, from %s, %s): %s\n",
+                     entry.stream_name.c_str(), entry.upstream_id.c_str(), entry.sender_name.c_str(),
+                     entry.code.c_str(), entry.reason.c_str());
+    });
+
     // Row 1.16: an AI's definition is read at each start of its driver, never here (read_wanted_definitions). Said before the sessions take
     // their settings: a driver handed over by a swap may be started again there, and needs its definition too. With an
     // identities.json every AI needs one, as v1's launcher does; without, none is read.
@@ -3484,6 +3526,14 @@ Status UnifiedServerEngine::open_components(
                                                    broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         std::optional<AsyncMcpToolPlan> plan;
         if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
+        if (!plan && outside_bus_) {
+            std::optional<broker::BrokerInfraResult> immediate;
+            plan = outside_bus_->plan_outside_send(caller, tool_name, args, &immediate);
+            if (immediate.has_value()) {
+                answer(*immediate);
+                return true;
+            }
+        }
         if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
         return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
     };
@@ -3682,14 +3732,18 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
+    const auto outside_service_secret = bcfg.service_secret;
+    const auto outside_dir = bcfg.directory;
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
     open_job_sweeps();
+    open_outside_bus(outside_dir, outside_service_secret);
 
     if (const auto first = store_->first_snapshot(); !first.is_ok())
         std::fprintf(stderr, "nexus-server: the store's first snapshot was not taken: %s\n", first.message().c_str());
     note_roster_aside(loaded.notices);
     announce_roster_aside();
     open_ = true;
+    if (outside_bus_) outside_bus_->start();
     return Status{};
 }
 
@@ -3706,6 +3760,138 @@ bool UnifiedServerEngine::registry_access(std::vector<std::string>& env, std::sh
         private_dir = cfg_.state_dir + "/broker/registry";
     }
     return true;
+}
+
+bool UnifiedServerEngine::outside_bus_live_allowed() const {
+    if (!open_ || import_held_ || !cfg_.day1_bridge_nova_clis) return false;
+    if (cfg_.outside_bus_test_helpers.has_value()) {
+        return !cfg_.outside_bus_test_helpers->nova_bus_bin.empty();
+    }
+#if defined(__APPLE__)
+    std::string self;
+    if (!core::platform::self_path(self).ok() || self.empty()) return false;
+    std::string pw_home;
+    struct passwd pw_buf{};
+    struct passwd* pw = nullptr;
+    char buf[4096];
+    if (::getpwuid_r(::getuid(), &pw_buf, buf, sizeof(buf), &pw) == 0 && pw != nullptr &&
+        pw->pw_dir != nullptr && pw->pw_dir[0] == '/') {
+        pw_home = pw->pw_dir;
+    } else {
+        pw_home = cfg_.login_home;
+    }
+    if (pw_home.empty() || pw_home[0] != '/') return false;
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path exe_path = fs::canonical(fs::path(self), ec);
+    if (ec) return false;
+    const fs::path bundle_path = exe_path.parent_path().parent_path().parent_path();
+    bool installed_bundle = false;
+    for (const fs::path& apps : {fs::path(pw_home) / "Applications", fs::path("/Applications")}) {
+        std::error_code eq_ec;
+        if (fs::equivalent(apps / "Nexus.app", bundle_path, eq_ec) && !eq_ec) {
+            installed_bundle = true;
+            break;
+        }
+    }
+    if (!installed_bundle) return false;
+
+    std::error_code st_ec, own_ec, same_ec;
+    const fs::path state_real = fs::canonical(fs::path(cfg_.state_dir), st_ec);
+    const fs::path own_real = fs::canonical(fs::path(pw_home) / ".nexus-v2", own_ec);
+    if (st_ec || own_ec) return false;
+    return fs::equivalent(state_real, own_real, same_ec) && !same_ec;
+#else
+    return false;
+#endif
+}
+
+void UnifiedServerEngine::open_outside_bus(const broker::BrokerDirectory& dir,
+                                           const std::function<std::string(std::string_view)>& service_secret) {
+    if (!bus_ || !outside_bridge_) return;
+    OutsideBusRuntime::Config c;
+    c.state_dir = cfg_.state_dir;
+    c.login_home = cfg_.login_home;
+    c.nova_bin_dir = cfg_.nova_bin_dir;
+    c.test_helpers = cfg_.outside_bus_test_helpers;
+    c.live_allowed = [this] { return outside_bus_live_allowed(); };
+    c.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+    c.steady_ms = [this]() -> std::uint64_t {
+        if (cfg_.clock_override != nullptr && bus_clock_ != nullptr) return bus_clock_->now_ms();
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now().time_since_epoch())
+                                              .count());
+    };
+    c.local_ais = [this] { return roster_ais_; };
+    c.local_harnesses_lower = [this] {
+        std::map<std::string, std::string> out;
+        if (!drivers_) return out;
+        for (const auto& sid : drivers_->session_ids()) {
+            const auto* snap = drivers_->session(sid);
+            if (snap == nullptr || snap->config.ai_name.empty()) continue;
+            const std::string low = bus::ascii_lower(snap->config.ai_name);
+            if (out.count(low) == 0) {
+                out[low] = bus::ascii_lower(drivers::harness_name(snap->config.harness));
+            }
+        }
+        return out;
+    };
+    c.service_secret = service_secret;
+
+    std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
+    if (!registry_runner) registry_runner = std::make_shared<broker::HostProcessRunner>();
+    broker::BrokerDirectory where = dir;
+    if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
+    c.prepare_registry_read = [this, registry_runner, where](std::string& why)
+        -> std::function<bool(std::string&, std::string&)> {
+        std::vector<std::string> env;
+        std::shared_ptr<vault::SecretBytes> password;
+        std::string private_dir;
+        if (!registry_access(env, password, private_dir, why)) return {};
+        const auto spec = std::make_shared<broker::CommandSpec>();
+        broker::CallerContext server;
+        server.ai_name = "server";
+        int seconds = 0;
+        const bool planned = broker::fleet_registry_read_spec(server, where, env, *spec, seconds, why, "friend");
+        std::error_code ec;
+        if (planned && !cfg_.fleet_registry_runner_override && !std::filesystem::exists(spec->program, ec)) {
+            why = "there is no " + spec->program;
+            return {};
+        }
+        if (!planned) return {};
+        seconds = std::min(seconds, 5);
+        return [spec, seconds, registry_runner, password, private_dir](std::string& answer, std::string& rwhy) {
+            broker::CommandOutput out = run_registry_read(*registry_runner, *spec, seconds, password.get(), private_dir);
+            if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {
+                rwhy = !out.spawn_error.empty() ? out.spawn_error
+                       : out.timed_out          ? "nova-config did not answer in time"
+                       : out.truncated          ? "nova-config's answer was too long"
+                                                : "nova-config ended with " + std::to_string(out.exit_code);
+                return false;
+            }
+            answer = std::move(out.stdout_text);
+            return true;
+        };
+    };
+    c.ensure_ai_session = [this](const std::string& ai) -> bool {
+        if (!bus_) return false;
+        std::uint64_t sid = 0;
+        if (!bus_->open_session(ai, sid, "main", "local", true).ok || sid == 0) return false;
+        if (drivers_) (void)provision_window_sessions();
+        return true;
+    };
+    c.wake_refusal = [this](const std::string&, std::uint64_t session_id) -> std::string {
+        if (!drivers_ || session_id == 0) return {};
+        const std::string sid = std::to_string(session_id);
+        const auto* snap = drivers_->session(sid);
+        if ((snap != nullptr && snap->sign_in_held) || drivers_->start_is_refused(sid)) {
+            return "Sign in to the recipient's account to receive this message.";
+        }
+        return {};
+    };
+    c.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+    outside_bus_ = std::make_unique<OutsideBusRuntime>(*bus_, *outside_bridge_, shared_async_jobs(), std::move(c));
 }
 
 // git for every AI (git_grant.h): what each start's git is given, and the way a walled one reaches the git hosts.
@@ -4334,6 +4520,7 @@ void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_
         static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
         const auto left = claude_renewals_left_ms();
         if (saving_login) saving_login(left > kRenewalStopMs ? left : 0);    // 0: nothing is lost if it is killed now
+        if (outside_bus_) outside_bus_->release_all();
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
     } else if (saving_login) {
@@ -4354,6 +4541,9 @@ void UnifiedServerEngine::close() {
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
     committed_conns_.clear();
+    outside_bus_.reset();
+    outside_bridge_.reset();
+    outside_bridge_backend_.reset();
     project_shell_.reset();
     git_grant_.reset();
     walled_runner_.reset();
@@ -5598,6 +5788,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
             : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now().time_since_epoch()).count());
         remind_goals(now_ms);
+        if (outside_bridge_) {
+            (void)outside_bridge_->recover(now_ms, bus::RecoverCause::AnswerNotSaved);
+            (void)outside_bridge_->tell(now_ms);
+        }
+        if (outside_bus_) outside_bus_->tick();
         auto submit_claude_title = [this](const std::string& sid_str, std::uint64_t title_now_ms) {
             const auto jobs = shared_async_jobs();
             if (!jobs) return;
@@ -6267,6 +6462,9 @@ bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms, core::pl
         std::vector<int> loop_fds;
         for (const auto window : windows) loop_fds.push_back(static_cast<int>(window));
         if (loop_connection != core::platform::invalid_handle) loop_fds.push_back(static_cast<int>(loop_connection));
+        if (outside_bus_) {
+            for (const int ofd : outside_bus_->poll_fds()) loop_fds.push_back(ofd);
+        }
         if (has_async) {
             if (const auto jobs = shared_async_jobs()) {
                 const core::platform::native_handle wake = jobs->wakeup_read_handle();
@@ -7881,6 +8079,7 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
     }
     const auto st = cursor_->save_handover(out);
     if (!st.is_ok()) return Status{Code::os, 0, st.message};
+    if (outside_bus_) outside_bus_->release_all();
     return Status{};
 }
 

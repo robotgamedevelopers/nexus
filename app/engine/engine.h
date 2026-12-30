@@ -19,6 +19,7 @@
 #include "app/engine/friend_turns.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/outside_bus.h"
 #include "app/engine/committed_definition.h"
 #include "app/engine/script_commit.h"
 #include "app/engine/seat_endpoints.h"
@@ -253,6 +254,8 @@ struct EngineConfig {
     std::string project_shell_path;
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
+    // Explicit mock outside-bus helpers for C++ unit/functional tests (never populated from environment variables).
+    std::optional<OutsideBusTestHelpers> outside_bus_test_helpers;
     // Paste and drop readers stay live even when the frame clock is held. Tests that hold the clock and leave this
     // unset keep the queued path.
     bool prompt_file_threaded_reads = false;
@@ -331,6 +334,16 @@ struct ConfiguredRoster {
 drivers::DriverSessionManager::ReplaysOpeningGive opening_replay_probe(store::Store& records, bus::Clock& clock);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
+class A2OutsideBridgeStore final : public bus::StoreBackend {
+public:
+    explicit A2OutsideBridgeStore(store::Store& store) : store_(store) {}
+    [[nodiscard]] bus::Status load(bus::StoredState& out) override;
+    [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
+
+private:
+    store::Store& store_;
+};
+
 class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
 public:
     explicit A2StoreBusBackend(store::Store& store);
@@ -444,6 +457,9 @@ public:
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
+    [[nodiscard]] bool outside_bus_live_allowed() const;
+    [[nodiscard]] bus::OutsideBridge* outside_bridge() noexcept { return outside_bridge_.get(); }
+    [[nodiscard]] OutsideBusRuntime* outside_bus_runtime() noexcept { return outside_bus_.get(); }
     bus::Clock& bus_clock() noexcept { return *bus_clock_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     // Which sessions want the person, and what each window views (app/engine/attention_facts.h).
@@ -865,6 +881,10 @@ private:
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
+    std::unique_ptr<A2OutsideBridgeStore> outside_bridge_backend_;
+    std::unique_ptr<bus::OutsideBridge> outside_bridge_;
+    std::unique_ptr<OutsideBusRuntime> outside_bus_;
+    void open_outside_bus(const broker::BrokerDirectory& dir, const std::function<std::string(std::string_view)>& service_secret);
     bool set_aside_words_missing_ = false;
     // Damaged-log sentence from this open's Store::open. Empty when the log was whole. Told once.
     std::string store_log_damage_notice_;

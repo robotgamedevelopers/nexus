@@ -324,7 +324,34 @@ std::vector<OutboundMail> OutsideBridge::take_due(std::uint64_t now_ms) {
     return due;
 }
 
-Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::uint64_t now_ms, std::string how) {
+std::optional<OutboundMail> OutsideBridge::take_one(const std::string& key, std::uint64_t now_ms) {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::optional<OutboundMail> taken;
+    const Status st = mutate(now_ms, [&](BridgeState& s, bool& changed) {
+        taken.reset();
+        const auto it = s.entries.find(key);
+        if (it == s.entries.end() || it->second.stage != OutboxStage::Pending ||
+            it->second.next_attempt_ms > now_ms || in_flight_.count(key) != 0) {
+            return Status::Ok();
+        }
+        OutboxEntry& e = it->second;
+        if (fault_ == BridgeFault::RecordBeforeRelay) {
+            e.stage = OutboxStage::Relayed;
+            e.settled_at_ms = now_ms;
+        } else {
+            e.stage = OutboxStage::Sending;
+        }
+        taken = e.mail;
+        changed = true;
+        return Status::Ok();
+    });
+    if (!st.ok || !taken.has_value()) return std::nullopt;
+    in_flight_.insert(taken->key);
+    return taken;
+}
+
+Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::uint64_t now_ms, std::string how,
+                             bool already_told) {
     std::lock_guard<std::mutex> lock(mu_);
     if (in_flight_.erase(key) == 0) {
         return Status::Refused("not_in_flight", "no attempt of this bridge relays '" + key + "'",
@@ -354,8 +381,9 @@ Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::
                 // retries a send), and its sender is told why (tell).
                 e.stage = OutboxStage::NotSent;
                 e.settled_at_ms = now_ms;
-                e.told = false;
+                e.told = already_told;
                 e.detail = outcome == RelayOutcome::NotStarted ? std::string(kNotStartedWords) : refused_words(how);
+                if (already_told) drop_text(e);
                 break;
             case RelayOutcome::Unknown:
                 if (fault_ == BridgeFault::ResendUnknown) {
@@ -367,8 +395,9 @@ Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::
                 // It may or may not have been appended: never sent again, and its sender is told (tell).
                 e.stage = OutboxStage::Unknown;
                 e.settled_at_ms = now_ms;
-                e.told = false;
+                e.told = already_told;
                 e.detail = how.empty() ? std::string(kCutHow) : how;
+                if (already_told) drop_text(e);
                 break;
         }
         changed = true;
