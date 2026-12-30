@@ -477,8 +477,8 @@ int counts(const std::string& dir, bool quick = false) {
                 mig::sha256_hex_str(slurp(dir + "/text-scale.txt")).c_str(), lines.size(), sorted_sha(lines).c_str());
     // What was left out on purpose, as the import told the person of it: the counter of v1 has it by its own rules.
     std::size_t cleared = 0, tabs = 0, mail = 0, settings = 0, unset = 0, unsent = 0, cut = 0;
-    std::istringstream receipt(slurp(dir + "/" + mig::kImportReceiptName));
-    for (std::string line; std::getline(receipt, line);) {
+    std::istringstream told(slurp(dir + "/" + mig::kImportReceiptName));
+    for (std::string line; std::getline(told, line);) {
         const auto has = [&](const char* what) { return line.find(what) != std::string::npos; };
         if (line.rfind("notice\t", 0) != 0 || !has(mig::kCameWithout)) continue;
         if (const auto at = line.find(mig::kLeftCleared); at != std::string::npos) {
