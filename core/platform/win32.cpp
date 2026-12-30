@@ -835,17 +835,15 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     return Status{};
 }
 
-Status Lock::try_release() {
-    if (!file_.valid()) return Status{};
+void Lock::release() {
+    if (!file_.valid()) return;
     HANDLE h = as_handle(file_.get());
     LARGE_INTEGER zero = {};
-    // Empty the holder's id while still holding.
-    const bool emptied = SetFilePointerEx(h, zero, nullptr, FILE_BEGIN) && SetEndOfFile(h);
-    const auto error = emptied ? 0 : static_cast<int>(GetLastError());
+    // Empty the holder's id while still holding; a failure only affects a later refusal's message.
+    if (SetFilePointerEx(h, zero, nullptr, FILE_BEGIN)) SetEndOfFile(h);
     OVERLAPPED range = lock_range();
     UnlockFileEx(h, 0, 1, 0, &range);
     file_.reset();
-    return emptied ? Status{} : Status{Code::os, error, "lock: take out the holder's process id"};
 }
 
 // ---- Processes ----

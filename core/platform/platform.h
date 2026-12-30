@@ -137,9 +137,7 @@ public: Lock() = default;
     // invalid, not_found (no such directory), os. Never waits.
     static Status try_acquire(const std::string& path, Lock& out);
     bool held() const { return file_.valid(); }
-    // Not ok: the holder's id could not be taken out of the file. The lock is let go all the same.
-    Status try_release();
-    void release() { (void)try_release(); }
+    void release();
 
     // Test only: closes the descriptor without the release steps, as the OS does when the holder dies.
     void abandon_for_test() { file_.reset(); }

@@ -179,6 +179,8 @@ bool is_installed(const std::filesystem::path& home) {
     for (const auto& folder : {home / "Applications", std::filesystem::path("/Applications")}) {
         std::error_code error;  // the same file: a disk that knows nexus.app as Nexus.app is right
         if (std::filesystem::equivalent(folder / "Nexus.app", bundle.fileSystemRepresentation, error) && !error) return true;
+        // Beside v1's, where tools/nexus-switch puts it.
+        if (std::filesystem::equivalent(folder / "nexus-v2.app", bundle.fileSystemRepresentation, error) && !error) return true;
     }
     return false;
 }

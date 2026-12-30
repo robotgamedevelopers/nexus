@@ -1,4 +1,4 @@
-// nexus opened again after a crash, by launchd (macOS). tools/nexus-switch makes nexus's login item one that is started again
+// nexus opened again after a crash, by launchd (macOS). tools/nexus-at-login makes a login item that is started again
 // whenever it ended by a fault: a signal, or a status that is not 0. So 0 is said of every end that somebody chose (quit from
 // the menu or in the window, SIGTERM, a log-out, a shutdown), and nothing else brings nexus back from it.
 //
@@ -12,8 +12,8 @@
 
 namespace nexus::app::engine {
 
-// v1's name for it (macos/com.robotgamedevelopers.nexus-client.plist), which tools/nexus-switch knows as ITEM.
-inline constexpr char kLoginItem[] = "com.robotgamedevelopers.nexus-client";
+// v2's own, beside v1's (macos/com.robotgamedevelopers.nexus-client.plist), which is left alone.
+inline constexpr char kLoginItem[] = "com.robotgamedevelopers.nexus-v2";
 
 // `service`: XPC_SERVICE_NAME, which launchd gives what it starts. An app that is opened has "application.<identifier>...".
 inline bool opened_by_login_item(const char* service) {
