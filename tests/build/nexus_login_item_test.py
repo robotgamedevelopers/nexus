@@ -454,8 +454,9 @@ def every_look():
             run.s.update(kept=str(work / "app-v1-1.app"), v1_app="1.0.80", installed=run.installed)
             del run.app_back
             said(lambda: run.start(None))
-        if step == "restore":
+        if step in ("restore", "homes"):
             said(run.backup)
+        if step == "restore":
             (v1 / "store/log").write_text("changed")
         if step == "lift":
             run.s["done"]["homes"] = 1
