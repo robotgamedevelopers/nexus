@@ -132,7 +132,7 @@ Complete ==
     /\ open' = (open \ {pass}) \cup {new} /\ arch' = arch \cup {pass} /\ turn' = (turn \ {pass}) \cup {new}
     /\ opened' = TRUE /\ queued' = [queued EXCEPT ![new] = @ + held] /\ held' = 0
     /\ phase' = "done"
-    /\ UNCHANGED <<src, new, pass, stopped, dropped, owed, back, gave, after, fresh, lives, passruns, crashes>>
+    /\ UNCHANGED <<src, new, pass, stopped, dropped, owed, back, gave, after, answered, fresh, lives, passruns, crashes>>
 
 \* The pass's session was closed before it answered, or /clear ended it: no summary, nothing comes back.
 FreshEnd ==
