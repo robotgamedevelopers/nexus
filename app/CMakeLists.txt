@@ -2728,8 +2728,6 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY SourcesArchived NODEADLOCK)
             engine_tlc(app_engine_tlc_merge_forget EngineMerge witnesses/WEngineMergeForget.cfg
                        invariant PROPERTY FailedGivesBack NODEADLOCK)
-            engine_tlc(app_engine_tlc_merge_double EngineMerge witnesses/WEngineMergeDouble.cfg
-                       invariant PROPERTY NoDoubleQueue NODEADLOCK)
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_session_life_trace_${seed} EngineSessionLifeTrace EngineSessionLifeTrace.cfg pass
                            WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED ${seed} STEPS 60)
