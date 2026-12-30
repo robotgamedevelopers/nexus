@@ -373,6 +373,11 @@ public:
     std::string active_mcp_title() const;
     void clear_mcp_calls() { active_mcp_calls_.clear(); }
 
+    // The tool calls the AI's own turn is in, not a sub-agent's, by the harness's id: every one of Claude's, and Codex's of MCP
+    // tools. Nothing for the other harnesses.
+    bool own_call(std::string_view id) const { return own_calls_.find(id) != own_calls_.end(); }
+    bool in_own_call() const { return !own_calls_.empty(); }
+
     void set_agent_parent_context(AgentParentContext ctx);
     void set_parent_model_effort(std::string model, std::string effort);
     // The ACP session's listed model/effort options, for /model (session_settings.cpp): the configId v1's acp_select
@@ -718,6 +723,8 @@ private:
     bool saw_prompt_reply_ = false;
     std::uint64_t last_reply_ms_ = 0;
     std::set<std::string> parent_tools_;
+    void note_own_calls(const JsonValue& doc);
+    std::set<std::string, std::less<>> own_calls_;
     struct ClaudeSteer {
         std::uint64_t steer_id = 0;
         std::string uuid;

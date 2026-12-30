@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -104,6 +105,10 @@ struct Rig {
             if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
             const std::string id = std::to_string(*v.get_u64("id"));
             const auto method = v.get_str("method").value_or("");
+            if (harness == Harness::Codex && method == "account/read")
+                return std::vector<std::string>{R"({"id":)" + id + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})"};
+            if (harness == Harness::Codex && method == "thread/start")
+                return std::vector<std::string>{R"({"id":)" + id + R"(,"result":{"thread":{"id":"s-1"}}})"};
             if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
             if (method == "session/new" || method == "session/load" || method == "session/start") {
                 if (hold_open) return std::vector<std::string>{};
@@ -255,6 +260,73 @@ void test_joined_next_turn() {
     // The person's stop takes it back.
     CHECK(g.mgr->blank_slate("1").is_ok());
     CHECK(!g.mgr->joins_next_take("1"));
+}
+
+// The AI is in a nexus tool call that the message ends: it is ended and the turn is not stopped, child agents or none, and
+// the prompts go next, joined. With no call to end, the empty Enter is what it was. Another AI's message ends none.
+void test_a_tool_call_is_ended_not_the_turn() {
+    for (const Harness harness : {Harness::Claude, Harness::Codex, Harness::Grok, Harness::Muse, Harness::Antigravity}) {
+        Rig r(harness);
+        std::vector<std::string> ended;
+        bool in_call = true;
+        r.mgr->set_end_calls([&](const std::string& session) {
+            if (in_call) ended.push_back(session);
+            return std::exchange(in_call, false);
+        });
+        r.send("one");
+        CHECK(r.snap().open_turn != 0);
+        (void)r.mgr->steer_open_turn("1", "another AI's", /*person=*/false);
+        r.send("prompt-b");
+        CHECK(ended.empty());  // typed, and not yet to go in
+        const std::uint64_t turn = r.snap().open_turn;
+        const auto stops = [&r] {
+            return r.count("\"interrupt\"") + r.count("session/cancel") + r.count("turn/interrupt") + r.count("turn/cancel");
+        };
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        CHECK(ended == std::vector<std::string>{"1"} && r.snap().open_turn == turn && stops() == 0);
+        CHECK(harness == Harness::Claude ? r.count("prompt-b") == 1 && r.snap().queue.empty() : r.mgr->joins_next_take("1"));
+        if (harness == Harness::Claude) continue;
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        CHECK(ended.size() == 1 && stops() == 1);
+    }
+}
+
+// Whose tool call it is, as each harness says it: a sub-agent's over the same connection is not the AI's own.
+void test_whose_call_it_is() {
+    Rig c;
+    c.send("one");
+    c.say(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_own","name":"mcp__nexus__nexus_ssh","input":{}}]}})");
+    c.say(R"({"type":"assistant","parent_tool_use_id":"toolu_task","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_sub","name":"mcp__nexus__nexus_ssh","input":{}}]}})");
+    CHECK(c.mgr->turn_waits_on("1", "toolu_own", 1) && !c.mgr->turn_waits_on("1", "toolu_sub", 1));
+    CHECK(!c.mgr->turn_waits_on("1", "toolu_unseen", 1) && c.mgr->turn_waits_on("1", "", 1));
+    c.say(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_own","content":"done"}]}})");
+    CHECK(!c.mgr->turn_waits_on("1", "toolu_own", 1));
+
+    HarnessAdapter codex(Harness::Codex);
+    codex.bind_codex_thread("root");
+    std::vector<proto::DriverMessage> out;
+    const auto item = [&](const char* method, const char* thread, const char* type) {
+        CHECK(codex.feed_vendor_line(std::string(R"({"method":")") + method + R"(","params":{"threadId":")" + thread +
+                                         R"(","turnId":"t1","item":{"type":")" + type + R"(","id":"call_1"}}})", 1, out).is_ok());
+    };
+    item("item/started", "child", "mcpToolCall");
+    item("item/started", "root", "commandExecution");
+    CHECK(!codex.in_own_call());
+    item("item/started", "root", "mcpToolCall");
+    CHECK(codex.in_own_call());
+    item("item/completed", "child", "mcpToolCall");
+    CHECK(codex.in_own_call());
+    item("item/completed", "root", "mcpToolCall");
+    CHECK(!codex.in_own_call());
+
+    for (const Harness harness : {Harness::Muse, Harness::Grok, Harness::Antigravity}) {
+        Rig r(harness);
+        r.send("one");
+        const std::uint64_t turn = r.snap().open_turn;
+        CHECK(turn != 0 && r.mgr->turn_waits_on("1", "", turn));
+        CHECK(r.mgr->turn_waits_on("1", "", turn + 1) == (harness != Harness::Muse));
+        CHECK(!r.mgr->turn_waits_on("2", "", turn));
+    }
 }
 
 void test_a_stop_lifting_prompt_joins_up_to_ranked_replay() {
@@ -1563,6 +1635,8 @@ int main(int argc, char** argv) {
     test_written_into_the_turn();
     test_given_back_is_shown_once();
     test_joined_next_turn();
+    test_a_tool_call_is_ended_not_the_turn();
+    test_whose_call_it_is();
     test_a_stop_lifting_prompt_joins_up_to_ranked_replay();
     test_take_queue_exit_keeps_ranked_replay_first();
     test_take_queue_survives_power_loss_without_resuming_old_turn(false);
