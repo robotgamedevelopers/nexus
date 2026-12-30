@@ -240,7 +240,9 @@ void codex(const std::string& root) {
     require(r.server->secrets()->hub().signed_in().count("acct-one") == 0, "the account is signed out");
     require(r.server->drivers().account_signed_out("acct-one"), "and its starts wait for a sign-in");
     r.until([&] { return r.offered(); }, "the sign-in is offered for the same account again");
-    require(!r.session("alpha").driver_alive, "the idle driver is retired");
+    // The retirement closes the driver's input; the exit path reaps it after the grace, on the engine's polls.
+    r.until([&] { return !r.session("alpha").driver_alive; }, "the idle driver is retired");
+    r.until([&] { return !r.host.seat_alive("alpha"); }, "and reaped");
 }
 
 // A claude login lives in the server's vault seat: /logout takes it out of there too.
@@ -261,7 +263,9 @@ void claude(const std::string& root) {
     require(r.server->secrets()->hub().signed_in().count("acct-one") == 0, "the account is signed out");
     require(r.server->drivers().account_signed_out("acct-one"), "and its starts wait for a sign-in");
     r.until([&] { return r.offered(); }, "the sign-in is offered for the same account again");
-    require(!r.session("alpha").driver_alive, "the idle driver is retired");
+    // The retirement closes the driver's input; the exit path reaps it after the grace, on the engine's polls.
+    r.until([&] { return !r.session("alpha").driver_alive; }, "the idle driver is retired");
+    r.until([&] { return !r.host.seat_alive("alpha"); }, "and reaped");
 }
 
 // An active turn must finish first (v1.0.80 docs/policy.md): /logout during one says so and keeps the login.
