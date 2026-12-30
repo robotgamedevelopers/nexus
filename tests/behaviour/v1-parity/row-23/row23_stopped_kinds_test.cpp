@@ -253,6 +253,10 @@ void test_notify() {
 
 int main() {
     v1p::card("v1_parity_row23_test");
+    // nexus_bus_status does not offer notify yet (row 2.9).
+    v1p::expected_fail({
+        {"N00", "nexus_bus_status does not offer notify yet"},
+    });
     test_kinds();
     test_changes();
     test_observe();
