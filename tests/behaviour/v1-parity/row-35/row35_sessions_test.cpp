@@ -72,6 +72,13 @@ Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std:
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row35_sessions");
+    // Session history slash commands are not v1s (row 4.15).
+    v1p::expected_fail({
+        {"model-with-effort-in-session-2", "session history slash commands are not v1s"},
+        {"effort-in-session-2", "session history slash commands are not v1s"},
+        {"model-only-in-session-3-other-ai", "session history slash commands are not v1s"},
+        {"model-without-efforts-in-session-1", "session history slash commands are not v1s"},
+    });
     {
     std::string root, fixtures;
     for (int i = 1; i + 1 < argc; i += 2) {
