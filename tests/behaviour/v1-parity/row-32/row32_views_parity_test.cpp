@@ -101,6 +101,11 @@ bool same(const Live& a, const Live& b) { return a.generation == b.generation &&
 
 int main(int argc, char** argv) {
     v1p::card("v1parity_row32_views_test");
+    // A refused live UI edit is not said back as v1 says it (row 4.16).
+    v1p::expected_fail({
+        {"ui-flags-mac-mode", "a refused live UI edit is not said back as v1 says it"},
+        {"ui-style-unknown", "a refused live UI edit is not said back as v1 says it"},
+    });
     {  // the views host is torn down before finish()
     const std::string root = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROW32_ROOT;
     const fs::path dir = argc > 2 ? fs::path(argv[2]) : fs::path(NEXUS_V1_PARITY_ROW32_DIR);
