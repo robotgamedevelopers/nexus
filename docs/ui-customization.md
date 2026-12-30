@@ -153,9 +153,9 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 
 - If the game compiles, the next frame is drawn from it.
 - If it does not compile, the last good game stays in force and the window stays as it was. Nothing in the window says so:
-  the log does, once. An AI whose own edit tool wrote the script (Claude's `Edit`, `MultiEdit` or `Write`) is told why in
-  the answer of its next nexus tool call, and no other AI is; an edit made another way (by hand, by git, by a shell) is in
-  the log alone.
+  the log does, once. An AI whose own edit tool made this very version (Claude's `Edit`, `MultiEdit` or `Write`, done) is
+  told why in the answer of its next nexus tool call, and no other AI is; where that is not sure (an edit by hand, by git,
+  by a shell, or two AIs') it is in the log alone.
 - If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
   good view is drawn, and the log says why.
 

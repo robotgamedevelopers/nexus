@@ -3,79 +3,108 @@
 // who did the request only"; v1.0.80 docs/ui-configuration.md, "Changing the UI live": whoever applied the edit is told, and
 // "a refusal no one applied is in the client log alone").
 //
-// v2 has no apply: a file saved is live. So the author is the AI whose own edit tool wrote a script since the scripts were
-// last good, as its harness reported the call. A refusal that no such edit explains (the person's, git's, a shell command's)
-// is in the log alone.
+// v2 has no apply: a file saved is live. So an author is known only where all of it is sure: one AI, an edit its harness said
+// was done, and this very version, every script that differs from the last good ones being, to the byte, what that AI's edits
+// make of them. Anything else (a hand's edit, git's, a shell's, two AIs') is in the log alone.
 #include "app/engine/engine.h"
 #include "app/drivers/tool_link.h"
 
-#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <optional>
 #include <string>
-#include <string_view>
 #include <system_error>
-#include <vector>
 
 namespace nexus::app::engine {
 namespace {
 
 namespace fs = std::filesystem;
+using Texts = std::map<std::string, std::string>;
 
-// The script a tool line of the transcript wrote ("Edit: <path>"), as the game names it ("scripts/views/window.star").
-std::string script_written(const std::string& line, const fs::path& root) {
-    for (const std::string_view tool : {"Edit: ", "MultiEdit: ", "Write: "}) {
-        if (line.rfind(tool, 0) != 0) continue;
-        const fs::path file = line.substr(tool.size());
-        if (!file.is_absolute() || file.extension() != ".star") return {};
-        std::error_code ec;
-        const std::string name = fs::weakly_canonical(file, ec).lexically_relative(root).generic_string();
-        return !ec && name.rfind("scripts/", 0) == 0 ? name : std::string();
+// Every script on disk, by the game's name for it ("scripts/views/window.star"); empty when one cannot be read.
+Texts scripts_on_disk(const fs::path& root) {
+    Texts texts;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator at(root / "scripts", ec), end; !ec && at != end; at.increment(ec)) {
+        if (at->path().extension() != ".star") continue;
+        std::ifstream in(at->path(), std::ios::binary);
+        if (!in) return {};
+        texts[at->path().lexically_relative(root).generic_string()] = {std::istreambuf_iterator<char>(in), {}};
     }
-    return {};
+    return ec ? Texts{} : texts;
+}
+
+// What the edit makes of `text` (none: a file that was not there); none when it does not fit it.
+std::optional<std::string> edited(const drivers::FileEdit& edit, std::optional<std::string> text) {
+    if (edit.whole) return edit.whole;
+    if (!text) return std::nullopt;
+    for (const auto& part : edit.parts) {
+        auto at = part.from.empty() ? std::string::npos : text->find(part.from);
+        if (at == std::string::npos) return std::nullopt;
+        do {
+            text->replace(at, part.from.size(), part.to);
+            at = text->find(part.from, at + part.to.size());
+        } while (part.all && at != std::string::npos);
+    }
+    return text;
 }
 
 }  // namespace
 
-std::vector<std::string> UnifiedServerEngine::scripts_written_by(const drivers::SessionSnapshot& snap) const {
-    std::error_code ec;
-    const fs::path root = fs::weakly_canonical(cfg_.game_root(), ec);
-    std::vector<std::string> names;
-    if (ec) return names;
-    const auto good = scripts_good_at_.find(snap.config.session_id);
-    std::size_t at = good != scripts_good_at_.end() && good->second <= snap.transcript.size() ? good->second : 0;
-    // An edit is often a turn's last act, and the next call the first of the next turn. An older one is not looked for.
-    for (; at < snap.transcript.size(); ++at) {
-        const auto& item = snap.transcript[at];
-        if (item.kind != drivers::SessionSnapshot::TranscriptItem::Kind::Tool || item.turn + 1 < snap.open_turn) continue;
-        if (auto name = script_written(item.text, root); !name.empty()) names.push_back(std::move(name));
-    }
-    return names;
+void UnifiedServerEngine::scripts_are_good(bool changed) {
+    scripts_edited_.clear();
+    script_fault_told_.clear();
+    if (!changed) return;
+    scripts_good_ = scripts_on_disk(cfg_.game_root());
+    // Read as they were taken, or not known: a file saved between the two would pass for a good one.
+    bool since = false;
+    if (!starlark_->reload_game_tree_if_changed(cfg_.game_root(), &since).ok || since) scripts_good_.clear();
 }
 
-void UnifiedServerEngine::tell_script_author(std::string& reply, const std::string& ai, const std::string& sid) {
-    if (reply.empty() || !starlark_ || !drivers_ || cfg_.game_root().empty()) return;
-    const auto* snap = drivers_->session(sid);
-    if (snap == nullptr) return;
-    const auto wrote = scripts_written_by(*snap);
-    if (wrote.empty()) return;
+void UnifiedServerEngine::script_edited(const std::string& ai, const drivers::FileEdit& edit) {
+    if (!starlark_ || cfg_.game_root().empty()) return;
+    std::error_code ec, root_ec;
+    const std::string name = fs::weakly_canonical(edit.path, ec).lexically_relative(fs::weakly_canonical(cfg_.game_root(), root_ec)).generic_string();
+    if (ec || root_ec || name.rfind("scripts/", 0) != 0) return;
+    const auto before = scripts_edited_.find(name);
+    const auto good = scripts_good_.find(name);
+    const bool others = before != scripts_edited_.end() && before->second.ai != ai && !edit.whole;
+    auto text = edited(edit, before != scripts_edited_.end() ? std::optional(before->second.text)
+                             : good != scripts_good_.end()   ? std::optional(good->second)
+                                                             : std::nullopt);
+    scripts_edited_[name] = {text && !others ? ai : std::string(), text.value_or(std::string())};
+    (void)reload_starlark_if_changed();     // now, so that a good edit is no part of the next one's version
+}
+
+std::string UnifiedServerEngine::refused_scripts_author() const {
+    if (scripts_good_.empty()) return {};
+    std::string author;
+    const Texts now = scripts_on_disk(cfg_.game_root());
+    for (const auto& [name, text] : scripts_good_)
+        if (now.count(name) == 0) return {};
+    for (const auto& [name, text] : now) {
+        const auto good = scripts_good_.find(name);
+        if (good != scripts_good_.end() && good->second == text) continue;
+        const auto by = scripts_edited_.find(name);
+        if (by == scripts_edited_.end() || by->second.ai.empty() || by->second.text != text) return {};
+        if (!author.empty() && author != by->second.ai) return {};
+        author = by->second.ai;
+    }
+    return author;
+}
+
+void UnifiedServerEngine::tell_script_author(std::string& reply, const std::string& ai) {
+    bool wrote = false;
+    for (const auto& [name, by] : scripts_edited_) wrote = wrote || by.ai == ai;
+    if (reply.empty() || !wrote) return;
     (void)reload_starlark_if_changed();
     const std::string why = starlark_last_error();
-    if (why.empty()) {
-        for (const auto& id : drivers_->session_ids()) scripts_good_at_[id] = drivers_->session(id)->transcript.size();
-        script_fault_told_.clear();
-        return;
-    }
-    if (const auto told = script_fault_told_.find(ai); told != script_fault_told_.end() && told->second == why) return;
-    const bool named = std::any_of(wrote.begin(), wrote.end(), [&](const auto& name) { return why.find(name) != std::string::npos; });
-    if (!named) {   // a script of another's that this one's edit broke, unless another AI wrote one too
-        for (const auto& id : drivers_->session_ids()) {
-            const auto* other = drivers_->session(id);
-            if (other->config.ai_name != ai && !scripts_written_by(*other).empty()) return;
-        }
-    }
+    if (why.empty() || script_fault_told_ == why || refused_scripts_author() != ai) return;
     if (drivers::join_tool_note(reply, "[nexus: your edit of nexus's scripts was refused and the last good version stays in use: " +
                                            why + ". Fix the edit.]")) {
-        script_fault_told_[ai] = why;
+        script_fault_told_ = why;
     }
 }
 

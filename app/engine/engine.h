@@ -824,11 +824,18 @@ private:
     std::size_t starlark_modules_ = 0;
     std::size_t starlark_tests_ = 0;
     std::string starlark_last_error_;
-    // Whose edit the refused scripts are, and who has been told (script_fault.cpp).
-    std::vector<std::string> scripts_written_by(const drivers::SessionSnapshot& snap) const;
-    void tell_script_author(std::string& reply, const std::string& ai, const std::string& sid);
-    std::map<std::string, std::string> script_fault_told_;      // by AI: the reason it has
-    std::map<std::string, std::size_t> scripts_good_at_;        // by session: its transcript's length when they were last good
+    // Whose edit the refused scripts are, where that is sure, and what that AI has been told of it (script_fault.cpp).
+    void script_edited(const std::string& ai, const drivers::FileEdit& edit);
+    void scripts_are_good(bool changed);
+    std::string refused_scripts_author() const;
+    void tell_script_author(std::string& reply, const std::string& ai);
+    struct ScriptEdit {
+        std::string ai;     // empty: of more than one, or not known
+        std::string text;   // what its edits make of the script
+    };
+    std::map<std::string, ScriptEdit> scripts_edited_;      // by script, since they were last good
+    std::map<std::string, std::string> scripts_good_;       // by script, the text of the version in use; empty: not known
+    std::string script_fault_told_;
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;

@@ -3400,6 +3400,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                             if (doc.get_str("parent_tool_use_id").value_or("").empty()) {
                                 claude_runs_.tool_call(id, name, blk.get("input"));
                             }
+                            if (auto edit = claude_file_edit(name, blk.get("input")); edit && !id.empty()) claude_edits_[id] = std::move(*edit);
                             if (!id.empty() &&
                                 ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
                                 if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
@@ -3424,6 +3425,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         if (blk.get_str("type").value_or("") == "tool_result") {
                             if (auto tid = blk.get_str("tool_use_id"); tid && !tid->empty()) {
                                 const bool is_err = blk.get_bool("is_error").value_or(false);
+                                if (auto edit = claude_edits_.extract(*tid); !edit.empty() && !is_err) file_edits_.push_back(std::move(edit.mapped()));
                                 const bool was_bg_launch = claude_bg_tool_uses_.erase(*tid) > 0;
                                 if (!was_bg_launch || is_err) {
                                     if (record_child_end(*tid)) changed = true;

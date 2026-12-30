@@ -30,6 +30,7 @@ struct Room {
             R"({"version":2,"ais":[{"name":"ada","accounts":["fixture"],"admin":true},{"name":"bo","accounts":["fixture"],"admin":true}]})");
         fs::create_directories(state.path / "game");
         fs::copy(fs::path(repo_root) / "scripts", state.path / "game" / "scripts", fs::copy_options::recursive);
+        for (const char* name : {"window_tabs.star", "theme.star", "window_cards.star"}) by_hand(name, false);
         config.state_dir = state.path.string();
         config.game_dir = (state.path / "game").string();
         config.day1_bridge_nova_clis = false;
@@ -55,18 +56,10 @@ struct Room {
         return *server->drivers().session(std::to_string(desktop->tab(ai).session_id));
     }
     fs::path script(const char* name) const { return state.path / "game" / "scripts" / "views" / name; }
+    static std::string marked(bool broken) { return broken ? "def broken(:" : "# whole"; }
 
-    // What `ai`'s harness says it does with a file.
-    void uses(const char* ai, const char* tool, const fs::path& file) {
-        const auto before = snap(ai).transcript.size();
-        const std::string n = std::to_string(++said);
-        host.enqueue_stdout(ai, R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m)" + n +
-                                    R"(","content":[{"type":"tool_use","id":"t)" + n + R"(","name":")" + tool +
-                                    R"(","input":{"file_path":")" + file.generic_string() + R"("}}]}})");
-        require(desktop->pump_until([&] { return snap(ai).transcript.size() > before && snap(ai).transcript.back().text == tool + (": " + file.generic_string()); }),
-                "the tool is seen");
-    }
-    void write(const char* name, bool broken) {
+    // Each script that is edited here ends in a line of its own, "# whole", which an edit makes "def broken(:" and back.
+    void by_hand(const char* name, bool broken) {
         const auto file = script(name);
         const auto was = fs::last_write_time(file);
         std::string text;
@@ -74,11 +67,32 @@ struct Room {
             std::ifstream in(file, std::ios::binary);
             text.assign(std::istreambuf_iterator<char>(in), {});
         }
-        const std::string mark = "\ndef broken(:";
-        if (const auto at = text.find(mark); at != std::string::npos) text.resize(at);
-        text += broken ? mark + std::string(static_cast<std::size_t>(++said), ' ') + "\n" : "\n# whole again " + std::to_string(++said) + "\n";
+        const auto at = text.find(marked(!broken));
+        if (at == std::string::npos) text += "\n" + marked(broken) + "\n";
+        else text.replace(at, marked(!broken).size(), marked(broken));
         std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
         fs::last_write_time(file, was + std::chrono::seconds(2));
+    }
+    // What `ai`'s harness says of its own Edit: asked for, then done or not.
+    std::string asks(const char* ai, const char* name, bool broken) {
+        const auto before = snap(ai).transcript.size();
+        const std::string n = std::to_string(++said);
+        host.enqueue_stdout(ai, R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m)" + n +
+                                    R"(","content":[{"type":"tool_use","id":"t)" + n + R"(","name":"Edit","input":{"file_path":")" +
+                                    script(name).generic_string() + R"(","old_string":")" + marked(!broken) + R"(","new_string":")" +
+                                    marked(broken) + R"("}}]}})");
+        require(desktop->pump_until([&] { return snap(ai).transcript.size() > before; }), "the tool is seen");
+        return n;
+    }
+    void answered(const char* ai, const std::string& n, bool failed) {
+        host.enqueue_stdout(ai, R"({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t)" +
+                                    n + R"(",)" + (failed ? R"("is_error":true,)" : "") + R"("content":"said"}]}})");
+        desktop->pump();
+    }
+    void edits(const char* ai, const char* name, bool broken) {
+        const auto n = asks(ai, name, broken);
+        by_hand(name, broken);      // the harness's own hand
+        answered(ai, n, false);
     }
     // A nexus tool, as the AI's harness calls it.
     std::string calls(const char* ai) {
@@ -114,46 +128,93 @@ struct Room {
 void its_author_alone(const char* root) {
     Room r(root);
     require(!r.told("ada") && !r.told("bo"), "nothing yet");
-    r.uses("bo", "Read", r.script("window_tabs.star"));
-    r.uses("ada", "Edit", r.script("window_tabs.star"));
-    r.write("window_tabs.star", true);
-    require(!r.told("bo"), "one that only read it is not told");
+    r.edits("ada", "window_tabs.star", true);
+    require(!r.told("bo"), "another AI is not told");
     const std::string answer = r.calls("ada");
     require(has(answer, "was refused") && has(answer, "window_tabs.star") && has(answer, "last good version"), answer.c_str());
-    require(!r.told("ada"), "once");
-    require(!r.told("bo"), "and still no other");
+    require(!r.told("ada") && !r.told("bo"), "once, and still no other");
     r.nothing_drawn();
 
-    // Refused again with another reason, she is told that one; whole again, nothing.
-    r.uses("ada", "Edit", r.script("window_tabs.star"));
-    r.write("window_tabs.star", false);
-    r.write("theme.star", true);
-    r.uses("ada", "Write", r.script("theme.star"));
-    require(!r.told("bo") && r.told("ada") && !r.told("ada"), "the next refusal");
-    r.write("theme.star", false);
+    r.edits("ada", "window_tabs.star", false);
     require(!r.told("ada") && r.server->starlark_last_error().empty(), "whole again");
+    r.edits("ada", "theme.star", true);
+    require(!r.told("bo") && r.told("ada") && !r.told("ada"), "the next one refused");
+    r.edits("ada", "theme.star", false);
 
-    // One by hand, by git or by the person, after her edits were taken: nobody of nexus made it.
-    r.write("window_tabs.star", true);
-    require(!r.told("ada") && !r.told("bo"), "an edit of no AI is told to none");
-    r.nothing_drawn();
+    // By hand, by git or by the person, in a script she edited and in one she did not: nobody of nexus made this version.
+    for (const char* name : {"theme.star", "window_cards.star"}) {
+        r.by_hand(name, true);
+        require(!r.told("ada") && !r.told("bo"), "an edit of no AI is told to none");
+        r.nothing_drawn();
+        r.by_hand(name, false);
+        require(!r.told("ada"), "whole again");
+    }
 }
 
-// Two wrote scripts, and the reason names one's: that one is told. Where it names neither's, it cannot be known whose it is.
-void two_authors(const char* root) {
-    Room r(root);
-    r.uses("ada", "Edit", r.script("window_tabs.star"));
-    r.uses("bo", "Edit", r.script("theme.star"));
-    r.write("theme.star", true);
-    require(!r.told("ada") && r.told("bo"), "the one whose script it is");
+// Neither calls nexus in between.
+void one_right_one_wrong(const char* root) {
+    for (const char* first : {"theme.star", "window_tabs.star"}) {
+        Room r(root);
+        r.by_hand(first, true);
+        r.edits("ada", first, false);    // rightly: she mends it
+        r.edits("bo", "theme.star", true);
+        require(!r.told("ada") && r.told("bo") && !r.told("ada"), "the one whose version it is");
+    }
 }
 
-void neither_of_two(const char* root) {
+void where_it_is_not_sure(const char* root) {
+    {
+        Room r(root);
+        r.edits("ada", "window_tabs.star", true);
+        r.edits("bo", "window_tabs.star", false);
+        r.edits("bo", "theme.star", true);
+        require(r.told("bo") && !r.told("ada"), "hers was mended by another, and the version refused now is his");
+    }
+    {
+        Room r(root);
+        r.edits("ada", "window_tabs.star", true);
+        r.edits("bo", "theme.star", true);
+        require(!r.told("ada") && !r.told("bo"), "a version of two");
+    }
+    {
+        Room r(root);
+        r.edits("ada", "window_tabs.star", true);
+        r.by_hand("window_cards.star", true);
+        require(!r.told("ada") && !r.told("bo"), "a version of hers and a hand's");
+    }
+    {
+        Room r(root);
+        r.answered("ada", r.asks("ada", "window_tabs.star", true), true);
+        r.by_hand("window_tabs.star", true);
+        require(!r.told("ada"), "an edit that failed is no edit");
+    }
+    {
+        Room r(root);
+        (void)r.asks("ada", "window_tabs.star", true);
+        r.by_hand("window_tabs.star", true);
+        require(!r.told("ada"), "nor one that is not done");
+    }
+    {
+        Room r(root);
+        const auto n = r.asks("ada", "window_tabs.star", true);
+        r.by_hand("window_tabs.star", true);
+        std::ofstream(r.script("window_tabs.star"), std::ios::binary | std::ios::app) << "# a hand's\n";
+        r.answered("ada", n, false);
+        require(!r.told("ada"), "nor is one with a hand's word in it hers");
+    }
+}
+
+// What asks the scripts something says nothing of it either, to whoever asks, granted or refused.
+void a_game_call(const char* root) {
     Room r(root);
-    r.uses("ada", "Edit", r.script("window_tabs.star"));
-    r.uses("bo", "Edit", r.script("theme.star"));
-    r.write("window_cards.star", true);
-    require(!r.told("ada") && !r.told("bo"), "nobody is told on a guess");
+    r.edits("ada", "window_tabs.star", true);
+    for (const char* fn : {"resolve_theme", "no_such"}) {
+        const std::string answer = r.server->seat_endpoints()->send_virtual_request(
+            std::to_string(r.desktop->tab("bo").session_id), false,
+            R"({"jsonrpc":"2.0","id":7001,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/views/theme.star","fn":")" +
+                std::string(fn) + R"(","args":[]}}})");
+        require(has(answer, "7001") && !has(answer, "starlark_error") && !has(answer, "window_tabs.star"), answer.substr(0, 400).c_str());
+    }
 }
 
 }  // namespace
@@ -162,7 +223,8 @@ int main(int argc, char** argv) {
     int failed = argc == 2 ? 0 : 2;
     using Phase = void (*)(const char*);
     for (const auto& [name, phase] : std::vector<std::pair<const char*, Phase>>{
-             {"its_author_alone", its_author_alone}, {"two_authors", two_authors}, {"neither_of_two", neither_of_two}}) {
+             {"its_author_alone", its_author_alone}, {"one_right_one_wrong", one_right_one_wrong},
+             {"where_it_is_not_sure", where_it_is_not_sure}, {"a_game_call", a_game_call}}) {
         if (argc != 2) break;
         try {
             phase(argv[1]);

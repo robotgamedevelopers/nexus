@@ -2464,6 +2464,7 @@ Status UnifiedServerEngine::open_components(
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     drivers_->set_limit_chooser(true);
     look_at_import_hold(true);
+    drivers_->set_script_edited([this](const std::string& ai, const drivers::FileEdit& edit) { script_edited(ai, edit); });
     drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     drivers_->set_return_summary(
         [this](const std::string& sid) {
@@ -2724,6 +2725,8 @@ Status UnifiedServerEngine::open_components(
         });
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
+        scripts_good_.clear();
+        scripts_edited_.clear();
         const auto rep = starlark_->load_game_tree(s_root);
         if (!rep.ok) {
             {
@@ -2741,6 +2744,7 @@ Status UnifiedServerEngine::open_components(
             starlark_modules_ = rep.module_count;
             starlark_tests_ = rep.test_count;
         }
+        if (rep.ok) scripts_are_good(true);
     }
     pending_failed_login_seeds_ = true;
     seed_notice_tried_with_.reset();
@@ -4395,6 +4399,7 @@ void UnifiedServerEngine::close() {
     starlark_.reset();
     starlark_caps_.reset();
     if (drivers_) drivers_->set_turn_rider({});
+    if (drivers_) drivers_->set_script_edited({});
     friend_turns_.reset();
     friend_facts_.reset();
     friends_seeded_ = false;
@@ -6212,8 +6217,8 @@ std::string attach_starlark_error(std::string reply, const std::string& err) {
 
 namespace {
 
-// Whether a call asks the game's scripts for something, or how they are: only its answer says that an edit of them was
-// refused. An AI's own edit is told it otherwise (script_fault.cpp).
+// Whether a call on the server's own interface asks the game's scripts for something, or how they are: its answer says that
+// an edit of them was refused. No driver's reply does (handle_driver_rpc): an AI is told of its own edit (script_fault.cpp).
 bool asks_the_scripts(std::string_view request_json) {
     if (request_json.find("starlark.") == std::string_view::npos && request_json.find("nexus_game_call") == std::string_view::npos) return false;
     broker::JsonValue request;
@@ -6255,7 +6260,6 @@ std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, 
     std::string reply = handle_rpc_inner(id->ai_name, request_json, default_async_conn_, {},
                                          id->session_id, id->is_child);
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
-    if (asks_the_scripts(request_json)) reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
     }
@@ -6285,10 +6289,9 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     const bool tells_author = !id->is_child && calls_a_tool(request_json);
     broker::McpServer::Reply wrapped;
     if (on_reply) {
-        wrapped = [this, scrubbed, tells_author, ai = id->ai_name, sid = id->session_id,
-                   user_reply = std::move(on_reply)](std::string late) mutable {
+        wrapped = [this, scrubbed, tells_author, ai = id->ai_name, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;
-            if (tells_author) tell_script_author(late, ai, sid);
+            if (tells_author) tell_script_author(late, ai);
             if (shared_redactor_ && !late.empty()) {
                 late = scrubbed(late);
             }
@@ -6299,8 +6302,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
                                          id->session_id, id->is_child, mcp_only);
     if (const Status stop = fail_stop(); !stop.ok()) return stopped_reply(stop);
     if (!reply.empty()) {
-        if (tells_author) tell_script_author(reply, id->ai_name, id->session_id);
-        if (asks_the_scripts(request_json)) reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (tells_author) tell_script_author(reply, id->ai_name);
         if (shared_redactor_) {
             reply = scrubbed(reply);
         }
@@ -7414,6 +7416,7 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_ = rep.error;
         }
     }
+    if (rep.ok && (changed || !scripts_edited_.empty())) scripts_are_good(changed);
     if (out_changed) *out_changed = changed;
     return rep;
 }

@@ -7438,6 +7438,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms, rt.read_predates_prompt(),
                                                  rt.snap.stopped_children);
+        for (const auto& edit : rt.adapter->take_file_edits())
+            if (script_edited_) script_edited_(rt.snap.config.ai_name, edit);
         dispatch_hook_calls(session_id, rt);
         // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
         write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process(),
