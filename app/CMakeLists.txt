@@ -2713,6 +2713,9 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED 1 STEPS 60 FAULTY revive)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_steps EngineAsyncJobs EngineAsyncJobsSteps.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_late_end EngineAsyncJobs witnesses/WEngineAsyncLateEnd.cfg
+                       invariant PROPERTY StepEnded NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg
                        invariant PROPERTY AtMostOneReplyPerRequest NODEADLOCK)
             engine_tlc(app_engine_tlc_async_group_alive EngineAsyncJobs witnesses/WEngineAsyncGroupLeftAlive.cfg
@@ -3116,11 +3119,11 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY disabled-step)
             # The calls the person's message ends (LiveCalls: project_shell's, nexus_ssh's): the model with its liveness, eleven reversed witnesses, the walk over
             # the real objects at three seeds, and its two reversed walks.
-            # Two calls of project_shell and one of any kind with the liveness, and two of any kind without it.
+            # Two calls of project_shell and one of any kind with the liveness, and, the nightly's, two of any kind without it.
             engine_tlc(app_engine_tlc_project_shell EngineProjectShell EngineProjectShell.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_project_shell_ssh EngineProjectShell EngineProjectShellSsh.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_project_shell_two EngineProjectShell EngineProjectShellTwo.cfg pass NODEADLOCK)
-            set_tests_properties(app_engine_tlc_project_shell_two PROPERTIES TIMEOUT 600)  # 1.9 million states, a minute alone
+            set_tests_properties(app_engine_tlc_project_shell_two PROPERTIES LABELS "model;nightly" TIMEOUT 1200)  # 2.2 million states
             foreach(w IN ITEMS "GroupOnly NothingLeft" "AnswerAfterClose NoAnswerAfterClose"
                                "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed"
                                "EndsFar FarRunsOn" "EndsApart NoneWronged" "NotSaid FarIsSaid"

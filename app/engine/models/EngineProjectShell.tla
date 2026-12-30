@@ -292,7 +292,8 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 \* The workers and the loop go on; commands need not.
-Live == Spec /\ \A r \in Calls : WF_vars(End(r)) /\ WF_vars(Deliver) /\ WF_vars(Look)
+Live == Spec /\ \A r \in Calls : WF_vars(End(r)) /\ WF_vars(Deliver)
+LiveLook == Live /\ WF_vars(Look)
 
 TypeOK ==
     /\ open \in [Conns -> BOOLEAN] /\ stopped \in BOOLEAN /\ message \in BOOLEAN /\ late \in BOOLEAN
