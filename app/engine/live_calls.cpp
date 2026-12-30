@@ -122,6 +122,7 @@ std::shared_ptr<LiveCalls::Listed> LiveCalls::put(const broker::CallerContext& c
     c.request = caller.request;
     c.ai = caller.ai_name;
     c.session = caller.session_id;
+    c.harness_call = caller.harness_call;
     c.child = caller.is_child;
     c.turn = config_.open_turn ? config_.open_turn(caller.session_id) : 0;
     {

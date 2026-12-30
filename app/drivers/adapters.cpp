@@ -2937,17 +2937,33 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 }
 
 void HarnessAdapter::note_own_calls(const JsonValue& doc) {
-    if (harness_ != Harness::Codex) return;
-    const auto method = doc.get_str("method").value_or("");
-    const JsonValue* params = doc.get("params");
-    if (!params || vendor_sid_.empty() || params->get_str("threadId") != vendor_sid_) return;
-    if (method == "turn/started" || method == "turn/completed") return own_calls_.clear();
-    if (method != "item/started" && method != "item/completed") return;
-    const JsonValue* item = params->get("item");
-    if (!item || item->get_str("type") != "mcpToolCall") return;
-    const auto id = item->get_str("id").value_or("");
-    if (method == "item/started") own_calls_.insert(id);
-    else own_calls_.erase(id);
+    if (harness_ == Harness::Claude) {
+        const auto type = doc.get_str("type").value_or("");
+        if (type == "result") return own_calls_.clear();
+        if ((type != "assistant" && type != "user") || !doc.get_str("parent_tool_use_id").value_or("").empty()) return;
+        const JsonValue* msg = doc.get("message");
+        const JsonValue* content = msg ? msg->get("content") : nullptr;
+        if (!content || !content->as_array()) return;
+        for (const auto& blk : *content->as_array()) {
+            const auto kind = blk.get_str("type").value_or("");
+            if (type == "assistant" && kind == "tool_use") {
+                if (auto id = blk.get_str("id"); id && !id->empty()) own_calls_.insert(std::move(*id));
+            } else if (type == "user" && kind == "tool_result") {
+                own_calls_.erase(blk.get_str("tool_use_id").value_or(""));
+            }
+        }
+    } else if (harness_ == Harness::Codex) {
+        const auto method = doc.get_str("method").value_or("");
+        const JsonValue* params = doc.get("params");
+        if (!params || vendor_sid_.empty() || params->get_str("threadId") != vendor_sid_) return;
+        if (method == "turn/started" || method == "turn/completed") return own_calls_.clear();
+        if (method != "item/started" && method != "item/completed") return;
+        const JsonValue* item = params->get("item");
+        if (!item || item->get_str("type") != "mcpToolCall") return;
+        const auto id = item->get_str("id").value_or("");
+        if (method == "item/started") own_calls_.insert(id);
+        else own_calls_.erase(id);
+    }
 }
 
 Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t active_turn,
