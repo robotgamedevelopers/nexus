@@ -328,8 +328,8 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         st.session_drafts[sid] = std::move(d);
     }
 
-    const std::uint32_t sel_cnt = r.u32();
-    if (!r.ok() || sel_cnt > 4096) return Status::refused("window handover invalid selection count");
+    const std::uint32_t sel_cnt = r.u32();  // each is 41 bytes
+    if (!r.ok() || sel_cnt > r.remaining() / 41u) return Status::refused("window handover invalid selection count");
     for (std::uint32_t i = 0; i < sel_cnt; ++i) {
         const std::uint64_t sid = r.u64();
         TranscriptSelection sel;
@@ -395,8 +395,8 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             st.terminals.push_back(std::move(term));
         }
 
-        const std::uint32_t tr_cnt = r.u32();
-        if (!r.ok() || tr_cnt > 4096u) return Status::refused("window handover invalid transcript count");
+        const std::uint32_t tr_cnt = r.u32();       // each is 45 bytes at the least: every session that showed has one
+        if (!r.ok() || tr_cnt > r.remaining() / 45u) return Status::refused("window handover invalid transcript count");
         for (std::uint32_t i = 0; i < tr_cnt; ++i) {
             const std::uint64_t sid = r.u64();
             TranscriptHandoverState tr;
@@ -438,8 +438,8 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             st.session_transcripts[sid] = std::move(tr);
         }
         if (version >= 4u) {
-            const std::uint32_t cr_cnt = r.u32();
-            if (!r.ok() || cr_cnt > 4096u) return Status::refused("window handover invalid credits count");
+            const std::uint32_t cr_cnt = r.u32();   // each is 21 bytes at the least
+            if (!r.ok() || cr_cnt > r.remaining() / 21u) return Status::refused("window handover invalid credits count");
             for (std::uint32_t i = 0; i < cr_cnt && r.ok(); ++i) {
                 const std::uint64_t sid = r.u64();
                 OutOfCreditsStatus cr;

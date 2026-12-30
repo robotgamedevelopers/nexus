@@ -1838,6 +1838,24 @@ void test_a_handover_of_many_prompts() {
     CHECK(state.session_drafts.size() == 5000);
 }
 
+// Nor does what a window keeps of each session that showed, a cleared conversation included, have the whole refused.
+void test_a_handover_after_many_sessions() {
+    WindowHandoverState state;
+    for (std::uint64_t session = 1; session <= 5000; ++session) {
+        state.session_transcripts[session] = {};
+        state.session_credits[session] = {};
+        state.session_selections[session] = {};
+    }
+    state.session_credits[5000].out = true;
+    state.session_drafts[7].text = "not sent";
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(shell.restore_handover(encode_window_handover(state)).is_ok());
+    WindowHandoverState next;
+    CHECK(decode_window_handover(shell.save_handover(), next).is_ok());
+    CHECK(next.session_transcripts.size() == 5000 && next.session_credits.size() == 5000 && next.session_selections.size() == 5000);
+    CHECK(next.session_credits[5000].out && next.session_drafts[7].text == "not sent");
+}
+
 void test_transcript_follows_and_jumps_per_session() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
@@ -4159,6 +4177,7 @@ int main() {
     test_a_recalled_prompt_is_kept_over_a_session_switch();
     test_a_handover_after_many_closed_tabs();
     test_a_handover_of_many_prompts();
+    test_a_handover_after_many_sessions();
     test_transcript_follows_and_jumps_per_session();
     test_transcript_sync_tail_distinguishes_sealing_from_growth();
     test_transcript_slot_virtualizes_a_long_reply();
