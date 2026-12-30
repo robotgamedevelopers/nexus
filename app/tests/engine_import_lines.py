@@ -9,7 +9,7 @@ file, a field handed to a record's writer. With NEXUS_IMPORT_LINE=<number><how> 
   d   it is not done (what stands to its right is still evaluated, so that a reader of v1's bytes stays where it was)
   s   the value the same line had the time before is written in its place: one session's, AI's or account's given to the next
   f   what goes at the end of a list goes at its front
-NEXUS_IMPORT_REACHED=<file>: the numbers of the lines that were run are added to it. <directory>/lines.tsv lists the sites.
+NEXUS_IMPORT_REACHED=<file>: the numbers of the lines that were run are added to it, and as a negative number those run more than once. <directory>/lines.tsv lists the sites.
 """
 import os
 import re
@@ -25,12 +25,12 @@ HOOK = r'''// Written by engine_import_lines.py: a line of the import switched o
 namespace nxm {
 constexpr int kMost = 8192;
 struct Reached {
-    bool seen[kMost] = {};
+    unsigned char seen[kMost] = {};  // how often, 2 for more
     const char* to = std::getenv("NEXUS_IMPORT_REACHED");
     ~Reached() {
         std::FILE* f = to != nullptr ? std::fopen(to, "a") : nullptr;
         for (int i = 0; f != nullptr && i < kMost; ++i) {
-            if (seen[i]) std::fprintf(f, "%d\n", i);
+            if (seen[i] != 0) std::fprintf(f, seen[i] > 1 ? "%d\n-%d\n" : "%d\n", i, i);
         }
         if (f != nullptr) std::fclose(f);
     }
@@ -40,7 +40,7 @@ inline char at(int n) {
     static const char* const s = std::getenv("NEXUS_IMPORT_LINE");
     static const int which = s != nullptr ? std::atoi(s) : 0;
     static const char how = s != nullptr && *s != '\0' ? s[std::char_traits<char>::length(s) - 1] : '\0';
-    reached.seen[n] = true;
+    if (reached.seen[n] < 2) ++reached.seen[n];
     return n == which ? how : '\0';
 }
 template <int N, class T>

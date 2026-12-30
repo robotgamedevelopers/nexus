@@ -367,11 +367,11 @@ def millis(text):
         return 0
 
 
-def starts_on(v1):
+def starts_on(v1, sessions=None):
     """{AI: the account it starts on}, whose login is in its first home: that of the session it goes on in, as v1 settles it at its next start
     (src/sync/hub.cpp 3463-3495), else the one ais.json gives it."""
     roster, accounts = rosters(v1)
-    provider, sessions = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}, store(v1)[0]
+    provider, sessions = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}, store(v1)[0] if sessions is None else sessions
     out = {}
     for ai in roster.get("ais", roster.get("friends", [])):
         given = ai.get("default") or (ai.get("accounts") or [""])[0]
@@ -385,6 +385,31 @@ def starts_on(v1):
                 account = given
             out[ai["name"]] = account or given
             break
+    return out
+
+
+LOGIN_AT = {"codex": ".codex/auth.json", "grok": ".grok/auth.json", "muse": ".config/muse/auth.json",
+            "antigravity": ".gemini/antigravity-cli/antigravity-oauth-token"}
+
+
+def logins(v1, sessions):
+    """Each account's own sign-in, and the one home it is to be in, for two that renew one login end it: that of the first AI that starts on
+    the account (of one named as the account before others), else of the first it is given to that has a conversation open on it, else of the
+    first it is given to. Its first home is that of the account it starts on; each further account has its own."""
+    roster, accounts = rosters(v1)
+    starts, out = starts_on(v1, sessions), []
+    ais = {a["name"]: a for a in roster.get("ais", roster.get("friends", []))}
+    working = {(s.ai.decode(errors="replace"), on_account[sid].decode(errors="replace")) for sid, s in sessions.items() if not s.info.closed}
+    for account in accounts.get("accounts", []):
+        name, rel = account["name"], LOGIN_AT.get(account["provider"])
+        at = next((p for p in (os.path.join(v1, "harness", account["provider"], name, rel), os.path.join(v1, "accounts", name, rel)) if stat_of(p, follow=False)), None) if rel else None
+        if not at or is_link(at) or not is_file(at) or os.stat(at).st_nlink != 1 or not 0 < os.stat(at).st_size <= 1 << 20 or not is_open_to_us(at):
+            continue  # none, or one the import names: that account signs in again
+        first = sorted((ai for ai in ais if starts[ai] == name), key=lambda ai: ai.lower() != name.lower())
+        given = [ai for ai in ais if name in ais[ai].get("accounts", [])]
+        whose = next(iter(first or [ai for ai in given if (ai, name) in working] or given), None)
+        if whose:
+            out.append(b"%s %s %s %s\n" % (name.encode(), whose.encode(), b"first" if starts[whose] == name else b"own", sha(read(at)).encode()))
     return out
 
 
@@ -924,6 +949,7 @@ def tabs(v1, sessions):
 
 
 on_account = {}  # {session: the account it goes on with}, by settings_of
+held_at = {}  # {session: the directory its AI works in here}, by on_with
 
 
 # What v1 says to an AI that is given a message again (src/server/supervisor.cpp replayPrompt), and the server's own prompts, before
@@ -971,8 +997,8 @@ def given_of(sid, s, kept_in, account, harness, halted):
     """What v1's next start gives a session's driver, in order (src/server/supervisor.cpp, the constructor), as v2 holds it once released:
     None when it is nothing. `kept_in`: [(prompt, whether it is a goal's command)] of what waited."""
     d, queue, returned, limit = s.driver, [], 0, b"000"
-    item = lambda text, peer=False, wake=False, seen=False, command=False, cut=False: queue.append(
-        b"\n %d%d%d%d%d %s" % (peer, wake, seen, command, cut, sha(text).encode()))
+    item = lambda text, peer=False, wake=False, seen=False, command=False, cut=False, entry=b"": queue.append(
+        b"\n %d%d%d%d%d %s %s" % (peer, wake, seen, command, cut, sha(text).encode(), entry))
     peer = lambda text: message(text) is not None
     told = any(w == SERVERS_OWN[0] for w, _g in kept_in) or bool(kept_in and kept_in[0][0] == SERVERS_OWN[1])
     tried = []
@@ -987,13 +1013,13 @@ def given_of(sid, s, kept_in, account, harness, halted):
         if d.goal_turn:
             item(d.goes_on, seen=True, command=True, cut=at_limit)
         else:
-            item(d.goes_on if at_limit else GO_ON + d.goes_on, peer=peer(d.goes_on), seen=True, cut=at_limit)
+            item(d.goes_on if at_limit else GO_ON + d.goes_on, peer=peer(d.goes_on), seen=True, cut=at_limit, entry=b"v1-continued")
     elif (d.turn or d.working) and not told:
         returned = 1
         if not halted:
             item(SERVERS_OWN[0], wake=True)
     cleared = False
-    for text, goal in kept_in:
+    for n, (text, goal) in enumerate(kept_in):
         if text.startswith(CLEARS):
             cleared = harness in (b"claude", b"codex", b"grok")
         elif goal:
@@ -1002,7 +1028,7 @@ def given_of(sid, s, kept_in, account, harness, halted):
             if not (halted and text == SERVERS_OWN[0]):
                 item(text, wake=True)
         else:
-            item(text, peer=peer(text), seen=True)
+            item(text, peer=peer(text), seen=True, entry=b"v1-waiting-%d" % n)
     for n, text in enumerate(s.queue):
         command = n in d.queued_goals
         item(text, peer=not command and peer(text), command=command)
@@ -1074,6 +1100,7 @@ def on_with(v1, sessions):
         places = (ai or {}).get("instances", [])
         named = [i for i in places if not s.instance or i["name"].encode() == s.instance] or places
         here = named[0]["dir"].encode() if named else d.dir
+        held_at[sid] = os.path.realpath(here) if named and named[0]["machine"].lower().encode() in machines else b""
         held = []
         if (free and d.session and d.account is not None and d.account.decode() == account and
                 (s.info.closed or provider.get(account, kind) == kind) and (not d.dir or d.dir == here)):
@@ -1200,7 +1227,10 @@ def main():
     # The goal each open session goes on with, but for one that is nowhere set, which the import says (left_out goals).
     fields["goal"] = [b"%d %s\n" % (sid, sha(s.info.goal + b"\n%d" % s.info.goal_next).encode()) for sid, s in sessions.items()
                       if s.info.goal and not s.info.closed and sid not in unset and not (RELEASED and goal_cleared(s))]
+    fields["dir"] = [b"%d %s\n" % (sid, sha(held_at[sid]).encode()) for sid in going if drives[sid] in (b"claude", b"codex")]
     print("settings", len(sessions))
+    ais = {s.ai for s in sessions.values()} | set(listed)
+    print("ais", len(ais), "sha256", sha(b"".join(sorted(b"%s %d\n" % (ai, roster is not None and ai not in listed) for ai in ais))))
     for field, lines in fields.items():
         print("setting_" + field, len(lines), "sha256", sha(b"".join(sorted(lines))))
 
@@ -1280,10 +1310,13 @@ def main():
                 in_order.setdefault(sid, []).append((held[sid][1], mid))
             if n == 0 or order[rank] == "held":
                 stage[order[rank]] += 1
-                lines.append(b"%s %d %s %s\n" % (mid, sid, order[rank].encode(), what))
+                put_away = RELEASED and order[rank] == "held" and sessions[sid].info.closed  # v1 keeps it with the archived session
+                lines.append(b"%s %d %s %s 1\n" % (mid, sid, b"kept" if put_away else order[rank].encode(), what))
     print("messages", len(lines), "delivered", stage["delivered"], "returned", stage["returned"], "held",
           stage["held"], "sha256", sha(b"".join(sorted(lines))))
 
+    outside = {found[0] for s in sessions.values() for e in s.entries if e[0] == 5 and e[2] and (found := message(e[2])) and not found[1]}
+    print("from_outside", len(outside), "sha256", sha(b"".join(sorted(mid + b"\n" for mid in outside))))
     print("held_in_order", len(in_order), "sha256", sha(b"".join(sorted(b"%d %s\n" % (sid, b" ".join(mid for _n, mid in sorted(all_))) for sid, all_ in in_order.items()))))
 
     wakes, board = notes(v1)
@@ -1319,7 +1352,7 @@ def main():
     numbers = note_numbers(v1)
     print("numbers note", numbers[0], "epoch", sha(numbers[1]))
     # What v1 would still do for each open session at its next start (src/server/drivers.cpp startSession).
-    owing, lines, given_lines = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}, [], []
+    owing, lines, given_lines, by_entry = {"sessions": 0, "open": 0, "waiting": 0, "queued": 0, "working": 0}, [], [], []
     for sid, s in sessions.items():
         d, (again, rest) = s.driver, waits(sid, s)
         first = 1 if again and rest and rest[0] in SERVERS_OWN else 0
@@ -1331,6 +1364,14 @@ def main():
         goes_on = d.goes_on
         if s.info.closed or not (d.turn or d.working or goes_on or waiting or s.queue):
             continue
+        # The entry each of them is shown by: of two with the same words the later one's is the later entry.
+        seen = s.entries[shown(s.entries):]
+        end = len(seen)
+        for source, words in [(b"v1-waiting-%d" % n, w) for n, w in reversed(list(enumerate(prompts)))] + [(b"v1-continued", goes_on)] * bool(goes_on):
+            at = next((n for n in range(end - 1, -1, -1) if seen[n][0] == 0 and seen[n][1] == words), None)
+            if at is not None:
+                end = at
+                by_entry.append(b"%d %d %s\n" % (sid, at, source))
         given_lines += filter(None, [given_of(sid, s, kept_in, on_account[sid], drives[sid], applied.get(b"nexus:stopped:" + s.ai, 0) % 2 == 1)])
         owing["sessions"] += 1
         owing["open"] += d.turn != 0
@@ -1348,7 +1389,9 @@ def main():
         print("given sessions", len(given_lines), "prompts", sum(n for _l, n in given_lines), "sha256", sha(b"".join(sorted(l for l, _n in given_lines))))
     else:
         print("owed", *(x for pair in owing.items() for x in pair), "sha256", sha(b"".join(sorted(lines))))
-    ais = {s.ai for s in sessions.values()} | set(listed)
+    if RELEASED:
+        print("still_gated 0")
+    print("prompts_shown", len(by_entry), "sha256", sha(b"".join(sorted(by_entry))))
     halted = {ai.lower() for ai in ais if applied.get(b"nexus:stopped:" + ai, 0) % 2}
     print("stopped", len(halted), "sha256", sha(b"".join(sorted(ai + b"\n" for ai in halted))))
     of = lambda text: sha(text).encode()
@@ -1398,7 +1441,8 @@ def main():
           sha(b"".join(sorted(b"%d %d %d %d %d %d %d\n" % n for n in nobodys))))
     lines = claude_logins(v1)
     print("claude_logins", len(lines), "sha256", sha(b"".join(sorted(lines))))
-    print("logins_astray 0")
+    lines = logins(v1, sessions)
+    print("logins", len(lines), "sha256", sha(b"".join(sorted(lines))))
     if len(sys.argv) == 2:
         print("the login's own secrets: not looked at (its home was not given)", file=sys.stderr)
     held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)

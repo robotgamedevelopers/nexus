@@ -59,12 +59,6 @@ class Compared(switch.Run):
         self.s, self.v1, self.home, self.client, self.quiet = {"came": came}, str(room.v1), str(room.v1) + "-home", str(room.v1) + "-client", False
         self.room, self.to, self.rehearsal = room, str(room.v2), False
 
-    def ask(self, cmd, _seconds, **how):
-        return subprocess.run(cmd, timeout=LIMIT, **how)
-
-    def program(self, _name):
-        return o.count
-
     def count_v1(self, *how):
         return self.room.count(*how)
 
@@ -107,14 +101,9 @@ class Room:
             return "v2 does not count: " + err.strip()[:160]
         came = [l.split("\t", 2)[1] + ": " + l.split("\t", 2)[2].replace(switch.CAME, "", 1)
                 for l in (self.v2 / "import-receipt").read_text(errors="replace").splitlines() if l.startswith("notice\t") and switch.CAME in l]
-        compared = Compared(self, came)
-        a, b = compared.as_said(self.said.splitlines(), out.splitlines())
+        a, b = Compared(self, came).as_said(self.said.splitlines(), out.splitlines())
         if a != b:
             return "differs: " + ", ".join(dict.fromkeys(" ".join(l.split()[:1]) for l in [*(l for l in b if l not in a), *(l for l in a if l not in b)])) if set(a) != set(b) else "differs in order"
-        try:
-            compared.logins()
-        except switch.Stop as e:
-            return "the logins differ: " + re.sub(r"/\S+/", "", str(e))[:120]
         code, _out, err = run([o.engine, "import", "--release-v1", "--from", self.v1, "--to", self.v2], **env)
         if code != 0:
             return "the release stops: " + (err.strip().splitlines() or ["exit %s" % code])[-1][:160]
@@ -151,7 +140,7 @@ def swaps(at):
     many = int(run([o.accept, "fixture-rich", at / "many"])[1])
 
     def of(n):
-        room = Room(at / str(n), "fixture-rich", str(n) if isinstance(n, int) else None)
+        room = Room(at / ("%d" % n if isinstance(n, int) else "f%d" % [*SWAPPED_FILES, *SWAPPED_WORDS].index(n)), "fixture-rich", str(n) if isinstance(n, int) else None)
         what = room.what
         if not isinstance(n, int):
             what = n
@@ -173,13 +162,6 @@ def swaps(at):
         room.clear()
         assert run([o.engine, "import", "--from", room.v1, "--to", room.v2, "--home", room.more[0], "--client", room.more[1]])[0] == 0
         lines = set(run([o.accept, "counts", room.v2, "--quick"])[1].splitlines()) ^ set(first.said.splitlines())
-        if not lines:
-            compared = Compared(first, [])
-            compared.to = str(room.v2)
-            try:
-                compared.logins()
-            except switch.Stop:
-                lines = {"the_logins"}
         shutil.rmtree(room.at)
         return what, ", ".join(sorted({l.split()[0] for l in lines})), ""
 
@@ -189,6 +171,19 @@ def swaps(at):
 
 rows = [l.split("\t") for l in Path(o.lines).read_text().splitlines()]
 only = o.only.split(",") if o.only else None
+# The lines looked at: those that write the words, kinds, times and order of entries, whose a session is, its title, model and effort,
+# goals, prompts, held mail, timers, drafts and logins. Not the import's own accounts of what it did, and not the other kinds of data.
+MATTERS = {"importer_sessions.cpp": "transcript_of|read|write|build|v1_cut_mail|v1_waiting_prompts", "importer_session_facts.cpp": "read|put",
+           "importer_bus_messages.cpp": ".*", "importer_timers.cpp": ".*", "importer_window.cpp": "read|write|read_tabs|select|read_typed|write_drafts|add",
+           "importer_roster.cpp": "read|write", "importer_gate.cpp": "goal_command|held_at_limit|build|commit|session",
+           "importer_homes.cpp": "session_account|other_instance|continuing_sessions|first_accounts|plan_vendor_homes", "importer_secrets.cpp": "read_claude",
+           "importer_v2_bus.cpp": ".*", "importer_v1_state.cpp": "all_of|read_v1_session_store",
+           "v1_parsers.cpp": "get_v1_.*|replay_v1_.*|parse_v1_(notes_text|kept_drafts|composers)", "v1_json.cpp": "parse_v1_(accounts|ais|tab_layout)_json"}
+BESIDE = re.compile(r"summed|tally_|notice|notes_|late_|rep_\.|count_|cleared_?\b|tabs;|which |other_tabs_|away_|returned_|afresh|line \+=|primary_|sizes_|settings\(|"
+                    r"\.clear\(\)|\.reserve\(|why = |^\+\+(it|at|i)\b|quiet|scale_?|memory|admin|limit = |billing|version|\.board|homeless|elsewhere|there \+=|whole_file|"
+                    r"(= [\w:]*\{\}|epoch_ = notes.epoch|sessions_ = .*);")
+if not only:
+    rows = [r for r in rows if r[1] in MATTERS and re.fullmatch(MATTERS[r[1]], r[3]) and not BESIDE.search(r[6])]
 rows = [r for r in rows if not only or r[1] in only]
 began = time.monotonic()
 seen, reached = {}, collections.defaultdict(set)
@@ -199,16 +194,20 @@ with tempfile.TemporaryDirectory(dir=o.scratch) as at:
         for what, seen_in, wrong_with in exchanged:
             if wrong_with or not seen_in:
                 blind.append(f"exchanged and not seen: {what}: {wrong_with}")
-        print("\n".join(f"  {what}: {seen_in or 'NOT SEEN'}" for what, seen_in, _w in exchanged))
+        print("\n".join(f"  {what}: {seen_in or 'NOT SEEN ' + why}" for what, seen_in, why in exchanged))
         print(f"{len(exchanged)} pairs exchanged, {len(exchanged) - len(blind)} seen")
     for made in o.fixtures.split(","):
         first = Room(Path(at).resolve() / made / "first", made)
         why = first.one()
         assert why == "", f"{made}, with every line in place: {why}"
         here = {int(l) for l in (first.at / "reached").read_text().split()}
-        for n in here:
-            reached[n].add(made)
-        todo = [(r[0] + how, r) for r in rows for how in r[5] if int(r[0]) in here and r[0] + how not in seen]
+        # A line run once has no neighbour's value to write, and nothing to put before.
+        ways = lambda r: [how for how in r[5] if how == "d" or -int(r[0]) in here]
+        for r in rows:
+            for how in ways(r):
+                if int(r[0]) in here:
+                    reached[r[0] + how].add(made)
+        todo = [(r[0] + how, r) for r in rows for how in ways(r) if int(r[0]) in here and r[0] + how not in seen]
         rooms = queue.Queue()
         lock = threading.Lock()
 
@@ -233,7 +232,7 @@ with tempfile.TemporaryDirectory(dir=o.scratch) as at:
 table, green, unrun = [], [], []
 for r in rows:
     for how in r[5]:
-        said = seen.get(r[0] + how) or ("GREEN" if int(r[0]) in reached else "not run")
+        said = seen.get(r[0] + how) or ("GREEN" if r[0] + how in reached else "not run")
         table.append("\t".join([r[1], r[2], r[3], how, said, r[6]]))
         if said == "GREEN":
             green.append((r[1], r[3], r[6], how, r[2]))
@@ -241,14 +240,14 @@ for r in rows:
             unrun.append((r[1], r[3], r[6], how, r[2]))
 if o.table:
     Path(o.table).write_text("\n".join(table) + "\n")
-print(f"{len(table)} rows: {len(table) - len(green) - len(unrun)} red, {len(green)} green, {len(unrun)} not run by any made-up v1")
+print(f"{len(table)} rows: {len(table) - len(green) - len(unrun)} red, {len(green)} green, {len(unrun)} not run by any made-up v1, or once only, with nothing to exchange")
 if o.known:
     known = {}
     for l in Path(o.known).read_text().splitlines():
         if l and l[0] != "#":
             what, how, why = l.rsplit(" | ", 2)
             known[what, how] = why
-    now = {("%s %s %s" % (a, b, c), how): line for a, b, c, how, line in green + unrun}
+    now = {("%s %s %s" % (a, b, c), how): line for a, b, c, how, line in green + [u for u in unrun if u[3] == "d"]}
     wrong = blind + [f"a blind spot nobody has given a reason for: {k[0]} | {k[1]} (line {line})" for k, line in now.items() if k not in known]
     wrong += [f"no blind spot any more: {k[0]} | {k[1]}" for k in known if k not in now]
     print("\n".join(wrong))

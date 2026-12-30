@@ -282,6 +282,16 @@ std::string this_host() {
     return host.substr(0, host.find('.'));
 }
 
+std::string provider_of(const std::string& dir, const std::string& account) {
+    mig::V1Registry roster;
+    if (mig::parse_v1_accounts_json(slurp(dir + "/nexus-config/accounts.json"), roster).ok()) {
+        for (const auto& a : roster.accounts) {
+            if (a.name == account) return a.provider;
+        }
+    }
+    return {};
+}
+
 // How many of `what` a notice says: "3 unsent prompts".
 std::uint64_t said_of(const std::string& line, const char* what) {
     const auto at = line.find(what);
@@ -360,11 +370,16 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
         put("replied", at->second->has_replied ? "1" : "0");
         put("turns", std::to_string(s.next_turn));
         put("declared", std::to_string(s.declared_before));
+        // Where a conversation that goes on was held: its harness finds it there only. The others work in a room of their home.
+        if (!s.vendor_session_id.empty() && (s.config.harness == drivers::Harness::Claude || s.config.harness == drivers::Harness::Codex)) put("dir", s.vendor_session_dir);
         // The goal the AI is on and when it is told of it again, as the window shows them (app/engine/session_facts.cpp).
         if (!s.goal.empty() || s.goal_next_ms != 0) put("goal", s.goal + "\n" + std::to_string(s.goal_next_ms));
     }
     std::printf("settings %zu\n", sessions.size());
-    for (const char* field : {"ai", "archived", "instance", "harness", "account", "model", "effort", "title", "pinned", "stopped", "replied", "turns", "declared", "goal"}) {
+    for (const auto& ai : meta.ais) lines.push_back(ai.name + (ai.removed ? " 1\n" : " 0\n"));
+    std::printf("ais %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
+    lines.clear();
+    for (const char* field : {"ai", "archived", "instance", "harness", "account", "model", "effort", "title", "pinned", "stopped", "replied", "turns", "declared", "dir", "goal"}) {
         std::printf("setting_%s %zu sha256 %s\n", field, of[field].size(), sorted_sha(of[field]).c_str());
     }
     lines.clear();
@@ -384,6 +399,7 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
     std::size_t delivered = 0, returned = 0, held = 0;
     std::map<std::uint64_t, std::vector<std::pair<std::uint64_t, std::string>>> in_order;  // of each session's held mail
     for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {
+        if (released && kind != std::string("bus.msg")) continue;  // what the release left behind is no mail yet: still_gated
         for (const auto& r : st->list(kind)) {
             bus::BusMessage m;
             if (!bus::decode_message(text_of(r.value), m).ok) return fail("a message does not decode");
@@ -392,9 +408,10 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
             // Another tab's copy has an id of its own: the message's is in its prompt.
             const std::string id = !m.upstream_id.empty() ? m.upstream_id : mig::v1_native_id(m.prompt);
             const std::string shown = m.subject.empty() ? m.body : m.subject + "\n\n" + m.body;
-            lines.push_back(id + " " + std::to_string(m.to_session) + (gated ? " held " : m.stage == bus::MessageStage::Returned ? " returned " : " delivered ") +
+            lines.push_back(id + " " + std::to_string(m.to_session) + (m.stage == bus::MessageStage::Held ? " kept " : gated ? " held " : m.stage == bus::MessageStage::Returned ? " returned " : " delivered ") +
                             sha(m.from_ai) + " " + sha(m.to_ai) + " " + std::to_string(m.sent_at_ms) + " " + std::to_string(m.delivered_at_ms) + " " + sha(m.reply_to) + " " +
-                            sha(shown) + " " + sha(m.prompt) + "\n");
+                            sha(shown) + " " + sha(m.prompt) + (m.origin_session == m.to_session && m.from_address == m.from_ai && m.given_at_ms == m.delivered_at_ms &&
+                            m.to_address.substr(m.to_address.rfind('.') + 1) == std::to_string(m.to_session) ? " 1\n" : " 0\n"));
             if (gated) in_order[m.to_session].emplace_back(m.seq, id);
         }
     }
@@ -407,6 +424,9 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
         for (const auto& [seq, id] : mail) line += " " + id;
         lines.push_back(line + "\n");
     }
+    std::vector<std::string> outside;
+    for (const auto& id : meta.seen_upstream_ids) outside.push_back(id + "\n");
+    std::printf("from_outside %zu sha256 %s\n", outside.size(), sorted_sha(outside).c_str());
     std::printf("held_in_order %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
 
     lines.clear();
@@ -439,6 +459,7 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
     lines.clear();
     std::size_t repeating = 0;
     for (const char* kind : {mig::kV1GatedWakeKind, "bus.wake"}) {  // held back, or the bus's once released
+        if (released && kind != std::string("bus.wake")) continue;
         for (const auto& r : st->list(kind)) {
             bus::ScheduledWake w;
             if (!bus::decode_wake(text_of(r.value), w).ok) return fail("a wake does not decode");
@@ -496,13 +517,26 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
             for (const auto& account : s.limit.tried) line += " " + sha(account);
             const std::string none = line.substr(line.find(' '));
             for (const auto& q : s.queue) {
-                line += std::string("\n ") + (q.is_peer ? "1" : "0") + (q.is_wake ? "1" : "0") + (q.shown ? "1" : "0") + (q.command ? "1" : "0") + (q.unfinished ? "1" : "0") + " " + sha(q.text);
+                line += std::string("\n ") + (q.is_peer ? "1" : "0") + (q.is_wake ? "1" : "0") + (q.shown ? "1" : "0") + (q.command ? "1" : "0") + (q.unfinished ? "1" : "0") + " " + sha(q.text) + " " + q.source;
             }
             prompts += s.queue.size();
             if (!s.queue.empty() || none != " 000 000") lines.push_back(line + "\n");
         }
         std::printf("given sessions %zu prompts %zu sha256 %s\n", lines.size(), prompts, sorted_sha(lines).c_str());
     }
+    if (released) {
+        std::printf("still_gated %zu\n", st->list(mig::kV1GatedWakeKind).size() + st->list(mig::kV1PendingKind).size() + st->list(mig::kV1GatedMailKind).size() +
+                                              st->list(mig::kV1GatedEndedWorkKind).size());
+    }
+    // The entry each prompt that waits is shown by: given, it is not shown a second time.
+    lines.clear();
+    for (const auto& [id, s] : sessions) {
+        for (std::size_t i = 0; i < s.transcript.size(); ++i) {
+            const auto& it = s.transcript[i];
+            if (it.kind == drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt && !it.source.empty()) lines.push_back(std::to_string(id) + " " + std::to_string(i) + " " + it.source + "\n");
+        }
+    }
+    std::printf("prompts_shown %zu sha256 %s\n", lines.size(), sorted_sha(lines).c_str());
     lines.clear();
     for (const auto& [name, since] : meta.stopped) lines.push_back(name + "\n");
     std::printf("stopped %zu sha256 %s\n", meta.stopped.size(), sorted_sha(lines).c_str());
@@ -642,17 +676,22 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
         }
     }
     std::printf("claude_logins %zu sha256 %s\n", sign_ins.size(), sorted_sha(sign_ins).c_str());
-    // A session works on the login in the home its account has: one that came for its AI is there.
-    static const std::map<std::string, std::string> kLoginAt = {{"codex", ".codex/auth.json"}, {"grok", ".grok/auth.json"}, {"muse", ".config/muse/auth.json"},
-                                                                {"antigravity", ".gemini/antigravity-cli/antigravity-oauth-token"}};
-    std::size_t astray = 0;
-    for (const auto& [id, s] : sessions) {
-        const std::string kind(drivers::harness_name(s.config.harness)), whose = s.config.ai_name;
-        if (kLoginAt.count(kind) == 0 || endpoint.at(id)->archived || slurp(dir + "/migration/login-seeded/" + s.config.account) != whose + "\n") continue;
-        const std::string further = dir + "/harness-accounts/" + kind + "/" + whose + "/" + s.config.account;
-        astray += !is_there((is_there(further) ? further : dir + "/harness/" + kind + "/" + whose) + "/" + kLoginAt.at(kind));
+    // Every other vendor's: the account, the AI it went to, whether that is its first home or the account's own, and a checksum.
+    std::vector<std::string> signed_in;
+    for (const std::string& account : files_under(dir + "/migration/login-seeded")) {
+        std::string whose = slurp(dir + "/migration/login-seeded/" + account);
+        whose = whose.substr(0, whose.find('\n'));
+        std::string line = account + " " + whose;
+        for (const auto& [kind, rel] : std::map<std::string, std::string>{{"codex", ".codex/auth.json"}, {"grok", ".grok/auth.json"}, {"muse", ".config/muse/auth.json"},
+                                                                          {"antigravity", ".gemini/antigravity-cli/antigravity-oauth-token"}}) {
+            const std::string own = dir + "/harness-accounts/" + kind + "/" + whose + "/" + account + "/" + rel, first = dir + "/harness/" + kind + "/" + whose + "/" + rel;
+            if (provider_of(dir, account) != kind) continue;
+            const bool further = is_there(own);
+            if (further || is_there(first)) line += (further ? " own " : " first ") + mig::sha256_hex_str(slurp(further ? own : first));
+        }
+        signed_in.push_back(line + "\n");
     }
-    std::printf("logins_astray %zu\n", astray);
+    std::printf("logins %zu sha256 %s\n", signed_in.size(), sorted_sha(signed_in).c_str());
     std::size_t secrets = 0;
     std::string all_names;
     for (const auto& [seat, list] : kept) {
@@ -862,7 +901,7 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     const auto mail = [&](std::uint64_t to, char digit, const char* from, const char* subject, const char* reply, const char* receipt) {
         const std::string id = "nx-" + std::string(from[0] == 'b' ? "2" : "5") + "-" + std::string(32, digit);
         mig::V1Entry e = t::fixture_entry(5, std::string("nexus/") + from + "\n" + subject + "\n\nLook, " + digit + ".", at + to * 1000 + 100 + static_cast<unsigned char>(digit));
-        e.bus_prompt = t::fixture_bus_prompt(from, id, std::string("2026-09-21T19:0") + (digit <= '9' ? digit : '0') + ":00Z", subject, std::string("Look, ") + digit + ".");
+        e.bus_prompt = t::fixture_bus_prompt(from, id, std::string("2026-09-21T19:0") + (digit == '4' ? '3' : digit <= '9' ? digit : '0') + ":00Z", subject, std::string("Look, ") + digit + ".");
         if (*reply != '\0') e.bus_prompt.insert(e.bus_prompt.find("\nWhat "), std::string("\nIn reply to: ") + reply);
         e.peer = true;
         st.sessions[to].transcript.push_back(e);
@@ -1003,6 +1042,21 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     notes.board.push_back(taken);
 
     // What changes places: the same field of two sessions, of two entries, two messages, two notes.
+    // What waits and is shown already has its entry, as v1 writes it; the same words were said before too.
+    for (const char* said : {"Then sweep.", "Lay the slates.", "Then sweep."}) roof.transcript.push_back(t::fixture_entry(0, said, at + 6500));
+    roof.driver.waiting.push_back("/goal Then the door.");
+    roof.driver.waiting_goals = {1, 3};
+    roof.queue.push_back("/goal The hearth.");
+    roof.driver.queued_goals = {1, 2};
+    S& birch = st.sessions[2];
+    birch.info.goal = "Mend the fence, and keep it.";    // held by a conversation that is no more, where something is typed
+    birch.driver.turn_mail.push_back(mail(2, 'd', "cedar", "In the cut turn", "", "mail"));
+    halted.info.account = "grok-old";                    // one its AI has no more
+    halted.info.goal = "Fill the trough.";
+    moved.info.goal = "Feed them all.";
+    moved.info.goal_next_ms = t::kT0 + 9 * t::kHourMs;
+    moved.driver.waiting.push_back("[nexus: the person's stop ends the goal] Feed them all.");
+    (void)mail(11, 'e', "birch", "Held where it was put away", "", "held");
     std::vector<std::pair<std::string, std::function<void()>>> pairs;
     const auto pair = [&](const std::string& name, auto& a, auto& b) { pairs.emplace_back(name, [&a, &b] { std::swap(a, b); }); };
     auto& all = st.sessions;
@@ -1019,7 +1073,7 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     both("the accounts of one AI's two sessions, of a vendor with logins", [](S& s) -> auto& { return s.info.account; }, 5, 8);
     both("whose two sessions are", [](S& s) -> auto& { return s.info.ai_name; }, 1, 2);
     both("which of two sessions has its account picked for it", [](S& s) -> auto& { return s.info.auto_account; }, 6, 7);
-    both("the prompts that wait for two sessions", [](S& s) -> auto& { return s.driver.waiting; }, 2, 14);
+    both("the prompts that wait for two sessions", [](S& s) -> auto& { return s.driver.waiting; }, 13, 15);
     both("the queued prompts of two sessions", [](S& s) -> auto& { return s.queue; }, 1, 2);
     both("what two sessions go on with", [](S& s) -> auto& { return s.driver.continuation_prompt; }, 6, 7);
     both("the unsent prompts of two archived sessions", [](S& s) -> auto& { return s.driver.waiting; }, 11, 12);
