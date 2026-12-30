@@ -1843,6 +1843,17 @@ void SessionSnapshot::disown_conversation() {
     instructions_carried = false;
 }
 
+void SessionSnapshot::lose_unnamed(std::uint64_t turn) {
+    if (turn == 0 || !vendor_session_id.empty() || config.harness == Harness::Mock) return;     // a Mock names none
+    const bool said = std::any_of(transcript.begin(), transcript.end(), [&](const auto& item) {
+        return item.turn == turn && item.kind == TranscriptItem::Kind::UserPrompt && !item.peer;
+    });
+    if (!said) return;
+    summary_owed = true;
+    summary_carried = false;
+    summary_text.clear();   // one put together before that turn does not have it
+}
+
 void SessionSnapshot::cut_by_restart() {
     const bool was_open = open_turn != 0;
     durable_live = false;
@@ -1962,6 +1973,7 @@ Status DriverSessionManager::recover_from_store(
         mutated = mutated || empty_prompts != s.queue.end();
         s.queue.erase(empty_prompts, s.queue.end());
         bool self_timer_delivery_uncertain = false;
+        const bool never_written = s.deferred_person_prompt || s.deferred_bus_prompt;   // it goes again itself
         if (!adopted_proc) {
             // Saved reply text belongs to the interrupted turn. A live handover keeps its stream open instead.
             if (!s.growing_text.empty()) {
@@ -2059,6 +2071,7 @@ Status DriverSessionManager::recover_from_store(
         }
         const bool idle_live = s.durable_live && s.open_turn == 0;
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
+            if (!never_written) s.lose_unnamed(s.open_turn);
             s.cut_by_restart();
             if (self_timer_delivery_uncertain) s.last_return_notice.append(" ").append(kUnconfirmedSelfTimer);
             if (faults_.drop_turn_return_on_crash) {
@@ -6921,6 +6934,7 @@ const HookCallLedger* DriverSessionManager::hook_call_ledger(const std::string& 
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    if (rt.unsent_prompt.empty() && !rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt) rt.snap.lose_unnamed(rt.snap.open_turn);
     rt.goal_clear_tried = false;
     rt.stop_deadline_next_turn = 0;
     release_runtime_seat_mcp(rt);

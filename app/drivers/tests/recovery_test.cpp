@@ -3,6 +3,7 @@
 // covers the orders. Time is an argument: nothing here waits.
 #include "owed_work_rig.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -539,9 +540,78 @@ void a_failed_commit_leaves_it_owed() {
     CHECK(r.refusing.tries == 1 && r.count(kGoOn) == 0);
 }
 
+// Claude names its conversation with its first line. A driver, or a server, that goes before that leaves nothing to resume:
+// the next conversation is told what the person had said, with the files it names, until it has answered, and once.
+constexpr const char* kFirst = "FIRST-WORDS of theirs incoming/shot.png";
+constexpr const char* kSaidFirst = "The person: FIRST-WORDS of theirs incoming/shot.png";
+
+bool resumes(const ServerRig& r) {
+    const auto& argv = r.host.spawned_specs().back().argv;
+    return std::find(argv.begin(), argv.end(), "--resume") != argv.end();
+}
+bool line(ServerRig& r, const char* said, std::uint64_t now) {
+    r.host.enqueue_stdout_all(said);
+    return poll(r, now);
+}
+constexpr const char* kNamed = R"({"type":"system","subtype":"init","session_id":"vend-1"})";
+constexpr const char* kAnswer = R"({"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"On it."}]}})";
+constexpr const char* kEnd = R"({"type":"result","subtype":"success","is_error":false,"result":"On it."})";
+
+void first_words_are_told_again(bool server_goes) {
+    ServerRig r(Harness::Claude);
+    prompt(r, kFirst, 10'000);
+    CHECK(r.count("FIRST-WORDS") == 1 && r.snap().vendor_session_id.empty());
+    std::uint64_t now = 10'100;
+    const auto dies = [&] {
+        if (server_goes) {
+            CHECK(r.start_server(now));
+            CHECK(poll(r, now) && poll(r, now + 1));
+        } else {
+            r.host.inject_crash_all(9);
+            CHECK(poll(r, now) && poll(r, now + 40'000));
+        }
+        now += 50'000;
+    };
+    dies();
+    CHECK(!resumes(r) && r.count(kGoOn) == 1 && r.count(kSaidFirst) == 1 && r.count("fresh harness session") == 1);
+    dies();     // that one was not named either
+    CHECK(!resumes(r) && r.count(kGoOn) == 2 && r.count(kSaidFirst) == 2);
+    CHECK(line(r, kNamed, now) && line(r, kAnswer, now + 1) && line(r, kEnd, now + 2) && r.snap().open_turn == 0);
+    prompt(r, "the next", now + 100);
+    CHECK(r.count("the next") == 1 && r.count(kSaidFirst) == 2 && r.count("fresh harness session") == 2);
+    // Named now: it is resumed, and has them itself.
+    dies();
+    CHECK(resumes(r) && r.count(kGoOn) == 3 && r.count(kSaidFirst) == 2);
+}
+
+// The person's /restart in those seconds: nothing goes on by itself, and their next prompt has the words before it.
+void first_words_over_a_restart() {
+    ServerRig r(Harness::Claude);
+    prompt(r, kFirst, 10'000);
+    CHECK(r.mgr->restart_driver("s", 10'100).is_ok());
+    CHECK(poll(r, 10'200) && poll(r, 13'000) && poll(r, 13'001));
+    CHECK(r.count(kGoOn) == 0 && r.count("FIRST-WORDS") == 1);
+    prompt(r, "and now this", 14'000);
+    CHECK(poll(r, 14'001) && poll(r, 14'002));
+    CHECK(!resumes(r) && r.count("and now this") == 1 && r.count(kSaidFirst) == 1);
+}
+
+// What another AI said comes again by the bus, not in a summary.
+void a_message_that_was_first_is_the_buss() {
+    ServerRig r(Harness::Claude);
+    CHECK(r.mgr->submit_prompt("s", "MAIL-FIRST", nullptr, true, 10'000).is_ok());
+    r.host.inject_crash_all(9);
+    CHECK(poll(r, 10'100) && poll(r, 50'100));
+    CHECK(r.count("fresh harness session") == 0 && r.count("The person: ") == 0);
+}
+
 }  // namespace
 
 int main() {
+    first_words_are_told_again(false);
+    first_words_are_told_again(true);
+    first_words_over_a_restart();
+    a_message_that_was_first_is_the_buss();
     a_driver_that_dies_in_a_turn();
     what_waits_goes_at_once();
     a_failed_turn_goes_on_with_a_fresh_driver();

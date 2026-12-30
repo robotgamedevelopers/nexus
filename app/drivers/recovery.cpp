@@ -82,7 +82,7 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
 
     const auto before = std::make_tuple(s.driver_down, s.last_turn_errored, s.last_error_code, s.last_error_message,
                                         s.last_exit_status, s.go_on_owed, s.durable_live, s.return_owed,
-                                        s.return_sent_count, s.last_return_notice);
+                                        s.return_sent_count, s.last_return_notice, s.summary_owed, s.summary_carried, s.summary_text);
     // Why it is told to go on (v1 recoveredWhy, supervisor.cpp:2714-2729), made afresh at each recovery: one of its own
     // still owed is replaced. What a driver that died or a restart owes is kept.
     if (work && (s.return_owed == 0 || s.last_return_notice.rfind(kErrorTold, 0) == 0)) {
@@ -103,13 +103,15 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
     s.last_error_message.clear();
     s.last_exit_status.reset();
     s.go_on_owed = false;
+    if (work && !at_work) s.lose_unnamed(s.next_turn - 1);     // its driver goes, or has gone
     if (fresh) s.durable_live = false;  // a server that ends meanwhile finds no driver it did not see end
     const bool tell = work && !told;
     if (tell) s.queue.push_front(SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt)));
     if (Status ps = persist_session(s); !ps.is_ok()) {
         if (tell) s.queue.pop_front();
         std::tie(s.driver_down, s.last_turn_errored, s.last_error_code, s.last_error_message, s.last_exit_status,
-                 s.go_on_owed, s.durable_live, s.return_owed, s.return_sent_count, s.last_return_notice) = before;
+                 s.go_on_owed, s.durable_live, s.return_owed, s.return_sent_count, s.last_return_notice, s.summary_owed, s.summary_carried,
+                 s.summary_text) = before;
         return ps;
     }
     rt.recovery.ran(now_ms);
