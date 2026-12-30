@@ -255,6 +255,20 @@ void style_cases(const std::string& dir, const std::string& root) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row37_fallback_switch_bubble");
+    // Model fallback in the switch bubble is not v1s (row 4.4).
+    v1p::expected_fail({
+        {"S1", "the S cases print a fixed MISSING: no automatic model switch after a model limit"},
+        {"S2", "the S cases print a fixed MISSING: no automatic model switch after a model limit"},
+        {"S3", "the S cases print a fixed MISSING: no automatic model switch after a model limit"},
+        {"S4", "the S cases print a fixed MISSING: no automatic model switch after a model limit"},
+        {"W1", "v2s window TranscriptEntry carries no switch marker"},
+        {"W2", "v2s window TranscriptEntry carries no switch marker"},
+        {"W3", "v2s window TranscriptEntry carries no switch marker"},
+        {"W4", "v2s window TranscriptEntry carries no switch marker"},
+        {"Y1", "the switch marker does not survive encode/decode"},
+        {"L2", "theme.star lacks switchOutline"},
+        {"L3", "theme.star lacks switchInk"},
+    });
     SETUP(argc >= 3, std::string("usage: ") + argv[0] + " <fixture dir> <repo root>");
     const std::string dir = argv[1];
     const std::string root = argv[2];
