@@ -147,10 +147,11 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         c.shell.set_vault_card(false);
         c.shell.set_painter_cards(false);
     }
+    stands_in_ = false;
     if (ok) {
         drawn_layer_ = made.layer;
         failure = !c.script_error.empty() ? c.script_error : event_error_;
-        // The tree of a covered window is never the one a failing script falls back to, nor has it room for the line.
+        // The tree of a covered window is never the one a failing script falls back to.
         if (!covered) good_ = std::move(made);
         if (covered || failure.empty()) {
             drawable_ = true;
@@ -169,11 +170,10 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     }
     say(cause, kLastGoodShown, failure);
     drawn_layer_ = good_.layer;
-    std::string shown, why;
-    if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
-        !painter_->show(good_.theme, shown, why)) {
-        (void)painter_->show(good_.theme, good_.view, why);   // not even the line can be shown
-    }
+    // Nothing in the person's window says so (Glenn, 2026-12-05: "please don't show me stuff like this"): the log does.
+    std::string why;
+    (void)painter_->show(good_.theme, good_.view, why);
+    stands_in_ = true;
     drawable_ = true;
     failure_.clear();
     return true;

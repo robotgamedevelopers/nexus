@@ -5,6 +5,7 @@
 #include "agent_requests.h"
 #include "claude_child_runs.h"
 #include "agy_reply.h"
+#include "file_edit.h"
 #include "image_fit.h"
 #include "json.h"
 #include "meter.h"
@@ -417,6 +418,9 @@ public:
     std::size_t active_child_count() const { return active_children_.size(); }
     // tool_use_id entries for counted Claude tasks. Uncounted foreground bash is absent.
     std::size_t claude_tool_task_count() const { return claude_tool_to_task_.size(); }
+    // The edits of scripts (*.star) that the harness's own tools have done since the last call: Claude's Edit, MultiEdit and
+    // Write, each at its result, and none that failed.
+    std::vector<FileEdit> take_file_edits() { return std::exchange(file_edits_, {}); }
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
@@ -616,6 +620,8 @@ private:
     // rest, a turn of its own is to come for it. Counted from the end of the turn it ended in.
     std::optional<std::uint64_t> claude_hand_over_ms_;
     bool claude_requested_ = false;                          // Claude has begun a request since its last result
+    std::map<std::string, FileEdit> claude_edits_;           // of the game's scripts, by tool_use_id, until its result
+    std::vector<FileEdit> file_edits_;                       // done, not taken yet
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
     ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label

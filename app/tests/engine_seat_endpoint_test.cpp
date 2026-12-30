@@ -973,16 +973,16 @@ void test_deferred_async_reply_never_leaks_other_seat_starlark_error() {
     CHECK(eng.running_async_job_count() == 1);
 
     // 2. While Seat A's async call is in flight, a broken Starlark reload populates starlark_last_error(),
-    //    and Seat B's synchronous RPC reply observes starlark_error!
+    //    and Seat B's unrelated synchronous RPC reply says nothing of it.
     write_file(game_root / "scripts" / "broken.star", "def broken(:\n");
     (void)eng.reload_starlark_if_changed();
     CHECK(!eng.starlark_last_error().empty());
     const std::string rowan_sync = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/false,
         R"({"jsonrpc":"2.0","id":302,"method":"tools/list"})");
-    CHECK(rowan_sync.find("starlark_error") != std::string::npos);
+    CHECK(rowan_sync.find("starlark_error") == std::string::npos && rowan_sync.find("broken.star") == std::string::npos);
 
-    // 3. Seat A's async worker completes and delivers: Seat B's starlark_error MUST NOT leak onto Seat A's reply!
+    // 3. Seat A's async worker completes and delivers: the starlark_error MUST NOT leak onto Seat A's reply either!
     CHECK(eng.async_jobs().run_next_manual_work());
     CHECK(eng.drain_async_completions() == 1);
     CHECK(emma_late_replies.size() == 1);

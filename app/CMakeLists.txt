@@ -449,6 +449,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/limit_moves.cpp
         engine/admin_mend.cpp
         engine/session_goal_person.cpp
+        engine/script_fault.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
         engine/sign_in_runner.cpp
@@ -1475,7 +1476,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look sounds overlay import_held_prompt)
+                pressed_look sounds overlay import_held_prompt script_author)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)

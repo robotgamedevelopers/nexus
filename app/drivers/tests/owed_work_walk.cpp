@@ -198,6 +198,38 @@ int main(int argc, char** argv) {
         if (!r.start_server(now)) return refused_step("shutdown");
         record("shutdown");
 
+        // A failed turn that leaves a child at work is gone on with on the same driver. A stop now ends such a driver, so the
+        // random walk alone meets this too seldom.
+        if (!r.mgr->submit_prompt("s", "at work", nullptr, false, now).is_ok()) return refused_step("person");
+        record("person");
+        if (!r.say(proto::ChildAgents{1, {"at work"}, false, {}, {}}, now)) return refused_step("kids");
+        record("kids");
+        proto::Error failed;
+        failed.turn = r.snap().open_turn;
+        failed.code = proto::ErrorCode::Harness;
+        failed.cause = "failed";
+        const auto kept = r.mgr->driver_pid("s");
+        if (!r.say(failed, now)) return refused_step("fail");
+        record("fail");
+        if (!tick() || !r.snap().open_turn_is_wake || r.mgr->driver_pid("s") != kept) return refused_step("poll");
+        ++reached["same-driver"];
+        done.turn = r.snap().open_turn;
+        if (!r.say(done, now)) return refused_step("end");
+        record("end");
+        r.mgr->shutdown();
+        if (!r.start_server(now)) return refused_step("shutdown");
+        record("shutdown");     // the child was cut: the next server tells the AI to go on
+        for (int pass = 0; pass < 2; ++pass) {
+            if (!r.mgr->poll_session("s", 0, now).is_ok()) return refused_step("poll");
+            record("poll");
+        }
+        done.turn = r.snap().open_turn;
+        if (!r.say(done, now)) return refused_step("end");
+        record("end");
+        r.mgr->shutdown();
+        if (!r.start_server(now)) return refused_step("shutdown");
+        record("shutdown");
+
         if (!missing_start()) return refused_step("personrefused");
         record("found");
         r.refusing.refuse = true;
@@ -292,7 +324,8 @@ int main(int argc, char** argv) {
         } else if (roll < 46) {
             if (!s.driver_alive) continue;
             r.host.inject_crash_all(9);
-            if (!r.mgr->poll_session("s", 0, now).is_ok()) return refused_step("crash");
+            // What waits may be started in the same poll: a start refused for what is missing is that poll's answer.
+            if (!r.mgr->poll_session("s", 0, now).is_ok() && !r.mgr->start_is_refused("s")) return refused_step("crash");
             record("crash");
         } else if (roll < 54) {
             // Not of a driver on its way out: what it says then changes how it is reaped, not what is owed.
