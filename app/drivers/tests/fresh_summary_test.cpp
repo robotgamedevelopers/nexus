@@ -385,6 +385,41 @@ void lost_by_claude(bool goal_opens) {
     CHECK(mgr->session("7")->queue.empty() && mgr->session("7")->return_owed == 0);
 }
 
+// Another AI's message that opened the turn a lost conversation cut waits in the queue as the give the bus made of it.
+void a_lost_conversation_keeps_the_mails_give() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "lost-give", st::OpenOptions{}, store).is_ok());
+    SessionSnapshot s = owing();
+    s.config.harness = Harness::Claude;
+    s.config.binary = "/usr/bin/claude";
+    s.config.account_home = (std::filesystem::current_path() / "lost-give-home").string();
+    std::filesystem::create_directories(s.config.account_home);
+    s.summary_owed = false;
+    s.note_owed = "[nexus: a note.]\n\n";
+    s.vendor_session_id = "0a51aaaa-1111-4aaa-8aaa-000000000001";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s),
+                      st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-g", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    CHECK(mgr->submit_bus_prompt("7", "Mail for ada.", BusGive{17, 42}).is_ok());
+    CHECK(mgr->session("7")->open_turn != 0 && mgr->session("7")->opening_give == 42 && mgr->session("7")->told_turn != 0);
+    host.enqueue_stderr_bytes_all("No conversation found with session ID: 0a51aaaa-1111-4aaa-8aaa-000000000001\n");
+    bool queued = false;
+    for (int i = 0; i < 20 && !queued; ++i) {
+        (void)mgr->poll_session("7", 0, 2000 + static_cast<std::uint64_t>(i) * 10);
+        queued = mgr->session("7")->open_turn == 0;
+    }
+    const auto& now = *mgr->session("7");
+    CHECK(queued && now.queue.size() == 1 && now.queue.front().is_peer && now.queue.front().text == "Mail for ada.");
+    CHECK(now.queue.front().give == 42 && mgr->has_queued_bus_attempt(42));
+    CHECK(now.opening_give == 0 && now.turn_gives.empty() && now.told_turn == 0 && now.note_carried == 0);
+}
+
 void record() {
     SessionSnapshot s = owing();
     s.vendor_session_dir = "/srv/ada";
@@ -417,6 +452,7 @@ int main() {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }
     for (const bool goal_opens : {false, true}) lost_by_claude(goal_opens);
+    a_lost_conversation_keeps_the_mails_give();
     record();
     std::printf("fresh_summary_test: all passed\n");
     return 0;

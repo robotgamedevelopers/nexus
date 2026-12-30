@@ -35,12 +35,16 @@ inline constexpr const char* kCmdSessionLoad = "session.load";
 // `ai` on the account, model and effort of `like` (an open session of its; empty: the AI's primary). Its answer is the
 // name of the request, under which the roster says the session's ID or why there is none.
 inline constexpr const char* kCmdSessionNew = "session.new";
+// The opening prompt, `text`, by itself: the window sends it once the session is made and its page still in view. A person
+// who has closed or left the page by then starts nothing, and an AI they stopped stays stopped (v1 sendAfterCreate).
+inline constexpr const char* kCmdSessionOpening = "session.opening";
 
 struct NewSessionRequest {
     std::string ai;
     std::string like;
     std::string name;       // its own from the start; empty for none
-    std::string opening;    // sent to the AI first, as the person's, and shown nowhere; empty for nothing
+    std::string opening;    // sent to the AI first, as the person's, and shown nowhere; empty for nothing, or for one the
+                            // window sends itself (kCmdSessionOpening), as every window does now
 };
 
 [[nodiscard]] store::Bytes encode_new_session_payload(const NewSessionRequest& req);
