@@ -133,8 +133,8 @@ def main(engine, accept, source, scratch):
         real = root / "engine"
         (root / "bin/nexus-engine").rename(real)
         for what, line, said in (("the import fails", 'case "$*" in *--look*) ;; "import --from"*"--client"*) echo no room >&2; exit 1;; esac', "no room"),
-                                 ("a login is missing", 'case "$*" in *--look*) ;; "import --from"*"--client"*) "%s" "$@" || exit 1; rm -r "%s/v2/harness"; exit;; esac'
-                                  % (real, root), "it was meant for"),
+                                 ("not all came", 'case "$*" in *--look*) ;; "import --from"*"--client"*) "%s" "$@" || exit 1; rm -r "%s/v2/harness"; exit;; esac'
+                                  % (real, root), "v2 has not what v1 has"),
                                  ("v2 does not open", 'case "$1" in self-check) echo broken; exit 3;; esac', "v2 does not open: broken")):
             (root / "bin/nexus-engine").write_text(f'#!/bin/sh\n{line}\nexec "{real}" "$@"\n')
             (root / "bin/nexus-engine").chmod(0o700)
