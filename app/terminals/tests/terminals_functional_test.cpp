@@ -10,7 +10,7 @@
 //   env      the shell's environment holds no NEXUS_ variable, and TERM is xterm-256color
 //   relink   a shell keeps running with no link, and a window that links again finds it as it left it
 //   flood    a shell that writes without end leaves the others and the window's keys alone
-//   paste    a long paste to a program that does not read yet is there, whole, when it does
+//   paste    a paste to a program that does not read yet waits for it, at most 1 MiB of it
 //   stop     the server's end ends every shell
 //   asks     a program that asks the emulator and never reads the answers (Prax only)
 //   ssh      the title of a terminal whose shell runs ssh is where that goes (Prax only)
@@ -358,15 +358,32 @@ void test_flood() {
 }
 
 void test_paste() {
+    // As much as may wait is there, whole.
+    {
+        Rig r;
+        const TerminalId id = r.open();
+        r.window.input(id, "stty -echo raw; : > " + work + "/asked; while [ ! -e " + work + "/while ]; do sleep 0.05; done;"
+                           " last=$(head -c 1000001 | tail -c 1); stty sane; echo last-$last-$((6*7))\r");
+        CHECK(r.until([&] { return ::access((work + "/asked").c_str(), F_OK) == 0; }));
+        r.window.input(id, std::string(1000000, 'x') + "Y");
+        CHECK(r.until([&] { return r.window.unanswered() == 0; }));
+        std::ofstream(work + "/while") << "read";
+        CHECK(r.shows(id, "last-Y-42"));
+    }
+    // Of more, what is past the limit is refused: what is typed later comes after no more than that.
     Rig r;
     const TerminalId id = r.open();
-    r.window.input(id, "stty -echo raw; : > " + work + "/asked; while [ ! -e " + work + "/while ]; do sleep 0.05; done;"
-                       " last=$(head -c 2500001 | tail -c 1); stty sane; echo last-$last-$((6*7))\r");
-    CHECK(r.until([&] { return ::access((work + "/asked").c_str(), F_OK) == 0; }));
-    r.window.input(id, std::string(2500000, 'x') + "Y");
-    CHECK(r.until([&] { return r.window.unanswered() == 0; }));
-    std::ofstream(work + "/while") << "read";
-    CHECK(r.shows(id, "last-Y-42"));
+    r.window.input(id, "stty -echo raw; : > " + work + "/asked2; while [ ! -e " + work + "/while2 ]; do sleep 0.05; done;"
+                       " head -c 1000000 > /dev/null; echo read-$((6*7)); last=$(head -c 300000 | tail -c 1); stty sane;"
+                       " echo last-$last-$((6*7))\r");
+    CHECK(r.until([&] { return ::access((work + "/asked2").c_str(), F_OK) == 0; }));
+    r.window.input(id, std::string(2500000, 'x'));
+    r.window.resize(id, 190, 10);       // told of once every piece before it was taken or refused
+    CHECK(r.until([&] { const auto v = r.find(id); return v && v->columns == 190; }));
+    std::ofstream(work + "/while2") << "read";
+    CHECK(r.shows(id, "read-42"));
+    r.window.input(id, std::string(400000, 'Z'));
+    CHECK(r.shows(id, "last-Z-42"));
 }
 
 void test_stop() {
