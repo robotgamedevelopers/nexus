@@ -2036,9 +2036,9 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_fleet") {
             const JsonValue* secrets = query.arguments.is_object() ? query.arguments.find("secrets") : nullptr;
-            // A non-empty secrets list is nexus_secrets exec (tools.json: "as nexus_secrets exec only").
+            // For an AI without the mark its grants decide (prepare_nova_bridge_call: fleet.run with secrets.exec), as in v1.
             const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
-            if (hands_secrets && !query.caller.is_admin) {
+            if (hands_secrets && !query.caller.is_admin && query.caller.is_child) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
                 return dec;
