@@ -143,6 +143,8 @@ def v2(root):
 
 
 def main(engine, accept, source, scratch, *names):
+    for tool in ("nexus-switch", "nexus-update", "nexus-update-client", "nexus-deploy-main"):  # run by their names on the day
+        assert os.access(source / "tools" / tool, os.X_OK), f"tools/{tool} is not a program: its executable bit is gone"
     with tempfile.TemporaryDirectory(dir=scratch) as at:
         root = Path(at).resolve()
         _end = watch(root)
