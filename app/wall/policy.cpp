@@ -2247,10 +2247,6 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     auto is_nexus_server_carveout = [&](const std::string& path, bool allow_ro_carveouts) -> bool {
         if (path.empty() || implicit_nexus_server_denies.empty()) return false;
         const std::string cand = normalize_login_home_dot_nexus_prefix(path);
-        if (allow_ro_carveouts && !spec.session_notes_dir.empty() &&
-            under_os_path(cand, normalize_login_home_dot_nexus_prefix(trim_trailing_slashes(real_if_exists(spec.session_notes_dir))))) {
-            return true;
-        }
         for (const std::string& lh : login_home_forms) {
             if (lh.empty()) continue;
             if (allow_ro_carveouts) {

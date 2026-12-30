@@ -202,7 +202,7 @@ int run_inside_app_bundle(const fs::path& root) {
     // 2. Real UnifiedServerEngine + MockProcessHost + session seat MCP endpoint.
     const fs::path fake_home = root / "home";
     const fs::path login_bin = fake_home / ".local" / "bin";
-    const fs::path state_dir = fake_home / ".nexus" / "server";     // where the wall denies all it is not told of
+    const fs::path state_dir = root / "state";
     const fs::path conf_dir = state_dir / "nexus-config";
     std::error_code ec;
     fs::create_directories(login_bin, ec);
@@ -210,7 +210,6 @@ int run_inside_app_bundle(const fs::path& root) {
     (void)::chmod(fake_home.c_str(), 0700);
     (void)::chmod((fake_home / ".local").c_str(), 0755);
     (void)::chmod(login_bin.c_str(), 0755);
-    (void)::chmod(state_dir.parent_path().c_str(), 0700);
     (void)::chmod(state_dir.c_str(), 0700);
 
     // Login ~/.local/bin holds raw CLI nova-cairn and nova-roadmap stand-ins (not the packaged nexus-* MCP sidecars).
