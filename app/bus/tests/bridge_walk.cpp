@@ -33,6 +33,7 @@ using namespace nexus::app::bus;
 
 constexpr int kOut = 8;
 constexpr int kIn = 8;
+constexpr int kDeals = 4;
 constexpr int kMaxCrashes = 60;
 constexpr int kMaxOutages = 60;
 constexpr int kDrainBound = 100000;
@@ -41,6 +42,13 @@ const char* const kGuid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
 std::string inbox_of(int m) { return (m % 2 == 1) ? "a" : "b"; }
 int id_of(int m) { return (m + 1) / 2; }
 std::string out_key(int o) { return "up-" + std::to_string(o); }
+std::string deal_inbox(int d) { return (d % 2 == 1) ? "a" : "b"; }
+std::string deal_outside_id(int d) { return "900-" + std::to_string(d); }
+std::string deal_subject(int d) { return "deal-" + std::to_string(d); }
+std::string deal_card(int d) { return "CARD-" + std::to_string(d); }
+std::string deal_key(int d) { return OutsideBridge::inbound_key(deal_inbox(d), deal_outside_id(d)); }
+
+enum class CardOwner { Sprint, Taken, Released };
 
 std::string set_lit(const std::set<int>& s) {
     std::string out = "{";
@@ -116,8 +124,14 @@ public:
         BridgeState bs;
         (void)bridge_->load(bs);
         std::map<int, int> applied_in;
+        std::map<int, int> applied_deal;
         for (const auto& msg : bus_->snapshot().messages) {
             if (msg.subject.rfind("in-", 0) == 0) ++applied_in[std::stoi(msg.subject.substr(3))];
+            if (msg.subject.rfind("deal-", 0) == 0) ++applied_deal[std::stoi(msg.subject.substr(5))];
+        }
+        std::set<int> claiming_now;
+        for (int d = 1; d <= kDeals; ++d) {
+            if (bridge_->claiming_sprint_deal(deal_key(d))) claiming_now.insert(d);
         }
         auto outbox = [&](int o) {
             const std::string k = out_key(o);
@@ -157,6 +171,22 @@ public:
         r += ", inApplied |-> " + tuple_lit(kIn, [&](int m) {
             return std::to_string(applied_in.count(m) != 0 ? applied_in.at(m) : 0);
         });
+        r += ", claimIntent |-> " + tuple_lit(kDeals, [&](int d) {
+            return quoted(bs.sprint_claims.count(deal_key(d)) != 0 ? "claiming" : "none");
+        });
+        r += ", claimingNow |-> " + set_lit(claiming_now);
+        r += ", cardOwner |-> " + tuple_lit(kDeals, [&](int d) {
+            switch (card_owner_of(d)) {
+                case CardOwner::Sprint: return quoted("sprint");
+                case CardOwner::Taken: return quoted("taken");
+                case CardOwner::Released: return quoted("released");
+            }
+            return quoted("?");
+        });
+        r += ", dealTurn |-> " + tuple_lit(kDeals, [&](int d) {
+            return std::to_string(applied_deal.count(d) != 0 ? applied_deal.at(d) : 0);
+        });
+        r += ", dealAcked |-> " + set_lit(deal_acked_);
         r += ", up |-> " + walk::boolean(up_);
         r += ", crashes |-> " + std::to_string(crashes_);
         r += ", outages |-> " + std::to_string(outages_) + "]";
@@ -279,6 +309,96 @@ public:
         return true;
     }
 
+    bool begin_sprint_claim(int d) {
+        if (!up_ || card_owner_of(d) != CardOwner::Sprint || deal_acked_.count(d) != 0) return false;
+        if (bridge_->claiming_sprint_deal(deal_key(d)) || deal_turns_applied(d) != 0) return false;
+        BridgeState bs;
+        if (!bridge_->load(bs).ok) return fail("load refused");
+        if (bs.sprint_claims.count(deal_key(d)) != 0) return false;
+        const Status st = bridge_->begin_sprint_claim(deal_inbox(d), deal_outside_id(d), {}, deal_subject(d),
+                                                      "DEAL raw body", {deal_card(d)}, clock_.now_ms());
+        if (!st.ok) return fail("begin_sprint_claim refused: " + st.code);
+        return true;
+    }
+
+    bool claim_card_outside(int d) {
+        if (!up_ || !bridge_->claiming_sprint_deal(deal_key(d)) || card_owner_of(d) != CardOwner::Sprint) return false;
+        card_owner_[d] = CardOwner::Taken;
+        return true;
+    }
+
+    bool finish_unclaimed_deal(int d) {
+        if (!bridge_->claiming_sprint_deal(deal_key(d)) || card_owner_of(d) != CardOwner::Sprint) return false;
+        const Status st = bridge_->resolve_sprint_claim_released(deal_inbox(d), deal_outside_id(d), clock_.now_ms());
+        if (!st.ok) return fail("finish_unclaimed_deal refused: " + st.code);
+        card_owner_[d] = CardOwner::Released;
+        deal_acked_.insert(d);
+        return true;
+    }
+
+    bool commit_claimed_deal(int d) {
+        if (!bridge_->claiming_sprint_deal(deal_key(d)) || card_owner_of(d) != CardOwner::Taken) return false;
+        const InboundResult r = bridge_->commit_sprint_claim(
+            deal_inbox(d), deal_outside_id(d), "taken card brief", "[sprint deal]", clock_.now_ms());
+        if (!r.acknowledge() || r.kind == InboundResult::Kind::Refused) {
+            return fail("commit_claimed_deal not taken: " + r.status.code + " " + r.status.message);
+        }
+        deal_handling_.insert(d);
+        return true;
+    }
+
+    bool ack_deal(int d) {
+        if (!up_ || deal_acked_.count(d) != 0 || bridge_->claiming_sprint_deal(deal_key(d))) return false;
+        if (card_owner_of(d) != CardOwner::Taken || deal_turns_applied(d) < 1) return false;
+        BridgeState bs;
+        if (!bridge_->load(bs).ok) return fail("load refused");
+        if (bs.sprint_claims.count(deal_key(d)) != 0) return false;
+        if (deal_handling_.erase(d) == 0) {
+            // Crashed before acknowledging (or recovered after crash): the outside stream replays the DEAL message,
+            // which BusEngine deduplicates via the committed (inbox, outside_id) key.
+            const InboundResult r = bridge_->receive(
+                InboundMail{deal_inbox(d), deal_outside_id(d), "sprint", deal_subject(d), "DEAL raw body", {}});
+            if (!r.acknowledge() || r.kind == InboundResult::Kind::Refused) {
+                return fail("replayed deal not taken: " + r.status.code + " " + r.status.message);
+            }
+        }
+        deal_acked_.insert(d);
+        return true;
+    }
+
+    bool recover_claimed_deal(int d) {
+        if (!up_ || bridge_->claiming_sprint_deal(deal_key(d)) || card_owner_of(d) != CardOwner::Taken) return false;
+        std::vector<SprintClaimIntent> pending;
+        if (!bridge_->pending_sprint_claims(pending).ok) return fail("pending_sprint_claims refused");
+        bool found = false;
+        for (const auto& c : pending) {
+            if (c.key == deal_key(d)) found = true;
+        }
+        if (!found) return false;
+        const InboundResult r = bridge_->resolve_sprint_claim_recovered(
+            deal_inbox(d), deal_outside_id(d), "recovered card brief", "[sprint deal recovered]", clock_.now_ms());
+        if (!r.acknowledge() || r.kind == InboundResult::Kind::Refused) {
+            return fail("recover_claimed_deal not taken: " + r.status.code + " " + r.status.message);
+        }
+        return true;
+    }
+
+    bool recover_release_deal(int d) {
+        if (!up_ || bridge_->claiming_sprint_deal(deal_key(d))) return false;
+        std::vector<SprintClaimIntent> pending;
+        if (!bridge_->pending_sprint_claims(pending).ok) return fail("pending_sprint_claims refused");
+        bool found = false;
+        for (const auto& c : pending) {
+            if (c.key == deal_key(d)) found = true;
+        }
+        if (!found) return false;
+        const Status st = bridge_->resolve_sprint_claim_released(deal_inbox(d), deal_outside_id(d), clock_.now_ms());
+        if (!st.ok) return fail("recover_release_deal refused: " + st.code);
+        card_owner_[d] = CardOwner::Released;
+        deal_acked_.insert(d);
+        return true;
+    }
+
     bool crash() {
         if (crashes_ >= kMaxCrashes) return false;
         ++crashes_;
@@ -287,6 +407,7 @@ public:
         }
         attempt_.clear();
         handling_.clear();
+        deal_handling_.clear();
         open();
         return true;
     }
@@ -310,7 +431,8 @@ public:
     // variables), run after every step so that the real telling runs across crashes too.
     void tell() { (void)bridge_->tell(clock_.now_ms()); }
 
-    // The end: everything accepted settled (relayed or unknown), everything published applied and acknowledged.
+    // The end: everything accepted settled (relayed or unknown), everything published applied and acknowledged,
+    // and every active or recoverable sprint claim resolved.
     bool drained() const {
         BridgeState bs;
         if (!bridge_->load(bs).ok) return false;
@@ -319,6 +441,13 @@ public:
             if (it == bs.entries.end() ||
                 (it->second.stage != OutboxStage::Relayed && it->second.stage != OutboxStage::Unknown &&
                  it->second.stage != OutboxStage::NotSent)) {
+                return false;
+            }
+        }
+        if (!bs.sprint_claims.empty()) return false;
+        for (int d = 1; d <= kDeals; ++d) {
+            if (bridge_->claiming_sprint_deal(deal_key(d))) return false;
+            if (card_owner_of(d) == CardOwner::Taken && deal_turns_applied(d) >= 1 && deal_acked_.count(d) == 0) {
                 return false;
             }
         }
@@ -338,6 +467,12 @@ public:
         for (int m = 1; m <= kIn; ++m) {
             if (deliver(m) || ack_in(m)) return true;
         }
+        for (int d = 1; d <= kDeals; ++d) {
+            if (claim_card_outside(d) || commit_claimed_deal(d) || recover_claimed_deal(d) ||
+                recover_release_deal(d) || ack_deal(d)) {
+                return true;
+            }
+        }
         std::uint64_t at = 0;
         if (bridge_->next_due(at)) {
             if (at > clock_.now_ms()) clock_.advance(at - clock_.now_ms());
@@ -351,6 +486,17 @@ public:
 
 private:
     Attempt attempt_of(int o) const { return attempt_.count(o) != 0 ? attempt_.at(o) : Attempt::Idle; }
+    CardOwner card_owner_of(int d) const {
+        return card_owner_.count(d) != 0 ? card_owner_.at(d) : CardOwner::Sprint;
+    }
+    int deal_turns_applied(int d) const {
+        int count = 0;
+        const std::string subj = deal_subject(d);
+        for (const auto& msg : bus_->snapshot().messages) {
+            if (msg.subject == subj) ++count;
+        }
+        return count;
+    }
 
 
     bool fail(const std::string& why) {
@@ -374,6 +520,8 @@ private:
     std::set<int> strays_;
     std::map<int, int> out_applied_;
     std::set<int> published_, handling_, acked_;
+    std::map<int, CardOwner> card_owner_;
+    std::set<int> deal_handling_, deal_acked_;
     bool up_ = true;
     int crashes_ = 0;
     int outages_ = 0;
@@ -392,6 +540,7 @@ int main(int argc, char** argv) {
     else if (args.faulty == "keywithoutinbox") fault = BridgeFault::KeyWithoutInbox;
     else if (args.faulty == "recoverinflight") fault = BridgeFault::RecoverInFlight;
     else if (args.faulty == "refusedrequeued") fault = BridgeFault::RefusedRequeued;
+    else if (args.faulty == "nosprintclaimintent") fault = BridgeFault::NoSprintClaimIntent;
     else if (!args.faulty.empty()) {
         std::fprintf(stderr, "unknown fault %s\n", args.faulty.c_str());
         return 1;
@@ -446,7 +595,16 @@ int main(int argc, char** argv) {
                step(w.wire(4), "wire 4") && step(w.lose_answer(4), "lose 4's answer") &&
                step(w.recover(), "recover 4, not 6") && step(w.wire(6), "wire 6") &&
                step(w.finish(6, RelayOutcome::Relayed), "ack 6") && step(w.accept(5), "accept 5") &&
-               step(w.start(), "start 5") && step(w.refuse(5, RelayOutcome::Refused), "refuse 5"));
+               step(w.start(), "start 5") && step(w.refuse(5, RelayOutcome::Refused), "refuse 5") &&
+               step(w.begin_sprint_claim(1), "begin sprint claim 1") &&
+               step(w.claim_card_outside(1), "claim card 1 outside") &&
+               step(w.crash(), "crash with card 1 taken") &&
+               step(w.recover_claimed_deal(1), "recover claimed deal 1") &&
+               step(w.ack_deal(1), "replay and ack deal 1") &&
+               step(w.begin_sprint_claim(2), "begin sprint claim 2") &&
+               step(w.claim_card_outside(2), "claim card 2 outside") &&
+               step(w.crash(), "crash with card 2 taken") &&
+               step(w.recover_release_deal(2), "recover release deal 2"));
     }();
 
     // Each step picks a kind of action, then an instance of it; a pick that is not enabled now is tried again.
@@ -460,8 +618,9 @@ int main(int argc, char** argv) {
         w.advance(500ull * rnd.below(4));
         const int o = 1 + static_cast<int>(rnd.below(kOut));
         const int m = 1 + static_cast<int>(rnd.below(kIn));
+        const int d = 1 + static_cast<int>(rnd.below(kDeals));
         bool took = false;
-        switch (rnd.below(17)) {
+        switch (rnd.below(20)) {
             case 0: took = rnd.below(4) == 0 && w.accept(o); break;
             case 1: took = w.accept_again(o); break;
             case 2: took = w.start(); break;
@@ -485,6 +644,16 @@ int main(int argc, char** argv) {
                 }
                 break;
             }
+            case 17: took = rnd.below(2) == 0 ? w.begin_sprint_claim(d) : w.claim_card_outside(d); break;
+            case 18: {
+                switch (rnd.below(3)) {
+                    case 0: took = w.commit_claimed_deal(d); break;
+                    case 1: took = w.finish_unclaimed_deal(d); break;
+                    default: took = w.ack_deal(d); break;
+                }
+                break;
+            }
+            case 19: took = rnd.below(2) == 0 ? w.recover_claimed_deal(d) : w.recover_release_deal(d); break;
             default: took = w.deliver(m) || w.wire(o); break;
         }
         if (w.failed()) {
@@ -510,6 +679,7 @@ int main(int argc, char** argv) {
     }
 
     std::string defs = "TraceOut == 1.." + std::to_string(kOut) + "\nTraceInMsgs == 1.." + std::to_string(kIn) +
+                       "\nTraceDeals == 1.." + std::to_string(kDeals) +
                        "\nTraceInboxOf == " + tuple_lit(kIn, [](int m) { return quoted(inbox_of(m)); }) +
                        "\nTraceIdOf == " + tuple_lit(kIn, [](int m) { return std::to_string(id_of(m)); }) +
                        "\nTraceMaxCrashes == " + std::to_string(kMaxCrashes) +

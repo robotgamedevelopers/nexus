@@ -9,7 +9,8 @@ namespace nexus::app::bus {
 namespace {
 
 constexpr int kMaxCasRetries = 16;
-constexpr std::string_view kMagic = "NXBRIDGE3";
+constexpr std::string_view kMagicV3 = "NXBRIDGE3";
+constexpr std::string_view kMagicV4 = "NXBRIDGE4";
 // How an attempt ended unknown, when its transport did not say (v1's words for each, src/server/bus_relay.cpp).
 constexpr std::string_view kCutHow = "it was cut before its answer";
 constexpr std::string_view kStoppedHow = "the server stopped while it ran";
@@ -92,7 +93,8 @@ void drop_text(OutboxEntry& e) {
 }  // namespace
 
 std::string encode_bridge_state(const BridgeState& st) {
-    std::string out(kMagic);
+    const bool v4 = !st.sprint_claims.empty();
+    std::string out(v4 ? kMagicV4 : kMagicV3);
     put_u64(out, static_cast<std::uint64_t>(st.entries.size()));
     for (const auto& kv : st.entries) {
         const OutboxEntry& e = kv.second;
@@ -109,6 +111,24 @@ std::string encode_bridge_state(const BridgeState& st) {
         put_u64(out, e.told ? 1u : 0u);
         put_str(out, e.detail);
     }
+    if (v4) {
+        put_u64(out, static_cast<std::uint64_t>(st.sprint_claims.size()));
+        for (const auto& kv : st.sprint_claims) {
+            const SprintClaimIntent& c = kv.second;
+            put_str(out, c.key);
+            put_str(out, c.inbox);
+            put_str(out, c.outside_id);
+            put_str(out, c.reply_to);
+            put_str(out, c.subject);
+            put_str(out, c.raw_body);
+            put_u64(out, static_cast<std::uint64_t>(c.card_ids.size()));
+            for (const auto& id : c.card_ids) put_str(out, id);
+            put_u64(out, static_cast<std::uint64_t>(c.stage));
+            put_str(out, c.taken_body);
+            put_str(out, c.outside_note);
+            put_u64(out, c.started_at_ms);
+        }
+    }
     return out;
 }
 
@@ -118,9 +138,14 @@ Status decode_bridge_state(std::string_view bytes, BridgeState& out) {
         return Status::Refused("corrupt_store", "bridge record unreadable: " + why, "restore the store from backup");
     };
     Reader r(bytes);
-    if (!r.literal(kMagic)) return bad("not a bridge record");
+    bool v4 = false;
+    if (r.literal(kMagicV4)) {
+        v4 = true;
+    } else if (!r.literal(kMagicV3)) {
+        return bad("not a bridge record");
+    }
     std::uint64_t n = 0;
-    if (!r.u64(n)) return bad("truncated entry count");
+    if (!r.u64(n) || n > bytes.size() / 8) return bad("truncated entry count");
     for (std::uint64_t i = 0; i < n; ++i) {
         OutboxEntry e;
         std::uint64_t stage = 0, told = 0;
@@ -137,6 +162,32 @@ Status decode_bridge_state(std::string_view bytes, BridgeState& out) {
         e.told = told == 1;
         std::string key = e.mail.key;
         if (!out.entries.emplace(std::move(key), std::move(e)).second) return bad("key twice");
+    }
+    if (v4) {
+        std::uint64_t cn = 0;
+        if (!r.u64(cn) || cn > bytes.size() / 8) return bad("truncated sprint claim count");
+        for (std::uint64_t i = 0; i < cn; ++i) {
+            SprintClaimIntent c;
+            std::uint64_t cards_n = 0, stage = 0;
+            if (!r.str(c.key) || !r.str(c.inbox) || !r.str(c.outside_id) || !r.str(c.reply_to) ||
+                !r.str(c.subject) || !r.str(c.raw_body) || !r.u64(cards_n) || cards_n > bytes.size() / 8) {
+                return bad("truncated sprint claim");
+            }
+            c.card_ids.reserve(static_cast<std::size_t>(cards_n));
+            for (std::uint64_t j = 0; j < cards_n; ++j) {
+                std::string card;
+                if (!r.str(card)) return bad("truncated sprint claim card");
+                c.card_ids.push_back(std::move(card));
+            }
+            if (!r.u64(stage) || !r.str(c.taken_body) || !r.str(c.outside_note) || !r.u64(c.started_at_ms)) {
+                return bad("truncated sprint claim tail");
+            }
+            if (c.key.empty() || c.inbox.empty() || c.outside_id.empty()) return bad("sprint claim without a key");
+            if (stage > static_cast<std::uint64_t>(SprintClaimStage::Claimed)) return bad("unknown sprint claim stage");
+            c.stage = static_cast<SprintClaimStage>(stage);
+            std::string key = c.key;
+            if (!out.sprint_claims.emplace(std::move(key), std::move(c)).second) return bad("sprint claim key twice");
+        }
     }
     if (!r.done()) return bad("trailing bytes");
     return Status::Ok();
@@ -400,39 +451,29 @@ bool OutsideBridge::in_flight(const std::string& key) const {
     return in_flight_.count(key) != 0;
 }
 
-InboundResult OutsideBridge::receive(const InboundMail& mail) {
-    InboundResult res;
-    if (mail.outside_id.empty()) {
-        res.kind = InboundResult::Kind::Refused;
-        res.status = Status::Refused("missing_outside_id", "inbound bridge message has no outside id",
-                                     "the outside bus names every message it delivers");
-        return res;
-    }
-    std::string key;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        switch (fault_) {
-            case BridgeFault::KeyWithoutInbox: key = mail.outside_id; break;
-            case BridgeFault::NoDedupe: {
-                // Unique per delivery across images too (a crash makes a new bridge), so a redelivery is never
-                // a duplicate.
-                static std::atomic<std::uint64_t> deliveries{0};
-                key = inbound_key(mail.inbox, mail.outside_id) + "#" + std::to_string(++deliveries);
-                break;
-            }
-            case BridgeFault::None:
-            case BridgeFault::RecordBeforeRelay:
-            case BridgeFault::ResendUnknown:
-            case BridgeFault::RecoverInFlight:
-            case BridgeFault::RefusedRequeued: key = inbound_key(mail.inbox, mail.outside_id); break;
+std::string OutsideBridge::dedupe_key_locked(std::string_view inbox, std::string_view outside_id) const {
+    switch (fault_) {
+        case BridgeFault::KeyWithoutInbox: return std::string(outside_id);
+        case BridgeFault::NoDedupe: {
+            // Unique per delivery across images too (a crash makes a new bridge), so a redelivery is never
+            // a duplicate.
+            static std::atomic<std::uint64_t> deliveries{0};
+            return inbound_key(inbox, outside_id) + "#" + std::to_string(++deliveries);
         }
+        case BridgeFault::None:
+        case BridgeFault::RecordBeforeRelay:
+        case BridgeFault::ResendUnknown:
+        case BridgeFault::RecoverInFlight:
+        case BridgeFault::RefusedRequeued:
+        case BridgeFault::NoSprintClaimIntent: return inbound_key(inbox, outside_id);
     }
-    if (!apply_) {
-        res.status = Status::Refused("no_bus", "no bus to apply inbound bridge mail to", "wire the bridge to the bus");
-        return res;
-    }
-    const SendReceipt rc =
-        apply_(BridgeReceiveRequest{mail.inbox, key, mail.from, mail.subject, mail.body, mail.reply_to, mail.outside_id, {}});
+    return inbound_key(inbox, outside_id);
+}
+
+namespace {
+
+InboundResult classify_apply_receipt(const SendReceipt& rc) {
+    InboundResult res;
     if (rc.status.ok) {
         // receive_bridge answers a key it has already recorded with Ok and no message id.
         res.kind = rc.message_id.empty() ? InboundResult::Kind::Duplicate : InboundResult::Kind::Applied;
@@ -448,6 +489,244 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
         res.kind = InboundResult::Kind::Refused;
     }
     return res;
+}
+
+}  // namespace
+
+InboundResult OutsideBridge::receive(const InboundMail& mail) {
+    InboundResult res;
+    if (mail.outside_id.empty()) {
+        res.kind = InboundResult::Kind::Refused;
+        res.status = Status::Refused("missing_outside_id", "inbound bridge message has no outside id",
+                                     "the outside bus names every message it delivers");
+        return res;
+    }
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        key = dedupe_key_locked(mail.inbox, mail.outside_id);
+    }
+    if (!apply_) {
+        res.status = Status::Refused("no_bus", "no bus to apply inbound bridge mail to", "wire the bridge to the bus");
+        return res;
+    }
+    const SendReceipt rc = apply_(
+        BridgeReceiveRequest{mail.inbox, key, mail.from, mail.subject, mail.body, mail.reply_to, mail.outside_id, {}});
+    return classify_apply_receipt(rc);
+}
+
+Status OutsideBridge::begin_sprint_claim(std::string_view inbox,
+                                         std::string_view outside_id,
+                                         std::string reply_to,
+                                         std::string subject,
+                                         std::string raw_body,
+                                         std::vector<std::string> card_ids,
+                                         std::uint64_t now_ms) {
+    if (inbox.empty()) {
+        return Status::Refused("missing_inbox", "a sprint claim needs an inbox stream", "pass the target AI stream");
+    }
+    if (outside_id.empty()) {
+        return Status::Refused("missing_outside_id", "a sprint claim needs an outside id",
+                               "the outside bus names every message it delivers");
+    }
+    const std::string key = inbound_key(inbox, outside_id);
+    SprintClaimIntent intent;
+    intent.key = key;
+    intent.inbox = std::string(inbox);
+    intent.outside_id = std::string(outside_id);
+    intent.reply_to = std::move(reply_to);
+    intent.subject = std::move(subject);
+    intent.raw_body = std::move(raw_body);
+    intent.card_ids = std::move(card_ids);
+    intent.stage = SprintClaimStage::Claiming;
+    intent.started_at_ms = now_ms;
+
+    std::lock_guard<std::mutex> lock(mu_);
+    if (fault_ == BridgeFault::NoSprintClaimIntent) {
+        claiming_deals_.insert(key);
+        transient_claims_[key] = std::move(intent);
+        return Status::Ok();
+    }
+    const Status st = mutate(now_ms, [&](BridgeState& s, bool& changed) {
+        if (s.sprint_claims.count(key) == 0) {
+            s.sprint_claims.emplace(key, intent);
+            changed = true;
+        }
+        return Status::Ok();
+    });
+    if (!st.ok) return st;
+    claiming_deals_.insert(key);
+    return Status::Ok();
+}
+
+Status OutsideBridge::note_sprint_claimed(std::string_view inbox,
+                                          std::string_view outside_id,
+                                          std::string taken_body,
+                                          std::string outside_note,
+                                          std::uint64_t now_ms) {
+    if (inbox.empty() || outside_id.empty()) {
+        return Status::Refused("missing_outside_id", "a sprint claim needs an inbox and outside id",
+                               "pass the claim's inbox and outside id");
+    }
+    const std::string key = inbound_key(inbox, outside_id);
+    std::lock_guard<std::mutex> lock(mu_);
+    if (fault_ == BridgeFault::NoSprintClaimIntent) {
+        const auto it = transient_claims_.find(key);
+        if (it == transient_claims_.end()) {
+            return Status::Refused("unknown_sprint_claim", "no sprint claim is active for " + key,
+                                   "call begin_sprint_claim before note_sprint_claimed");
+        }
+        it->second.stage = SprintClaimStage::Claimed;
+        it->second.taken_body = std::move(taken_body);
+        it->second.outside_note = std::move(outside_note);
+        return Status::Ok();
+    }
+    return mutate(now_ms, [&](BridgeState& s, bool& changed) {
+        const auto it = s.sprint_claims.find(key);
+        if (it == s.sprint_claims.end()) {
+            return Status::Refused("unknown_sprint_claim", "no sprint claim is recorded for " + key,
+                                   "call begin_sprint_claim before note_sprint_claimed");
+        }
+        it->second.stage = SprintClaimStage::Claimed;
+        it->second.taken_body = taken_body;
+        it->second.outside_note = outside_note;
+        changed = true;
+        return Status::Ok();
+    });
+}
+
+InboundResult OutsideBridge::apply_sprint_claim(std::string_view inbox,
+                                                std::string_view outside_id,
+                                                std::string body_override,
+                                                std::string note_override,
+                                                std::uint64_t now_ms,
+                                                bool require_not_claiming) {
+    InboundResult res;
+    if (inbox.empty() || outside_id.empty()) {
+        res.kind = InboundResult::Kind::Refused;
+        res.status = Status::Refused("missing_outside_id", "sprint claim has no inbox or outside id",
+                                     "the outside bus names every message it delivers");
+        return res;
+    }
+    if (!apply_) {
+        res.status = Status::Refused("no_bus", "no bus to apply inbound bridge mail to", "wire the bridge to the bus");
+        return res;
+    }
+    const std::string key = inbound_key(inbox, outside_id);
+    SprintClaimIntent intent;
+    std::string bus_key;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (require_not_claiming && claiming_deals_.count(key) != 0) {
+            res.kind = InboundResult::Kind::Retry;
+            res.status = Status::Refused("sprint_claim_in_flight", "sprint claim " + key + " is still running",
+                                         "wait for the running wake to finish");
+            return res;
+        }
+        BridgeState st;
+        if (const Status ls = load(st); !ls.ok) {
+            res.kind = InboundResult::Kind::Retry;
+            res.status = ls;
+            return res;
+        }
+        const auto it = st.sprint_claims.find(key);
+        if (it != st.sprint_claims.end()) {
+            intent = it->second;
+        } else {
+            const auto tit = transient_claims_.find(key);
+            if (tit == transient_claims_.end()) {
+                res.kind = InboundResult::Kind::Refused;
+                res.status = Status::Refused("unknown_sprint_claim", "no sprint claim is recorded for " + key,
+                                             "call begin_sprint_claim before committing");
+                return res;
+            }
+            intent = tit->second;
+        }
+        bus_key = dedupe_key_locked(intent.inbox, intent.outside_id);
+    }
+
+    const std::string& body = !body_override.empty()
+                                  ? body_override
+                                  : (!intent.taken_body.empty() ? intent.taken_body : intent.raw_body);
+    const std::string& note = !note_override.empty() ? note_override : intent.outside_note;
+    const SendReceipt rc = apply_(BridgeReceiveRequest{
+        intent.inbox, bus_key, "sprint", intent.subject, body, intent.reply_to, intent.outside_id, note});
+    res = classify_apply_receipt(rc);
+
+    std::lock_guard<std::mutex> lock(mu_);
+    claiming_deals_.erase(key);
+    if (res.acknowledge()) {
+        transient_claims_.erase(key);
+        (void)mutate(now_ms, [&](BridgeState& s, bool& changed) {
+            if (s.sprint_claims.erase(key) != 0) changed = true;
+            return Status::Ok();
+        });
+    } else if (fault_ != BridgeFault::NoSprintClaimIntent) {
+        // BusEngine returned Retry (store_io or recipient momentarily off-duty/stopped/signed-out): keep the durable
+        // intent (with the claimed brief saved) so the taken card is never forgotten across a crash or restart.
+        (void)mutate(now_ms, [&](BridgeState& s, bool& changed) {
+            const auto it = s.sprint_claims.find(key);
+            if (it == s.sprint_claims.end()) return Status::Ok();
+            if (it->second.stage != SprintClaimStage::Claimed || it->second.taken_body != body ||
+                it->second.outside_note != note) {
+                it->second.stage = SprintClaimStage::Claimed;
+                it->second.taken_body = body;
+                it->second.outside_note = note;
+                changed = true;
+            }
+            return Status::Ok();
+        });
+    }
+    return res;
+}
+
+InboundResult OutsideBridge::commit_sprint_claim(std::string_view inbox,
+                                                 std::string_view outside_id,
+                                                 std::string taken_body,
+                                                 std::string outside_note,
+                                                 std::uint64_t now_ms) {
+    return apply_sprint_claim(inbox, outside_id, std::move(taken_body), std::move(outside_note), now_ms, false);
+}
+
+Status OutsideBridge::pending_sprint_claims(std::vector<SprintClaimIntent>& out) const {
+    out.clear();
+    std::lock_guard<std::mutex> lock(mu_);
+    BridgeState st;
+    if (const Status ls = load(st); !ls.ok) return ls;
+    for (const auto& kv : st.sprint_claims) {
+        if (claiming_deals_.count(kv.first) == 0) out.push_back(kv.second);
+    }
+    return Status::Ok();
+}
+
+InboundResult OutsideBridge::resolve_sprint_claim_recovered(std::string_view inbox,
+                                                            std::string_view outside_id,
+                                                            std::string recovered_body,
+                                                            std::string outside_note,
+                                                            std::uint64_t now_ms) {
+    return apply_sprint_claim(inbox, outside_id, std::move(recovered_body), std::move(outside_note), now_ms, true);
+}
+
+Status OutsideBridge::resolve_sprint_claim_released(std::string_view inbox,
+                                                    std::string_view outside_id,
+                                                    std::uint64_t now_ms) {
+    if (inbox.empty() || outside_id.empty()) {
+        return Status::Refused("missing_outside_id", "a sprint claim needs an inbox and outside id",
+                               "pass the claim's inbox and outside id");
+    }
+    const std::string key = inbound_key(inbox, outside_id);
+    std::lock_guard<std::mutex> lock(mu_);
+    claiming_deals_.erase(key);
+    transient_claims_.erase(key);
+    return mutate(now_ms, [&](BridgeState& s, bool& changed) {
+        if (s.sprint_claims.erase(key) != 0) changed = true;
+        return Status::Ok();
+    });
+}
+
+bool OutsideBridge::claiming_sprint_deal(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return claiming_deals_.count(key) != 0;
 }
 
 }  // namespace nexus::app::bus

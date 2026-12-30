@@ -464,6 +464,35 @@ void test_codec() {
     // The stage field's low byte: after it come four more numbers and the detail's length (encode_bridge_state).
     bad_stage[bad_stage.size() - 8 * 6] = 9;
     check(!decode_bridge_state(bad_stage, t).ok, "an unknown stage is refused");
+
+    // NXBRIDGE4 round-trip and truncation safety with SprintClaimIntent records (while NXBRIDGE3 without sprint_claims
+    // stays byte-compatible above).
+    SprintClaimIntent sc;
+    sc.key = "emma#1796000010000-0";
+    sc.inbox = "emma";
+    sc.outside_id = "1796000010000-0";
+    sc.reply_to = "1796000000000-0";
+    sc.subject = "DEAL card-42";
+    sc.raw_body = std::string("raw\0deal", 8);
+    sc.card_ids = {"card-42", "card-43"};
+    sc.stage = SprintClaimStage::Claimed;
+    sc.taken_body = "Brief for card-42";
+    sc.outside_note = "[sprint deal]";
+    sc.started_at_ms = 77;
+    st.sprint_claims.emplace(sc.key, sc);
+    const std::string bytes4 = encode_bridge_state(st);
+    check(bytes4.rfind("NXBRIDGE4", 0) == 0, "sprint claims encode under NXBRIDGE4");
+    BridgeState back4;
+    check(decode_bridge_state(bytes4, back4).ok, "NXBRIDGE4 round trip decodes");
+    check(back4.entries.size() == 2 && back4.sprint_claims.size() == 1 && back4.sprint_claims.at(sc.key) == sc,
+          "NXBRIDGE4 preserves outbox entries and sprint claim intents");
+    for (std::size_t cut = 0; cut < bytes4.size(); ++cut) {
+        BridgeState trunc;
+        if (decode_bridge_state(bytes4.substr(0, cut), trunc).ok) {
+            check(false, "a truncated NXBRIDGE4 record decodes");
+            break;
+        }
+    }
 }
 
 void test_faults_do_what_the_witnesses_say() {
@@ -522,6 +551,16 @@ void test_faults_do_what_the_witnesses_say() {
         const InboundResult r = rig.bridge->receive(InboundMail{"nexus/rowan", "1-0", "x-code", "second", "b", {}});
         check(r.kind == InboundResult::Kind::Duplicate && rig.bus_messages_with_subject("second") == 0,
               "key-without-inbox: another inbox's message is taken for a duplicate and lost");
+    }
+    {
+        Rig rig;
+        rig.bridge->set_fault_for_test(BridgeFault::NoSprintClaimIntent);
+        check(rig.bridge->begin_sprint_claim("emma", "900-1", {}, "DEAL c1", "raw", {"c1"}, 10).ok,
+              "no-sprint-claim-intent: begin_sprint_claim starts wake in memory");
+        rig.open();  // crash while wake claimed c1 outside
+        std::vector<SprintClaimIntent> pending;
+        check(rig.bridge->pending_sprint_claims(pending).ok && pending.empty(),
+              "no-sprint-claim-intent: crash leaves no durable intent to recover or release the taken card");
     }
 }
 
@@ -764,6 +803,142 @@ void test_commit1_bare_spoof_header_and_stream_hold() {
     }
 }
 
+void test_sprint_claim_intent_crash_recovery_and_dedupe() {
+    std::printf("-- sprint_claim_intent_crash_recovery_and_dedupe\n");
+
+    // 1. Normal lifecycle: begin_sprint_claim -> note_sprint_claimed -> commit_sprint_claim -> clears durable intent.
+    {
+        Rig rig;
+        std::uint64_t e_sid = 0;
+        check(rig.bus->open_session("emma", e_sid, "main", "studio", true).ok, "open emma session");
+        check(rig.bridge
+                  ->begin_sprint_claim("emma", "1796000010000-0", {}, "DEAL C-101", "raw deal C-101", {"C-101"},
+                                       rig.clock.now_ms())
+                  .ok,
+              "begin_sprint_claim persists Claiming intent");
+        check(rig.bridge->claiming_sprint_deal("emma#1796000010000-0"), "in-memory claiming flag active");
+        check(rig.state().sprint_claims.count("emma#1796000010000-0") == 1 &&
+                  rig.state().sprint_claims.at("emma#1796000010000-0").stage == SprintClaimStage::Claiming,
+              "durable intent stored on disk before wake runs");
+        std::vector<SprintClaimIntent> live_pending;
+        check(rig.bridge->pending_sprint_claims(live_pending).ok && live_pending.empty(),
+              "active claim in this image is not listed as orphaned startup recovery");
+
+        check(rig.bridge
+                  ->note_sprint_claimed("emma", "1796000010000-0", "Card C-101 brief", "[sprint deal]",
+                                        rig.clock.now_ms())
+                  .ok,
+              "note_sprint_claimed persists Claimed brief");
+        check(rig.state().sprint_claims.count("emma#1796000010000-0") == 1 &&
+                  rig.state().sprint_claims.at("emma#1796000010000-0").stage == SprintClaimStage::Claimed,
+              "stage upgraded to Claimed");
+
+        const InboundResult committed =
+            rig.bridge->commit_sprint_claim("emma", "1796000010000-0", {}, {}, rig.clock.now_ms());
+        check(committed.kind == InboundResult::Kind::Applied && committed.acknowledge(),
+              "commit_sprint_claim delivers brief turn and acknowledges");
+        check(!rig.bridge->claiming_sprint_deal("emma#1796000010000-0") && rig.state().sprint_claims.empty(),
+              "commit_sprint_claim clears both in-memory flag and durable intent");
+        const auto msg = rig.bus_message("DEAL C-101");
+        check(msg && msg->body == "Card C-101 brief" &&
+                  msg->prompt.find("Message from sprint on the message bus (id 1796000010000-0)") != std::string::npos &&
+                  msg->prompt.find("[sprint deal]") != std::string::npos,
+              "turn carries wake's taken brief, outside note, and outside id");
+    }
+
+    // 2. Crash during nova-sprint wake after card was claimed outside:
+    //    startup pending_sprint_claims -> resolve_sprint_claim_recovered -> Redis replay deduplicated!
+    {
+        Rig rig;
+        std::uint64_t e_sid = 0;
+        check(rig.bus->open_session("emma", e_sid, "main", "studio", true).ok, "open emma session");
+        check(rig.bridge
+                  ->begin_sprint_claim("emma", "1796000020000-0", "1796000000000-0", "DEAL C-202", "raw deal C-202",
+                                       {"C-202"}, rig.clock.now_ms())
+                  .ok,
+              "begin_sprint_claim before crash");
+
+        // Crash v2 while nova-sprint wake already claimed C-202 in external Postgres!
+        rig.open();
+
+        std::vector<SprintClaimIntent> pending;
+        check(rig.bridge->pending_sprint_claims(pending).ok && pending.size() == 1,
+              "surviving SprintClaimIntent found after crash");
+        if (pending.size() == 1) {
+            check(pending[0].inbox == "emma" && pending[0].outside_id == "1796000020000-0" &&
+                      pending[0].card_ids == std::vector<std::string>{"C-202"},
+                  "surviving intent retains inbox, outside_id, and card_ids");
+        }
+
+        const InboundResult rec = rig.bridge->resolve_sprint_claim_recovered(
+            "emma", "1796000020000-0", "Recovered brief for C-202", "[sprint deal recovered]", rig.clock.now_ms());
+        check(rec.kind == InboundResult::Kind::Applied && rec.acknowledge(),
+              "resolve_sprint_claim_recovered delivers brief turn");
+        check(rig.state().sprint_claims.empty(), "durable intent cleared after recovery");
+
+        // Now Redis replays the unacked DEAL message on stream "emma": BusEngine must deduplicate it!
+        const InboundResult replay = rig.bridge->receive(InboundMail{
+            "emma", "1796000020000-0", "sprint", "DEAL C-202", "raw deal C-202", "1796000000000-0"});
+        check(replay.kind == InboundResult::Kind::Duplicate && replay.acknowledge(),
+              "replayed DEAL stream entry after crash recovery is deduplicated and acknowledged");
+        check(rig.bus_messages_with_subject("DEAL C-202") == 1, "DEAL C-202 delivered exactly once");
+    }
+
+    // 3. Crash during nova-sprint wake when card was NOT taken (or released back via nova-sprint release):
+    //    pending_sprint_claims -> resolve_sprint_claim_released clears intent with zero turns.
+    {
+        Rig rig;
+        std::uint64_t e_sid = 0;
+        check(rig.bus->open_session("emma", e_sid, "main", "studio", true).ok, "open emma session");
+        check(rig.bridge
+                  ->begin_sprint_claim("emma", "1796000030000-0", {}, "DEAL C-303", "raw deal C-303", {"C-303"},
+                                       rig.clock.now_ms())
+                  .ok,
+              "begin_sprint_claim C-303");
+        rig.open();  // crash!
+        std::vector<SprintClaimIntent> pending;
+        check(rig.bridge->pending_sprint_claims(pending).ok && pending.size() == 1,
+              "C-303 intent survives crash");
+        check(rig.bridge->resolve_sprint_claim_released("emma", "1796000030000-0", rig.clock.now_ms()).ok,
+              "resolve_sprint_claim_released clears intent");
+        check(rig.state().sprint_claims.empty() && rig.bus_messages_with_subject("DEAL C-303") == 0,
+              "released claim opens zero turns and leaves empty sprint_claims");
+    }
+
+    // 4. Store failure during begin_sprint_claim refuses before wake can run; Retry during commit_sprint_claim
+    //    (e.g. recipient went off duty mid-wake) preserves the durable Claimed intent so the card is never forgotten!
+    {
+        FailingStore fstore;
+        Rig rig;
+        std::uint64_t e_sid = 0;
+        check(rig.bus->open_session("emma", e_sid, "main", "studio", true).ok, "open emma");
+        OutsideBridge fbridge(fstore, [&](const BridgeReceiveRequest& r) { return rig.bus->receive_bridge(r); });
+        fstore.fail_code = "store_io";
+        check(!fbridge.begin_sprint_claim("emma", "400-0", {}, "DEAL C-404", "raw", {"C-404"}, 1).ok &&
+                  !fbridge.claiming_sprint_deal("emma#400-0"),
+              "store_io during begin_sprint_claim refuses and does not mark claim running");
+
+        fstore.fail_code.clear();
+        check(fbridge.begin_sprint_claim("emma", "401-0", {}, "DEAL C-405", "raw", {"C-405"}, 2).ok,
+              "begin_sprint_claim succeeds once store recovers");
+        check(rig.bus->set_duty("emma", Duty::Off).ok, "emma goes off duty while wake runs");
+        const InboundResult held =
+            fbridge.commit_sprint_claim("emma", "401-0", "Saved C-405 brief", "[sprint deal]", 3);
+        check(held.kind == InboundResult::Kind::Retry && !held.acknowledge(),
+              "commit_sprint_claim returns Retry when recipient went off duty mid-wake");
+        BridgeState st;
+        check(fbridge.load(st).ok && st.sprint_claims.count("emma#401-0") == 1 &&
+                  st.sprint_claims.at("emma#401-0").stage == SprintClaimStage::Claimed &&
+                  st.sprint_claims.at("emma#401-0").taken_body == "Saved C-405 brief",
+              "Retry preserves durable Claimed intent and taken brief so card C-405 is never forgotten");
+
+        check(rig.bus->set_duty("emma", Duty::On).ok, "emma back on duty");
+        const InboundResult delivered = fbridge.resolve_sprint_claim_recovered("emma", "401-0", {}, {}, 4);
+        check(delivered.kind == InboundResult::Kind::Applied && fbridge.load(st).ok && st.sprint_claims.empty(),
+              "subsequent recovery delivers the saved brief and clears the intent");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -793,6 +968,7 @@ int main() {
     test_receipt_says_queued();
     test_inbound_sender_must_be_an_outside_name();
     test_commit1_bare_spoof_header_and_stream_hold();
+    test_sprint_claim_intent_crash_recovery_and_dedupe();
     std::printf("bridge_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

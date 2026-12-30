@@ -78,9 +78,39 @@ struct OutboxEntry {
                                         // what its sender is told after "Not sent to <name>: "
 };
 
-// The bridge's durable record: every key it holds, by key.
+enum class SprintClaimStage : std::uint8_t {
+    Claiming = 0,  // durable before nova-sprint wake runs; external sprint state may be claimed
+    Claimed = 1    // nova-sprint wake claimed card(s); taken brief recorded before turn commit
+};
+
+// Durable intent written before nova-sprint wake runs on a DEAL message so a crash during wake never silently strands
+// a claimed card without either delivering its brief turn or releasing the card on recovery (BusBridge.tla).
+struct SprintClaimIntent {
+    std::string key;         // inbound_key(inbox, outside_id)
+    std::string inbox;       // target v2 inbox stream ("emma" or "nexus/emma")
+    std::string outside_id;  // outside bus stream entry id
+    std::string reply_to;
+    std::string subject;
+    std::string raw_body;    // original DEAL body before nova-sprint wake
+    std::vector<std::string> card_ids;
+    SprintClaimStage stage = SprintClaimStage::Claiming;
+    std::string taken_body;  // populated when note_sprint_claimed records wake's brief before turn commit
+    std::string outside_note;
+    std::uint64_t started_at_ms = 0;
+    bool operator==(const SprintClaimIntent& o) const {
+        return key == o.key && inbox == o.inbox && outside_id == o.outside_id && reply_to == o.reply_to &&
+               subject == o.subject && raw_body == o.raw_body && card_ids == o.card_ids && stage == o.stage &&
+               taken_body == o.taken_body && outside_note == o.outside_note && started_at_ms == o.started_at_ms;
+    }
+};
+
+// The bridge's durable record: every key it holds, by key, plus active sprint DEAL claim intents.
 struct BridgeState {
+    BridgeState() = default;
+    BridgeState(std::map<std::string, OutboxEntry> e, std::map<std::string, SprintClaimIntent> sc = {})
+        : entries(std::move(e)), sprint_claims(std::move(sc)) {}
     std::map<std::string, OutboxEntry> entries;
+    std::map<std::string, SprintClaimIntent> sprint_claims;
 };
 
 enum class RelayOutcome : std::uint8_t {
@@ -120,8 +150,9 @@ enum class BridgeFault : std::uint8_t {
     ResendUnknown = 2,      // an attempt cut before its answer (or by a crash) is sent again
     NoDedupe = 3,           // inbound keys made unique per delivery, so no redelivery is ever a duplicate
     KeyWithoutInbox = 4,    // the inbound key is the outside bus's id alone
-    RecoverInFlight = 5,    // recover settles a message an attempt of this image still runs
-    RefusedRequeued = 6     // a refused message is made pending again, and so sent again
+    RecoverInFlight = 5,     // recover settles a message an attempt of this image still runs
+    RefusedRequeued = 6,     // a refused message is made pending again, and so sent again
+    NoSprintClaimIntent = 7  // nova-sprint wake runs without first persisting SprintClaimIntent
 };
 
 // Why recover finds a message sending that no attempt of this image runs: it says so to the message's sender.
@@ -170,6 +201,41 @@ public:
     // The dedupe key of an inbound message: its inbox and the outside bus's id.
     static std::string inbound_key(std::string_view inbox, std::string_view outside_id);
 
+    // Sprint DEAL claim lifecycle (BusBridge.tla NoSilentTakenCard):
+    // 1. begin_sprint_claim writes SprintClaimIntent{Claiming} durably before nova-sprint wake runs.
+    // 2. note_sprint_claimed optionally saves wake's claimed brief before BusEngine commits the turn.
+    // 3. commit_sprint_claim delivers the turn + (inbox, outside_id) dedupe key to BusEngine and clears the intent.
+    // 4. At startup recovery, pending_sprint_claims lists surviving intents not running in this image, resolved by
+    //    either resolve_sprint_claim_recovered (delivers brief turn under same outside_id) or
+    //    resolve_sprint_claim_released (after card was not taken or released via nova-sprint release).
+    Status begin_sprint_claim(std::string_view inbox,
+                              std::string_view outside_id,
+                              std::string reply_to,
+                              std::string subject,
+                              std::string raw_body,
+                              std::vector<std::string> card_ids,
+                              std::uint64_t now_ms);
+    Status note_sprint_claimed(std::string_view inbox,
+                               std::string_view outside_id,
+                               std::string taken_body,
+                               std::string outside_note,
+                               std::uint64_t now_ms);
+    InboundResult commit_sprint_claim(std::string_view inbox,
+                                      std::string_view outside_id,
+                                      std::string taken_body,
+                                      std::string outside_note,
+                                      std::uint64_t now_ms);
+    Status pending_sprint_claims(std::vector<SprintClaimIntent>& out) const;
+    InboundResult resolve_sprint_claim_recovered(std::string_view inbox,
+                                                 std::string_view outside_id,
+                                                 std::string recovered_body,
+                                                 std::string outside_note,
+                                                 std::uint64_t now_ms);
+    Status resolve_sprint_claim_released(std::string_view inbox,
+                                         std::string_view outside_id,
+                                         std::uint64_t now_ms);
+    bool claiming_sprint_deal(const std::string& key) const;
+
     // The durable record, read from the store.
     Status load(BridgeState& out) const;
     // What the sending AI is told of a message that ended unknown (v1 src/server/bus_relay.cpp outcome).
@@ -191,7 +257,17 @@ private:
     Tell tell_;
     BridgeOptions opts_;
     mutable std::mutex mu_;
-    std::set<std::string> in_flight_;  // keys this image handed to the transport and has had no answer for
+    std::string dedupe_key_locked(std::string_view inbox, std::string_view outside_id) const;
+    InboundResult apply_sprint_claim(std::string_view inbox,
+                                     std::string_view outside_id,
+                                     std::string body_override,
+                                     std::string note_override,
+                                     std::uint64_t now_ms,
+                                     bool require_not_claiming);
+
+    std::set<std::string> in_flight_;       // keys this image handed to the transport and has had no answer for
+    std::set<std::string> claiming_deals_;  // inbound keys for DEAL claims currently running in this image
+    std::map<std::string, SprintClaimIntent> transient_claims_;  // in-memory fallback for NoSprintClaimIntent witness
     BridgeFault fault_ = BridgeFault::None;
 };
 

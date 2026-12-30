@@ -115,11 +115,13 @@ app_bus_tlc(app_bus_tlc_bridge_refusedrequeued BusBridge witnesses/WBusBridgeRef
             PROPERTY RefusedStaysNotSent)
 app_bus_tlc(app_bus_tlc_bridge_keywithoutinbox BusBridge witnesses/WBusBridgeKeyWithoutInbox.cfg invariant
             PROPERTY InNothingLost)
+app_bus_tlc(app_bus_tlc_bridge_sprintclaimcrash BusBridge witnesses/WBusBridgeSprintClaimCrash.cfg invariant
+            PROPERTY NoSilentTakenCard)
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_bridge_trace_${seed} BusBridgeTrace BusBridgeTrace.cfg pass
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED ${seed} STEPS 300)
 endforeach()
-foreach(fault recordbeforerelay resend nodedupe keywithoutinbox recoverinflight refusedrequeued)
+foreach(fault recordbeforerelay resend nodedupe keywithoutinbox recoverinflight refusedrequeued nosprintclaimintent)
     app_bus_tlc(app_bus_tlc_bridge_trace_faulty_${fault} BusBridgeTrace BusBridgeTrace.cfg deadlock
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
