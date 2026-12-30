@@ -123,6 +123,31 @@ func TestReceiptOfAnUnreadableNoteIsNotThePreviousStoresText(t *testing.T) {
 	require.NotEqual(t, unknown.Error(), err.Error())
 }
 
+// A previous store that is there and cannot be opened is an error to the calls that read it, and to no other: the AI's own
+// notes are kept and read as if there were none.
+func TestAPreviousStoreThatCannotBeOpenedStopsOnlyWhatNeedsIt(t *testing.T) {
+	root := t.TempDir()
+	previous, store := filepath.Join(root, "7"), filepath.Join(root, "home", "cairns")
+	require.NoError(t, os.WriteFile(previous, []byte("no directory"), 0o600))
+	call := func(args map[string]any) (string, error) { return ownCall(store, "nexus-7", previous, args) }
+	out, err := call(map[string]any{"action": "append", "entry": "own", "text": "mine"})
+	require.NoError(t, err)
+	require.Equal(t, "Saved own", out)
+	out, err = call(map[string]any{"action": "receipt", "entry": "own"})
+	require.NoError(t, err)
+	require.Equal(t, "mine", out)
+	for _, action := range []string{"open", "stats"} {
+		_, err = call(map[string]any{"action": action})
+		require.NoError(t, err, action)
+	}
+	for _, args := range []map[string]any{{"action": "receipt", "entry": "old"}, {"action": "import"}, {"action": "index"},
+		{"action": "search", "query": "mine"}} {
+		out, err = call(args)
+		require.EqualError(t, err, "cannot read nexus's store", args["action"])
+		require.Empty(t, out)
+	}
+}
+
 func TestImportWithoutOwnStoreSaysSo(t *testing.T) {
 	out, err := noteCall(filepath.Join(t.TempDir(), "1"), map[string]any{"action": "import"})
 	require.NoError(t, err)

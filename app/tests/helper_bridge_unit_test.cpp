@@ -287,6 +287,38 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                  "nexus_roadmap must reject legacy 'args'");
     }
 
+#if !defined(_WIN32)
+    // 2a. The notes nexus kept for a session: named to the helper and granted to its run where they are, not named where
+    //     there are none, and named without a grant where they could not be looked at, so that the helper can say so.
+    if (::geteuid() != 0) {
+        const fs::path kept_base = base / "kept-notes";
+        const fs::path all = kept_base / "server" / "cairn";
+        fs::create_directories(kept_base / "bin");
+        fs::create_directories(all / "7");
+        write_executable_stub(kept_base / "bin" / "nexus-cairn");
+        broker::BrokerDirectory here = dir;
+        here.nova_bin_dir = (kept_base / "bin").string();
+        here.nova_program_dir = nullptr;
+        here.server_dir = (kept_base / "server").string();
+        const auto index_of = [&](const char* session) {
+            broker::CallerContext who = non_admin;
+            who.session_id = session;
+            return broker::prepare_nova_bridge_call(who, "nexus_cairn", parse_obj(R"({"action":"index"})"), policy, here, env);
+        };
+        const std::string seven = (all / "7").string();
+        const auto there = index_of("7");
+        HB_CHECK(there.argv_after_bin.size() == 4u && there.argv_after_bin.back() == seven && there.session_notes_dir == seven,
+                 "kept notes are named and granted");
+        const auto none = index_of("8");
+        HB_CHECK(none.argv_after_bin.size() == 3u && none.session_notes_dir.empty(), "a session with none is given none");
+        (void)::chmod(all.c_str(), 0000);
+        const auto unseen = index_of("7");
+        (void)::chmod(all.c_str(), 0700);
+        HB_CHECK(unseen.argv_after_bin.size() == 4u && unseen.argv_after_bin.back() == seven && unseen.session_notes_dir.empty(),
+                 "kept notes that could not be looked at are not taken for none");
+    }
+#endif
+
     // 2b. The app's own helper is looked for by its name, as nova-* is: one that only the login's directory has is used, not
     //     passed over for nova-* because the program's own directory, which is named first, has none.
     {

@@ -73,7 +73,7 @@ func importNotes(h *rootStore, session string, prevH *rootStore, now time.Time, 
 	}
 	rows, _, err := indexIn(prevH, legacySession)
 	if err != nil {
-		if errors.Is(err, errSymlink) {
+		if !errors.Is(err, errNoSuchSession) {
 			return errors.New("cannot read nexus's store")
 		}
 		_, err = io.WriteString(out, "Nothing to import: nexus's store for this session holds no notes.")
@@ -214,11 +214,16 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 	if err := checkTopLevelNoSymlinks(h); err != nil {
 		return errors.New("cannot open session store")
 	}
-	prevH, err := openOptionalStore(previous)
-	if err != nil {
-		return errors.New("invalid previous session store")
+	// The previous store is opened by a call that needs it, so that no trouble with it stops one that does not.
+	var prevH *rootStore
+	defer func() { prevH.close() }()
+	openPrevious := func() error {
+		var perr error
+		if prevH, perr = openOptionalStore(previous); perr != nil {
+			return errors.New("cannot read nexus's store")
+		}
+		return nil
 	}
-	defer prevH.close()
 	lock, err := lockStoreRoot(h, own)
 	if err != nil {
 		return err
@@ -227,6 +232,9 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 	now := time.Now().UTC()
 	switch req.Action {
 	case "import":
+		if err = openPrevious(); err != nil {
+			return err
+		}
 		return importNotes(h, session, prevH, now, out)
 	case "open":
 		if _, _, err = openIn(h, session, "Nexus", now, "never"); err != nil {
@@ -256,8 +264,13 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 		return err
 	case "receipt":
 		_, text, err := receiptIn(h, session, req.Entry)
-		if noSuchNote(err) && prevH != nil {
-			_, text, err = receiptIn(prevH, legacySession, req.Entry)
+		if noSuchNote(err) {
+			if perr := openPrevious(); perr != nil {
+				return perr
+			}
+			if prevH != nil {
+				_, text, err = receiptIn(prevH, legacySession, req.Entry)
+			}
 		}
 		if noSuchNote(err) {
 			return errors.New("cannot read this note ID")
@@ -266,6 +279,9 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 			return errors.New("this note ID has a record, but it cannot be read: it is damaged, or the store refused the read")
 		}
 		_, err = io.WriteString(out, text)
+		return err
+	}
+	if err = openPrevious(); err != nil {
 		return err
 	}
 	// Index lists this session's notes (and those nexus's store still holds for it); search reads the whole store.
@@ -292,7 +308,7 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 					rows = append([]row{r}, rows...)
 				}
 			}
-		} else if errors.Is(oerr, errSymlink) {
+		} else if !errors.Is(oerr, errNoSuchSession) {
 			return errors.New("cannot list notes")
 		}
 	}

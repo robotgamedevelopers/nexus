@@ -2796,10 +2796,11 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             if (!dir.server_dir.empty() && !id.empty() && id.find_first_not_of("0123456789") == std::string::npos) {
                 const std::string kept = dir.server_dir + "/cairn/" + id;
                 std::error_code kept_ec;
-                if (std::filesystem::symlink_status(kept, kept_ec).type() == std::filesystem::file_type::directory) {
-                    cli_argv.push_back(kept);
-                    session_notes_dir = kept;
-                }
+                const auto there = std::filesystem::symlink_status(kept, kept_ec).type();
+                // One that could not be looked at is named all the same, and its run is given no way to it: the helper says so
+                // to a call that needs it, and to no other.
+                if (there != std::filesystem::file_type::not_found) cli_argv.push_back(kept);
+                if (there == std::filesystem::file_type::directory) session_notes_dir = kept;
             }
             stdin_payload = dump_json(strip_timeout_seconds_key(args));
         } else {
