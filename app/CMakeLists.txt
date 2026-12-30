@@ -97,6 +97,8 @@ add_library(nexus_app_broker STATIC
     broker/house.cpp
     broker/house_tools.h
     broker/house_tools.cpp
+    broker/long_answer.h
+    broker/long_answer.cpp
     broker/line_regex.h
     broker/line_regex.cpp
     broker/source_tool.cpp
