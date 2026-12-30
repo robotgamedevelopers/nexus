@@ -4067,8 +4067,20 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     // A start that failed is tried again by itself, and said once it is held (count_failed_start); only a refusal is said.
     const std::size_t entries = rt.snap.transcript.size();
     // A driver that died before it read a word of it is no refusal either: its end is what is said.
-    if (rt.start_failed) retry_failed_start(rt);
-    else if (!rt.prompt_unwritten) say_start_refused(rt, why);
+    if (rt.start_failed) {
+        retry_failed_start(rt);
+    } else if (!rt.prompt_unwritten) {
+        say_start_refused(rt, why);
+    } else if (auto& mine = first ? rt.snap.queue.front() : rt.snap.queue.back(); !mine.shown) {
+        // In the conversation at once, as v1 has it: a stop takes it out of the queue, and the words are still there.
+        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
+                                                                     rt.snap.next_turn, mine.text});
+        mine.shown = true;
+        if (!mine.command && mine.text != rt.snap.goal && !note_first_person_name(store_, rt.snap, mine.text).is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
+                         rt.snap.config.session_id.c_str());
+        }
+    }
     Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
     if (!ps.is_ok()) {
         if (first) rt.snap.queue.pop_front();
