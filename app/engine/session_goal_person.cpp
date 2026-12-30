@@ -34,6 +34,12 @@ std::uint64_t remind_ms(starlark::StarlarkHost* host) {
 
 }  // namespace
 
+bool sets_goal(starlark::StarlarkHost* host, const std::string& text) {
+    const auto value = ask(host, "sets_goal", "[" + jl::json_escape(text) + "]");
+    const auto* sets = value ? std::get_if<bool>(&value->data) : nullptr;
+    return sets != nullptr && *sets;
+}
+
 drivers::Status UnifiedServerEngine::goal_command(const std::string& sid, const std::string& text, std::uint64_t now_ms,
                                                   bool& set) {
     const auto* snap = drivers_->session(sid);

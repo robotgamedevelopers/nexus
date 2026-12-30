@@ -1479,6 +1479,10 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        # Its other half: what is entered on the page of a session on its way.
+        add_test(NAME app_engine_desktop_session_life_page_test
+            COMMAND app_engine_desktop_session_life_test "${CMAKE_CURRENT_SOURCE_DIR}/.." page)
+        set_tests_properties(app_engine_desktop_session_life_page_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         if(NOT WIN32)
             # The window's link comes back after its server restarted, with answers lost: real link sessions in memory.
             # Not on Windows, whose server reads no reply image from its disk yet.
