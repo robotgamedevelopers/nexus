@@ -221,6 +221,32 @@ void test_a_goal_goes_back() {
         CHECK(r.say(status("nexus", "root", "failed")));
         CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].text == "water the roses" && r.snap().queue[1].text == "/goal win");
     }
+    {   // typed at a Codex that had died, kept, and then its next driver has no tools: once each time
+        Rig r("codex-tools-goal-dead");
+        count(r);
+        r.host.exit_all(1);
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok() && written == 0 && r.snap().queue.size() == 1);
+        for (int i = 0; i < 40 && written < 1; ++i) CHECK((r.now += 1000) && r.poll());
+        CHECK(written == 1 && r.snap().queue.empty());
+        CHECK(r.say(status("nexus", "root", "failed")));
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "/goal win");
+        for (int i = 0; i < 40; ++i) CHECK((r.now += 1000) && r.poll());
+        CHECK(written == 2 && r.snap().queue.empty() && r.entries(Kind::UserPrompt, "/goal win") == 1 && r.starts.empty());
+    }
+    for (const char* second : {"win", "draw"}) {   // written, its tools fail and it dies, all unread; then typed once more
+        Rig r((std::string("codex-tools-goal-again-") + second).c_str());
+        count(r);
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok() && written == 1);
+        r.host.enqueue_stdout_all(status("nexus", "root", "failed"));
+        r.host.exit_all(1);
+        CHECK(r.mgr->set_goal("s", second, 300'000, r.now += 10).is_ok() && r.snap().queue.size() == 1);
+        CHECK(r.poll());
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == std::string("/goal ") + second);
+        for (int i = 0; i < 60; ++i) CHECK((r.now += 1000) && r.poll());
+        const bool same = std::string_view(second) == "win";
+        CHECK(written == (same ? 2u : 1u) && r.snap().queue.empty());
+        CHECK(r.entries(Kind::UserPrompt, std::string("/goal ") + second) == (same ? 2u : 1u));     // as often as it was typed
+    }
     for (const bool before : {true, false}) {   // the person's stop ends it, as it does a prompt
         Rig r(before ? "codex-tools-goal-stop" : "codex-tools-goal-stopped");
         count(r);

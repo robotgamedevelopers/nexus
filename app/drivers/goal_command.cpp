@@ -225,6 +225,8 @@ void DriverSessionManager::put_back_goal(Runtime& rt, std::uint64_t failed_turn)
     // A clear that nexus owes goes by itself before the next prompt.
     if (command.empty() || (command == kGoalClear && rt.snap.goal_clear_owed)) return;
     auto& queue = rt.snap.queue;
+    // One typed since waits already, for a driver that had died: the thread holds one goal, the last one set.
+    if (std::any_of(queue.begin(), queue.end(), [](const auto& p) { return p.command; })) return;
     SessionSnapshot::QueuedPrompt again{std::move(command), false, false, true};
     again.command = true;
     const bool behind = failed_turn != 0 && rt.settings.codex_command_turn == failed_turn && !queue.empty();
