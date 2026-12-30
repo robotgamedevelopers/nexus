@@ -104,14 +104,14 @@ def begun(pid):
 def holder(state):
     """The process that runs nexus on this state; 0 when none does, -1 when one does and its lock does not say which: it writes
     its number just after it has the lock, and takes it out just before it lets go. A number that was left there may be another
-    program's by now: that one began after it was written (ps says whole seconds)."""
+    program's by now: that one began after it was written. ps says the second it began in; Linux may be one off."""
     path = state / "client.sock.lock"
     if not held(path):
         return 0
     with open(path) as f:
-        at, number = os.fstat(f.fileno()).st_mtime, re.match(r"[1-9]\d*", f.read())
-    since = number and begun(number[0])
-    return int(number[0]) if since and since <= at + 1 else -1
+        at, number = os.fstat(f.fileno()).st_mtime, re.fullmatch(r"([1-9]\d*)\n", f.read())
+    since = number and begun(number[1])
+    return int(number[1]) if since and since <= at + (0 if sys.platform == "darwin" else 1) else -1
 
 
 def any_there(pids):

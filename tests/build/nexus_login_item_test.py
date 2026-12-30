@@ -115,6 +115,7 @@ def switch(v1s=V1S):
         run.v2_gone = lambda: not there.app
         run.end_v2 = lambda: there.ends(0)
         run.take_back_memories = lambda: {}
+        run.running = lambda: None      # v1 has ended
         run.look_at_v1, run.app_back, run.alone = lambda restore: [], lambda: None, lambda: None
         run.v1_program = lambda: __file__     # it is where it was
         there.v1 = 0
@@ -406,6 +407,22 @@ def stale_number():
                 held.write(f"{os.getpid()}\n")
                 held.flush()
                 assert tool["writer"](held.name)[0] == str(os.getpid()), "the one that wrote it is not known"
+                for part in (f"{os.getpid()}", f"{os.getpid()}\n8\n", ""):
+                    held.seek(0)
+                    held.truncate()
+                    held.write(part)
+                    held.flush()
+                    assert tool["writer"](held.name) == (None, None), f"a number that is not whole is taken for one: {part!r}"
+                was, platform = tool["begun"], sys.platform
+                held.write(f"{os.getpid()}\n")
+                held.flush()
+                os.utime(held.name, (1000.5, 1000.5))
+                try:
+                    for sys.platform, began, right in (("darwin", 1000, True), ("darwin", 1001, False), ("linux", 1001, True), ("linux", 1002, False)):
+                        tool["begun"] = lambda pid: began
+                        assert (tool["writer"](held.name)[0] is not None) == right, (sys.platform, began)
+                finally:
+                    tool["begun"], sys.platform = was, platform
                 held.seek(0)
                 held.truncate()
                 held.write(f"{other.pid}\n")
@@ -419,6 +436,106 @@ def stale_number():
                 other.kill()
                 other.wait()
     print("ok   a number that is another program's by now: nobody is asked to end")
+
+
+@contextlib.contextmanager
+def going():
+    """`go` itself, from its first line, with v1 up: the steps that are not about the app are stand-ins, and each says its name."""
+    with switch() as (run, launchd, item):
+        at, order = Path(run.installed) / "Contents", []
+        at.mkdir(parents=True)
+        (at / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.0.80"}))
+        run.s = {k: v for k, v in run.s.items() if k == "dirs"} | {"done": {}, "seconds": {}}
+        run.save()
+
+        def step(name, does=lambda: None):
+            def call(**k):
+                order.append("look" if k.get("looking") else name)
+                does()
+            return call
+        for name, method in (("before", "before"), ("backup", "backup"), ("import", "import_"), ("receipt", "receipt"), ("counts", "counts"),
+                             ("release", "release"), ("guard", "guard"), ("open", "open_"), ("after", "after"), ("homes", "homes")):
+            setattr(run, method, step(name))
+        run.still = lambda name: True
+        run.running = lambda: None if "end v1" in order else "v1 is running"
+        run.exchange = lambda keep, new: order.append("exchange")
+
+        def end_v1():
+            order.append("end v1")
+            run.s["v1_ended"] = True
+            run.save()
+        run.end_v1 = end_v1
+        yield run, launchd, item, order
+
+
+def tried_first():
+    """What `go` can try with v1 up is tried with v1 up: a fault there leaves v1 running and its app in its place."""
+    with going() as (run, launchd, item, order):
+        said(lambda: run.go(None))
+        assert order == ["look", "end v1", "before", "backup", "import", "receipt", "counts", "release", "guard", "open", "after", "exchange", "homes"], order
+        assert launchd.app == "launchd" and run.is_v2s(str(item))
+        run.running, run.s["v1_app"] = lambda: None, None      # the app's own way back is not this case's
+        said(run.back)
+        assert launchd.v1 == 1 and item.read_bytes() == V1S and not {"item", "v1_item"} & set(run.s)
+
+    def nothing(*_a, **_k):
+        raise OSError(errno.EIO, "Input/output error")
+
+    def denied(real, under):
+        def call(path, *a, **k):
+            if str(path).startswith(under):
+                raise OSError(errno.EACCES, "Permission denied")
+            return real(path, *a, **k)
+        return call
+    shut = {"v1's login item cannot be copied": lambda run, launchd, item: (tool["shutil"], "copy2", nothing),
+            "the login items cannot be written": lambda run, launchd, item: (os, "mkdir", denied(os.mkdir, str(item.parent) + "/.")),
+            "the apps' folder cannot be written": lambda run, launchd, item: (os, "mkdir", denied(os.mkdir, os.path.dirname(run.installed) + "/.")),
+            "the logs' folder cannot be written": lambda run, launchd, item: (os, "mkdir", denied(os.mkdir, os.path.dirname(run.work) + "/updates")),
+            "a log cannot be written": lambda run, launchd, item: (os, "open", denied(os.open, os.path.dirname(run.work) + "/updates/nexus.log")),
+            "v2's state cannot be made": lambda run, launchd, item: (os, "mkdir", denied(os.mkdir, os.path.dirname(run.to) + "/.nexus-switch.")),
+            "v1's app says no version": lambda run, launchd, item: (run, "version", lambda app: ""),
+            "launchd is silent": lambda run, launchd, item: (run, "launchd", lambda *a: (1, ""))}
+    for what, how in shut.items():
+        with going() as (run, launchd, item, order):
+            where, name, put = how(run, launchd, item)
+            real = getattr(where, name)
+            setattr(where, name, put)
+            try:
+                stopped(lambda: run.go(None))
+            finally:
+                setattr(where, name, real)
+            assert order == ["look"], f"{what}: found after {order[-1]}"
+            assert item.read_bytes() == V1S and launchd.app is None and "item" not in run.s, what
+            order.clear()
+            said(lambda: run.go(None))
+            assert launchd.app == "launchd" and (Path(run.work) / "login-item.plist").read_bytes() == V1S, what
+    print(f"ok   go: {len(shut)} faults that can be found with v1 up are, and v1 runs on")
+
+
+def changed_meanwhile():
+    """v1's login item is changed between its copy and its end: the way back gives the changed one."""
+    new = V1S.replace(b"v1", b"v1, changed")
+    for when in ("after", "drop"):
+        for to in (new, None):
+            with going() as (run, launchd, item, order):
+                def change():
+                    if to is None:
+                        item.unlink(missing_ok=True)
+                    elif item.read_bytes() == V1S:
+                        item.write_bytes(to)
+                if when == "after":
+                    run.after = change
+                else:
+                    real = run.drop_item
+                    run.drop_item = lambda *a, **k: (real(*a, **k), change() if not run.is_v2s(str(item)) else None)
+                said(lambda: run.go(None))
+                run.drop_item = tool["Run"].drop_item.__get__(run)
+                assert run.is_v2s(str(item))
+                run.running, run.s["v1_app"] = lambda: None, None
+                run.start_v1 = lambda: None     # it asks for the first one
+                said(run.back)
+                assert (item.read_bytes() if item.exists() else None) == to, (when, to)
+    print("ok   v1's login item changed while the switch works: the changed one is what comes back")
 
 
 def asks(frame):
@@ -597,6 +714,11 @@ def turned_off():
             wrong = []
             text = said(lambda: wrong.extend(run.look()))
             assert ("launchd may open v2's app, and again after a crash" in wrong) == launchd.off, text
+        # An answer that is none: whatever it says, it is no yes.
+        for answer in ((5, "failed"), (1, ""), tool["NotLooked"]("launchctl did not answer in 30 s, and was ended")):
+            launchd.off, launchd.faults["print-disabled"], wrong = True, (1, answer), []
+            text = said(lambda: wrong.extend(run.look()))
+            assert "launchd may open v2's app, and again after a crash" in wrong and "crash: could not ask launchd (" in text, text
         launchd.off, launchd.faults["print"], wrong = False, (1, (112, "Could not find domain")), []
         said(lambda: wrong.extend(run.look()))
         assert "launchd says whether it has nexus's login item" in wrong, wrong
@@ -604,7 +726,7 @@ def turned_off():
 
 
 for case in (opened_again, back, crashed_as_it_ended, go_again, launchd_keeps_it, launchd_is_silent, taken_after_all, item_stays, hangs,
-             everywhere, every_look, notes_unseen, stale_number, refused, turned_off):
+             everywhere, tried_first, changed_meanwhile, every_look, notes_unseen, stale_number, refused, turned_off):
     if not sys.argv[3:] or case.__name__ in sys.argv[3:]:
         case()
 print("nexus_login_item_test: passed")
