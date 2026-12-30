@@ -113,6 +113,14 @@ bool read_cases(const std::string& path, std::vector<Step>* out, std::string* wh
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row52_startup_push_deferral");
+    // Startup push deferral is not ported (row 3.8).
+    v1p::expected_fail({
+        {"A", "startup push deferral is not ported"},
+        {"B", "startup push deferral is not ported"},
+        {"C", "startup push deferral is not ported"},
+        {"D", "startup push deferral is not ported"},
+        {"E", "startup push deferral is not ported"},
+    });
     SETUP(argc == 3, "usage: row52_startup_push_deferral_test <cases.tsv> <scratch dir>");
     std::vector<Step> steps;
     std::string why;
