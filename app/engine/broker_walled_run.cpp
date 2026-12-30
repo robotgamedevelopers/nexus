@@ -127,6 +127,7 @@ broker::CommandOutput broker_output_from(const WalledRunResult& r) {
     if (!r.launched || r.cancelled || r.stopped || !r.error.empty()) {
         out.spawn_error = r.error.empty() ? std::string("the program did not start") : r.error;
         out.interrupted = r.launched && (r.cancelled || r.stopped);
+        out.call_ended = r.cancelled && !r.stopped;
         out.exit_code = -1;
         return out;
     }
@@ -136,7 +137,7 @@ broker::CommandOutput broker_output_from(const WalledRunResult& r) {
 
 bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const broker::BrokerRunPlan& plan, const BrokerSecretLookup& secrets,
-                       broker::BrokerRunDone done, std::string& why) {
+                       broker::BrokerRunDone done, std::string& why, LiveCalls* live) {
     why.clear();
     if (!plan.ready) {
         why = "the call was not planned";
@@ -145,6 +146,13 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
     if (!done) {
         why = "no one to answer the call";
         return false;
+    }
+    if (plan.tool != "nexus_ssh" && plan.tool != "nexus_github") live = nullptr;
+    if (live != nullptr && live->message_waits(caller)) {
+        broker::CommandOutput ended;
+        ended.call_ended = ended.by_message = true;
+        done(ended);
+        return true;
     }
     WalledRunRequest req = broker_run_request(caller, conn, plan);
     const auto from_vault = [&](const std::string& vault_name, vault::SecretBytes& value) {
@@ -196,12 +204,21 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         }
         req.broker_secret_files.push_back(std::move(out));
     }
+    const std::shared_ptr<LiveCalls::Listed> listed = live != nullptr ? live->put(caller) : nullptr;
+    std::uint64_t job = 0;
     const core::platform::Status st = runner.submit(
-        std::move(req), [done = std::move(done)](WalledRunResult r) { done(broker_output_from(r)); });
+        std::move(req),
+        [done = std::move(done), listed](WalledRunResult r) {
+            broker::CommandOutput out = broker_output_from(r);
+            out.by_message = out.call_ended && listed && listed->by_message();
+            done(out);
+        },
+        &job);
     if (!st.ok()) {
         why = st.what.empty() ? std::string("the walled runner refused the run") : st.what;
         return false;
     }
+    if (listed) listed->set_job(job);
     return true;
 }
 
@@ -278,7 +295,7 @@ broker::CommandOutput run_registry_read(broker::ProcessRunner& runner, broker::C
 bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const std::string& host, const broker::BrokerDirectory& dir,
                        const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,
-                       std::function<void(broker::FleetSnapshot)> done, std::string& why) {
+                       std::function<void(broker::FleetSnapshot)> done, std::string& why, LiveCalls* live) {
     why.clear();
     if (!done) {
         why = "no one to answer the call";
@@ -288,6 +305,14 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
         why = "no registry runner";
         return false;
     }
+    if (live != nullptr && live->message_waits(caller)) {
+        broker::FleetSnapshot ended;
+        ended.host = host;
+        ended.call_ended = true;
+        done(std::move(ended));
+        return true;
+    }
+    const std::shared_ptr<LiveCalls::Listed> listed = live != nullptr ? live->put(caller) : nullptr;
     // The registry's password is in its environment: wiped when the read is over, and when it never ran (a refused
     // submit, a cancel in the queue).
     const std::shared_ptr<broker::CommandSpec> spec(new broker::CommandSpec, [](broker::CommandSpec* s) {
@@ -337,7 +362,8 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
         }
         return "ok";
     };
-    job.on_reply = [slot, done = std::move(done), host](std::string kind) {
+    static constexpr const char* kCancelled = "CANCELLED: nexus_ssh was cancelled while it read the fleet";
+    job.on_reply = [slot, done = std::move(done), host, listed](std::string kind) {
         if (kind == "ok") {
             done(std::move(*slot));
             return;
@@ -345,19 +371,22 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
         broker::FleetSnapshot failed;
         failed.host = host;
         failed.why = kind.empty() ? std::string("The fleet's registry could not be read.") : kind;
+        failed.call_ended = kind == kCancelled;
         done(std::move(failed));
     };
     job.make_timeout_reply = [] { return std::string("The fleet's registry could not be read: it did not answer in time."); };
-    job.make_cancel_reply = [] { return std::string("CANCELLED: nexus_ssh was cancelled while it read the fleet"); };
+    job.make_cancel_reply = [] { return std::string(kCancelled); };
     job.make_stop_reply = [] { return std::string("STOPPED: AI seat stopped while nexus_ssh read the fleet"); };
     job.make_error_reply = [](const std::string& err) {
         return "The fleet's registry could not be read: " + err;
     };
-    const core::platform::Status st = jobs.submit(std::move(job));
+    std::uint64_t id = 0;
+    const core::platform::Status st = jobs.submit(std::move(job), &id);
     if (!st.ok()) {
         why = st.what.empty() ? std::string("the fleet read was refused") : st.what;
         return false;
     }
+    if (listed) listed->set_job(id);
     return true;
 }
 

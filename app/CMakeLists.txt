@@ -393,6 +393,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/broker_walled_run.cpp
         engine/job_sweeps.h
         engine/job_sweeps.cpp
+        engine/live_calls.h
+        engine/live_calls.cpp
         engine/project_shell.h
         engine/project_shell.cpp
         engine/git_gateway.h
@@ -3098,11 +3100,12 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_script_commit_trace_deadlock ScriptCommitTrace ScriptCommitTrace.cfg
                        deadlock
                        WALK app_script_commit_walk DATA ScriptCommitTraceData SEED 1 STEPS 200 FAULTY disabled-step)
-            # project_shell's calls (ProjectShell): the model with its liveness, four reversed witnesses, the walk over
+            # The calls the person's message ends (LiveCalls: project_shell's, nexus_ssh's): the model with its liveness, seven reversed witnesses, the walk over
             # the real objects at three seeds, and its two reversed walks.
             engine_tlc(app_engine_tlc_project_shell EngineProjectShell EngineProjectShell.cfg pass NODEADLOCK)
             foreach(w IN ITEMS "GroupOnly NothingLeft" "AnswerAfterClose NoAnswerAfterClose"
-                               "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed")
+                               "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed"
+                               "EndsFar FarRunsOn" "EndsApart NoneWronged" "NotSaid FarIsSaid")
                 string(REPLACE " " ";" w "${w}")
                 list(GET w 0 fault)
                 list(GET w 1 broken)

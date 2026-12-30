@@ -111,6 +111,7 @@ public:
     int calls = 0;
     WalledPreparedSpawn last;
     std::map<std::string, std::string> last_secrets;
+    std::function<void()> meanwhile;  // while the program runs, after it has printed
     std::string hosts_seen, config_seen;  // gh's own files as it would read them
     unsigned hosts_mode = 0;
     std::uint64_t last_deadline_ms = 0;
@@ -124,7 +125,7 @@ public:
 
     Status execute(const WalledPreparedSpawn& prepared,
                    const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets, std::uint64_t deadline_ms,
-                   const std::atomic<bool>&, const WalledBackendCallbacks& cb, WalledBackendOutcome& out) override {
+                   const std::atomic<bool>& cancel, const WalledBackendCallbacks& cb, WalledBackendOutcome& out) override {
         ++calls;
         last = prepared;
         last_deadline_ms = deadline_ms;
@@ -180,6 +181,11 @@ public:
         for (const auto& [kind, text] : next.chunks) {
             if (cb.on_raw_chunk) cb.on_raw_chunk(kind, text);
         }
+        if (meanwhile) {
+            if (cb.register_live_cancel) (void)cb.register_live_cancel([] {});
+            meanwhile();
+        }
+        out.cancelled = cancel.load();
         out.timed_out = next.timed_out;
         out.signaled = next.signaled;
         out.exit_code = next.exit_code;
@@ -204,6 +210,8 @@ struct Rig {
     std::unique_ptr<McpServer> srv;
     bool token_in_vault = true;
     int lookups = 0;
+    bool message = false;  // a message of the person's waits behind the turn
+    engine::LiveCalls live{coord, {{}, [this](const std::string&) { return message; }, {}}};
 
     explicit Rig(std::function<void(Rig&, BrokerConfig&)> tweak = {}) {
         const fs::path state = tmp.path / "state";
@@ -267,7 +275,7 @@ struct Rig {
                 out.assign_utf8(kFakeToken);
                 return true;
             };
-            return engine::submit_broker_run(*runner, conn, caller, plan, lookup, std::move(done), why);
+            return engine::submit_broker_run(*runner, conn, caller, plan, lookup, std::move(done), why, &live);
         };
         if (tweak) tweak(*this, cfg);
         srv = std::make_unique<McpServer>(std::move(cfg));
@@ -949,7 +957,7 @@ struct FleetRig {
             cfg.ssh_fleet_read = [&r, with, dir = cfg.directory, env = cfg.inherited_env](
                                      const CallerContext& caller, const std::string& host,
                                      BrokerConfig::FleetReadDone done, std::string& why) {
-                return engine::submit_fleet_read(r.coord, r.conn, caller, host, dir, env, with, std::move(done), why);
+                return engine::submit_fleet_read(r.coord, r.conn, caller, host, dir, env, with, std::move(done), why, &r.live);
             };
         });
     }
@@ -1594,6 +1602,119 @@ void test_deploy_login_refusals_run_nothing() {
 
 }  // namespace
 
+const std::string kLive =
+    "[nexus: interrupted \xE2\x80\x94 the person just sent a live message; end this turn immediately with one short line "
+    "or no tool calls so their message runs now]";
+
+// The person's message is to run now while the AI is in a call: v1's sentence at once. nexus_ssh's job is started once, runs
+// on, is named with how to look at it, and is not on the ledger, as in v1.
+void test_a_live_message_ends_a_call() {
+    const std::string job = "00000000000000ab";
+    Rig rig([&job](Rig&, BrokerConfig& cfg) { cfg.directory.ssh_job_id = [job] { return job; }; });
+    bool deferred = false, is_err = false;
+    const std::string left = "\n(remote nexus_ssh job " + job + " on bench1 continues running in the background)\n"
+                             "Wait for it with nexus_ssh action wait, host bench1, job " + job +
+                             " (timeoutSeconds 0 only looks; any length, no upper limit). Nothing was stopped.";
+    const std::string unsure = "\nThe command may or may not have started there: look with nexus_ssh action wait, host bench1, job " +
+                               job + ", timeoutSeconds 0.";
+    const char* run = R"({"action":"run","host":"bench1","command":"make all","timeoutSeconds":3600})";
+    const char* wait = R"({"action":"wait","host":"bench1","job":"00000000000000ab","timeoutSeconds":3600})";
+    const char* watch = R"({"args":["run","watch","42","--repo","robotgamedevelopers/nexus"]})";
+    const char* copy = R"({"action":"copy_from","host":"bench1","remote":"out","path":"got"})";
+    rig.backend->meanwhile = [&rig] { CHECK(!rig.live.end("s-bo") && rig.live.end("s-ada")); };
+    int id = 0;
+    const auto ask = [&](const char* tool, const char* args) {
+        const std::string text = reply_text(rig.call(caller_named("ada"), ++id, tool, args, deferred), is_err);
+        CHECK(deferred && !is_err && rig.live.size() == 0 && rig.srv->ledger().list("ada").empty());
+        return text;
+    };
+    rig.backend->next.chunks = {{WalledStreamKind::Stdout, "nexus-job-started " + job + "\n"}};
+    CHECK(ask("nexus_ssh", run) == kLive + left);
+    CHECK(rig.backend->calls == 1);
+    rig.backend->next.chunks.clear();
+    CHECK(ask("nexus_ssh", run) == kLive + unsure);
+    CHECK(ask("nexus_ssh", wait) == kLive + left);
+    CHECK(ask("nexus_ssh", copy) == kLive);
+    CHECK(ask("nexus_github", watch) == kLive);
+    CHECK(rig.backend->calls == 5);
+
+    // The harness gave the call up: no one reads the answer, so the job goes on the ledger.
+    rig.backend->next.chunks = {{WalledStreamKind::Stdout, "nexus-job-started " + job + "\n"}};
+    rig.backend->meanwhile = [&] { rig.live.give_up(caller_named("ada"), "i:" + std::to_string(id)); };
+    CHECK(reply_text(rig.call(caller_named("ada"), ++id, "nexus_ssh", run, deferred), is_err) == kLive + left);
+    CHECK(rig.srv->ledger().list("ada").size() == 1);
+
+    // One waits already: nothing is run. Nor is what ended by itself, or an AI with none, told of one.
+    rig.backend->meanwhile = {};
+    rig.message = true;
+    const int before = rig.backend->calls;
+    bool err = false;
+    std::string at_once;
+    (void)rig.srv->handle_json(caller_named("ada"),
+                               R"({"jsonrpc":"2.0","id":90,"method":"tools/call","params":{"name":"nexus_ssh","arguments":)" +
+                                   std::string(run) + "}}",
+                               [&at_once](std::string s) { at_once = std::move(s); });
+    CHECK(reply_text(at_once, err) == kLive && !err && rig.backend->calls == before);
+    CallerContext child = caller_named("ada");
+    child.is_child = true;
+    rig.backend->next.chunks = {{WalledStreamKind::Stdout, "nexus-job-exit " + job + " 0 5\ndone\n"}};
+    CHECK(reply_text(rig.call(child, 91, "nexus_ssh", run, deferred), is_err) == "Exit 0\ndone\n");
+}
+
+// A message that comes while nexus_ssh still reads the fleet: the call ends there, and nothing is run.
+void test_a_live_message_ends_the_fleet_read() {
+    FleetRig f;
+    bool is_err = false;
+    std::string late;
+    const std::string rpc = R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_ssh","arguments":)"
+                            R"({"action":"run","host":"bench2.tailfake.ts.net","command":"uptime"}}})";
+    CHECK(f.rig->srv->handle_json(admin_named("ada"), rpc, [&late](std::string s) { late = std::move(s); }).empty());
+    CHECK(f.rig->live.size() == 1 && f.rig->live.end("s-ada"));
+    (void)f.rig->coord.drain_completions();
+    CHECK(reply_text(late, is_err) == kLive && !is_err);
+    while (f.rig->coord.run_next_manual_work()) {}
+    (void)f.rig->coord.drain_completions();
+    CHECK(f.rig->backend->calls == 0 && f.rig->live.size() == 0);
+}
+
+// Whose calls a message ends: the AI's own, and with them its sub-agents' of the same turn over their own connection.
+void test_whose_calls_a_message_ends() {
+    AsyncJobCoordinator jobs{/*manual_executor=*/true};
+    const AsyncConnectionTag conn = jobs.open_connection(1);
+    std::uint64_t turn = 3;
+    engine::LiveCalls::Config cfg;
+    cfg.open_turn = [&turn](const std::string&) { return turn; };
+    cfg.own = [](const std::string&, const std::string& call, std::uint64_t) { return call == "own"; };
+    engine::LiveCalls live(jobs, cfg);
+    std::map<std::string, std::string> said;
+    std::vector<std::shared_ptr<engine::LiveCalls::Listed>> listed;
+    const auto put = [&](const std::string& name, const std::string& harness_call, bool child) {
+        CallerContext c = caller_named("ada");
+        c.harness_call = harness_call;
+        c.is_child = child;
+        listed.push_back(live.put(c));
+        engine::AsyncJobSpec spec;
+        spec.ai_name = "ada";
+        spec.conn = conn;
+        spec.tool_name = "nexus_ssh";
+        spec.on_reply = [&said, name](std::string kind) { said[name] = std::move(kind); };
+        spec.make_cancel_reply = [] { return std::string("ended"); };
+        std::uint64_t job = 0;
+        CHECK(jobs.submit(std::move(spec), &job).ok());
+        listed.back()->set_job(job);
+    };
+    put("a child's of the turn before", "", true);
+    turn = 4;
+    put("a sub-agent's", "sub", false);
+    put("a child's", "", true);
+    CHECK(!live.end("s-ada"));  // the AI's own turn is in none
+    put("its own", "own", false);
+    CHECK(live.end("s-ada") && !live.end("s-ada"));
+    (void)jobs.drain_completions();
+    CHECK(said.size() == 2 && said["its own"] == "ended" && said["a child's"] == "ended");
+    CHECK(listed[3]->by_message() && listed[2]->by_message() && !listed[1]->by_message() && !listed[0]->by_message());
+}
+
 int main() {
 #if !defined(_WIN32)
     test_registry_password_by_a_file();
@@ -1601,6 +1722,9 @@ int main() {
     test_github_admin_token_injected_redacted_no_cap();
     test_github_timeout_bounds_as_v1();
     test_github_timed_out_words();
+    test_a_live_message_ends_a_call();
+    test_a_live_message_ends_the_fleet_read();
+    test_whose_calls_a_message_ends();
     test_github_without_token_runs_nothing();
     test_github_non_admin_runs_as_broker();
     test_ssh_copies_stage_in_scratch();

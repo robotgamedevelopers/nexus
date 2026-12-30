@@ -9,7 +9,11 @@ VARIABLE cursor
 Step(e) ==
     CASE e.op = "open"     -> Open(e.arg)
       [] e.op = "close"    -> Close(e.arg)
-      [] e.op = "ask"      -> Ask(e.arg)
+      [] e.op = "ask"      -> Ask(e.arg, FALSE, FALSE)
+      [] e.op = "asks"     -> Ask(1, FALSE, TRUE)
+      [] e.op = "ssh"      -> Ask(e.arg, TRUE, FALSE)
+      [] e.op = "sshs"     -> Ask(1, TRUE, TRUE)
+      [] e.op = "starts"   -> Starts(e.arg)
       [] e.op = "begin"    -> Begin(e.arg)
       [] e.op = "group"    -> Fork(e.arg, "group")
       [] e.op = "away"     -> Fork(e.arg, "away")
@@ -19,6 +23,8 @@ Step(e) ==
       [] e.op = "giveup"   -> GiveUp(e.arg)
       [] e.op = "message"  -> Message(e.arg = 1)
       [] e.op = "look"     -> Look
+      [] e.op = "press"    -> Press
+      [] e.op = "turn"     -> NewTurn
       [] e.op = "stop"     -> Stop
       [] e.op = "resume"   -> Resume
       [] e.op = "deliver"  -> Deliver
@@ -31,8 +37,8 @@ TraceNext ==
     ELSE UNCHANGED <<cursor, vars>>
 TraceSpec == TraceInit /\ [][TraceNext]_<<cursor, vars>>
 
-\* What the code can be asked: the answers it gave and their words, the calls it lists, the processes it left, and the
-\* jobs its coordinator still has.
+\* What the code can be asked: the answers it gave and their words, the calls it lists, the processes it left, how often
+\* each command was started on its machine, and the jobs its coordinator still has.
 Matches ==
     LET e == Trace[cursor] IN
     /\ asked = Len(e.told)
@@ -42,4 +48,5 @@ Matches ==
         /\ told[r] = e.told[r]
         /\ (told[r] = 1 => said[r] = e.said[r])
         /\ alive[r] = e.alive[r]
+        /\ e.starts[r] = (IF far[r] = "none" THEN 0 ELSE 1)
 =============================================================================

@@ -46,7 +46,8 @@ struct ProjectShellEnd {
 
 std::string project_shell_answer(const ProjectShellAsk& ask, const ProjectShellEnd& end);
 
-// What a call is answered when the person's message, or the harness's own cancel, ended it.
+// What a call is answered when the person's message, or the harness's own cancel, ended it: this tool's, and nexus_ssh's and
+// nexus_github's (v1 broker_tools.py INTERRUPTED_TEXT).
 extern const char* const kProjectShellInterrupted;
 
 // Who runs it. Every call is on the broker's owner thread; `answer` is called at most once, there too, and not at all
@@ -59,7 +60,8 @@ public:
     [[nodiscard]] virtual bool serves(const CallerContext& caller) const = 0;
     // `request`: the call's id on its connection, by which the harness may cancel it.
     virtual void call(const CallerContext& caller, const std::string& request, const JsonValue& args, Answer answer) = 0;
-    // MCP's notifications/cancelled: the harness gave the call up. One not running is nothing.
+    // MCP's notifications/cancelled: the harness gave the call up, one of this tool or a nexus_ssh or nexus_github one. One
+    // not running is nothing.
     virtual void cancel(const CallerContext& caller, const std::string& request) = 0;
 };
 

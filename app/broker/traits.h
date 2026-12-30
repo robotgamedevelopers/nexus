@@ -83,6 +83,10 @@ struct CallerContext {
     std::string connection{};
     // The harness of the session the call came from ("claude", ...); empty when it came from none.
     std::string harness{};
+    // The tool call being answered: its id on its connection (McpServer's key of it), and the harness's own id of it where the
+    // request says one (Claude's _meta "claudecode/toolUseId"). They only tell which call it is; nothing is allowed by them.
+    std::string request{};
+    std::string harness_call{};
 
     bool is_valid() const;
     const std::string& bound_account() const { return !account.empty() ? account : owner; }
@@ -231,6 +235,9 @@ struct CommandOutput {
     bool truncated = false;  // the runner kept less than the program wrote
     // The program had started and the server ended the run (the AI was stopped, the call cancelled): its words are in spawn_error.
     bool interrupted = false;
+    // The call was ended, not its AI: for the person's message (by_message), or because the harness gave it up.
+    bool call_ended = false;
+    bool by_message = false;
     std::string stdout_text, stderr_text, spawn_error;
 };
 

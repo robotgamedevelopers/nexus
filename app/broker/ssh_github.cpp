@@ -4,6 +4,7 @@
 #include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
+#include "app/broker/project_shell.h"
 #include "app/broker/registry_tool.h"
 #include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_job.h"
@@ -1243,6 +1244,17 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
             ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
         }
     };
+    if (out.call_ended) {
+        // v1 _call: what waited here is over, and the job on the machine is not. One the person's message ended is not put on
+        // the ledger, as in v1: the answer names it. One the harness gave up on is, since no one reads that answer.
+        std::string text = kProjectShellInterrupted;
+        const bool runs = action == "wait" || out.stdout_text.find("nexus-job-started " + plan.ssh_job) != std::string::npos;
+        if ((action == "run" && out.interrupted) || action == "wait") {
+            text += "\n" + ssh_job::left_running_words(host, plan.ssh_job, runs);
+            if (action == "run" && !out.by_message) declare_job();
+        }
+        return BrokerInfraResult{true, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
+    }
     if (!out.spawn_error.empty()) {
         std::string text = "SSH ERROR: " + out.spawn_error;
         if (out.interrupted && (action == "run" || action == "wait")) {
@@ -1493,6 +1505,10 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
 }
 
 BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& out) {
+    if (out.call_ended) {
+        return BrokerInfraResult{true, false, kProjectShellInterrupted, plan.capability, plan.target, plan.action, plan.domain,
+                                 plan.key_names};
+    }
     if (!out.spawn_error.empty()) {
         return BrokerInfraResult{false, false, "GITHUB ERROR: " + out.spawn_error, plan.capability, plan.target,
                                  plan.action, plan.domain, plan.key_names};

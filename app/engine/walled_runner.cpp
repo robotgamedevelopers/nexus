@@ -2079,6 +2079,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     struct LiveCancelSlot {
         std::mutex mu;
         bool cancelled = false;
+        bool ran = false;  // when it was cancelled its program was running: the reply may come before the worker says so
         AsyncJobSpec::CancelFn fn;
     };
     auto cancel_slot = std::make_shared<LiveCancelSlot>();
@@ -2176,6 +2177,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             std::lock_guard<std::mutex> lk(cancel_slot->mu);
             cancel_slot->cancelled = true;
             fn = cancel_slot->fn;
+            cancel_slot->ran = static_cast<bool>(fn);
         }
         if (fn) fn();
     };
@@ -2428,7 +2430,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.make_error_reply = [](const std::string& err) -> std::string { return "error:" + err; };
 
     AsyncJobCoordinator* coord_ptr = &coordinator_;
-    spec.on_reply = [state, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
+    spec.on_reply = [state, cancel_slot, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
         if (hub) {
             std::vector<StreamHub::ChunkItem> pending;
             {
@@ -2472,6 +2474,10 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             }
         }
 
+        {
+            std::lock_guard<std::mutex> lk(cancel_slot->mu);
+            final_res.launched = final_res.launched || cancel_slot->ran;
+        }
         if (tag == "timeout") {
             final_res.ok = false;
             final_res.timed_out = true;
