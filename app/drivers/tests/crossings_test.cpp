@@ -200,6 +200,7 @@ constexpr auto kLaterQueuedPrompt = "later prompt in the queue";
 
 std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r, bool steer = false) {
     claude_at_rest_with_a_result(r);
+    r.out(R"({"type":"system","subtype":"init","session_id":"vend-1"})", 1250);   // named long since: it is resumed
     CHECK(r.mgr->blank_slate("s").is_ok());
     r.out(kBgEnd, 1300);
     r.out(says("own", "Claude's own turn"), 1400);

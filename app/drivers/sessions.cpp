@@ -1845,9 +1845,13 @@ void SessionSnapshot::disown_conversation() {
 
 void SessionSnapshot::lose_unnamed(std::uint64_t turn) {
     if (turn == 0 || !vendor_session_id.empty() || config.harness == Harness::Mock) return;     // a Mock names none
-    const bool said = std::any_of(transcript.begin(), transcript.end(), [&](const auto& item) {
-        return item.turn == turn && item.kind == TranscriptItem::Kind::UserPrompt && !item.peer;
-    });
+    bool said = false;
+    for (const auto& item : transcript) {
+        if (item.turn != turn) continue;
+        // It names the conversation before it says a word of it: one that has spoken is not of this kind.
+        if (item.kind == TranscriptItem::Kind::AiText || item.kind == TranscriptItem::Kind::Tool) return;
+        said = said || (item.kind == TranscriptItem::Kind::UserPrompt && !item.peer);
+    }
     if (!said) return;
     summary_owed = true;
     summary_carried = false;
@@ -6934,7 +6938,6 @@ const HookCallLedger* DriverSessionManager::hook_call_ledger(const std::string& 
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
-    if (rt.unsent_prompt.empty() && !rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt) rt.snap.lose_unnamed(rt.snap.open_turn);
     rt.goal_clear_tried = false;
     rt.stop_deadline_next_turn = 0;
     release_runtime_seat_mcp(rt);
@@ -6953,6 +6956,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.account_check_since_ms = 0;
     rt.refused_login = false;
     seal_growing_internal(rt, false);
+    if (rt.unsent_prompt.empty() && !rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt) rt.snap.lose_unnamed(rt.snap.open_turn);
     clear_compaction(rt, "its driver ended");
     say_cut_with_turn(rt);
     // Store the warning with the closed turn. A crash before this checkpoint leaves the
