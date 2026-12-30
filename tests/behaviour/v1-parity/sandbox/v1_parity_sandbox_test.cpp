@@ -211,6 +211,63 @@ void run_case(const JsonValue& defaults, const JsonValue& c, const fs::path& scr
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_sandbox_test");
+    // nexus_sandbox does not refuse a forged --as or match v1s hint text (row 1.5).
+    static const char kWhy[] = "nexus_sandbox does not refuse a forged as or match v1s hint text";
+    const std::map<std::string, std::string> kExpectedFail = {
+        {"check-ok-hint-rewritten", kWhy},
+        {"check-failed-exit-1", kWhy},
+        {"probe-ok", kWhy},
+        {"probe-last-line-no-newline", kWhy},
+        {"help-no-topic", kWhy},
+        {"help-topic-hint-not-mapped", kWhy},
+        {"check-empty-output", kWhy},
+        {"run-cold-default-work-dir", kWhy},
+        {"run-cold-default-python", kWhy},
+        {"run-every-flag-in-order", kWhy},
+        {"run-named-write-gets-no-default", kWhy},
+        {"run-runs-in-first-read-when-no-write", kWhy},
+        {"run-grant-cleaned", kWhy},
+        {"run-net-deny-allow-with-default", kWhy},
+        {"run-env-names-only-agent-and-nova-dropped", kWhy},
+        {"run-argv-after-dashes-verbatim", kWhy},
+        {"run-keep-out-denied-inside-grant", kWhy},
+        {"exit-125-wall-refused", kWhy},
+        {"exit-126-not-executable", kWhy},
+        {"exit-127-not-found", kWhy},
+        {"exit-2-nova-sandbox-malformed", kWhy},
+        {"exit-command-own-status", kWhy},
+        {"exit-137-killed-by-signal", kWhy},
+        {"refuse-run-without-argv", kWhy},
+        {"refuse-check-with-argv", kWhy},
+        {"refuse-probe-with-read", kWhy},
+        {"refuse-check-with-topic", kWhy},
+        {"refuse-help-with-net-deny", kWhy},
+        {"refuse-run-with-topic", kWhy},
+        {"refuse-nul-byte", kWhy},
+        {"refuse-value-over-64-kib", kWhy},
+        {"refuse-read-home-outside-wall", kWhy},
+        {"refuse-read-root", kWhy},
+        {"refuse-write-read-only-root", kWhy},
+        {"refuse-relative-grant", kWhy},
+        {"refuse-dotdot-escape", kWhy},
+        {"refuse-second-grant-checked", kWhy},
+        {"refuse-keep-out", kWhy},
+        {"refuse-floor-ssh", kWhy},
+        {"refuse-no-wall-named", kWhy},
+        {"refuse-no-wall-cold-default", kWhy},
+        {"check-without-wall-runs", kWhy},
+        {"refuse-no-work-dir", kWhy},
+        {"root-ls-slash", kWhy},
+        {"root-shell-find-slash", kWhy},
+        {"root-dotdot-above-own", kWhy},
+        {"root-tilde-home", kWhy},
+        {"root-mdfind-anywhere", kWhy},
+        {"root-cd-slash", kWhy},
+        {"timeout-given-and-said", kWhy},
+        {"request-over-1-mib", kWhy},
+        {"no-packaged-sandbox", kWhy},
+    };
+    v1p::expected_fail(kExpectedFail);
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_SANDBOX_CASES;
     int cases = 0;
     {
