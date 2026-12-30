@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <iomanip>
 #include <map>
+#include <sstream>
 #include <tuple>
 
 namespace nexus::app::engine::merge {
@@ -70,9 +72,9 @@ std::string day(std::uint64_t ms) {
     const long long d = doy - (153 * mp + 2) / 5 + 1;
     const long long m = mp < 10 ? mp + 3 : mp - 9;
     const long long y = yoe + era * 400 + (m <= 2 ? 1 : 0);
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%04lld-%02lld-%02lld", y, m, d);
-    return buf;
+    std::ostringstream out;  // as %04lld-%02lld-%02lld, with no upper bound on the year
+    out << std::setfill('0') << std::setw(4) << y << '-' << std::setw(2) << m << '-' << std::setw(2) << d;
+    return out.str();
 }
 
 std::string clock(std::uint64_t ms) {
