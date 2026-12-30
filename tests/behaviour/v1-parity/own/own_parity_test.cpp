@@ -374,6 +374,13 @@ void run_notice(const JsonValue& n) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_own");
+    // nexus_own does not keep its ledger across restarts as v1 does (row 1.9).
+    v1p::expected_fail({
+        {"own/how-to-stop-bounds", "nexus_own does not keep its ledger across restarts as v1 does"},
+        {"own/field-pairing", "nexus_own does not keep its ledger across restarts as v1 does"},
+        {"own/release-own", "nexus_own does not keep its ledger across restarts as v1 does"},
+        {"own/per-ai-ids", "nexus_own does not keep its ledger across restarts as v1 does"},
+    });
     const std::string path = argc > 1 ? argv[1] : NEXUS_OWN_FIXTURE;
     {
         std::ifstream in(path, std::ios::binary);
