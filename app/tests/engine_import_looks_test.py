@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 ENGINE, ACCEPT, COUNT, FAULT, SCRATCH = sys.argv[1:6]
 STEP = int(sys.argv[6]) if len(sys.argv) > 6 else 1
@@ -46,17 +47,16 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as at, concurrent.futures.ThreadPo
 
     def import_it(n):
         room, log = at / f"import-{n}", at / f"import-{n}.log"
-        room.mkdir()
-        code, _out, err = run([ENGINE, "import", *parts, "--to", room / "v2"], at, n, log)
+        shutil.copytree(made, room, symlinks=True)    # its own: an import holds v1's lock
+        code, out, err = run([ENGINE, "import", "--from", room / "v1", "--home", room / "v1-home", "--client", room / "v1-client", "--to", room / "v2"],
+                             room, n, log)
         why = None
-        if code == 0:
+        if code == 0 and "cannot be confirmed stopped" not in out:    # by that word nexus-switch stops, and a release refuses
             again = run([ACCEPT, "counts", room / "v2"])
             why = None if again[1] == good else "the import goes on and v2 has not all"
         elif code != 1 or "nexus-engine import" not in err:
             why = f"exit {code}: {err[-300:]}"
         shutil.rmtree(room)
-        for more in at.glob(f"import-{n}/v2-vault-wrap"):
-            shutil.rmtree(more)
         return code, why, looked(log)
 
     def release_it(n):
@@ -64,9 +64,10 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as at, concurrent.futures.ThreadPo
         shutil.copytree(at / "good", room, symlinks=True)
         shutil.copytree(at / "good-vault-wrap", str(room) + "-vault-wrap", symlinks=True)
         words = [ENGINE, "import", "--release-v1", "--from", made / "v1", "--to", room]
-        code, out, err = run(words, at, n, log)
+        with one_at_a_time:     # it takes the lock of the very v1 that was imported
+            code, out, err = run(words, room, n, log)
+            second = run(words) if code else (0, "", "")
         # Cut or not, a second one ends it: all that v1 owed is v2's once.
-        second = run(words) if code else (0, "", "")
         after = run([ACCEPT, "resolve", room])[1]
         why = None if second[0] == 0 and after == resolved else f"exit {code}, then {second[0]}: {err[-200:]} {second[2][-200:]} {after}"
         shutil.rmtree(room)
@@ -77,10 +78,12 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as at, concurrent.futures.ThreadPo
         def one(n):
             log = at / f"say-{n}.log"
             log.unlink(missing_ok=True)
-            code, out, _err = run(words, at, n, log)
+            with one_at_a_time:
+                code, out, _err = run(words, at, n, log)
             return code, None if code or out == want else "it goes on, and says something else", looked(log)
         return one
 
+    one_at_a_time = threading.Lock()
     room = at / "resolved"
     shutil.copytree(at / "good", room, symlinks=True)
     shutil.copytree(at / "good-vault-wrap", str(room) + "-vault-wrap", symlinks=True)
