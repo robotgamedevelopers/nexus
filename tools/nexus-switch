@@ -595,6 +595,9 @@ class Run:
         why = []
         for at in (self.at, self.at + ".2"):
             try:
+                if not there(at):  # and where that cannot be looked at, nothing is begun
+                    why.append("%s is not there" % at)
+                    continue
                 with open(at) as f:
                     s = json.load(f)
                 if isinstance(s, dict) and isinstance(s.get("done"), dict):
@@ -602,8 +605,6 @@ class Run:
                         say("  %s: taken from the second copy of these notes, %s" % ("; ".join(why), at))
                     return s
                 why.append("%s holds no notes" % at)
-            except FileNotFoundError:
-                why.append("%s is not there" % at)
             except (OSError, ValueError) as e:
                 why.append("%s does not read (%s)" % (at, e))
         # Neither: a beginning, or notes that are lost. What a switch leaves in WORK tells the two apart.
@@ -2398,7 +2399,7 @@ class Run:
 
     def back_on(self, changed, more=""):
         """The last word: v1 was started, and whether it is what it was."""
-        say("BACK on v1%s%s" % (more, "" if not changed else ". Whether v1 is as it was at the switch is not known: it could not be compared" if
+        say("BACK on v1%s%s" % (more, "" if not changed else ". Whether v1 is still what it was at the switch is not known: it could not be compared" if
                                 self.unknown and changed == ["v1"] else ". NOT all as at the switch: what was changed since is named above and stays. `back --restore`, "
                                 "with v1 stopped, puts v1's directory back as it was, and keeps this one"))
 
