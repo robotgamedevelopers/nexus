@@ -11,6 +11,7 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/merge_record.h"
+#include "app/engine/merge_transcript.h"
 #include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
 #include "app/engine/tab_layout.h"
