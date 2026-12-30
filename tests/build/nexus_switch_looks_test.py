@@ -100,12 +100,15 @@ def memories():
             (d / "both.md").write_text(both)
         (own / "both.md.from-v2").write_text("somebody's own")
         (place / "sub/new.md").write_text("new")
+        before = at / ".nexus/switch/aside/memories-at-the-switch/birch"
+        before.mkdir(parents=True)
+        (before / "note.md").write_text("at an earlier switch")
         run.s.update(back=1, memories={"birch": str(place)})
 
     def right(at, _run):
         want = {"note.md": "by v2", "both.md": "by v1", "both.md.from-v2": "somebody's own", "both.md.from-v2.2": "by v2", "sub/new.md": "new"}
         assert tree(at / "v1/ais/birch/memory") == want, tree(at / "v1/ais/birch/memory")
-        assert tree(at / ".nexus/switch/aside/memories-at-the-switch/birch") == {"note.md": "at the switch"}
+        assert tree(at / ".nexus/switch/aside/memories-at-the-switch/birch") == {"note.md": "at an earlier switch", "note.md.2": "at the switch"}
     sweep("memories", make, lambda run: run.memories(), right)
 
 

@@ -1352,7 +1352,10 @@ class Run:
                 if has[1] is not None and has[1] != has[2]:
                     name = os.path.basename(twin)
                 elif has[1] is not None:
-                    keep = self.path("aside", "memories-at-the-switch", ai, rel)
+                    keep, more = self.path("aside", "memories-at-the-switch", ai, rel), 1
+                    while there(keep) and digest(keep) != has[1]:  # another switch's: it is not written over
+                        more += 1
+                        keep = self.path("aside", "memories-at-the-switch", ai, "%s.%d" % (rel, more))
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
                     with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder), "rb") as f, open(keep, "wb") as k:
                         shutil.copyfileobj(f, k)
