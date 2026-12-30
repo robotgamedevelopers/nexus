@@ -497,7 +497,7 @@ void idle_with_a_new_model(Rig& r) {
 }
 
 // Staging the unwritten replacement at shutdown must recover exactly as a power cut does.
-// The only child belongs to the stopped turn, so neither path owes a "go on".
+// The only child ended with the stopped host, so neither path owes a "go on".
 void a_stopped_child_cannot_resume_an_unwritten_replacement() {
     for (bool power_cut : {true, false}) {
         Rig r("model-a");
@@ -507,8 +507,8 @@ void a_stopped_child_cannot_resume_an_unwritten_replacement() {
         CHECK(r.mgr->blank_slate("s").is_ok());
         CHECK(r.mgr->end_stop_by_person("s", r.now += 10).is_ok());
         r.prompt("replacement");
-        CHECK(r.snap().stopped_children && r.snap().deferred_person_prompt);
-        CHECK(r.count("turn/start") == 1 && r.snap().queue.empty());
+        CHECK(r.snap().child_count == 0 && r.count("initialize") == 2);     // it waits for the fresh host's start
+        CHECK(r.count("turn/start") == 1 && r.snap().queue.size() == 1);
 
         if (power_cut) r.mem.kill();
         else r.mgr->shutdown();

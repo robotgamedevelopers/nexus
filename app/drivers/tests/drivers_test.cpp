@@ -10313,19 +10313,21 @@ static void test_claude_own_turn_is_the_wake() {
         out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})", 1100);
         out(R"({"type":"result","subtype":"success","is_error":false})", 1200);
         CHECK(mgr->session("cw")->open_turn == 0 && mgr->session("cw")->child_count == 1);
-        if (stopped) CHECK(mgr->blank_slate("cw").is_ok());
+        if (stopped) {
+            // The person's stop ends the driver at rest, and with it the turn Claude would begin for its agent's result: it
+            // is told to stop, and nothing else is written.
+            const std::size_t before = sent.size();
+            CHECK(mgr->blank_slate("cw").is_ok());
+            CHECK(sent.size() == before + 1 && sent.back().find("\"subtype\":\"interrupt\"") != std::string::npos);
+            CHECK(!mgr->session("cw")->driver_alive && mgr->session("cw")->child_count == 0);
+            out(R"({"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"The audit found two."}]}})", 1400);
+            CHECK(mgr->session("cw")->open_turn == 0 && sent.size() == before + 1 && host.spawned_specs().size() == 1);
+            continue;
+        }
         out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})", 1300);
         CHECK(mgr->session("cw")->open_turn == 0 && mgr->session("cw")->child_count == 0);
         const std::size_t writes = sent.size();
         out(R"({"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"The audit found two."}]}})", 1400);
-        if (stopped) {
-            CHECK(mgr->session("cw")->open_turn == 0);
-            out(R"({"type":"result","subtype":"success","is_error":false})", 1500);
-            // The person's stop holds: Claude's own turn is interrupted, and nothing else is written.
-            CHECK(mgr->session("cw")->open_turn == 0 && sent.size() == writes + 1);
-            CHECK(sent.back().find("\"subtype\":\"interrupt\"") != std::string::npos);
-            continue;
-        }
         const auto* snap = mgr->session("cw");
         CHECK(snap->open_turn != 0 && snap->open_turn_is_wake);
         CHECK(sent.size() == writes);  // nothing written to Claude: its own turn is the wake's
