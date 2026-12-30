@@ -566,7 +566,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
         const auto going = draft_uploads_.find(sid);
         const auto behind = after_uploads_.find(sid);
         const bool waits = !draft_uploads_.empty() || behind != after_uploads_.end();
-        const auto wait = [&](AfterUpload next) {
+        const auto put_behind = [&](AfterUpload next) {
             next.pressed = ++after_upload_presses_;
             after_uploads_[sid].push_back(std::move(next));
         };
@@ -584,7 +584,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
             if (waits && (next.upload = take_draft_with_images(sid))) {
                 next.upload->take_after = one.interrupt;
                 next.text = next.upload->typed;     // the person's again if it does not go (take_back_waiting)
-                wait(std::move(next));
+                put_behind(std::move(next));
             } else if (waits || !begin_draft_send_with_images(sid, one.interrupt)) {
                 (void)composer::hold(shell_.draft_for_session(sid));
             }
@@ -593,7 +593,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
             next.text = std::move(one.text);
             next.position = one.slash_position;
             next.entered_for_him = one.for_him;
-            wait(std::move(next));
+            put_behind(std::move(next));
         } else {
             entering_for_him_ = one.for_him;
             if (!send_prompt(sid, one.text, one.slash_position) && one.slash_position)
