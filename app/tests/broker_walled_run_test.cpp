@@ -1730,6 +1730,7 @@ void test_a_remote_job_is_never_lost() {
         {"the message", kRuns, true, "md", "left", 0},
         {"as the backend returns", kReturning, true, "md", "left", 0},
         {"as the backend returns, unsaid", kReturning, false, "md", "unsure", 0},
+        {"as its time ran out", kReturning, true, "m", "left", 0},
         {"before the start", kBefore, false, "md", "unsure", 0},
         {"given up as the backend returns", kReturning, true, "gd", "left", 1},
         {"the message, then given up", kRuns, true, "mgd", "left", 1},
@@ -1759,7 +1760,7 @@ void test_a_remote_job_is_never_lost() {
             }
         };
         (c.when == kBefore ? rig.backend->before : rig.backend->meanwhile) = act;
-        rig.backend->returning = c.when == kReturning;
+        rig.backend->returning = rig.backend->next.timed_out = c.when == kReturning;
         if (c.started) rig.backend->next.chunks = {{WalledStreamKind::Stdout, "nexus-job-started " + job + "\n"}};
         std::string late;
         CHECK(rig.srv->handle_json(caller_named("ada"),

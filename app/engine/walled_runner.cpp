@@ -2492,10 +2492,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         } else if (tag == "cancel") {
             final_res.ok = false;
             final_res.cancelled = true;
+            final_res.timed_out = false;  // its worker may have come to that since: this is what ended it first
             final_res.error = "Cancelled";
         } else if (tag == "stop") {
             final_res.ok = false;
             final_res.stopped = true;
+            final_res.timed_out = false;
             final_res.error = "STOPPED: AI seat was stopped";
         } else if (starts_with(tag, "error:")) {
             final_res.ok = false;

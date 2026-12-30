@@ -20,7 +20,7 @@
    command. A command may run from before ssh is started ("launching") on, whatever comes of it (may), and ssh's end is not
    known before its worker says so ("returning"). A command that may run is known: an answer its AI reads names it, or it is
    on the AI's ledger (kept). Nobody reads the answer of a call the harness gave up (unread), be it before or after what
-   decided the call, nor one never given (settled). *)
+   decided the call, nor one never given (settled). That much is kept of a nexus_ssh call alone. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -215,7 +215,7 @@ End(r) ==
 \* may be crossed.
 GiveUp(r) ==
     /\ ~unread[r] /\ (listed[r] \/ (ssh[r] /\ told[r] = 1 /\ open[conn[r]]))
-    /\ unread' = [unread EXCEPT ![r] = TRUE]
+    /\ unread' = [unread EXCEPT ![r] = ssh[r]]
     /\ Decide({r} \cap {q \in Calls : Undecided(q)}, "interrupted")
     /\ kept' = [kept EXCEPT ![r] = IF told[r] = 1 /\ may[r] /\ far[r] /= "ended" /\ Fault /= "one_ender" THEN 1 ELSE @]
     /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, may, by, settled, alive, told, late, listed, wronged>>
@@ -234,13 +234,13 @@ NewTurn ==
 \* sub-agent's alone holds nothing up.
 Own(r) == conn[r] = 1 /\ ~apart[r]
 Beside(r) == conn[r] = 2 /\ of[r] = turn
-Settle(r) == said[r] = "dropped" /\ ~settled[r]
+Settle(r) == ssh[r] /\ said[r] = "dropped" /\ ~settled[r]
 ForMessage(go) ==
     LET held == \E r \in Calls : listed[r] /\ (Own(r) \/ Fault = "ends_apart")
         S == IF go /\ held THEN {r \in Calls : Undecided(r) /\ (Own(r) \/ Beside(r) \/ Fault = "ends_apart")} ELSE {} IN
     /\ Decide(S, "interrupted")
     /\ wronged' = (wronged \/ \E r \in S : apart[r] \/ (conn[r] = 2 /\ ~\E o \in Calls : listed[o] /\ Own(o)))
-    /\ by' = [r \in Calls |-> by[r] \/ r \in S]
+    /\ by' = [r \in Calls |-> by[r] \/ (r \in S /\ ssh[r])]
     /\ UNCHANGED <<open, stopped, message, turn, asked, fixed, may, unread, alive, told, late, listed>>
 \* Each time round the loop, which also keeps what the calls left that will have no answer.
 Look ==
@@ -334,6 +334,6 @@ NoneWronged == ~wronged
 
 \* A command whose call ended is ended; an answer decided is given or dropped.
 EndedInTheEnd == \A r \in Calls : ending[r] ~> phase[r] = "ended"
-SettledInTheEnd == \A r \in Calls : said[r] = "dropped" ~> settled[r]
+SettledInTheEnd == \A r \in Calls : (ssh[r] /\ said[r] = "dropped") ~> settled[r]
 AnsweredInTheEnd == \A r \in Calls : Owed(r) ~> (told[r] = 1 \/ said[r] = "dropped")
 =============================================================================
