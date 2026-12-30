@@ -131,6 +131,9 @@ public:
     // Optional extra engine wakeability refusal for inbound outside-bus mail (non-empty reason leaves mail on stream).
     using OutsideWakeRefusalFn = std::function<std::string(const std::string& recipient_ai, std::uint64_t session_id)>;
     void set_outside_wake_refusal_fn(OutsideWakeRefusalFn fn);
+    // Shared wakeability gate for inbound outside-bus mail and sprint DEAL claiming (non-empty reason in v1's words
+    // when the AI is unknown/removed, off duty, stopped/await_person, signed out, out of credits, queued, blocked, or down).
+    std::string outside_wake_refusal(std::string_view recipient_ai, std::uint64_t specific_session = 0) const;
     // Stream-held outside mail observed while an AI is stopped, off duty, or unwakeable: visible in pending & who.
     void note_outside_waiting(std::string_view ai_name, std::string outside_id, std::string sender,
                               std::string subject, std::uint64_t seen_at_ms = 0, std::uint64_t target_session = 0);
@@ -343,6 +346,12 @@ private:
     void note_outside_waiting_unlocked(std::string_view ai_low, std::string outside_id, std::string sender,
                                        std::string subject, std::uint64_t seen_at_ms, std::uint64_t target_session);
     void clear_outside_waiting_unlocked(std::string_view ai_low, std::string_view outside_id = {});
+    std::string outside_wake_refusal_unlocked(const BusState& st,
+                                              std::string_view recipient_ai,
+                                              std::uint64_t specific_session,
+                                              std::uint64_t& check_sid_out,
+                                              OutsideWakeRefusalFn& ext_check_out,
+                                              std::string& canonical_ai_out) const;
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;

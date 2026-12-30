@@ -294,6 +294,23 @@ std::string refused_outside_sender_reason(const BusState& state, std::string_vie
             }
         }
     }
+    if (const auto dot = low.find('.'); dot != std::string::npos) {
+        const std::string_view left = std::string_view(low).substr(0, dot);
+        const std::string_view right = std::string_view(low).substr(dot + 1);
+        if (is_guid_shape(left) && all_ascii_digits(right)) {
+            bool local_guid = (!state.server_guid.empty() && left == ascii_lower(state.server_guid));
+            for (const auto& pred : state.predecessors) {
+                if (left == ascii_lower(pred.guid)) {
+                    local_guid = true;
+                    break;
+                }
+            }
+            if (local_guid) {
+                return "outside sender '" + std::string(sender) +
+                       "' mimics a permanent session identity of this server";
+            }
+        }
+    }
     for (const auto& sess : state.sessions) {
         const std::string slug_addr = session_short_slug_address(sess);
         if (!slug_addr.empty() && slug_addr == low) {

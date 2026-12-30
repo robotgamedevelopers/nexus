@@ -37,7 +37,8 @@ struct OutsideBusTestHelpers {
     std::set<std::string> outside_peers;
     std::map<std::string, std::string> ai_inboxes;
     std::uint64_t send_deadline_s = 0;  // 0 -> bus::kNovaBusSendDeadlineS (15 s)
-    std::uint64_t sprint_wake_s = 0;    // 0 -> 6 s
+    std::uint64_t sprint_wake_s = 0;            // 0 -> 6 s
+    std::uint64_t recovery_retry_init_ms = 0;   // 0 -> 1000 ms
     bool simulate_crash_after_sprint_wake = false;  // test fault: drop wake result before commit_sprint_claim
 };
 

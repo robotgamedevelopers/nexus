@@ -232,6 +232,7 @@ public:
                                       std::string outside_note,
                                       std::uint64_t now_ms);
     Status pending_sprint_claims(std::vector<SprintClaimIntent>& out) const;
+    std::optional<SprintClaimIntent> find_sprint_claim(std::string_view inbox, std::string_view outside_id) const;
     InboundResult resolve_sprint_claim_recovered(std::string_view inbox,
                                                  std::string_view outside_id,
                                                  std::string recovered_body,

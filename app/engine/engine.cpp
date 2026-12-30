@@ -3742,6 +3742,7 @@ Status UnifiedServerEngine::open_components(
         std::fprintf(stderr, "nexus-server: the store's first snapshot was not taken: %s\n", first.message().c_str());
     note_roster_aside(loaded.notices);
     announce_roster_aside();
+    handed_over_ = false;
     open_ = true;
     if (outside_bus_) outside_bus_->start();
     return Status{};
@@ -3763,7 +3764,10 @@ bool UnifiedServerEngine::registry_access(std::vector<std::string>& env, std::sh
 }
 
 bool UnifiedServerEngine::outside_bus_live_allowed() const {
-    if (!open_ || import_held_ || !cfg_.day1_bridge_nova_clis) return false;
+    const std::uint64_t drain_now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    if (!open_ || import_held_ || handed_over_ || upgrade_drain_.draining(drain_now) || !cfg_.day1_bridge_nova_clis) {
+        return false;
+    }
     if (cfg_.outside_bus_test_helpers.has_value()) {
         return !cfg_.outside_bus_test_helpers->nova_bus_bin.empty();
     }
@@ -3840,41 +3844,44 @@ void UnifiedServerEngine::open_outside_bus(const broker::BrokerDirectory& dir,
     };
     c.service_secret = service_secret;
 
-    std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
-    if (!registry_runner) registry_runner = std::make_shared<broker::HostProcessRunner>();
-    broker::BrokerDirectory where = dir;
-    if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
-    c.prepare_registry_read = [this, registry_runner, where](std::string& why)
-        -> std::function<bool(std::string&, std::string&)> {
-        std::vector<std::string> env;
-        std::shared_ptr<vault::SecretBytes> password;
-        std::string private_dir;
-        if (!registry_access(env, password, private_dir, why)) return {};
-        const auto spec = std::make_shared<broker::CommandSpec>();
-        broker::CallerContext server;
-        server.ai_name = "server";
-        int seconds = 0;
-        const bool planned = broker::fleet_registry_read_spec(server, where, env, *spec, seconds, why, "friend");
-        std::error_code ec;
-        if (planned && !cfg_.fleet_registry_runner_override && !std::filesystem::exists(spec->program, ec)) {
-            why = "there is no " + spec->program;
-            return {};
-        }
-        if (!planned) return {};
-        seconds = std::min(seconds, 5);
-        return [spec, seconds, registry_runner, password, private_dir](std::string& answer, std::string& rwhy) {
-            broker::CommandOutput out = run_registry_read(*registry_runner, *spec, seconds, password.get(), private_dir);
-            if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {
-                rwhy = !out.spawn_error.empty() ? out.spawn_error
-                       : out.timed_out          ? "nova-config did not answer in time"
-                       : out.truncated          ? "nova-config's answer was too long"
-                                                : "nova-config ended with " + std::to_string(out.exit_code);
-                return false;
+    if (!cfg_.outside_bus_test_helpers.has_value() || cfg_.fleet_registry_runner_override != nullptr) {
+        std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
+        if (!registry_runner) registry_runner = std::make_shared<broker::HostProcessRunner>();
+        broker::BrokerDirectory where = dir;
+        if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
+        c.prepare_registry_read = [this, registry_runner, where](std::string& why)
+            -> std::function<bool(std::string&, std::string&)> {
+            std::vector<std::string> env;
+            std::shared_ptr<vault::SecretBytes> password;
+            std::string private_dir;
+            if (!registry_access(env, password, private_dir, why)) return {};
+            const auto spec = std::make_shared<broker::CommandSpec>();
+            broker::CallerContext server;
+            server.ai_name = "server";
+            int seconds = 0;
+            const bool planned = broker::fleet_registry_read_spec(server, where, env, *spec, seconds, why, "friend");
+            std::error_code ec;
+            if (planned && !cfg_.fleet_registry_runner_override && !std::filesystem::exists(spec->program, ec)) {
+                why = "there is no " + spec->program;
+                return {};
             }
-            answer = std::move(out.stdout_text);
-            return true;
+            if (!planned) return {};
+            seconds = std::min(seconds, 5);
+            return [spec, seconds, registry_runner, password, private_dir](std::string& answer, std::string& rwhy) {
+                broker::CommandOutput out =
+                    run_registry_read(*registry_runner, *spec, seconds, password.get(), private_dir);
+                if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {
+                    rwhy = !out.spawn_error.empty() ? out.spawn_error
+                           : out.timed_out          ? "nova-config did not answer in time"
+                           : out.truncated          ? "nova-config's answer was too long"
+                                                    : "nova-config ended with " + std::to_string(out.exit_code);
+                    return false;
+                }
+                answer = std::move(out.stdout_text);
+                return true;
+            };
         };
-    };
+    }
     c.ensure_ai_session = [this](const std::string& ai) -> bool {
         if (!bus_) return false;
         std::uint64_t sid = 0;
@@ -3910,39 +3917,43 @@ void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const
     c.connection = [this] { return default_async_conn_; };
     c.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
     c.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
-    std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
-    if (!registry_runner) registry_runner = std::make_shared<broker::HostProcessRunner>();
-    broker::BrokerDirectory where = dir;
-    if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
-    c.registry = [this, registry_runner, where](std::string& why) -> GitRows::Read {
-        std::vector<std::string> env;
-        std::shared_ptr<vault::SecretBytes> password;
-        std::string private_dir;
-        if (!registry_access(env, password, private_dir, why)) return {};
-        const auto spec = std::make_shared<broker::CommandSpec>();
-        broker::CallerContext server;
-        server.ai_name = "server";
-        int seconds = 0;
-        const bool planned = broker::fleet_registry_read_spec(server, where, env, *spec, seconds, why, "friend");
-        std::error_code ec;
-        if (planned && !cfg_.fleet_registry_runner_override && !std::filesystem::exists(spec->program, ec)) {
-            why = "there is no " + spec->program;
-            return {};
-        }
-        if (!planned) return {};
-        seconds = std::min(seconds, 5);  // a stop waits for it, and core gives one 10 s; the last rows serve
-        return [spec, seconds, registry_runner, password, private_dir](std::string& answer, std::string& rwhy) {
-            broker::CommandOutput out = run_registry_read(*registry_runner, *spec, seconds, password.get(), private_dir);
-            if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {
-                rwhy = !out.spawn_error.empty() ? out.spawn_error : out.timed_out ? "nova-config did not answer in time"
-                       : out.truncated          ? "nova-config's answer was too long"
-                                                : "nova-config ended with " + std::to_string(out.exit_code);
-                return false;
+    if (!cfg_.outside_bus_test_helpers.has_value() || cfg_.fleet_registry_runner_override != nullptr) {
+        std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
+        if (!registry_runner) registry_runner = std::make_shared<broker::HostProcessRunner>();
+        broker::BrokerDirectory where = dir;
+        if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
+        c.registry = [this, registry_runner, where](std::string& why) -> GitRows::Read {
+            std::vector<std::string> env;
+            std::shared_ptr<vault::SecretBytes> password;
+            std::string private_dir;
+            if (!registry_access(env, password, private_dir, why)) return {};
+            const auto spec = std::make_shared<broker::CommandSpec>();
+            broker::CallerContext server;
+            server.ai_name = "server";
+            int seconds = 0;
+            const bool planned = broker::fleet_registry_read_spec(server, where, env, *spec, seconds, why, "friend");
+            std::error_code ec;
+            if (planned && !cfg_.fleet_registry_runner_override && !std::filesystem::exists(spec->program, ec)) {
+                why = "there is no " + spec->program;
+                return {};
             }
-            answer = std::move(out.stdout_text);
-            return true;
+            if (!planned) return {};
+            seconds = std::min(seconds, 5);  // a stop waits for it, and core gives one 10 s; the last rows serve
+            return [spec, seconds, registry_runner, password, private_dir](std::string& answer, std::string& rwhy) {
+                broker::CommandOutput out =
+                    run_registry_read(*registry_runner, *spec, seconds, password.get(), private_dir);
+                if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {
+                    rwhy = !out.spawn_error.empty() ? out.spawn_error
+                           : out.timed_out          ? "nova-config did not answer in time"
+                           : out.truncated          ? "nova-config's answer was too long"
+                                                    : "nova-config ended with " + std::to_string(out.exit_code);
+                    return false;
+                }
+                answer = std::move(out.stdout_text);
+                return true;
+            };
         };
-    };
+    }
     git_grant_ = std::make_unique<GitGrant>(*walled_runner_, *async_jobs_, std::move(c));
     if (const Status st = git_grant_->open(); !st.ok()) {
         std::fprintf(stderr, "nexus engine: no walled AI's git reaches a git host: %s\n", st.what.c_str());
@@ -4536,6 +4547,7 @@ void UnifiedServerEngine::close() {
     roster_aside_pending_.clear();
     roster_aside_shown_.clear();
     server_guid_.clear();
+    handed_over_ = false;
     open_ = false;
     stop_claude_renewals();
     if (seat_endpoints_) seat_endpoints_->shutdown();
@@ -4543,6 +4555,10 @@ void UnifiedServerEngine::close() {
     committed_loader_.reset();
     committed_conns_.clear();
     outside_bus_.reset();
+    if (bus_) {
+        bus_->set_outside_relay_fn({});
+        bus_->set_bridge_refusal_log_fn({});
+    }
     outside_bridge_.reset();
     outside_bridge_backend_.reset();
     project_shell_.reset();
@@ -8067,6 +8083,7 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
                               ": work was still running when its deadline passed (an open turn or a background "
                               "agent), so this build serves on; nothing was cut. Hand over again at a quiet point"};
         case drivers::UpgradeDrain::Verdict::wait:
+            if (outside_bus_) outside_bus_->release_all();
             return Status{Code::busy, 0,
                           drain.work ? "draining: work is still running (an open turn or a background agent)"
                                      : "draining: the drivers are ending"};
@@ -8075,11 +8092,13 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
     // Only a separate, explicit detach/adopt can preserve those across a swap.
     for (const auto& id : drivers_->session_ids()) {
         if (drivers_->driver_pid(id) > 0) {
+            if (outside_bus_) outside_bus_->release_all();
             return Status{Code::busy, 0, "live driver still owned by server; retry after driver exits"};
         }
     }
     const auto st = cursor_->save_handover(out);
     if (!st.is_ok()) return Status{Code::os, 0, st.message};
+    handed_over_ = true;
     if (outside_bus_) outside_bus_->release_all();
     return Status{};
 }

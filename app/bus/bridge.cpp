@@ -717,6 +717,21 @@ InboundResult OutsideBridge::commit_sprint_claim(std::string_view inbox,
     return apply_sprint_claim(inbox, outside_id, std::move(taken_body), std::move(outside_note), now_ms, false);
 }
 
+std::optional<SprintClaimIntent> OutsideBridge::find_sprint_claim(std::string_view inbox,
+                                                                  std::string_view outside_id) const {
+    if (inbox.empty() || outside_id.empty()) return std::nullopt;
+    const std::string key = inbound_key(inbox, outside_id);
+    std::lock_guard<std::mutex> lock(mu_);
+    BridgeState st;
+    if (load(st).ok) {
+        const auto it = st.sprint_claims.find(key);
+        if (it != st.sprint_claims.end()) return it->second;
+    }
+    const auto tit = transient_claims_.find(key);
+    if (tit != transient_claims_.end()) return tit->second;
+    return std::nullopt;
+}
+
 Status OutsideBridge::pending_sprint_claims(std::vector<SprintClaimIntent>& out) const {
     out.clear();
     std::lock_guard<std::mutex> lock(mu_);

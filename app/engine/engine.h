@@ -874,6 +874,7 @@ private:
     bool startup_replay_offered_ = false;
     // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
     drivers::UpgradeDrain upgrade_drain_;
+    bool handed_over_ = false;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
     std::unique_ptr<bus::Clock> owned_clock_;

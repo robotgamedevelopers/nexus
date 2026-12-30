@@ -727,6 +727,13 @@ void test_commit1_bare_spoof_header_and_stream_hold() {
     check(tomb.kind == InboundResult::Kind::Refused && tomb.status.code == "own_ai_sender",
           "tombstoned local AI cannot be spoofed from outside");
 
+    // Permanent <server_guid>.<id> session identity is ALSO blocked from spoofing!
+    const std::string guid_spoof = rig.bus->snapshot().server_guid + ".1";
+    const InboundResult perm_spoof =
+        rig.bridge->receive(InboundMail{"emma", "100-0", guid_spoof, "guid-spoof", "b", {}});
+    check(perm_spoof.kind == InboundResult::Kind::Refused && perm_spoof.status.code == "own_ai_sender",
+          "permanent <server_guid>.<id> identity cannot be spoofed from outside");
+
     // (e) Off-duty, stopped, and signed-out AIs return Retry (!acknowledge()) with v1's exact words and show up in who!
     check(rig.bus->set_duty("rowan", Duty::Off, {}, "lunch").ok, "rowan off duty");
     const InboundResult hold_off = rig.bridge->receive(
@@ -801,6 +808,32 @@ void test_commit1_bare_spoof_header_and_stream_hold() {
                   joined.find("SECRET_BODY_NEVER_LOG") == std::string::npos,
               "refusal log never carries subject or body");
     }
+
+    // Non-sender permanent refusals (retired_address / bad_subject) also log with zero message text!
+    const InboundResult bad_ret = rig.bridge->receive(
+        InboundMail{"nexus/no-such-ai", "203-0", "rowan-code", "SECRET_SUBJECT_NEVER_LOG", "SECRET_BODY_NEVER_LOG", {}});
+    check(bad_ret.kind == InboundResult::Kind::Refused && bad_ret.status.code == "retired_address",
+          "unknown prefixed stream refused as retired_address");
+    check(logs.size() == 3 && logs.back().code == "retired_address" &&
+              logs.back().reason.find("SECRET_SUBJECT_NEVER_LOG") == std::string::npos &&
+              logs.back().reason.find("SECRET_BODY_NEVER_LOG") == std::string::npos,
+          "non-sender permanent refusal logged without message text");
+
+    // Shared BusEngine::outside_wake_refusal covers hold_for_person (await_person), signed_out, out_of_credits, and unknown AI!
+    check(!rig.bus->outside_wake_refusal("no-such-ai").empty(), "unknown AI has wake refusal");
+    check(rig.bus->outside_wake_refusal("rowan").empty(), "awake rowan has empty wake refusal");
+    check(rig.bus->hold_for_person("rowan").ok && !rig.bus->stopped("rowan") && rig.bus->awaiting_person("rowan"),
+          "hold_for_person sets await_person without stopped");
+    check(rig.bus->outside_wake_refusal("rowan").find("stopped by the person") != std::string::npos,
+          "outside_wake_refusal catches await_person");
+    check(rig.bus->prompted_by_person("rowan").ok && rig.bus->outside_wake_refusal("rowan").empty(),
+          "prompted_by_person clears await_person refusal");
+    RuntimeAvailability ooc;
+    ooc.out_of_credits = true;
+    rig.bus->set_availability("rowan", ooc);
+    check(rig.bus->outside_wake_refusal("rowan").find("out of credits") != std::string::npos,
+          "outside_wake_refusal catches out_of_credits");
+    rig.bus->set_availability("rowan", RuntimeAvailability{});
 }
 
 void test_sprint_claim_intent_crash_recovery_and_dedupe() {
@@ -824,11 +857,18 @@ void test_sprint_claim_intent_crash_recovery_and_dedupe() {
         check(rig.bridge->pending_sprint_claims(live_pending).ok && live_pending.empty(),
               "active claim in this image is not listed as orphaned startup recovery");
 
+        const auto found_claiming = rig.bridge->find_sprint_claim("emma", "1796000010000-0");
+        check(found_claiming.has_value() && found_claiming->stage == SprintClaimStage::Claiming,
+              "find_sprint_claim returns active Claiming intent");
         check(rig.bridge
                   ->note_sprint_claimed("emma", "1796000010000-0", "Card C-101 brief", "[sprint deal]",
                                         rig.clock.now_ms())
                   .ok,
               "note_sprint_claimed persists Claimed brief");
+        const auto found_claimed = rig.bridge->find_sprint_claim("emma", "1796000010000-0");
+        check(found_claimed.has_value() && found_claimed->stage == SprintClaimStage::Claimed &&
+                  found_claimed->taken_body == "Card C-101 brief",
+              "find_sprint_claim returns saved Claimed brief");
         check(rig.state().sprint_claims.count("emma#1796000010000-0") == 1 &&
                   rig.state().sprint_claims.at("emma#1796000010000-0").stage == SprintClaimStage::Claimed,
               "stage upgraded to Claimed");
