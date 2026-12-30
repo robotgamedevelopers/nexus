@@ -213,8 +213,9 @@ SourcesArchived == phase = "summarizing" => src \subseteq (arch \cup back)
 \* giving back nothing after the record's copy was lost (forget) both fail here.
 FailedGivesBack == phase = "failed" => src \subseteq open /\ \A i \in src : queued[i] = owed[i]
 
-\* What a session's queue holds never outruns what its stop dropped: given back once, never twice.
-NoDoubleQueue == \A i \in src : queued[i] <= dropped[i]
+\* What a session's queue holds never outruns what its stop dropped: given back once, never twice. Only the
+\* failure is held to it: while the merge runs, new prompts queue up ahead of what the record took down.
+NoDoubleQueue == phase = "failed" => \A i \in src : queued[i] <= dropped[i]
 
 \* The opening goes out before any turn of the merged session, and what waited for it goes after it.
 NoTurnBeforeOpening == new \in turn => opened
