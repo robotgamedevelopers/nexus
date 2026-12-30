@@ -1448,43 +1448,60 @@ class Run:
         return out
 
     def logins(self):
-        """Each account's login is in one home of one AI: how many of v1's came, by their names and places. None is printed or kept."""
-        held = {}
-        for provider, rel in LOGINS.items():
-            for account in self.accounts_of(provider):
-                at = next((p for p in (os.path.join(self.v1, "harness", provider, account, rel), os.path.join(self.v1, "accounts", account, rel))
-                           if is_file(p) and os.path.getsize(p)), None)
-                if at:
-                    held[account] = provider, digest(at) if readable(at, os.stat(at)) else None
-        homes = {}
-        for provider, rel in LOGINS.items():
-            first, more = os.path.join(self.to, "harness", provider), os.path.join(self.to, "harness-accounts", provider)
-            tops = named(first, is_dir)
-            for ai in named(more, is_dir):
-                tops += named(ai, is_dir)
-            for top in tops:
-                if is_file(os.path.join(top, rel)) and readable(os.path.join(top, rel), os.stat(os.path.join(top, rel))):
-                    homes.setdefault(provider, []).append(digest(os.path.join(top, rel)))
-        seeded = os.path.join(self.to, "migration/login-seeded")
-        marked = {os.path.basename(p) for p in named(seeded, is_file)}
-        none = sorted(set(held) - marked)
-        say("  logins: %d accounts of v1 have one, %d came, %s" % (len(held), len(marked), ", ".join(
-            "%s %d" % (p, len(h)) for p, h in sorted(homes.items())) or "none"))
-        for account in none:
-            say("  login of %s (%s) stays in v1: sign in on v2" % (account, held[account][0]))
-        if sum(len(h) for h in homes.values()) != len(marked):
-            raise Stop("%d logins are in v2's homes, of %d accounts" % (sum(len(h) for h in homes.values()), len(marked)))
-        if not self.rehearsal:  # made-up ones may be alike
-            for account in marked & set(held):
-                if homes.get(held[account][0], []).count(held[account][1]) != 1:
-                    raise Stop("the login of %s is not in one home of v2's" % account)
-
-    def accounts_of(self, provider):
+        """Each account's login that came is in the home it was meant for: of the AI its mark names, for that account and no other. How many,
+        by their names and places. None is printed or kept."""
         try:
-            with open(os.path.join(self.v1, "nexus-config/accounts.json")) as f:
-                return [a["name"] for a in json.load(f)["accounts"] if a.get("provider") == provider]
-        except (OSError, ValueError, KeyError):
-            return []
+            accounts = {a["name"]: a.get("provider") for a in self.v1_config("accounts.json")["accounts"]}
+            ais = self.v1_config("ais.json")["ais"]
+            uses = {a["name"]: {*a.get("accounts", []), *([a["default"]] if a.get("default") else [])} for a in ais}
+        except (KeyError, TypeError) as e:
+            raise Stop("v1's roster does not read, so whose each login is is not known: %r" % e)
+        in_v1, in_v2, marked = {}, {}, {}
+        for account, provider in accounts.items():
+            if provider not in LOGINS:
+                continue
+            at = next((p for p in (os.path.join(self.v1, "harness", provider, account, LOGINS[provider]), os.path.join(self.v1, "accounts", account, LOGINS[provider]))
+                       if is_file(p) and os.stat(p).st_size), None)
+            if at:
+                in_v1[account] = digest(at) if readable(at, os.stat(at)) else None
+        for provider, rel in LOGINS.items():
+            places = named(os.path.join(self.to, "harness", provider), is_dir)
+            for ai in named(os.path.join(self.to, "harness-accounts", provider), is_dir):
+                places += named(ai, is_dir)
+            for top in places:
+                at = os.path.join(top, rel)
+                if is_file(at) and readable(at, os.stat(at)):
+                    in_v2[at] = provider, digest(at)
+        for p in named(os.path.join(self.to, "migration/login-seeded"), is_file):
+            with open(p) as f:
+                marked[os.path.basename(p)] = f.readline().strip()
+        count = {p: sum(q == p for q, _d in in_v2.values()) for p in LOGINS}
+        say("  logins: %d accounts of v1 have one, %d came, %s" % (len(in_v1), len(marked), ", ".join("%s %d" % x for x in sorted(count.items()) if x[1]) or "none"))
+        for account in sorted(set(in_v1) - set(marked)):
+            say("  login of %s (%s) stays in v1: sign in on v2" % (account, accounts[account]))
+        for account, ai in sorted(marked.items()):
+            provider = accounts.get(account)
+            if account not in in_v1 or account not in uses.get(ai, ()):
+                raise Stop("v2 has a login for the account %s in a home of %s, and v1 %s" % (
+                    account, ai or "nobody", "has none" if account not in in_v1 else "does not let %s use that account" % (ai or "nobody")))
+            homes = [os.path.join(self.to, "harness", provider, ai, LOGINS[provider]), os.path.join(self.to, "harness-accounts", provider, ai, account, LOGINS[provider])]
+            # Made-up ones may be alike, and one v1 cannot read is not compared: then it is there, and no more is known.
+            alike = self.rehearsal or in_v1[account] is None
+            found = [at for at in homes if at in in_v2 and (alike or in_v2[at][1] == in_v1[account])]
+            if not found or (len(found) > 1 and not alike):
+                raise Stop("the login of %s is not in the home of %s it was meant for: that AI would work and pay as somebody else, or as nobody" % (account, ai))
+            if found[0] in in_v2:
+                in_v2.pop(found[0])
+        if in_v2:
+            raise Stop("v2 has logins no account of v1's is marked for: in %s" % ", ".join(sorted(os.path.relpath(at, self.to) for at in in_v2)))
+
+    def v1_config(self, name):
+        """A file of v1's roster. One that does not read is no empty one: it stops."""
+        try:
+            with open(os.path.join(self.v1, "nexus-config", name)) as f:
+                return json.load(f)
+        except (OSError, ValueError) as e:
+            raise Stop("v1's %s does not read, so whose each login is is not known: %s" % (name, e))
 
     def say_missing(self, lead):
         """What came over with something missing: how much of each kind, and the whole list in a file."""

@@ -216,6 +216,60 @@ def half_a_copy():
     print("ok   half a copy of the vendors' homes is never taken for done", flush=True)
 
 
-for case in (memories, restore, aside, logins, half_a_copy):
+def whose_login():
+    """Two accounts of one provider, each with the login of the other; one in a home of an AI that does not use it; one in a home of
+    nobody's; and a roster that cannot be read. None passes for all there."""
+    def lay(at, run, places, marks, alike=False):
+        (at / "v1/nexus-config").mkdir(parents=True)
+        (at / "v1/nexus-config/accounts.json").write_text(json.dumps({"accounts": [{"name": n, "provider": "codex"} for n in ("north", "south")]}))
+        (at / "v1/nexus-config/ais.json").write_text(json.dumps({"ais": [{"name": "alder", "accounts": ["north"]}, {"name": "birch", "accounts": ["south"]}]}))
+        for n in ("north", "south"):
+            put = at / "v1/harness/codex" / n / ".codex/auth.json"
+            put.parent.mkdir(parents=True)
+            put.write_text("the login of " + n)
+        for place, whose in places.items():
+            put = at / "v2" / place / ".codex/auth.json"
+            put.parent.mkdir(parents=True)
+            put.write_text("the login of " + whose)
+        (at / "v2/migration/login-seeded").mkdir(parents=True)
+        for account, ai in marks.items():
+            (at / "v2/migration/login-seeded" / account).write_text(ai + "\n")
+    good, marks = {"harness/codex/alder": "north", "harness/codex/birch": "south"}, {"north": "alder", "south": "birch"}
+    for what, places, of, says in (
+            ("each in its home", good, marks, None),
+            ("a further account's home", {"harness/codex/alder": "north", "harness-accounts/codex/birch/south": "south"}, marks, None),
+            ("the two exchanged", {"harness/codex/alder": "south", "harness/codex/birch": "north"}, marks, "was meant for"),
+            ("the marks exchanged too", {"harness/codex/alder": "south", "harness/codex/birch": "north"}, {"north": "birch", "south": "alder"}, "does not let birch use"),
+            ("one not there", {"harness/codex/alder": "north"}, marks, "the login of south is not in the home of birch"),
+            ("one more", {**good, "harness/codex/cedar": "north"}, marks, "no account of v1's is marked for: in harness/codex/cedar"),
+            ("one in two homes", {**good, "harness-accounts/codex/alder/north": "north"}, marks, "the login of north")):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as at:
+            at = Path(at).resolve()
+            (at / "client").mkdir()
+            run, text = switch(at), io.StringIO()
+            run.rehearsal = False
+            lay(at, run, places, of)
+            with contextlib.redirect_stdout(text):
+                try:
+                    run.logins()
+                    assert says is None, what
+                except tool["Stop"] as e:
+                    assert says and says in str(e), (what, str(e))
+                assert "the login of north\n" not in text.getvalue()
+                if says is None:
+                    whole = (at / "v1/nexus-config/accounts.json").read_text()
+                    for broken in ("{", "[]", '{"accounts": 7}', None):
+                        path = at / "v1/nexus-config/accounts.json"
+                        path.unlink() if broken is None else path.write_text(broken)
+                        try:
+                            run.logins()
+                            raise AssertionError("a roster that does not read was taken for none: " + str(broken))
+                        except tool["Stop"] as e:
+                            assert "whose each login is is not known" in str(e), e
+                        path.write_text(whole)
+    print("ok   each login is where it was meant for, or it stops", flush=True)
+
+
+for case in (memories, restore, aside, logins, half_a_copy, whose_login):
     case()
 print("nexus_switch_looks_test: passed")
